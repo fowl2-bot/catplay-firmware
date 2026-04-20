@@ -1,3 +1,4 @@
+```
 => printenv
 aw-ubi-spinand.ubootblks=24
 boot_fastboot=fastboot
@@ -47,7 +48,8 @@ ubi_attach_mtdnum=3
 verify=N
 
 Environment size: 3163/131067 bytes
-
+```
+```
 => mtdparts
 
 device nand0 <nand>, # parts = 4
@@ -58,7 +60,8 @@ device nand0 <nand>, # parts = 4
  3: sys                 0x07b00000      0x00500000      0
 
 active partition: nand0,0 - (boot0) 0x00100000 @ 0x00000000
-
+```
+```
 => ubi info
 UBI: MTD device name:            "sys"
 UBI: MTD device size:            123 MiB
@@ -77,7 +80,8 @@ UBI: available PEBs:             172
 UBI: total number of reserved PEBs: 320
 UBI: number of PEBs reserved for bad PEB handling: 20
 UBI: max/mean erase counter: 93/60
-
+```
+```
 => ubi info l
 Volume information dump:
         vol_id          0
@@ -219,3 +223,4 @@ Volume information dump:
         corrupted       0
         upd_marker      0
         name            layout volume
+```

@@ -1,0 +1,601 @@
+[160]HELLO! BOOT0 is starting!
+[163]BOOT0 commit : 5841e68a26
+[256][pmu]: bus read error
+[259]set pll start
+[261]periph0 has been enabled
+[264]set pll end
+[265]board init ok
+[267]DRAM use internal ZQ!!
+[270]ZQ value = 0x2f
+[272]chip id check OK
+[274]POWER SETTING ERROR!
+[276]DRAM BOOT DRIVE INFO: V0.16
+[279]DRAM CLK = 528 MHz
+[282]DRAM Type = 2 (2:DDR2,3:DDR3)
+[285]DRAMC read ODT  off.
+[287]DRAM ODT off.
+[290]DRAM SIZE =64 M
+[292]dram_tpr4:0x0
+[298]DRAM simple test OK.
+[301]rtc standby flag is 0x0, super standby flag is 0x0
+[306]dram size =64
+[309]audio:avcc calibration
+[312]spinand UBOOT_START_BLK_NUM 8 UBOOT_LAST_BLK_NUM 32
+[317]block from 8 to 32
+[650]Check is correct.
+[652]Entry_name        = optee
+[655]Entry_name        = u-boot
+[663]Entry_name        = dtb
+[666]Jump to second Boot.
+M/TC: OP-TEE version: 15ee1539b (gcc version 5.3.1 20160412 (Linaro GCC 5.3-2016.05)) #1 Tue Mar 29 06:48:41 UTC 2022 arm
+E/TC:0 0 platform_standby_fdt_parse:133 no pmu node
+E/TC:0 0 sunxi_twi_parse_from_dt:121 no pmu node
+
+
+U-Boot 2018.07 (Jan 12 2024 - 03:37:35 +0000) Allwinner Technology
+
+[00.744]CPU:   Allwinner Family
+[00.747]Model: sun8iw21
+[00.749]DRAM:  64 MiB
+[00.753]Relocation Offset is: 00eef000
+[00.781]secure enable bit: 0
+E/TC:0   tee_read_fdt:433 fine node /firmware/optee failed with FDT_ERR_NOTFOUND
+[00.796]smc_tee_inform_fdt failed with: ffff0000
+[00.802]CPU=900 MHz,PLL6=600 Mhz,AHB=200 Mhz, APB1=24Mhz  MBus=300Mhz
+[00.808]gic: sec monitor mode
+sunxi flash map init
+SPI ALL:   ready
+[00.815]line:724 init_clocks
+[00.818]flash init start
+[00.821]workmode = 0,storage type = 0
+[00.828]sunxi-spinand-phy: spinand sample_mode:1 sample_delay:19
+
+device nand0 <nand>, # parts = 4
+ #: name                size            offset          mask_flags
+ 0: boot0               0x00100000      0x00000000      1
+ 1: uboot               0x00300000      0x00100000      1
+ 2: secure_storage      0x00100000      0x00400000      1
+ 3: sys                 0x07b00000      0x00500000      0
+
+active partition: nand0,0 - (boot0) 0x00100000 @ 0x00000000
+
+defaults:
+mtdids  : nand0=nand
+mtdparts: mtdparts=nand:1024k@0(boot0)ro,3072k@1048576(uboot)ro,1024k@4194304(secure_storage)ro,-(sys)
+[00.946]ubi0: attaching mtd4
+[01.175]ubi0: scanning is finished
+[01.185]ubi0: attached mtd4 (name "sys", size 123 MiB)
+[01.190]ubi0: PEB size: 262144 bytes (256 KiB), LEB size: 258048 bytes
+[01.196]ubi0: min./max. I/O unit sizes: 4096/4096, sub-page size 2048
+[01.202]ubi0: VID header offset: 2048 (aligned 2048), data offset: 4096
+[01.208]ubi0: good PEBs: 492, bad PEBs: 0, corrupted PEBs: 0
+[01.214]ubi0: user volume: 9, internal volumes: 1, max. volumes count: 128
+[01.220]ubi0: max/mean erase counter: 93/60, WL threshold: 4096, image sequence number: 0
+[01.228]ubi0: available PEBs: 172, total reserved PEBs: 320, PEBs reserved for bad PEB handling: 20
+[01.237]sunxi flash init ok
+try green_led_gpio config
+[01.452]Loading Environment from SUNXI_FLASH... OK
+[01.491]Item0 (Map) magic is bad
+[01.493]out of usb burn from boot: not need burn key
+[01.522]update bootcmd
+[01.547]change working_fdt 0x41eaee70 to 0x41e8ee70
+[01.559]## error: update_fdt_dram_para : FDT_ERR_NOTFOUND
+[01.564]update dts
+Hit any key to stop autoboot:  0
+input addr exceed dram scope
+[02.916]no vendor_boot partition is found
+Android's image name: v851se-perf1
+[03.002]Starting kernel ...
+
+[    0.000000] Booting Linux on physical CPU 0x0
+[    0.000000] Linux version 4.9.191 (wangrf@hello-PowerEdge-T440) (gcc version 6.4.1 (OpenWrt/Linaro GCC 6.4-2017.11 2017-11) ) #2073 PREEMPT Fri Mar 7 03:45:21 UTC 2025
+[    0.000000] CPU: ARMv7 Processor [410fc075] revision 5 (ARMv7), cr=50c5387d
+[    0.000000] CPU: div instructions available: patching division code
+[    0.000000] CPU: PIPT / VIPT nonaliasing data cache, VIPT aliasing instruction cache
+[    0.000000] OF: fdt:Machine model: sun8iw21
+[    0.000000] Memory policy: Data cache writeback
+[    0.000000] CPU: All CPU(s) started in SVC mode.
+[    0.000000] Built 1 zonelists in Zone order, mobility grouping on.  Total pages: 16256
+[    0.000000] Kernel command line: mtdparts=nand:1024k@0(boot0)ro,3072k@1048576(uboot)ro,1024k@4194304(secure_storage)ro,-(sys) ubi.mtd=sys ubi.block=0,rootfs earlyprintk=sunxi-uart,0x02500000 clk_ignore_unused initcall_debug=0 console=ttyS0,115200 lo
+glevel=7 root=/dev/ubiblock0_5 rootfstype=squashfs init=pseudo_init partitions=mbr@ubi0_0:boot-res@ubi0_1:env@ubi0_2:env-redund@ubi0_3:boot@ubi0_4:rootfs@ubi0_5:rootfs_data@ubi0_6:recovery@ubi0_7:UDISK@ubi0_8: cma= snum= mac_addr= wifi_mac= bt_mac= spe
+cialstr= gpt=1 androidboot.hardware=sun8iw21p1 boot_type=5 androidboot.boot_type=5 gpt=1 uboot_message=2018.07(01/12/2024-03:37:35) mbr_offset=1032192 aw-ubi-spinand.ubootblks=24 androidboot.dramfreq=528 androidboot.dramsize=64
+[    0.000000] PID hash table entries: 256 (order: -2, 1024 bytes)
+[    0.000000] Dentry cache hash table entries: 8192 (order: 3, 32768 bytes)
+[    0.000000] Inode-cache hash table entries: 4096 (order: 2, 16384 bytes)
+[    0.000000] Memory: 59784K/65536K available (2959K kernel code, 209K rwdata, 1072K rodata, 140K init, 102K bss, 5752K reserved, 0K cma-reserved)
+[    0.000000] Virtual kernel memory layout:
+[    0.000000]     vector  : 0xffff0000 - 0xffff1000   (   4 kB)
+[    0.000000]     fixmap  : 0xffc00000 - 0xfff00000   (3072 kB)
+[    0.000000]     vmalloc : 0xc4800000 - 0xff800000   ( 944 MB)
+[    0.000000]     lowmem  : 0xc0000000 - 0xc4000000   (  64 MB)
+[    0.000000]     modules : 0xbf800000 - 0xc0000000   (   8 MB)
+[    0.000000]       .text : 0xc0008000 - 0xc02ebe38   (2960 kB)
+[    0.000000]       .init : 0xc041d000 - 0xc0440000   ( 140 kB)
+[    0.000000]       .data : 0xc0440000 - 0xc0474480   ( 210 kB)
+[    0.000000]        .bss : 0xc0474480 - 0xc048dd4c   ( 103 kB)
+[    0.000000] SLUB: HWalign=64, Order=0-3, MinObjects=0, CPUs=1, Nodes=1
+[    0.000000] Preemptible hierarchical RCU implementation.
+[    0.000000]  Build-time adjustment of leaf fanout to 32.
+[    0.000000] NR_IRQS:16 nr_irqs:16 16
+[    0.000000] sunxi_parse_sdm_info failed: -1
+[    0.000000] clocksource: timer: mask: 0xffffffff max_cycles: 0xffffffff, max_idle_ns: 79635851949 ns
+[    0.000000] arm_arch_timer: Architected cp15 timer(s) running at 24.00MHz (phys).
+[    0.000000] clocksource: arch_sys_counter: mask: 0xffffffffffffff max_cycles: 0x588fe9dc0, max_idle_ns: 440795202592 ns
+[    0.000006] sched_clock: 56 bits at 24MHz, resolution 41ns, wraps every 4398046511097ns
+[    0.000019] Switching to timer-based delay loop, resolution 41ns
+[    0.000195] Console: colour dummy device 80x30
+[    0.000222] Calibrating delay loop (skipped), value calculated using timer frequency.. 48.00 BogoMIPS (lpj=240000)
+[    0.000236] pid_max: default: 32768 minimum: 301
+[    0.000421] Mount-cache hash table entries: 1024 (order: 0, 4096 bytes)
+[    0.000433] Mountpoint-cache hash table entries: 1024 (order: 0, 4096 bytes)
+[    0.000979] CPU: Testing write buffer coherency: ok
+[    0.001482] Setting up static identity map for 0x400081c0 - 0x4000820c
+[    0.002663] devtmpfs: initialized
+[    0.036569] VFP support v0.3: implementor 41 architecture 2 part 30 variant 7 rev 5
+[    0.037033] clocksource: jiffies: mask: 0xffffffff max_cycles: 0xffffffff, max_idle_ns: 19112604462750000 ns
+[    0.037056] futex hash table entries: 256 (order: -1, 3072 bytes)
+[    0.037209] atomic64_test: passed
+[    0.037221] pinctrl core: initialized pinctrl subsystem
+[    0.038192] NET: Registered protocol family 16
+[    0.038924] DMA: preallocated 256 KiB pool for atomic coherent allocations
+[    0.040301] dump_class_init,857, success
+[    0.041520] platform 2010000.iommu: iova_base: 0x48400000
+[    0.041879] sunxi iommu: irq = 22
+[    0.062643] use hosc , set rate 1000000
+[    0.062670] sun8iw21p1-pinctrl pio: initialized sunXi PIO driver
+[    0.066119] iommu: Adding device npu to group 0
+[    0.067700] iommu: Adding device 1c0e000.ve to group 0
+[    0.077710] iommu: Adding device 5410000.g2d to group 0
+[    0.078892] iommu: Adding device 5000000.disp to group 0
+[    0.087378] iommu: Adding device 5908000.tdm to group 0
+[    0.087988] iommu: Adding device 5900000.isp to group 0
+[    0.088565] iommu: Adding device 58ffffc.isp to group 0
+[    0.089174] iommu: Adding device 58ffff8.isp to group 0
+[    0.090137] iommu: Adding device 58ffff4.isp to group 0
+[    0.090764] iommu: Adding device 5800800.vind:isp@4 to group 0
+[    0.091482] iommu: Adding device 5910000.scaler to group 0
+[    0.091996] iommu: Adding device 590fffc.scaler to group 0
+[    0.092383] iommu: Adding device 590fff8.scaler to group 0
+[    0.092861] iommu: Adding device 590fff4.scaler to group 0
+[    0.093587] iommu: Adding device 5910400.scaler to group 0
+[    0.094102] iommu: Adding device 59103fc.scaler to group 0
+[    0.094576] iommu: Adding device 59103f8.scaler to group 0
+[    0.095043] iommu: Adding device 59103f4.scaler to group 0
+[    0.095664] iommu: Adding device 5910800.scaler to group 0
+[    0.096265] iommu: Adding device 59107fc.scaler to group 0
+[    0.096751] iommu: Adding device 59107f8.scaler to group 0
+[    0.097248] iommu: Adding device 59107f4.scaler to group 0
+[    0.097867] iommu: Adding device 5910c00.scaler to group 0
+[    0.098378] iommu: Adding device 5910bfc.scaler to group 0
+[    0.098865] iommu: Adding device 5910bf8.scaler to group 0
+[    0.099337] iommu: Adding device 5910bf4.scaler to group 0
+[    0.100730] iommu: Adding device vinc0 to group 0
+[    0.101504] iommu: Adding device vinc4 to group 0
+[    0.102301] iommu: Adding device vinc8 to group 0
+[    0.103065] iommu: Adding device vinc12 to group 0
+[    0.135725] sunxi-pm debug v3.10
+[    0.136484] SCSI subsystem initialized
+[    0.136710] usbcore: registered new interface driver usbfs
+[    0.136806] usbcore: registered new interface driver hub
+[    0.138833] usbcore: registered new device driver usb
+[    0.140652] i2c-gpio soc@03000000:i2c3@0: using pins 238 (SDA) and 237 (SCL)
+[    0.142202] ion_parse_dt_heap_common: id 0 type 0 name sys_user align 1000
+[    0.142490] ion_parse_dt_heap_common: id 4 type 4 name cma align 1000
+[    0.143239] ion_heap_create: Invalid heap type 4
+[    0.143647] Advanced Linux Sound Architecture Driver Initialized.
+[    0.147231] G2D: rcq version initialized.major:253
+[    0.148277] clocksource: Switched to clocksource arch_sys_counter
+[    0.172479] get androidboot.mode fail
+[    0.172500] sunxi_i2c_adap_init()2834 - init
+[    0.172955] sunxi_i2c_probe()2466 - [i2c1] warning: failed to get regulator id
+[    0.173005] sunxi_i2c_probe()2527 - [i2c1] twi_drv_used = 0
+[    0.173017] sunxi_i2c_probe()2534 - [i2c1] twi_pkt_interval = 0
+[    0.173077] twi_request_gpio()463 - [i2c1] init name: (null)
+[    0.175993] NET: Registered protocol family 2
+[    0.188745] TCP established hash table entries: 16 (order: -6, 64 bytes)
+[    0.188765] TCP bind hash table entries: 16 (order: -6, 64 bytes)
+[    0.188774] TCP: Hash tables configured (established 16 bind 16)
+[    0.188839] UDP hash table entries: 256 (order: 0, 4096 bytes)
+[    0.188859] UDP-Lite hash table entries: 256 (order: 0, 4096 bytes)
+[    0.189076] NET: Registered protocol family 1
+[    0.189409] sun8iw21p1-pinctrl pio: can not get func[mux=7] on pin PC0
+[    0.189428] sun8iw21p1-pinctrl pio: can not get func[mux=7] on pin PC1
+[    0.189443] sun8iw21p1-pinctrl pio: can not get func[mux=7] on pin PC2
+[    0.189458] sun8iw21p1-pinctrl pio: can not get func[mux=7] on pin PC3
+[    0.189473] sun8iw21p1-pinctrl pio: can not get func[mux=7] on pin PC4
+[    0.189487] sun8iw21p1-pinctrl pio: can not get func[mux=7] on pin PC5
+[    0.189741] sunxi_spi_probe()2892 - [spi0] SPI DBI INTERFACE
+[    0.189752] sunxi_spi_probe()2901 - [spi0] SPI MASTER MODE
+[    0.189820] sunxi_spi_resource_get()2544 - sample_mode:1 sample_delay:19
+[    0.189831] sunxi_spi_request_gpio()2510 - [spi0] Pinctrl init spi0
+[    0.189909] sunxi_spi_clk_init()2581 - [spi0] mclk 100000000
+[    0.190844] sunxi_spi_probe()2981 - [spi0]: driver probe succeed, base c4864000, irq 296
+[    0.191016] sun8iw21p1-pinctrl pio: expect_func as:io_disabled, but muxsel(7) is func:cpu
+[    0.191034] sun8iw21p1-pinctrl pio: expect_func as:io_disabled, but muxsel(7) is func:cpu
+[    0.191276] sunxi_spi_probe()2892 - [spi2] SPI DBI INTERFACE
+[    0.191288] sunxi_spi_probe()2901 - [spi2] SPI MASTER MODE
+[    0.191354] sunxi_spi_resource_get()2535 - Failed to get sample mode
+[    0.191364] sunxi_spi_resource_get()2540 - Failed to get sample delay
+[    0.191373] sunxi_spi_resource_get()2544 - sample_mode:aaaaffff sample_delay:aaaaffff
+[    0.191384] sunxi_spi_request_gpio()2510 - [spi2] Pinctrl init spi2
+[    0.191507] sunxi_spi_clk_init()2581 - [spi2] mclk 50000000
+[    0.192579] sunxi_spi_probe()2981 - [spi2]: driver probe succeed, base c4866000, irq 297
+[    0.196870] sunxi_sid_driver_init+0x1/0xc complete comp.
+[    0.197329] workingset: timestamp_bits=29 max_order=14 bucket_order=0
+[    0.210411] squashfs: version 4.0 (2009/01/31) Phillip Lougher
+[    0.212085] io scheduler noop registered
+[    0.212358] io scheduler cfq registered (default)
+[    0.221234] fb0: Virtual frame buffer device, using 9420K of video memory
+[    0.223722] uart0 supply uart not found, using dummy regulator
+[    0.223971] uart0: ttyS0 at MMIO 0x2500000 (irq = 289, base_baud = 1500000) is a SUNXI
+[    0.223999] sw_console_setup()2102 - console setup baud 115200 parity n bits 8, flow n
+[    1.219240] console [ttyS0] enabled
+[    1.224054] uart1 supply uart not found, using dummy regulator
+[    1.231043] uart1: ttyS1 at MMIO 0x2500400 (irq = 290, base_baud = 1500000) is a SUNXI
+[    1.240955] uart2 supply uart not found, using dummy regulator
+[    1.247709] uart2: ttyS2 at MMIO 0x2500800 (irq = 291, base_baud = 1500000) is a SUNXI
+[    1.258053] misc dump reg init
+[    1.262887] sunxi-wlan soc@03000000:wlan@0: wlan_busnum (1)
+[    1.269370] sunxi-wlan soc@03000000:wlan@0: wlan_power_num (-1)
+[    1.276003] sunxi-wlan soc@03000000:wlan@0: Missing wlan_io_regulator.
+[    1.283377] sunxi-wlan soc@03000000:wlan@0: io_regulator_name ((null))
+[    1.290779] sunxi-wlan soc@03000000:wlan@0: request pincrtl handle for device [soc@03000000:wlan@0] failed
+[    1.301677] sunxi-wlan soc@03000000:wlan@0: wlan_regon gpio=11  mul-sel=1  pull=1  drv_level=2  data=0
+[    1.312171] sunxi-wlan soc@03000000:wlan@0: chip_en gpio=137  mul-sel=1  pull=1  drv_level=2  data=0
+[    1.322436] sunxi-wlan soc@03000000:wlan@0: get gpio wlan_hostwake failed
+[    1.330054] sunxi-wlan soc@03000000:wlan@0: clk_name ()
+[    1.336778] sunxi_gpio_probe.
+[    1.340359] gpio-ctrl soc@03000000:gpio_ctrl: factroty_gpio gpio=224  mul-sel=1  pull=0  drv_level=1  data=0
+[    1.351464] gpio-ctrl soc@03000000:gpio_ctrl: get gpio a_m_det_gpio failed
+[    1.359194] gpio-ctrl soc@03000000:gpio_ctrl: get gpio aa_cp_det_gpio failed
+[    1.368480] sunxi-spinand: AW SPINand MTD Layer Version: 2.5 20230330
+[    1.375710] sunxi-spinand-phy: AW SPINand Phy Layer Version: 1.11 20211125
+[    1.383926] sunxi-spinand-phy: detect munufacture from id table: Foresee
+[    1.391492] sunxi-spinand-phy: detect spinand id: ff7171cd ffffffff
+[    1.398526] sunxi-spinand-phy: ========== arch info ==========
+[    1.405054] sunxi-spinand-phy: Model:               FS35SQA001G
+[    1.411769] sunxi-spinand-phy: Munufacture:         Foresee
+[    1.418008] sunxi-spinand-phy: DieCntPerChip:       1
+[    1.423686] sunxi-spinand-phy: BlkCntPerDie:        1024
+[    1.429650] sunxi-spinand-phy: PageCntPerBlk:       64
+[    1.435399] sunxi-spinand-phy: SectCntPerPage:      4
+[    1.441058] sunxi-spinand-phy: OobSizePerPage:      64
+[    1.446806] sunxi-spinand-phy: BadBlockFlag:        0x0
+[    1.452662] sunxi-spinand-phy: OperationOpt:        0x7
+[    1.458514] sunxi-spinand-phy: MaxEraseTimes:       50000
+[    1.464555] sunxi-spinand-phy: EccFlag:             0x0
+[    1.470407] sunxi-spinand-phy: EccType:             3
+[    1.476057] sunxi-spinand-phy: EccProtectedType:    1
+[    1.481717] sunxi-spinand-phy: ========================================
+[    1.489129] sunxi-spinand-phy:
+[    1.492639] sunxi-spinand-phy: ========== physical info ==========
+[    1.499565] sunxi-spinand-phy: TotalSize:    128 M
+[    1.504923] sunxi-spinand-phy: SectorSize:   512 B
+[    1.510289] sunxi-spinand-phy: PageSize:     2 K
+[    1.515454] sunxi-spinand-phy: BlockSize:    128 K
+[    1.520822] sunxi-spinand-phy: OOBSize:      64 B
+[    1.526081] sunxi-spinand-phy: ========================================
+[    1.533489] sunxi-spinand-phy:
+[    1.537000] sunxi-spinand-phy: ========== logical info ==========
+[    1.543828] sunxi-spinand-phy: TotalSize:    128 M
+[    1.549193] sunxi-spinand-phy: SectorSize:   512 B
+[    1.554548] sunxi-spinand-phy: PageSize:     4 K
+[    1.559724] sunxi-spinand-phy: BlockSize:    256 K
+[    1.565079] sunxi-spinand-phy: OOBSize:      128 B
+[    1.570447] sunxi-spinand-phy: ========================================
+[    1.577923] sunxi-spinand-phy: block lock register: 0x00
+[    1.583977] sunxi-spinand-phy: feature register: 0x11
+[    1.589644] sunxi-spinand-phy: sunxi physic nand init end
+[    1.597582] sunxipart: failed to parse sunxi_gpt!
+[    1.602917] Creating 4 MTD partitions on "sunxi_mtd_nand":
+[    1.609094] 0x000000000000-0x000000100000 : "boot0"
+[    1.616926] 0x000000100000-0x000000400000 : "uboot"
+[    1.626053] 0x000000400000-0x000000500000 : "secure_storage"
+[    1.632886] sunxi-spinand-phy: phy blk 32 is bad
+[    1.638480] random: fast init done
+[    1.644004] 0x000000500000-0x000008000000 : "sys"
+[    1.790369] usbcore: registered new interface driver cdc_ncm
+[    1.796716] ehci_hcd: USB 2.0 'Enhanced' Host Controller (EHCI) Driver
+[    1.804935] get drv_vbus is fail, 84
+[    1.809019] get ehci0-controller, regulator_io is no nocare
+[    1.815257] get ehci0-controller wakeup-source is fail.
+[    1.821304] sunxi ehci0-controller don't init wakeup source
+[    1.827548] [sunxi-ehci0]: probe, pdev->name: 4101000.ehci0-controller, sunxi_ehci: 0xc0488a28, 0x:c486e000, irq_no:132
+[    1.839769] [sunxi-ehci0]: Not init ehci0
+[    1.844710] ohci_hcd: USB 1.1 'Open' Host Controller (OHCI) Driver
+[    1.852215] get drv_vbus is fail, 84
+[    1.856222] get ohci0-controller, regulator_io is no nocare
+[    1.862536] get ohci0-controller wakeup-source is fail.
+[    1.868576] sunxi ohci0-controller don't init wakeup source
+[    1.874903] [sunxi-ohci0]: probe, pdev->name: 4101000.ohci0-controller, sunxi_ohci: 0xc0488c4c
+[    1.884615] [sunxi-ohci0]: Not init ohci0
+[    1.889647] usb_serial_number:20080411
+[    1.894474] i2c /dev entries driver
+[    1.899159] sunxi cedar version 0.1
+[    1.903361] VE: cedar-ve the get irq is 293
+[    1.908140] [VE_WARNING:3009] regs_csi = c487c000
+[    1.916931] sunxi-wdt 20500a0.watchdog: Watchdog enabled (timeout=16 sec, nowayout=0)
+[    1.927659] sun8iw21p1-pinctrl pio: expect_func as:io_disabled, but muxsel(7) is func:uart3
+[    1.937387] sun8iw21p1-pinctrl pio: expect_func as:io_disabled, but muxsel(7) is func:uart3
+[    1.946853] sun8iw21p1-pinctrl pio: expect_func as:io_disabled, but muxsel(7) is func:uart3
+[    1.956275] sun8iw21p1-pinctrl pio: expect_func as:io_disabled, but muxsel(7) is func:uart3
+[    1.965664] sun8iw21p1-pinctrl pio: expect_func as:io_disabled, but muxsel(7) is func:uart3
+[    1.975044] sun8iw21p1-pinctrl pio: expect_func as:io_disabled, but muxsel(7) is func:uart3
+[    1.984655] sunxi-mmc sdc1: SD/MMC/SDIO Host Controller Driver(v3.30 2022-7-20 15:45)
+[    1.993630] sunxi-mmc sdc1: ***ctl-spec-caps*** 8
+[    1.998935] sunxi-mmc sdc1: Can't get vmmc regulator string
+[    2.005176] sunxi-mmc sdc1: Can't get vqmmc regulator string
+[    2.011528] sunxi-mmc sdc1: Can't get vdmmc regulator string
+[    2.017865] sunxi-mmc sdc1: Can't get vdmmc33sw regulator string
+[    2.024603] sunxi-mmc sdc1: Can't get vdmmc18sw regulator string
+[    2.031340] sunxi-mmc sdc1: Can't get vqmmc33sw regulator string
+[    2.038065] sunxi-mmc sdc1: Can't get vqmmc18sw regulator string
+[    2.044797] get() with no identifier
+[    2.048802] get() with no identifier
+[    2.052799] get() with no identifier
+[    2.056796] get() with no identifier
+[    2.060801] get() with no identifier
+[    2.064798] get() with no identifier
+[    2.068804] get() with no identifier
+[    2.072805] sunxi-mmc sdc1: No vmmc regulator found
+[    2.078261] sunxi-mmc sdc1: No vqmmc regulator found
+[    2.083828] sunxi-mmc sdc1: No vdmmc regulator found
+[    2.089394] sunxi-mmc sdc1: No vd33sw regulator found
+[    2.095048] sunxi-mmc sdc1: No vd18sw regulator found
+[    2.100710] sunxi-mmc sdc1: No vq33sw regulator found
+[    2.106364] sunxi-mmc sdc1: No vq18sw regulator found
+[    2.112480] sunxi-mmc sdc1: set host busy
+[    2.117037] mmc:failed to get gpios
+[    2.121300] sunxi-mmc sdc1: sdc set ios:clk 0Hz bm PP pm UP vdd 21 width 1 timing LEGACY(SDR12) dt B
+[    2.131702] sunxi-mmc sdc1: no vqmmc,Check if there is regulator
+[    2.168303] sunxi-mmc sdc1: sdc set ios:clk 400000Hz bm PP pm ON vdd 21 width 1 timing LEGACY(SDR12) dt B
+[    2.208310] sunxi-mmc sdc1: detmode:manually by software
+[    2.214303] sunxi-mmc sdc1: smc 0 p1 err, cmd 52, RTO !!
+[    2.220288] sunxi-mmc sdc1: smc 0 p1 err, cmd 52, RTO !!
+[    2.220310] sunxi-mmc sdc1: sdc set ios:clk 400000Hz bm PP pm ON vdd 21 width 1 timing LEGACY(SDR12) dt B
+[    2.228352] sunxi-mmc sdc1: sdc set ios:clk 400000Hz bm PP pm ON vdd 21 width 1 timing LEGACY(SDR12) dt B
+[    2.240150] sunxi-mmc sdc1: smc 0 p1 err, cmd 5, RTO !!
+[    2.250893] sunxi-mmc sdc1: smc 0 p1 err, cmd 5, RTO !!
+[    2.256759] sunxi-mmc sdc1: smc 0 p1 err, cmd 5, RTO !!
+[    2.262630] sunxi-mmc sdc1: smc 0 p1 err, cmd 5, RTO !!
+[    2.262649] sunxi-mmc sdc1: sdc set ios:clk 0Hz bm PP pm OFF vdd 0 width 1 timing LEGACY(SDR12) dt B
+[    2.263724] sunxi-mmc sdc1: sdc set ios:clk 0Hz bm PP pm UP vdd 21 width 1 timing LEGACY(SDR12) dt B
+[    2.263790] sunxi-mmc sdc1: no vqmmc,Check if there is regulator
+[    2.295970] sunxi-mmc sdc1: sdc set ios:clk 300000Hz bm PP pm ON vdd 21 width 1 timing LEGACY(SDR12) dt B
+[    2.314896] usbcore: registered new interface driver usbhid
+[    2.321440] usbhid: USB HID core driver
+[    2.325753] sunxi-mmc sdc1: smc 0 p1 err, cmd 52, RTO !!
+[    2.331757] sunxi-mmc sdc1: smc 0 p1 err, cmd 52, RTO !!
+[    2.331792] sunxi-mmc sdc1: sdc set ios:clk 300000Hz bm PP pm ON vdd 21 width 1 timing LEGACY(SDR12) dt B
+[    2.339935] sunxi-mmc sdc1: sdc set ios:clk 300000Hz bm PP pm ON vdd 21 width 1 timing LEGACY(SDR12) dt B
+[    2.351764] sunxi-mmc sdc1: smc 0 p1 err, cmd 5, RTO !!
+[    2.362586] sunxi-mmc sdc1: smc 0 p1 err, cmd 5, RTO !!
+[    2.368477] sunxi-mmc sdc1: smc 0 p1 err, cmd 5, RTO !!
+[    2.374352] sunxi-mmc sdc1: smc 0 p1 err, cmd 5, RTO !!
+[    2.374371] sunxi-mmc sdc1: sdc set ios:clk 0Hz bm PP pm OFF vdd 0 width 1 timing LEGACY(SDR12) dt B
+[    2.375457] sunxi-mmc sdc1: sdc set ios:clk 0Hz bm PP pm UP vdd 21 width 1 timing LEGACY(SDR12) dt B
+[    2.375535] sunxi-mmc sdc1: no vqmmc,Check if there is regulator
+[    2.407726] sunxi-mmc sdc1: sdc set ios:clk 200000Hz bm PP pm ON vdd 21 width 1 timing LEGACY(SDR12) dt B
+[    2.425896] ashmem: initialized
+[    2.431095] sunxi-mmc sdc1: smc 0 p1 err, cmd 52, RTO !!
+[    2.438699] sunxi-mmc sdc1: smc 0 p1 err, cmd 52, RTO !!
+[    2.444685] sunxi-mmc sdc1: sdc set ios:clk 200000Hz bm PP pm ON vdd 21 width 1 timing LEGACY(SDR12) dt B
+[    2.464599] sunxi-mmc sdc1: sdc set ios:clk 200000Hz bm PP pm ON vdd 21 width 1 timing LEGACY(SDR12) dt B
+[    2.483592] [sound 1158][DAUDIO snd_sunxi_regulator_init] regulator missing or invalid
+[    2.485492] sunxi-snd-mach soc@03000000:daudio0_mach: snd-soc-dummy-dai <-> 2032000.daudio0_plat mapping ok
+[    2.488910] NET: Registered protocol family 10
+[    2.490714] sit: IPv6, IPv4 and MPLS over IPv4 tunneling driver
+[    2.500908] NET: Registered protocol family 17
+[    2.500941] NET: Registered protocol family 15
+[    2.501952] Registering SWP/SWPB emulation handler
+[    2.550311] ubi0: attaching mtd3
+[    2.553950] sunxi-mmc sdc1: smc 0 p1 err, cmd 5, RTO !!
+[    2.559959] sunxi-mmc sdc1: smc 0 p1 err, cmd 5, RTO !!
+[    2.565987] sunxi-mmc sdc1: smc 0 p1 err, cmd 5, RTO !!
+[    2.571882] sunxi-mmc sdc1: smc 0 p1 err, cmd 5, RTO !!
+[    2.571918] sunxi-mmc sdc1: sdc set ios:clk 0Hz bm PP pm OFF vdd 0 width 1 timing LEGACY(SDR12) dt B
+[    2.573018] sunxi-mmc sdc1: sdc set ios:clk 0Hz bm PP pm UP vdd 21 width 1 timing LEGACY(SDR12) dt B
+[    2.573120] sunxi-mmc sdc1: no vqmmc,Check if there is regulator
+[    2.599570] sunxi-mmc sdc1: sdc set ios:clk 100000Hz bm PP pm ON vdd 21 width 1 timing LEGACY(SDR12) dt B
+[    2.631528] sunxi-mmc sdc1: smc 0 p1 err, cmd 52, RTO !!
+[    2.640721] sunxi-mmc sdc1: smc 0 p1 err, cmd 52, RTO !!
+[    2.646689] sunxi-mmc sdc1: sdc set ios:clk 100000Hz bm PP pm ON vdd 21 width 1 timing LEGACY(SDR12) dt B
+[    2.661566] sunxi-mmc sdc1: sdc set ios:clk 100000Hz bm PP pm ON vdd 21 width 1 timing LEGACY(SDR12) dt B
+[    2.677240] sunxi-mmc sdc1: smc 0 p1 err, cmd 5, RTO !!
+[    2.686344] sunxi-mmc sdc1: smc 0 p1 err, cmd 5, RTO !!
+[    2.695438] sunxi-mmc sdc1: smc 0 p1 err, cmd 5, RTO !!
+[    2.704532] sunxi-mmc sdc1: smc 0 p1 err, cmd 5, RTO !!
+[    2.710417] sunxi-mmc sdc1: sdc set ios:clk 0Hz bm PP pm OFF vdd 0 width 1 timing LEGACY(SDR12) dt B
+[    2.781856] random: crng init done
+[    2.891630] ubi0: scanning is finished
+[    2.905604] ubi0: attached mtd3 (name "sys", size 123 MiB)
+[    2.911909] ubi0: PEB size: 262144 bytes (256 KiB), LEB size: 258048 bytes
+[    2.919650] ubi0: min./max. I/O unit sizes: 4096/4096, sub-page size 2048
+[    2.927252] ubi0: VID header offset: 2048 (aligned 2048), data offset: 4096
+[    2.935160] ubi0: good PEBs: 492, bad PEBs: 0, corrupted PEBs: 0
+[    2.941912] ubi0: user volume: 9, internal volumes: 1, max. volumes count: 128
+[    2.950021] ubi0: max/mean erase counter: 93/60, WL threshold: 4096, image sequence number: 0
+[    2.959579] ubi0: available PEBs: 182, total reserved PEBs: 310, PEBs reserved for bad PEB handling: 10
+[    2.970163] ubi0: background thread "ubi_bgt0d" started, PID 647
+[    2.978250] block ubiblock0_5: created from ubi0:5(rootfs)
+[    2.985112] get det_vbus is fail, 84
+[    2.989307] get id is fail, 84
+[    2.994737] clk: Not disabling unused clocks
+[    2.999752] ALSA device list:
+[    3.003072]   #0: Dummy 1
+[    3.006000]   #1: Dummy 2
+[    3.009032]   #2: Dummy 3
+[    3.011960]   #3: Dummy 4
+[    3.014887]   #4: Dummy 5
+[    3.017813]   #5: Dummy 6
+[    3.020774]   #6: snddaudio0
+[    3.026665] VFS: Mounted root (squashfs filesystem) readonly on device 254:0.
+[    3.036529] devtmpfs: mounted
+[    3.040205] Freeing unused kernel memory: 140K
+[    3.045177] This architecture does not have kernel memory protection.
+[    3.052425] will run init ...
+mount: mounting none on /dev failed: Resource busy
+[    3.251169] UBIFS (ubi0:6): background thread "ubifs_bgt0_6" started, PID 678
+[    3.312335] UBIFS (ubi0:6): recovery needed
+[    3.507036] UBIFS (ubi0:6): recovery completed
+[    3.512773] UBIFS (ubi0:6): UBIFS: mounted UBI device 0, volume 6, name "boot2"
+[    3.520992] UBIFS (ubi0:6): LEB size: 258048 bytes (252 KiB), min./max. I/O unit sizes: 4096 bytes/4096 bytes
+[    3.532108] UBIFS (ubi0:6): FS size: 4128768 bytes (3 MiB, 16 LEBs), journal size 2322433 bytes (2 MiB, 8 LEBs)
+[    3.543409] UBIFS (ubi0:6): reserved for root: 0 bytes (0 KiB)
+[    3.549953] UBIFS (ubi0:6): media format: w4/r0 (latest is w4/r0), UUID C75576DA-C4BA-4781-BA8D-D51BD343A60C, small LPT model
+starting pid 693, tty '': '/etc/preinit'
+can't run '/etc/preinit': No such file or directory
+starting pid 694, tty '': '/bin/mount -t proc proc /proc'
+mount: mounting proc on /proc failed: Resource busy
+starting pid 695, tty '': '/bin/mount -t tmpfs tmpfs /run'
+mount: mounting tmpfs on /run failed: No such file or directory
+starting pid 696, tty '': '/bin/mount -o remount,rw /'
+starting pid 697, tty '': '/bin/mkdir -p /dev/pts'
+starting pid 698, tty '': '/bin/mkdir -p /dev/shm'
+starting pid 699, tty '': '/bin/mount -a'
+[    3.715519] UBIFS (ubi0:8): background thread "ubifs_bgt0_8" started, PID 708
+starting pid 700, tty '': '/bin/hostname -F /etc/hostname'
+hostname: can't open '/etc/hostname': No such file or directory
+starting pid 701, tty '': '/etc/init.d/rcS boot'
+------run rc.preboot file-----
+[    3.779324] UBIFS (ubi0:8): recovery needed
+[    4.040470] UBIFS (ubi0:8): recovery completed
+[    4.045543] UBIFS (ubi0:8): UBIFS: mounted UBI device 0, volume 8, name "UDISK"
+[    4.053901] UBIFS (ubi0:8): LEB size: 258048 bytes (252 KiB), min./max. I/O unit sizes: 4096 bytes/4096 bytes
+[    4.065512] UBIFS (ubi0:8): FS size: 18579456 bytes (17 MiB, 72 LEBs), journal size 2064385 bytes (1 MiB, 6 LEBs)
+[    4.077022] UBIFS (ubi0:8): reserved for root: 877552 bytes (856 KiB)
+[    4.084245] UBIFS (ubi0:8): media format: w4/r0 (latest is w4/r0), UUID 28CE5FEF-8444-418D-BA20-83C2D896D8E0, small LPT model
+[    4.096918]
+[    4.096918] insmod_device_driver
+[    4.096918]
+[    4.097497] device_chose finished 122!
+------run rc.modules file-----
+[    4.116190] aicbsp_init
+[    4.119143] RELEASE_DATE:2024_1119_06da8476
+[    4.123922] aicbsp_resv_mem_init
+[    4.168502] aicbsp: aicbsp_set_subsys, subsys: AIC_WIFI, state to: 1
+[    4.175627] aicbsp: aicbsp_set_subsys, power state change to 1 dure to AIC_WIFI
+[    4.183856] aicbsp: aicbsp_platform_power_on
+[    4.188671] sunxi-wlan soc@03000000:wlan@0: bus_index: 1
+[    4.504839] sunxi-mmc sdc1: sdc set ios:clk 0Hz bm PP pm UP vdd 21 width 1 timing LEGACY(SDR12) dt B
+[    4.515266] sunxi-mmc sdc1: no vqmmc,Check if there is regulator
+[    4.548302] sunxi-mmc sdc1: sdc set ios:clk 400000Hz bm PP pm ON vdd 21 width 1 timing LEGACY(SDR12) dt B
+[    4.589116] sunxi-mmc sdc1: smc 0 p1 err, cmd 52, RTO !!
+[    4.595891] sunxi-mmc sdc1: smc 0 p1 err, cmd 52, RTO !!
+[    4.601861] sunxi-mmc sdc1: sdc set ios:clk 400000Hz bm PP pm ON vdd 21 width 1 timing LEGACY(SDR12) dt B
+[    4.615039] sunxi-mmc sdc1: sdc set ios:clk 400000Hz bm PP pm ON vdd 21 width 1 timing LEGACY(SDR12) dt B
+[    4.627758] sunxi-mmc sdc1: smc 0 p1 err, cmd 11, RE !!
+[    4.643323] mmc0: queuing unknown CIS tuple 0x10 (5 bytes)
+[    4.654771] sunxi-mmc sdc1: sdc set ios:clk 50000000Hz bm PP pm ON vdd 21 width 1 timing LEGACY(SDR12) dt B
+[    4.665857] sunxi-mmc sdc1: sdc set ios:clk 50000000Hz bm PP pm ON vdd 21 width 4 timing LEGACY(SDR12) dt B
+[    4.677053] mmc0: queuing unknown CIS tuple 0x10 (5 bytes)
+[    4.685135] mmc0: new SDIO card at address a841
+[    4.706443] aicbsp: aicbsp_sdio_probe:1 vid:0x5449  did:0x0145
+[    4.713232] aicbsp: aicbsp_sdio_probe:2 vid:0x544A  did:0x0146
+[    4.719809] aicbsp: aicbsp_sdio_probe after replace:1
+[    4.725467] aicbsp: aicbsp_get_feature, set FEATURE_SDIO_CLOCK 50 MHz
+[    4.732752] aicbsp: aicwf_sdio_reg_init
+[    4.737232] sunxi-mmc sdc1: sdc set ios:clk 50000000Hz bm PP pm ON vdd 21 width 4 timing LEGACY(SDR12) dt B
+[    4.748312] aicbsp: Set SDIO Clock 50 MHz
+[    4.756023] rwnx_load_firmware :firmware path = /lib/firmware/fw_patch_table_u03.bin
+[    4.786516] file md5:a87476397ad98a11c8a84900db140b19
+[    4.792506] rwnx_plat_bin_fw_upload_android
+[    4.797178] rwnx_load_firmware :firmware path = /lib/firmware/fw_adid_u03.bin
+[    4.838761] file md5:cf3ee68167beda73aaa5cb7a17169b4d
+[    4.845065] rwnx_plat_bin_fw_upload_android
+[    4.849787] rwnx_load_firmware :firmware path = /lib/firmware/fw_patch_u03.bin
+[    4.859735] file md5:b90452791071c33e71f700fc09b6cf00
+[    4.894180] aicbt_patch_table_load bt btmode[0]:2
+[    4.899665] aicbt_patch_table_load bt uart_baud[0]:1500000
+[    4.905999] aicbt_patch_table_load bt uart_flowctrl[0]:1
+[    4.912150] aicbt_patch_table_load bt lpm_enable[0]:0
+[    4.917998] aicbt_patch_table_load bt tx_pwr[0]:24608
+[    4.933544] aicbsp: bt patch version: - Sep 19 2024 11:43:26 - git 33edca4
+[    4.941322] rwnx_plat_bin_fw_upload_android
+[    4.946006] rwnx_load_firmware :firmware path = /lib/firmware/fmacfw.bin
+[    4.992682] file md5:390669c4218ceb6dd0339bab1625cd71
+[    5.054945] rwnx_plat_bin_fw_upload_android
+[    5.059671] rwnx_load_firmware :firmware path = /lib/firmware/fmacfw_patch.bin
+[    5.068168] file md5:7fb3df536e5ce604762ef81ccd0f9c13
+[    5.082551] aicbsp: aicbsp_get_feature, set FEATURE_SDIO_CLOCK 50 MHz
+[    5.089820] aicsdio: aicwf_sdio_reg_init
+[    5.094292] sunxi-mmc sdc1: sdc set ios:clk 50000000Hz bm PP pm ON vdd 21 width 4 timing LEGACY(SDR12) dt B
+[    5.115475] aicwf_prealloc_init enter
+[    5.119593] aicbsp: sdio_err:<aicwf_sdio_bus_pwrctl,1400>: bus down
+[    5.127167] pre alloc rxbuff list len: 30
+[    5.131723] aicbsp: aicbsp_resv_mem_alloc_skb, alloc resv_mem_txdata succuss, id: 0, size: 98304
+[    5.141915] aicbsp: aicbsp_get_feature, set FEATURE_SDIO_CLOCK 50 MHz
+[    5.149665] tcp_ack_init
+[    5.153583] userconfig file path:aic_userconfig.txt
+[    5.163835] ### Upload aic_userconfig.txt userconfig, size=1193
+[    5.170563] rwnx_plat_userconfig_parsing rwnx_hw->vendor_info:0x00
+[    5.177676] Unsuppor vendor info config
+[    5.182021] Using module0 config
+[    5.185706] rwnx_plat_userconfig_parsing, enable = 1
+[    5.191356] rwnx_plat_userconfig_parsing, dsss = 9
+[    5.196723] rwnx_plat_userconfig_parsing, ofdmlowrate_2g4 = 10
+[    5.203286] rwnx_plat_userconfig_parsing, ofdm64qam_2g4 = 10
+[    5.209639] rwnx_plat_userconfig_parsing, ofdm256qam_2g4 = 10
+[    5.216075] rwnx_plat_userconfig_parsing, ofdm1024qam_2g4 = 8
+[    5.222527] rwnx_plat_userconfig_parsing, ofdmlowrate_5g = 11
+[    5.228974] rwnx_plat_userconfig_parsing, ofdm64qam_5g = 10
+[    5.235219] rwnx_plat_userconfig_parsing, ofdm256qam_5g = 10
+[    5.241574] rwnx_plat_userconfig_parsing, ofdm1024qam_5g = 9
+[    5.247942] rwnx_plat_userconfig_parsing, ofst_enable = 0
+[    5.254008] rwnx_plat_userconfig_parsing, ofst_chan_1_4 = 0
+[    5.260270] rwnx_plat_userconfig_parsing, ofst_chan_5_9 = 0
+[    5.266524] rwnx_plat_userconfig_parsing, ofst_chan_10_13 = 0
+[    5.272982] rwnx_plat_userconfig_parsing, ofst_chan_36_64 = 0
+[    5.279443] rwnx_plat_userconfig_parsing, ofst_chan_100_120 = 0
+[    5.286090] rwnx_plat_userconfig_parsing, ofst_chan_122_140 = 0
+[    5.292748] rwnx_plat_userconfig_parsing, ofst_chan_142_165 = 0
+[    5.299425] rwnx_plat_userconfig_parsing, xtal_enable = 0
+[    5.305486] rwnx_plat_userconfig_parsing, xtal_cap = 24
+[    5.311368] rwnx_plat_userconfig_parsing, xtal_cap_fine = 31
+[    5.318281] userconfig download complete
+[    5.318281]
+[    5.740114] ieee80211 phy0: HT supp 1, VHT supp 1, HE supp 0
+[    5.747778] ieee80211 phy0:
+[    5.747778] *******************************************************
+[    5.747778] ** CAUTION: USING PERMISSIVE CUSTOM REGULATORY RULES **
+[    5.747778] *******************************************************
+[    5.786797] get_txpwr_max:txpwr_max:0
+------run rc.final file-----
+Starting logging: start-stop-daemon: unrecognized option: exec
+start-stop-daemon: unrecognized option: exec
+OK
+Populating /dev using udev: fd = 3
+sun_path:/tmp/property_service
+[    5.948785] udevd[828]: could not create /tmp/run/udev: No such file or directory
+done
+cp_aa
+mkdir: can't create directory '/dev/pts': File exists
+mkdir: can't create directory '/dev/shm': File exists
+sd_mdnsd main start...
+mDNSResponder: mDNSResponder (Engineering Build) (Oct  6 2023 12:20:23) starting
+rm: can't remove '/mnt/UDISK/log/log_index*': No such file or directory
+num_index=0
+host_chose finished!
+Initializing random number generator... done.
+Starting wifi_daemon....: [ACT D][ring_buff_init,27]enter
+
+[ACT D][ring_buff_start,173]ring buffer start enter
+
+[ACT D][ring_buff_start,187]ring buffer start quit
+
+enable lighttpd
+mount: mounting /dev/mmcblk0p1 on /mnt/extsd failed: No such file or directory
+starting pid 978, tty '/dev/console': '-/bin/sh'
+
+
+BusyBox v1.27.2 () built-in shell (ash)
+
+------run profile file-----
+ _____  _              __     _
+|_   _||_| ___  _ _   |  |   |_| ___  _ _  _ _
+  | |   _ |   ||   |  |  |__ | ||   || | ||_'_|
+  | |  | || | || _ |  |_____||_||_|_||___||_,_|
+  |_|  |_||_|_||_|_|  Tina is Based on OpenWrt!
+ ----------------------------------------------
+ Tina Linux (Neptune, 5C1C9C53)
+ ----------------------------------------------

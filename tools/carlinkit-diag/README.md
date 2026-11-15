@@ -1,0 +1,80 @@
+# CarlinKit diagnostics — read-only toolkit (v0.4-dev)
+
+A **non-destructive** Windows/WSL/firmware-analysis toolkit for two physically different CarlinKit devices marketed under similar names. Includes sample JSON metadata derived from the three previously uploaded vendor firmware images, but **no proprietary firmware binaries**.
+
+## Start here on your Windows laptop
+
+Open PowerShell in `tools/carlinkit-diag` in this repository, **before plugging in a dongle**:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\windows-usb-session.ps1 -Tag v851se-usba
+```
+
+Then follow its prompt. It records USB before/after snapshots at 0, 3 and 10 seconds, with hardware IDs, serial candidates, class, driver metadata and device instance IDs. **Serial numbers are included by request**; Windows sometimes generates instance IDs that are not true serials. No extra tools, drivers or admin access are required for this first step.
+
+Full instructions: **[USB-FIRST-SESSION.md](docs/USB-FIRST-SESSION.md)**.
+
+## What the files do
+
+| File | Purpose | Live target effects |
+|---|---|---|
+| `windows-usb-session.ps1` | Guided baseline + three Windows USB snapshots | Windows reads PnP records only |
+| `windows-usb-snapshot.ps1` | Standalone Windows PnP snapshot/diff, serial included | Windows reads PnP records only |
+| `usb_probe.py` | WSL/Linux USB sysfs inventory (serial, bound drivers, class) | Sysfs reads only |
+| `ondevice-readonly.sh` | Optional authenticated device-shell inventory: RAM, MTD, graphics, USB, device tree | Reads `/proc`, `/sys` and device-node filenames; **no writes** |
+| `carlinkit_diag.py` | Offline `.swu` checks, component comparisons, one HTTP GET to `getversion.cgi` | Offline or *one* read-only GET |
+| `firmware_evidence.py` | Offline U-Boot CRC verification, boot container metadata, vendor update stages | Offline only |
+| `board-evidence.json` | Provenance metadata from the three real uploaded images | None |
+| `docs/BOARD-BUILD-HYPOTHESES.md` | Image/board support plan and no-flash gates | None |
+| `docs/FINDINGS.md` | Confirmed static findings and remaining unknowns | None |
+
+No CGI injection, feedback upload, configuration writes, firmware flash, reboot, or boot-ROM command is included. Nothing invokes `minizip.cgi`, `downfile.cgi`, `setprop.cgi`, `submition.cgi`, `factoryreset.cgi`, or `reboot.cgi`.
+
+## Offline firmware checks
+
+Python 3.10+ is sufficient; standard library only.
+
+```bash
+python3 carlinkit_diag.py inspect firmware.swu ax_carplay_only.swu ax_combined.swu --output inventory.json
+python3 firmware_evidence.py firmware.swu ax_carplay_only.swu ax_combined.swu --output board-evidence.json
+python3 carlinkit_diag.py compare ax_carplay_only.swu ax_combined.swu
+```
+
+`firmware_evidence.py` validates U-Boot header/body CRC32 values and reports the V851SE Android boot container board name, without dumping embedded commands, keys or files. It does not unpack or execute vendor payloads.
+
+One already-known read-only HTTP endpoint remains available (not a major investigation advance):
+
+```bash
+python3 carlinkit_diag.py probe
+```
+
+This connects to `192.168.50.100` and performs exactly one `GET /cgi-bin/getversion.cgi` with a timeout, no redirects and allowlisted metadata. The earlier iOS `curl -4` observation remains valid.
+
+## GitHub Actions
+
+CI tests this toolkit on GitHub-hosted **Windows and Linux** with Python 3.10/3.13, parses PowerShell without running the USB probe on the runner, and produces a downloadable ZIP artifact. See [CI and publishing](docs/CI-AND-PUBLISHING.md). No hardware, serial logs, or proprietary firmware are uploaded automatically.
+
+## Verification and limitations
+
+```bash
+python3 -m unittest discover -s tests -v
+```
+
+**16 Python tests passed** in the generation environment. The offline metadata was regenerated from all three real firmware files. **PowerShell and live USB operations have not yet been executed on your Windows laptop.**
+
+The tool cannot yet obtain live RAM, NAND make/model, Bluetooth coexistence, serial console access, G2D functional tests, or recoverability without a legitimate working shell or tested hardware path.
+
+- V851SE first dongle: ARM32, firmware `202507291728CA`, `v851se-yunlian-cp`, combined CarPlay/Android Auto.
+- AX1800 second dongle: Ingenic X1600 MIPS32, firmware `202504171406CA`, firmware variants CP-only and CP+AA, serial has `SD` suffix.
+- The `get_showui` setting means **Background Mode**, not hardware-local UI existence.
+- **AX1800 (NAND) is not AX1800M (NOR).** Do not use CatPlay's Mini Ultra NOR images on this dongle.
+
+Open source references:
+
+- [CatPlay core](https://github.com/catplay-labs/catplay)
+- [CatPlay firmware](https://github.com/catplay-labs/catplay-firmware)
+- [V851S port notes](https://github.com/catplay-labs/catplay-firmware/blob/master/docs/V851S.md)
+- [AX1800M NOR port notes](https://github.com/catplay-labs/catplay-firmware/blob/master/docs/Carlinkit%20Mini%20Ultra.md)
+- [Microsoft: USB devices with WSL](https://learn.microsoft.com/en-us/windows/wsl/connect-usb)
+
+**Safety:** use only one male plug at a time, with the dongle disconnected from the car; preserve identity and flash backups; do not try unverified recovery modes or any flash operations yet.

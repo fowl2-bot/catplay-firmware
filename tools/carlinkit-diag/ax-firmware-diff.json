@@ -1,0 +1,19 @@
+{
+  "a": "ax_carplay_only.swu",
+  "b": "ax_combined.swu",
+  "same_container": true,
+  "components": [
+    {
+      "component": "rootfs.squashfs",
+      "a_size": 12054528,
+      "b_size": 12374016,
+      "sha256_equal": false
+    },
+    {
+      "component": "xImage",
+      "a_size": 3088448,
+      "b_size": 3088448,
+      "sha256_equal": false
+    }
+  ]
+}

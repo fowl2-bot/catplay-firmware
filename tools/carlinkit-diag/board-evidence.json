@@ -1,0 +1,155 @@
+{
+  "notice": "Offline static evidence only. Never flash a candidate using this metadata.",
+  "images": [
+    {
+      "source_filename": "firmware.swu",
+      "size": 22881280,
+      "sha256": "f85bf6c8630376fe52619d6de5dc9a31c7b1a046dd8873bb60c6837e3b085c60",
+      "container": "SVR4 cpio newc/crc",
+      "entries": [
+        {
+          "name": "sw-description",
+          "offset": 128,
+          "size": 2860,
+          "sha256": "b6e5cd71ec9a2412216f446a5f35bb4d47f22949ae810a679817951386a872ab",
+          "magic": null,
+          "cpio_crc_valid": true,
+          "update_stages_present": [
+            "upgrade_recovery",
+            "upgrade_kernel",
+            "upgrade_usr"
+          ],
+          "recovery_replaced_during_update": true
+        },
+        {
+          "name": "recovery",
+          "offset": 3108,
+          "size": 7122148,
+          "sha256": "a8a05795ce33d262db3a726e473507bd55a285a6f7e1182ea79c8119f2adc235",
+          "magic": "U-Boot legacy image (uImage magic)",
+          "cpio_crc_valid": true,
+          "boot_header": {
+            "type": "U-Boot legacy uImage",
+            "header_crc32_matches": true,
+            "payload_crc32_matches": true,
+            "name": "ARM OpenWrt Linux-4.9.191",
+            "size": 7122084,
+            "load_address": "0x40008000",
+            "entry_address": "0x40008000",
+            "os": "Linux",
+            "architecture": "ARM",
+            "image_type": 2,
+            "compression_id": 0
+          }
+        },
+        {
+          "name": "kernel",
+          "offset": 7125376,
+          "size": 2779136,
+          "sha256": "d25a9b16ce32c67cb0d94488bbd5739a8d548baa1f09806d6f9a14f9e81239c7",
+          "magic": "Android boot image (boot.img magic)",
+          "cpio_crc_valid": true,
+          "boot_header": {
+            "type": "Android boot image container (does NOT imply Android OS)",
+            "board_name": "v851se-perf1",
+            "page_size": 2048,
+            "kernel_size": 2774376,
+            "ramdisk_size": 12,
+            "second_size": 0,
+            "dt_size": 0
+          }
+        },
+        {
+          "name": "rootfs",
+          "offset": 9904632,
+          "size": 12976128,
+          "sha256": "fd551910bee12595ac5fd9d85f7cc38c200fdafb4b970e807af1fb592a4733bd",
+          "magic": "SquashFS",
+          "cpio_crc_valid": true
+        },
+        {
+          "name": "cpio_item_md5",
+          "offset": 22880884,
+          "size": 174,
+          "sha256": "3f236311d5711accf2f672f668bf1c817dfa6dd55614357bf041acc374f7ca81",
+          "magic": null,
+          "cpio_crc_valid": true
+        }
+      ]
+    },
+    {
+      "source_filename": "ax_carplay_only.swu",
+      "size": 15274048,
+      "sha256": "300a6b2048270c0bd8ffd9ff58d7f125407f117188ef4125151433ceff4fb89f",
+      "container": "AX vendor OTA",
+      "entries": [
+        {
+          "name": "xImage",
+          "offset": 131072,
+          "size": 3088448,
+          "sha256": "96ddd0a56d4329db936e1414b082f2d81f818384f5eddf59b861c1f2e28b4e8c",
+          "magic": "U-Boot legacy image (uImage magic)",
+          "embedded_md5_matches": true,
+          "boot_header": {
+            "type": "U-Boot legacy uImage",
+            "header_crc32_matches": true,
+            "payload_crc32_matches": true,
+            "name": "Linux-4.4.94",
+            "size": 3088384,
+            "load_address": "0x80f00000",
+            "entry_address": "0x80f00000",
+            "os": "Linux",
+            "architecture": "MIPS",
+            "image_type": 2,
+            "compression_id": 0
+          }
+        },
+        {
+          "name": "rootfs.squashfs",
+          "offset": 3219520,
+          "size": 12054528,
+          "sha256": "3aeb5cbc65fcdc32766bf9e970ca337fd1abaa294a42bbabec002108e8586934",
+          "magic": "SquashFS",
+          "embedded_md5_matches": true
+        }
+      ]
+    },
+    {
+      "source_filename": "ax_combined.swu",
+      "size": 15593536,
+      "sha256": "ecf63d9e6d878a020fb7e204d9407c213d379eebee661816ae09de2ae9eac22e",
+      "container": "AX vendor OTA",
+      "entries": [
+        {
+          "name": "xImage",
+          "offset": 131072,
+          "size": 3088448,
+          "sha256": "29260efdd6b45421650fa1eab4d099513920c199b456717df125004ed32d1315",
+          "magic": "U-Boot legacy image (uImage magic)",
+          "embedded_md5_matches": true,
+          "boot_header": {
+            "type": "U-Boot legacy uImage",
+            "header_crc32_matches": true,
+            "payload_crc32_matches": true,
+            "name": "Linux-4.4.94",
+            "size": 3088384,
+            "load_address": "0x80f00000",
+            "entry_address": "0x80f00000",
+            "os": "Linux",
+            "architecture": "MIPS",
+            "image_type": 2,
+            "compression_id": 0
+          }
+        },
+        {
+          "name": "rootfs.squashfs",
+          "offset": 3219520,
+          "size": 12374016,
+          "sha256": "240e15e32eb87d74cef4d5a0038d4e727432d16cc29e1217ae2eb2622efb6ffd",
+          "magic": "SquashFS",
+          "embedded_md5_matches": true
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,186 @@
+{
+  "safety": "Offline metadata only; no images extracted, flashed, uploaded or network requests",
+  "images": [
+    {
+      "filename": "firmware.swu",
+      "size": 22881280,
+      "sha256": "f85bf6c8630376fe52619d6de5dc9a31c7b1a046dd8873bb60c6837e3b085c60",
+      "md5": "f43045e28ce8d9cd6ea3104bea91a745",
+      "container": "SVR4 cpio newc/crc",
+      "entries": [
+        {
+          "name": "sw-description",
+          "offset": 128,
+          "size": 2860,
+          "md5": "9b640003fbe8184ae69e6ceae4b76d78",
+          "sha256": "b6e5cd71ec9a2412216f446a5f35bb4d47f22949ae810a679817951386a872ab",
+          "magic": {
+            "first_16_bytes_hex": "736f667477617265203d0a7b0a202020"
+          },
+          "cpio_crc_valid": true,
+          "declared_version": [
+            "0.1.0"
+          ]
+        },
+        {
+          "name": "recovery",
+          "offset": 3108,
+          "size": 7122148,
+          "md5": "4ee7f45a445218d5d3b84fc69e9caac1",
+          "sha256": "a8a05795ce33d262db3a726e473507bd55a285a6f7e1182ea79c8119f2adc235",
+          "magic": {
+            "first_16_bytes_hex": "270519566ddb020e68917f8e006caca4",
+            "format": "U-Boot legacy image (uImage magic)"
+          },
+          "cpio_crc_valid": true
+        },
+        {
+          "name": "kernel",
+          "offset": 7125376,
+          "size": 2779136,
+          "md5": "edbaa7b98b668bd03b8773a3d5b99346",
+          "sha256": "d25a9b16ce32c67cb0d94488bbd5739a8d548baa1f09806d6f9a14f9e81239c7",
+          "magic": {
+            "first_16_bytes_hex": "414e44524f49442168552a0000800040",
+            "format": "Android boot image (boot.img magic)"
+          },
+          "cpio_crc_valid": true
+        },
+        {
+          "name": "rootfs",
+          "offset": 9904632,
+          "size": 12976128,
+          "md5": "6224c0f7922f0c51515aad0796464097",
+          "sha256": "fd551910bee12595ac5fd9d85f7cc38c200fdafb4b970e807af1fb592a4733bd",
+          "magic": {
+            "first_16_bytes_hex": "68737173680200008e7f916800000400",
+            "format": "SquashFS",
+            "version": "4.0",
+            "compression": "gzip",
+            "inode_count": 616,
+            "block_size": 262144,
+            "fragments": 40,
+            "bytes_used": 12926874,
+            "flags_hex": "0xc0"
+          },
+          "cpio_crc_valid": true
+        },
+        {
+          "name": "cpio_item_md5",
+          "offset": 22880884,
+          "size": 174,
+          "md5": "c45329b8ce99cac4de644c343194e3b1",
+          "sha256": "3f236311d5711accf2f672f668bf1c817dfa6dd55614357bf041acc374f7ca81",
+          "magic": {
+            "first_16_bytes_hex": "39623634303030336662653831383461"
+          },
+          "cpio_crc_valid": true
+        }
+      ]
+    },
+    {
+      "filename": "ax_carplay_only.swu",
+      "size": 15274048,
+      "sha256": "300a6b2048270c0bd8ffd9ff58d7f125407f117188ef4125151433ceff4fb89f",
+      "md5": "1e0912e1725ddfad65ddca0b68a92e60",
+      "container": "AX vendor OTA",
+      "header": {
+        "ota_version": "0",
+        "check_img": "1",
+        "bs_size": "131072",
+        "ota_img_packet_md5": "fe5800799de0acba6d778ffd895b4e81",
+        "payload_md5_matches": true,
+        "consumed_entire_file": true
+      },
+      "entries": [
+        {
+          "name": "xImage",
+          "type": "kernel",
+          "offset": 131072,
+          "size": 3088448,
+          "md5": "7e5f7b665e18ddfe948dbfba69f6a398",
+          "sha256": "96ddd0a56d4329db936e1414b082f2d81f818384f5eddf59b861c1f2e28b4e8c",
+          "embedded_md5": "7e5f7b665e18ddfe948dbfba69f6a398",
+          "embedded_md5_matches": true,
+          "magic": {
+            "first_16_bytes_hex": "27051956a8331c5f68fed125002f2000",
+            "format": "U-Boot legacy image (uImage magic)"
+          }
+        },
+        {
+          "name": "rootfs.squashfs",
+          "type": "rootfs",
+          "offset": 3219520,
+          "size": 12054528,
+          "md5": "efda6cd62dd10202545e36f07d4a85b3",
+          "sha256": "3aeb5cbc65fcdc32766bf9e970ca337fd1abaa294a42bbabec002108e8586934",
+          "embedded_md5": "efda6cd62dd10202545e36f07d4a85b3",
+          "embedded_md5_matches": true,
+          "magic": {
+            "first_16_bytes_hex": "68737173c602000047d1fe6800000200",
+            "format": "SquashFS",
+            "version": "4.0",
+            "compression": "lzo",
+            "inode_count": 710,
+            "block_size": 131072,
+            "fragments": 40,
+            "bytes_used": 12051549,
+            "flags_hex": "0xc0"
+          }
+        }
+      ]
+    },
+    {
+      "filename": "ax_combined.swu",
+      "size": 15593536,
+      "sha256": "ecf63d9e6d878a020fb7e204d9407c213d379eebee661816ae09de2ae9eac22e",
+      "md5": "b872265edc21af5fe47489cd17058648",
+      "container": "AX vendor OTA",
+      "header": {
+        "ota_version": "0",
+        "check_img": "1",
+        "bs_size": "131072",
+        "ota_img_packet_md5": "69f6423e69410fde3bc1a84511c40ee2",
+        "payload_md5_matches": true,
+        "consumed_entire_file": true
+      },
+      "entries": [
+        {
+          "name": "xImage",
+          "type": "kernel",
+          "offset": 131072,
+          "size": 3088448,
+          "md5": "97d4985f80360438afbc6a164de43161",
+          "sha256": "29260efdd6b45421650fa1eab4d099513920c199b456717df125004ed32d1315",
+          "embedded_md5": "97d4985f80360438afbc6a164de43161",
+          "embedded_md5_matches": true,
+          "magic": {
+            "first_16_bytes_hex": "270519563071181a69b2199d002f2000",
+            "format": "U-Boot legacy image (uImage magic)"
+          }
+        },
+        {
+          "name": "rootfs.squashfs",
+          "type": "rootfs",
+          "offset": 3219520,
+          "size": 12374016,
+          "md5": "9e18a1f52309c2a5b17e185235c2e5a7",
+          "sha256": "240e15e32eb87d74cef4d5a0038d4e727432d16cc29e1217ae2eb2622efb6ffd",
+          "embedded_md5": "9e18a1f52309c2a5b17e185235c2e5a7",
+          "embedded_md5_matches": true,
+          "magic": {
+            "first_16_bytes_hex": "68737173be020000bb19b26900000200",
+            "format": "SquashFS",
+            "version": "4.0",
+            "compression": "lzo",
+            "inode_count": 702,
+            "block_size": 131072,
+            "fragments": 40,
+            "bytes_used": 12372398,
+            "flags_hex": "0xc0"
+          }
+        }
+      ]
+    }
+  ]
+}

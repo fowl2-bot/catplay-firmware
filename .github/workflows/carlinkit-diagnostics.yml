@@ -1,0 +1,80 @@
+name: CarlinKit diagnostic toolkit
+
+on:
+  push:
+    paths:
+      - "tools/carlinkit-diag/**"
+      - ".github/workflows/carlinkit-diagnostics.yml"
+  pull_request:
+    paths:
+      - "tools/carlinkit-diag/**"
+      - ".github/workflows/carlinkit-diagnostics.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    name: Tests (${{ matrix.os }}, Python ${{ matrix.python }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        python: ['3.10', '3.13']
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Unit tests (offline; no USB devices needed)
+        working-directory: tools/carlinkit-diag
+        run: python -m unittest discover -s tests -v
+      - name: Compile Python sources
+        working-directory: tools/carlinkit-diag
+        run: python -m compileall -q carlinkit_diag.py firmware_evidence.py usb_probe.py scripts tests
+      - name: Check tracked files for firmware/keys/large binaries
+        working-directory: tools/carlinkit-diag
+        run: python scripts/check_tracked_files.py
+      - name: POSIX shell syntax
+        if: runner.os == 'Linux'
+        working-directory: tools/carlinkit-diag
+        run: sh -n ondevice-readonly.sh
+      - name: PowerShell syntax (does not execute device probes)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        working-directory: tools/carlinkit-diag
+        run: |
+          $files = Get-ChildItem -Path . -Filter '*.ps1' -File
+          foreach ($file in $files) {
+            $tokens = $null
+            $parseErrors = $null
+            [void][System.Management.Automation.Language.Parser]::ParseFile($file.FullName, [ref]$tokens, [ref]$parseErrors)
+            if ($parseErrors.Count -gt 0) {
+              $parseErrors | ForEach-Object { Write-Error $_.ToString() }
+              throw "PowerShell syntax error: $($file.Name)"
+            }
+          }
+
+  bundle:
+    name: Build diagnostic ZIP
+    needs: tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Build reproducible source bundle
+        working-directory: tools/carlinkit-diag
+        run: python scripts/package.py --output dist/carlinkit-diagnostics.zip
+      - name: Inspect ZIP and run bundle tests
+        working-directory: tools/carlinkit-diag
+        run: python -m unittest discover -s tests -v
+      - uses: actions/upload-artifact@v4
+        with:
+          name: carlinkit-diagnostics
+          path: tools/carlinkit-diag/dist/carlinkit-diagnostics.zip
+          if-no-files-found: error
+          retention-days: 30

@@ -1,0 +1,39 @@
+# Python and local tooling
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+dist/
+build/
+
+# Device-specific collection output; may contain serial numbers, MACs or other identifiers
+usb-*/
+reports/
+*.pcap
+*.pcapng
+*.log
+
+# Never commit vendor firmware or extracted proprietary payloads
+*.swu
+*.bin
+*.img
+*.dtb
+*.elf
+*.squashfs
+*.ubi
+*.ubifs
+*.ext4
+*.dump
+*.flash
+*.7z
+*.tar
+*.tgz
+*.zip
+
+# Never commit private keys
+*.pem
+*.key
+*.p12
+*.pfx
+id_rsa*
+id_ed25519*

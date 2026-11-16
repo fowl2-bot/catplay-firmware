@@ -21,6 +21,9 @@ Full instructions: **[USB-FIRST-SESSION.md](docs/USB-FIRST-SESSION.md)**.
 | `windows-usb-session.ps1` | Guided baseline + three Windows USB snapshots | Windows reads PnP records only |
 | `windows-usb-snapshot.ps1` | Standalone Windows PnP snapshot/diff, serial included | Windows reads PnP records only |
 | `usb_probe.py` | WSL/Linux USB sysfs inventory (serial, bound drivers, class) | Sysfs reads only |
+| `windows-usb-etw.ps1` | Windows USB enumeration ETW trace | Host-side trace only; requires Administrator |
+| `windows-wifi-readonly.ps1` | Offline Wi-Fi service and firmware inventory | Local TCP connects and one known GET |
+| `windows-wifi-adb-test.ps1` | **Explicit opt-in** one-shot CGI ADB test + Linux inventory | Starts and attempts to stop `adbd`; no flash or reboot |
 | `ondevice-readonly.sh` | Optional authenticated device-shell inventory: RAM, MTD, graphics, USB, device tree | Reads `/proc`, `/sys` and device-node filenames; **no writes** |
 | `carlinkit_diag.py` | Offline `.swu` checks, component comparisons, one HTTP GET to `getversion.cgi` | Offline or *one* read-only GET |
 | `firmware_evidence.py` | Offline U-Boot CRC verification, boot container metadata, vendor update stages | Offline only |
@@ -28,7 +31,21 @@ Full instructions: **[USB-FIRST-SESSION.md](docs/USB-FIRST-SESSION.md)**.
 | `docs/BOARD-BUILD-HYPOTHESES.md` | Image/board support plan and no-flash gates | None |
 | `docs/FINDINGS.md` | Confirmed static findings and remaining unknowns | None |
 
-No CGI injection, feedback upload, configuration writes, firmware flash, reboot, or boot-ROM command is included. Nothing invokes `minizip.cgi`, `downfile.cgi`, `setprop.cgi`, `submition.cgi`, `factoryreset.cgi`, or `reboot.cgi`.
+All normal USB and Wi-Fi inventory scripts are read-only. **Exception:** `windows-wifi-adb-test.ps1 -StartAdb` deliberately sends a documented `submition.cgi` command to launch `adbd` on the user's own dongle. It attempts to stop that temporary service afterwards; power-cycle the dongle if ADB remains open. No script flashes firmware, modifies persistent settings, or intentionally enters a boot-ROM mode.
+
+## Local WSL workspace and current ADB test
+
+The laptop has a **sparse checkout** at `~/src/catplay-firmware`, on branch `research/carlinkit-diagnostics`, containing only `tools/carlinkit-diag` (plus Git metadata). To receive scripts committed upstream, run `git pull --ff-only` from that directory. GitHub authentication is still needed for direct local `git push`; we currently publish via the connected GitHub integration and pull into WSL.
+
+Raw results are local and Git-ignored under `tools/carlinkit-diag/reports/`; several previous Windows USB ETW and Wi-Fi inventory captures have been copied there. Do **not** push serials, device identifiers or raw ETL/binary firmware to the public fork. Commit sanitised analyses to the docs instead.
+
+A copy of the current opt-in ADB test and Google's portable `adb.exe` have been staged in Windows Temp. In **Windows PowerShell**, while connected to normal Wi-Fi, start:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File "$env:TEMP\carlinkit-wifi-adb-test.ps1" -StartAdb
+```
+
+When prompted, join the dongle Wi-Fi, then press Enter. It targets only `192.168.50.100`. If the documented CGI method works, it uses ADB for read-only CPU, RAM, MTD, G2D and FEL-sysfs inventory, then tries to stop ADB. Its report is written locally under `%TEMP%\carlinkit-diag-reports`; reconnect to normal Wi-Fi when done so we can inspect it from WSL. **This active test is not yet verified against this particular firmware.**
 
 ## Offline firmware checks
 
@@ -60,7 +77,7 @@ CI tests this toolkit on GitHub-hosted **Windows and Linux** with Python 3.10/3.
 python3 -m unittest discover -s tests -v
 ```
 
-**16 Python tests passed** in the generation environment. The offline metadata was regenerated from all three real firmware files. **PowerShell and live USB operations have not yet been executed on your Windows laptop.**
+CI runs offline tests and PowerShell syntax checks; the original firmware evidence was regenerated from three real images. **Live USB enumeration, HID descriptor reads, Windows ETW captures and Wi-Fi inventory have now been tested on the laptop.** The opt-in CGI/ADB test is still pending. See `docs/V851SE-USB-FIRST-SESSION.md` and `docs/V851SE-NO-DISASSEMBLY-ACCESS.md` for results and limitations.
 
 The tool cannot yet obtain live RAM, NAND make/model, Bluetooth coexistence, serial console access, G2D functional tests, or recoverability without a legitimate working shell or tested hardware path.
 

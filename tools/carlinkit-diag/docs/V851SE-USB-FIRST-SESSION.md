@@ -1,0 +1,37 @@
+# V851SE first USB-A session (2026-11-16)
+
+Source: user-supplied Windows PnP snapshot, WSL USB sysfs report, and `sudo lsusb -v -d 05ac:12a8`.
+USB descriptors were read while the dongle was attached from Windows to WSL using usbipd-win.
+These observations are **live device USB evidence**, unlike the offline firmware reports.
+
+## Confirmed
+
+- Device identifies itself as `05ac:12a8`, manufacturer `Apple Inc.`, product `iPhone`, at USB 2.0 high speed (480 Mbit/s).
+- Device firmware revision field: `bcdDevice = 10.01`. Four USB configurations advertised.
+- Configuration 1 active: PTP imaging `06/01/01`; bulk OUT 0x02, bulk IN 0x81, interrupt IN 0x83. No kernel driver bound to the PTP interface in WSL.
+- Configuration 2: AudioControl + AudioStreaming + HID. Audio streams 2-channel 16-bit PCM with 8–48 kHz rates; HID report length is 208 bytes but unavailable because the configuration is inactive.
+- Configuration 3: PTP + vendor-specific Apple USB Multiplexor `ff/fe/02`, bulk endpoints 0x04 OUT and 0x85 IN.
+- Configuration 4: PTP + Apple USB Multiplexor + vendor-specific `ff/fd/01` interface with two alternate settings exposing bulk endpoints 0x86 IN / 0x05 OUT.
+- A serial identifier was captured in the private local report, **deliberately omitted from this public repository**.
+- No standard ADB interface, USB CDC serial console or USB storage interface in the reported descriptors.
+
+## Interpretation and limitations
+
+The four configuration labels match the emulated iPhone USB gadget layout in upstream
+[CatPlay `g_iphone` configs.h](https://github.com/catplay-labs/catplay/blob/master/usb/catplay_iap2_usb_host/g_iphone/gadget/configs.h).
+That is useful prior art for understanding the **dongle's USB role toward the head unit**,
+but it does not establish that the vendor firmware is running the CatPlay driver.
+
+The descriptor's `Apple USB Ethernet` configuration label alone **does not prove an operational Ethernet interface, a listening network stack, or a shell**. In the currently published CatPlay `f_iphone.c`, configurations are based on descriptors and only configuration 2 explicitly binds the audio/HID implementation. We should not infer availability of a useful network service just from the name.
+
+This host-facing USB gadget is not a native debugging path; no RAM, NAND, kernel modules,
+G2D or recovery functionality is exposed by these descriptors. USB configuration changes
+are intentionally left out of the initial read-only test plan.
+
+## Next investigations
+
+1. When connected to the dongle's Wi-Fi AP, probe only **known/safe network services** and verify whether standard SSH or already enabled ADB is reachable. The known `getversion.cgi` endpoint has already been tested and should not be repeated without a reason.
+2. Examine the alternate USB plug independently (only one dongle connector powered at a time) to determine whether it exposes a different USB role or controller.
+3. Compare the firmware's USB gadget implementation and descriptor bytes with upstream CatPlay for better identification.
+4. If an authenticated read-only shell is eventually available, gather `/proc/meminfo`, `/proc/mtd`, `/dev/g2d` and the device tree using `ondevice-readonly.sh`.
+5. No vendor-control requests, USB reconfiguration, flashing, exploit endpoints or boot-ROM transitions without separate evaluation and consent.

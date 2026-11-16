@@ -35,3 +35,18 @@ are intentionally left out of the initial read-only test plan.
 3. Compare the firmware's USB gadget implementation and descriptor bytes with upstream CatPlay for better identification.
 4. If an authenticated read-only shell is eventually available, gather `/proc/meminfo`, `/proc/mtd`, `/dev/g2d` and the device tree using `ondevice-readonly.sh`.
 5. No vendor-control requests, USB reconfiguration, flashing, exploit endpoints or boot-ROM transitions without separate evaluation and consent.
+
+## 2026-11-17: live, permission-enabled PTP probe
+
+With the same dongle attached to WSL using `usbipd-win`, temporary `plugdev` permissions allowed unprivileged `libusb` requests:
+
+- `libusb_open_device_with_vid_pid(05ac,12a8)`: success.
+- `libusb_claim_interface(0)`: success; no kernel driver bound.
+- Single standard PTP `GetDeviceInfo` command (12-byte PTP command packet, operation `0x1001`, transaction 0) to bulk OUT endpoint `0x02`: **LIBUSB_ERROR_TIMEOUT (-7)** after 1.2 s; **zero bytes transferred**. No read of bulk IN was attempted because no command payload was accepted.
+- Standard USB `GET_CONFIGURATION`: succeeded; value `1`.
+- Standard USB `GET_STATUS`: succeeded; bytes `01 00` (self-powered).
+- Device remained enumerated at `05ac:12a8`; active configuration still `1`.
+
+**Interpretation:** A timeout for a single PTP command is not proof that PTP is unsupported, but there is no evidence of a live PTP command handler in configuration 1. USB descriptors and standard device control requests work; application-specific endpoints may require a head-unit handshake or be stubs. Avoid retry loops and Apple vendor requests (some request codes are used for role switching or recovery in upstream `g_iphone`).
+
+**Next USB diagnostic:** investigate configuration 2 (iPod audio/HID) only after acknowledging that changing the active USB configuration is a stateful, temporary operation which may interrupt/re-enumerate the device. Avoid vendor commands, recovery functions and firmware changes.

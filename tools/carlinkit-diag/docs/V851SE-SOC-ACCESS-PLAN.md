@@ -57,3 +57,18 @@ Used [`windows-usb-etw.ps1`](../windows-usb-etw.ps1) in elevated Windows PowerSh
 - Windows ETW runs below PnP polling, so its enumeration results are stronger evidence than the previous scan. It still **does not establish** whether FEL is available via deliberate boot-mode entry, nor exclude mode transitions too brief or too early for that capture.
 
 **Next steps:** stop routine polling; investigate board-specific FEL entry, UART console pads, and any already-enabled Wi-Fi access. No generic driver replacement is needed merely to observe enumeration.
+
+## 2026-11-17: USB-C reversed-orientation ETW captures
+
+The user performed two subsequent normal-startup captures, one for each USB-C plug orientation. Both raw traces remain on the laptop only, under the `carlinkit-usb-etw-*` TEMP directories.
+
+| USB-C test | ETW records | USBHUB3 | UCX | USBXHCI | Enumeration started | Completed | New device event |
+|---|---:|---:|---:|---:|---|---|---|
+| First orientation | 2,747 | 891 | 1,730 | 125 | 09:09:48.842 | 09:09:48.954 | 09:09:49.069 |
+| Reversed orientation | 2,824 | 567 | 2,158 | 98 | 09:14:51.530 | 09:14:51.642 | 09:14:51.764 |
+
+Both new-device events identified the **same** `05ac:12a8` Apple Mobile Device USB Composite Device, with the same private serial as earlier observations. Neither trace recorded another USBHUB3 new-device enumeration, including ADB or FEL `1f3a:efe8`. Normal enumeration took about 112 ms in both cases. Windows `usbipd list` after the tests showed the USB-C connection as BUSID `1-9`, `Shared`, rather than the earlier USB-A BUSID `1-1`.
+
+This **does not rule out** a deliberate FEL entry procedure: it only covers the device's ordinary startup with these two USB-C plug orientations. The absence of new-device events in ETW is more convincing than PnP polling but cannot categorically exclude modes that never enumerate successfully.
+
+**Next:** board-specific recovery/boot test pad identification or UART console, not generic Windows driver replacement.

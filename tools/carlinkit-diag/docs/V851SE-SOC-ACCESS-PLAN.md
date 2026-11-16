@@ -29,3 +29,17 @@ Hardware inspection, live system identity or FEL chip ID are required to confirm
 WSL sees `05ac:12a8` at 480 Mbps with 4 advertised iPhone-like USB configurations. Standard USB controls work. PTP command timed out. Configuration 2 exposes a full 208-byte iAP2-style HID report descriptor; two passive interrupt IN reads timed out. Configuration 1 was restored successfully. None of those observations verifies FEL, UART, ADB, or native SoC identity.
 
 **Safety gate**: do not apply 16 MiB SPI-NOR read/write offsets or another device's FEL pad locations to this board without independent hardware confirmation. All boot ROM actions beyond passive identification need a separately reviewed recovery plan.
+
+## 2026-11-17: Windows cold-boot USB reconnection capture
+
+A temporary Windows PowerShell device watcher was launched from the WSL host using `Get-PnpDevice -PresentOnly` (approx. 0.4–0.5 s loop) plus `Win32_DeviceChangeEvent`. The USB dongle was disconnected and reconnected while it was actively running. The capture log was stored **locally** (not committed; raw IDs include serial numbers).
+
+- +38.26 s: device-change event; +38.57 s: two existing `05ac:12a8` Apple device and MTP nodes disappeared.
+- +54.39 s: device-change events; +54.69–54.70 s: those same two nodes reappeared (`05ac:12a8` and PTP/MTP interface).
+- No new VID/PID, USB ADB interface or FEL `1f3a:efe8` was observed in the PnP polling.
+- Queried Windows Kernel-PnP Configuration event log for the reconnect window; no supplementary events were returned.
+- `usbipd list` afterwards reported the device present with state `Shared`, no longer attached to WSL (normal after USB disconnect).
+
+**Limitations:** 0.4–0.5 s polling plus Windows PnP setup latency can miss a very brief boot-ROM/ADB enumeration; absence is **not proof** of no temporary interface. This reconnection occurred with Windows as the direct USB host, so it is not limited by WSL's USB/IP forwarding. Nothing altered the dongle's firmware, flash or boot state.
+
+**Recommendation:** do not spend much more time on routine iAP2 enumeration. Next useful avenue is board-specific FEL entry documentation and PCB/boot pad identification, with no speculative pin-shorting, or safe, independent exploration of the existing Wi-Fi management interface.

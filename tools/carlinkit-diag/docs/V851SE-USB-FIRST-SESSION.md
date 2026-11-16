@@ -50,3 +50,17 @@ With the same dongle attached to WSL using `usbipd-win`, temporary `plugdev` per
 **Interpretation:** A timeout for a single PTP command is not proof that PTP is unsupported, but there is no evidence of a live PTP command handler in configuration 1. USB descriptors and standard device control requests work; application-specific endpoints may require a head-unit handshake or be stubs. Avoid retry loops and Apple vendor requests (some request codes are used for role switching or recovery in upstream `g_iphone`).
 
 **Next USB diagnostic:** investigate configuration 2 (iPod audio/HID) only after acknowledging that changing the active USB configuration is a stateful, temporary operation which may interrupt/re-enumerate the device. Avoid vendor commands, recovery functions and firmware changes.
+
+## 2026-11-17: configuration 2 HID descriptor probe
+
+After explicit approval, we temporarily changed the active device configuration from `1` (PTP) to `2` (iPod audio/HID) using `libusb_set_configuration`; verified configuration `2`, and issued a standard HID class descriptor read: `GET_DESCRIPTOR`, report descriptor `0x22`, interface `2` (`bmRequestType=0x81`, `bRequest=0x06`, `wValue=0x2200`, `wIndex=2`). It returned the **full 208 bytes** advertised by the configuration.
+
+- Vendor-defined HID usage page `0xff00`.
+- Input report IDs `1..12` with payload sizes **5, 9, 13, 17, 25, 49, 95, 193, 257, 385, 513, 767 bytes**, respectively (report ID byte additional).
+- Output report IDs `13..21` with payload sizes **5, 9, 13, 17, 25, 49, 95, 193, 255 bytes**, respectively.
+- This is consistent with generic bidirectional iAP2-over-HID framing, **not evidence of a working iAP2 session**.
+- A first attempt to restore configuration `1` returned `LIBUSB_ERROR_BUSY (-6)` because WSL automatically attached `snd-usb-audio` and `usbhid` to the newly active configuration.
+- Detached those **host-side** kernel drivers on interfaces `2,1,0`; then `libusb_set_configuration(1)` succeeded. Verified using `libusb_get_configuration`, sysfs and `lsusb -t`: **configuration 1 restored; PTP only**.
+- No HID input/output reports, Apple vendor-specific requests, device role-switch commands or firmware updates were sent.
+
+Possible subsequent low-risk step: poll the HID interrupt IN endpoint after selecting configuration 2, but investigate expected driver behaviour and USB session framing first; always restore configuration 1, accounting for host auto-binding.

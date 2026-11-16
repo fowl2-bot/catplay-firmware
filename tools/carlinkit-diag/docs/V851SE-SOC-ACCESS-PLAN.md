@@ -43,3 +43,17 @@ A temporary Windows PowerShell device watcher was launched from the WSL host usi
 **Limitations:** 0.4–0.5 s polling plus Windows PnP setup latency can miss a very brief boot-ROM/ADB enumeration; absence is **not proof** of no temporary interface. This reconnection occurred with Windows as the direct USB host, so it is not limited by WSL's USB/IP forwarding. Nothing altered the dongle's firmware, flash or boot state.
 
 **Recommendation:** do not spend much more time on routine iAP2 enumeration. Next useful avenue is board-specific FEL entry documentation and PCB/boot pad identification, with no speculative pin-shorting, or safe, independent exploration of the existing Wi-Fi management interface.
+
+## 2026-11-17: Windows USB ETW trace (second cold boot)
+
+Used [`windows-usb-etw.ps1`](../windows-usb-etw.ps1) in elevated Windows PowerShell, tracing built-in `Microsoft-Windows-USB-USBHUB3`, `Microsoft-Windows-USB-UCX`, and `Microsoft-Windows-USB-USBXHCI` providers. The ETL contains **3,580 events** (USBHUB3 1,066; UCX 2,365; USBXHCI 148; one metadata event). The trace was retained locally; raw identifiers and serials have intentionally not been committed.
+
+- USBHUB3 reported **one** new USB device enumeration in the captured window.
+- **09:03:23.879 local**: enumeration started (event 60).
+- **09:03:23.987 local**: enumeration completed (event 61; successful completion reported).
+- **09:03:24.065 local**: new device information (event 43) identified `USB\\VID_05AC&PID_12A8`, Apple Mobile Device USB Composite Device, and the expected PTP configuration descriptor.
+- No separate ADB or Allwinner FEL `1f3a:efe8` enumeration appeared.
+- One USBHUB3 port-change failure (event 123) at 09:03:10 preceded the new-device event; it should not be diagnosed as a SoC malfunction without decoding the port context. It may reflect the unplug/replug.
+- Windows ETW runs below PnP polling, so its enumeration results are stronger evidence than the previous scan. It still **does not establish** whether FEL is available via deliberate boot-mode entry, nor exclude mode transitions too brief or too early for that capture.
+
+**Next steps:** stop routine polling; investigate board-specific FEL entry, UART console pads, and any already-enabled Wi-Fi access. No generic driver replacement is needed merely to observe enumeration.

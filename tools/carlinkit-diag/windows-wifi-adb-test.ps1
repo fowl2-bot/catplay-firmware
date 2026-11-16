@@ -1,0 +1,94 @@
+# One-shot, opt-in ADB test on user's own V851SE. No firmware writes or persistent changes.
+param([switch]$StartAdb,[switch]$NoPrompt)
+$ErrorActionPreference='Stop'
+$ip='192.168.50.100';$device=$ip+':5555'
+$adb=Join-Path $env:TEMP 'carlinkit-platform-tools\platform-tools\adb.exe'
+$dir=Join-Path $env:TEMP 'carlinkit-diag-reports'
+$null=New-Item -ItemType Directory -Path $dir -Force
+$path=Join-Path $dir ('v851se-adb-'+[DateTime]::UtcNow.ToString('yyyyMMddTHHmmssZ')+'.json')
+$report=[ordered]@{tool='carlinkit-wifi-adb-v1';target=$ip;timeUTC=[DateTime]::UtcNow.ToString('o');initial=@{};start=$null;after=$null;adb=@{};cleanup=@{}}
+function Port([int]$port) {
+ $c=New-Object System.Net.Sockets.TcpClient
+ try {
+  $a=$c.BeginConnect($ip,$port,$null,$null)
+  if(-not $a.AsyncWaitHandle.WaitOne(800)){return 'timeout'}
+  try{$c.EndConnect($a);return 'open'}catch{return 'closed'}
+ }catch{return 'error'}finally{$c.Close()}
+}
+function Cgi([string]$action) {
+ if($action -eq 'start'){$uri="http://$ip/cgi-bin/submition.cgi?filename=a;adbd&"}
+ elseif($action -eq 'stop'){$uri=('http://{0}/cgi-bin/submition.cgi?filename=a;killall'+'$'+'{{IFS}}adbd&') -f $ip}
+ else{throw 'Invalid CGI action'}
+ $req=[System.Net.HttpWebRequest][System.Net.WebRequest]::Create($uri)
+ $req.Method='POST';$req.Accept='*/*';$req.ContentType='application/x-www-form-urlencoded'
+ $req.Proxy=$null;$req.AllowAutoRedirect=$false
+ $req.Timeout=3500;$req.ReadWriteTimeout=3500;$req.ContentLength=1
+ $res=$null
+ try{
+  $s=$req.GetRequestStream()
+  try{$s.Write([byte[]](120),0,1)}finally{$s.Dispose()}
+  $res=[System.Net.HttpWebResponse]$req.GetResponse()
+  return "HTTP $([int]$res.StatusCode)"
+ }catch{return "Request error: $($_.Exception.Message)"}
+ finally{if($res){$res.Dispose()}}
+}
+function Adb([string]$args,[int]$timeout=4500){
+ if(-not(Test-Path -LiteralPath $adb)){return @{status='no adb.exe'}}
+ $p=New-Object System.Diagnostics.Process
+ $p.StartInfo.FileName=$adb;$p.StartInfo.Arguments=$args
+ $p.StartInfo.UseShellExecute=$false;$p.StartInfo.CreateNoWindow=$true
+ $p.StartInfo.RedirectStandardOutput=$true;$p.StartInfo.RedirectStandardError=$true
+ try{
+  $null=$p.Start()
+  if(-not $p.WaitForExit($timeout)){$p.Kill();return @{status='timeout'}}
+  return @{status=$p.ExitCode;stdout=$p.StandardOutput.ReadToEnd().Trim();stderr=$p.StandardError.ReadToEnd().Trim()}
+ }catch{return @{status='error';message=$_.Exception.Message}}
+ finally{$p.Dispose()}
+}
+try{
+ if(-not $NoPrompt){Write-Host 'Connect Windows Wi-Fi to V851SE, then press Enter.';$null=Read-Host 'Ready'}
+ $ips=@(Get-NetIPAddress -InterfaceAlias WiFi -AddressFamily IPv4 -ErrorAction SilentlyContinue|ForEach-Object IPAddress)
+ $report.initial.wifiIPs=$ips
+ if(-not @($ips|Where-Object{$_ -like '192.168.50.*'}).Count){throw 'Wrong Wi-Fi subnet; nothing sent.'}
+ $report.initial.http=Port 80;$report.initial.adb=Port 5555
+ Write-Host "Before: HTTP=$($report.initial.http) ADB=$($report.initial.adb)"
+ if($report.initial.http -ne 'open'){throw 'Management web interface not reachable'}
+ if(-not $StartAdb){Write-Host 'Probe-only (no command); add -StartAdb to opt in.';return}
+ if($report.initial.adb -eq 'open'){
+  $report.start='skipped: already open';Write-Host 'ADB already listening; no CGI command.'
+ }else{
+  Write-Host 'One documented CGI command to start temporary adbd...'
+  $report.start=Cgi 'start';Write-Host "CGI: $($report.start)"
+ }
+ for($n=0;$n -lt 12;$n++){$report.after=Port 5555;if($report.after -eq 'open'){break};Start-Sleep -Milliseconds 500}
+ Write-Host "After: ADB=$($report.after)"
+ if($report.after -ne 'open'){return}
+ $report.adb.connect=Adb "connect $device" 7000
+ Write-Host "ADB connect: $($report.adb.connect.stdout)"
+ $report.adb.state=Adb "-s $device get-state" 3500
+ if($report.adb.state.stdout -ne 'device'){Write-Host 'ADB unavailable or authorisation required.';return}
+ Write-Host 'Collecting read-only Linux details...'
+ $cmds=[ordered]@{
+  identity='id';kernel='uname -a';cpu='cat /proc/cpuinfo';memory='cat /proc/meminfo'
+  flash='cat /proc/mtd';boot='cat /proc/cmdline';version='cat /proc/version'
+  g2d='ls -l /dev/g2d';cedar='ls -l /dev/cedar_dev';video='ls -l /dev/video0'
+  fel_sysfs='ls -l /sys/class/sunxi_dump'
+ }
+ foreach($name in $cmds.Keys){
+  $report.adb[$name]=Adb "-s $device shell $($cmds[$name])" 4000
+  Write-Host "$name : $($report.adb[$name].status)"
+ }
+}finally{
+ if($StartAdb -and $report.start -and $report.start -ne 'skipped: already open' -and $report.after -eq 'open'){
+  $report.cleanup.adbStop=Adb "-s $device shell killall adbd" 3500
+  $report.cleanup.disconnect=Adb "disconnect $device" 3000
+  if((Port 5555) -eq 'open'){$report.cleanup.cgiStop=Cgi 'stop'}
+  $report.cleanup.after=Port 5555
+  if($report.cleanup.after -eq 'open'){Write-Warning 'ADB remains open; power-cycle the dongle to disable it.'}
+ }
+ $report.finishedUTC=[DateTime]::UtcNow.ToString('o')
+ $report|ConvertTo-Json -Depth 9|Set-Content -Encoding UTF8 -LiteralPath $path
+ Write-Host "Private report: $path"
+ Write-Host 'Reconnect to your normal Wi-Fi.'
+}
+

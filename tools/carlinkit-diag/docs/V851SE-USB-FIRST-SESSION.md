@@ -64,3 +64,13 @@ After explicit approval, we temporarily changed the active device configuration 
 - No HID input/output reports, Apple vendor-specific requests, device role-switch commands or firmware updates were sent.
 
 Possible subsequent low-risk step: poll the HID interrupt IN endpoint after selecting configuration 2, but investigate expected driver behaviour and USB session framing first; always restore configuration 1, accounting for host auto-binding.
+
+## 2026-11-17: passive HID endpoint test and existing protocol prior art
+
+With the device initially in configuration `1`, switched to `2`, detached WSL's `snd-usb-audio` and `usbhid` kernel drivers, then successfully claimed interface `2` using libusb. Made exactly **two passive interrupt-IN reads** from endpoint `0x83`, each with a 1250 ms timeout; both returned `LIBUSB_ERROR_TIMEOUT (-7)`, zero bytes received. No HID output, iAP2, vendor-specific control requests, or other accessory-handshake messages were sent.
+
+Released the HID interface and restored configuration `1`: libusb query, sysfs `bConfigurationValue` and `lsusb -t` all confirmed **PTP-only configuration 1**, no bound driver, with the dongle present.
+
+This is an expected possibility for a transport awaiting the host to initiate an iAP2 session. Lack of unsolicited HID data cannot establish whether the transport is functional. For established protocol framing, use [CatPlay's existing `iap2_hid/hid_framing.c`](https://github.com/catplay-labs/catplay/blob/master/usb/catplay_iap2_usb_host/g_iphone/iap2_hid/hid_framing.c): report ID byte, fragment flags, and payload. [CatPlay's `gadget/iphone_hid.c`](https://github.com/catplay-labs/catplay/blob/master/usb/catplay_iap2_usb_host/g_iphone/gadget/iphone_hid.c) shows how reports connect to its iAP2 backend, and [`gadget/f_iphone.c`](https://github.com/catplay-labs/catplay/blob/master/usb/catplay_iap2_usb_host/g_iphone/gadget/f_iphone.c) contains Apple vendor control commands including device role switching and recovery. Avoid using those commands casually.
+
+**Strategic interpretation:** Ordinary iPhone USB gadget descriptors are not surprising or proprietary findings. The useful project goal is comparing this specific vendor build with known CatPlay behaviour and finding safe routes to Linux internals (RAM, NAND layout, hardware codecs and G2D), not recreating iAP2 or CarPlay from scratch. A full host-side CarPlay exercise requires appropriate initiation/handshake and may transition USB roles, which is a separate, deliberate experiment.

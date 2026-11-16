@@ -29,3 +29,16 @@ Goal: inspect actual SoC, RAM, MTD and hardware video/G2D interfaces **without o
 ## Offline-access constraint
 
 The Windows laptop has one active physical network adapter (`WiFi`) and a Tailscale virtual adapter that depends on it. Switching the laptop to the dongle hotspot can temporarily disconnect the remote development shell. The prepared PowerShell script runs **locally**, so reconnect to normal Wi-Fi afterward; then the remote shell can read the saved report. Alternatively use Ethernet/USB tethering if available. A phone on cellular can keep the ChatGPT conversation available independently.
+
+## 2026-11-17: first **live Wi-Fi** inventory (confirmed)
+
+Captured locally with `windows-wifi-readonly.ps1` while Windows Wi-Fi was joined to the dongle AP, then retrieved after reconnecting to normal Internet. The private report contains the device UUID; **do not upload it publicly**.
+
+- Laptop Wi-Fi IPv4: `192.168.50.101` (no default gateway was reported).
+- Dongle HTTP management: `http://192.168.50.100/cgi-bin/getversion.cgi` returned HTTP 200.
+- Version fields: `system_version:202507291728CA`, `protocol_version:20250410143955`, `product_Model:v851se-yunlian-cp`, `platform:v851se`, `custom:yunlian`.
+- TCP 80 open. TCP 22 (SSH), 23 (Telnet), and 5555 (ADB) **timed out**. This does **not** prove the services are absent; filtering or binding differences are possible.
+- `192.168.1.101` was **unreachable** in this network; it is the address used by CatPlay's Wooboobox guide, not this unit's observed IP.
+- No CGI submission, injection attempt, settings change, service start, authentication attempt or firmware write was performed.
+
+**Next candidate:** validate whether the vendor `submition.cgi` endpoint accepts the documented temporary adbd start command. This is **state-changing** (launches a process), and works on some related devices only; request explicit approval and prepare a one-shot reversible test rather than assuming the firmware is identical. If enabled, use read-only shell inventory first; postpone the sysfs FEL marker and reboot.

@@ -12,7 +12,7 @@ This captures a baseline **before** you plug anything in. When prompted:
 
 1. Connect the **first V851SE dongle**, **USB-A only**, directly to the Windows laptop (or via a known-good data-capable cable if necessary). **Do not connect the USB-C plug simultaneously.**
 2. Wait for any LED / boot activity, then press Enter.
-3. The script captures USB PnP state immediately, after 3 seconds and after 10 seconds. It prints newly detected entries and saves all JSON files in a new timestamped directory.
+3. The script takes **fast** USB PnP snapshots scheduled at 0, 3 and 10 seconds after Enter, reporting actual elapsed time and scan duration. It then performs a slower, opt-in-in-session metadata collection **only for new devices** (`new-device-details.json`). The detailed phase can take longer; it does not delay the 3s/10s snapshots.
 4. Tell us whether the dongle lit up, appeared in Windows, and whether the PC displayed a driver/device error.
 
 A *Windows-only* pass needs no administrator privilege, Linux tools, or `usbipd-win`. The capture is read-only, and **serial numbers and full Windows instance IDs are now preserved** by request. Note: the suffix in Windows's PnP instance ID is *not always* a physical serial number.
@@ -21,11 +21,11 @@ A *Windows-only* pass needs no administrator privilege, Linux tools, or `usbipd-
 
 ## What to send back
 
-- The `after-10s.json` and `before.json` files, or simply the console output initially.
+- The `before.json`, `after-0s.json`, `after-3s.json`, `after-10s.json` and `new-device-details.json` files, or simply the whole capture ZIP.
 - The `-Tag` / dongle model, physical plug type, LED behaviour and Windows alerts.
 - `after-0s.json` and `after-3s.json` if it re-enumerates or briefly appears then disappears.
 
-The JSON baseline includes other USB devices already attached to the laptop; **review it before publicly posting**. Sharing privately for analysis is fine if you choose.
+The baseline and later snapshots include other USB devices already attached to the laptop; **review it before publicly posting**. Sharing privately for analysis is fine if you choose.
 
 ## Interpret the result
 

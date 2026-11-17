@@ -126,6 +126,14 @@ def print_summary(nodes: dict[str, dict[str, bytes]], pattern: str) -> None:
             else:
                 print(f"RAM {path}: opaque {len(reg)}-byte reg; inspect locally")
     selected = re.compile(pattern, re.I)
+    # Device trees use integer phandles for pinctrl references. Resolve only
+    # pin names, never arbitrary properties of the referenced vendor node.
+    by_phandle = {}
+    for path, props in nodes.items():
+        raw = props.get("phandle") or props.get("linux,phandle")
+        if raw is not None and len(raw) == 4:
+            by_phandle[small_int(raw)] = props
+
     for path, props in nodes.items():
         if not selected.search(path):
             continue
@@ -138,6 +146,16 @@ def print_summary(nodes: dict[str, dict[str, bytes]], pattern: str) -> None:
             val = props[name]
             rendered = strings(val) if name in ("compatible", "status", "device_type", "pins", "function", "dr_mode") else cells(val)
             safe.append(f"{name}={rendered}")
+        links = props.get("pinctrl-0", b"")
+        if links and len(links) % 4 == 0:
+            groups = []
+            for idx in range(0, min(len(links), 4 * 8), 4):
+                target = by_phandle.get(small_int(links[idx:idx + 4]), {})
+                pins = target.get("allwinner,pins") or target.get("pins")
+                if pins:
+                    groups.append(strings(pins))
+            if groups:
+                safe.append("pinctrl-0=" + " | ".join(groups))
         print(path + (": " + "; ".join(safe) if safe else ""))
 
 

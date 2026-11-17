@@ -4,13 +4,20 @@ param(
  [switch]$SelfTest,
  [string]$AdbExe,
  [string]$Device,
- [string]$OutputDirectory
+ [string]$OutputDirectory,
+ [ValidateSet('boot0','uboot','secure_storage')][string]$Partition='boot0'
 )
 $ErrorActionPreference='Stop'
 Set-StrictMode -Version Latest
 
-$Mtd='mtd0ro'
-$ExpectedBytes=1048576
+# Exact, read-only stock MTD partition sizes observed on the V851SE.
+$Layout=@{
+ boot0=@{mtd='mtd0ro';size=1048576}
+ uboot=@{mtd='mtd1ro';size=3145728}
+ secure_storage=@{mtd='mtd2ro';size=1048576}
+}
+$Mtd=$Layout[$Partition].mtd
+$ExpectedBytes=$Layout[$Partition].size
 $ChunkBytes=262144
 $PagesPerChunk=$ChunkBytes/4096
 
@@ -44,7 +51,7 @@ function Invoke-AdbChecked {
 }
 
 if($SelfTest){
- if($ExpectedBytes -ne 1048576 -or $ChunkBytes -ne 262144 -or ($ChunkBytes % 4096) -ne 0){
+ if($ExpectedBytes -ne $Layout[$Partition].size -or $ChunkBytes -ne 262144 -or ($ChunkBytes % 4096) -ne 0){
   throw 'Unsafe test geometry'
  }
  Write-Host 'Read-only backup geometry self-test: PASS'
@@ -57,7 +64,7 @@ if(-not (Test-Path -LiteralPath $AdbExe -PathType Leaf)){throw 'ADB executable m
 $null=New-Item -ItemType Directory -Path $OutputDirectory -Force
 $stamp=[DateTime]::UtcNow.ToString('yyyyMMddTHHmmssZ')
 $nonce=[guid]::NewGuid().ToString('N').Substring(0,8)
-$target=Join-Path $OutputDirectory "v851se-boot0-$stamp-$nonce.bin"
+$target=Join-Path $OutputDirectory "v851se-$Partition-$stamp-$nonce.bin"
 $partials=@("$target.first.partial","$target.second.partial")
 $manifest="$target.manifest.json"
 $verified=$false
@@ -104,7 +111,7 @@ try{
  Move-Item -LiteralPath $partials[0] -Destination $target
  Remove-Item -LiteralPath $partials[1] -Force
  $record=[ordered]@{
-  source='/dev/mtd0ro';bytes=$ExpectedBytes;sha256=$digests[0]
+  source="/dev/$Mtd";bytes=$ExpectedBytes;sha256=$digests[0]
   capturedUTC=$stamp;twoIndependentReadsMatch=$true
   method='MTD read-only character device -> tmpfs 256KiB chunks -> ADB sync pull'
   limitations='ECC-corrected data only; no OOB or bad-block map; NOT a restore-grade NAND backup'

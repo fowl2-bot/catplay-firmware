@@ -1,5 +1,5 @@
 # One-shot, opt-in ADB test on user's own V851SE. No firmware writes or persistent changes.
-param([switch]$StartAdb,[switch]$NoPrompt,[switch]$ReadOnlyPilot,[switch]$BackupBoot0,[switch]$BackupSmallPartitions)
+param([switch]$StartAdb,[switch]$NoPrompt,[switch]$ReadOnlyPilot,[switch]$BackupBoot0,[switch]$BackupSmallPartitions,[switch]$ProbeSecureStorage)
 $ErrorActionPreference='Stop'
 $ip='192.168.50.100';$device=$ip+':5555'
 $adb=Join-Path $env:TEMP 'carlinkit-platform-tools\platform-tools\adb.exe'
@@ -280,6 +280,27 @@ try{
    }
    $report.adb.smallBackups+= $record
    Write-Host "Read-only $part backup complete: $($record.bytes) bytes, matching hashes"
+  }
+ }
+
+ if($ProbeSecureStorage){
+  if($report.adb.mounts.stdout -notmatch '(?m)^tmpfs\s+/tmp\s+tmpfs\s'){
+   throw 'Refusing secure-storage probe: /tmp is not verified tmpfs'
+  }
+  $remote='/tmp/catplay-mtd2-probe-'+[DateTime]::UtcNow.ToString('yyyyMMddTHHmmssZ')+'.bin'
+  try{
+   # This probe reads only 4 KiB, copies it into RAM, and returns file
+   # metadata. It does not retrieve or log factory data bytes.
+   $read=Adb "-s $device shell dd if=/dev/mtd2ro of=$remote bs=4096 count=1" 9000
+   $stat=Adb "-s $device shell ls -l $remote" 4000
+   $report.adb.secureStorageProbe=@{
+    readStatus=$read.status;readMessage=$read.stdout;readError=$read.stderr
+    statStatus=$stat.status;statMessage=$stat.stdout;statError=$stat.stderr
+   }
+   Write-Host "secure_storage 4KiB staging: read=$($read.status); stat=$($stat.status)"
+  }finally{
+   $cleanup=Adb "-s $device shell rm -f $remote" 4000
+   $report.adb.secureStorageProbeCleanup=$cleanup.status
   }
  }
 

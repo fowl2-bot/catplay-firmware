@@ -111,7 +111,8 @@ def check() -> None:
             "Machine not selecting experimental kernel DT")
     require('UBOOT_DTB_LOADADDRESS = "0x43000000"' in machine,
             "DTB load address not the reviewed 64 MiB candidate")
-    require("flash-nand.conf" not in [line.strip().removeprefix("require ") for line in machine.splitlines()],
+    require(not any(line.lstrip().startswith("require ") and "flash-nand.conf" in line
+                    for line in machine.splitlines()),
             "Unsafe inherited reference NAND flash recipe")
     require(number(config(REFERENCE), "SUNXI_MINIMUM_DRAM_MB") == 128,
             "Reference V851S3 bootloader config unexpectedly modified")

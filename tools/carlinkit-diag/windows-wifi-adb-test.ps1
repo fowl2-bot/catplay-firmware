@@ -157,6 +157,15 @@ try{
   $report.adb[$name]=Adb "-s $device shell $($cmds[$name])" 6000
   Write-Host "$name : $($report.adb[$name].status)"
  }
+ # A read-only ADB pull of the stock flattened device tree (if exposed).
+ # Save on Windows only; it can include unique board configuration data.
+ # Never commit it or publish it as an Actions artifact.
+ if($report.adb.fdt_available.status -eq 0 -and $report.adb.fdt_available.stdout -match '/sys/firmware/fdt'){
+  $stamp=[DateTime]::UtcNow.ToString('yyyyMMddTHHmmssZ')
+  $fdtDest=Join-Path $dir ('v851se-stock-fdt-'+$stamp+'.dtb')
+  $report.adb.fdtPull=Adb ("-s {0} pull /sys/firmware/fdt `"{1}`"" -f $device,$fdtDest) 9000
+  Write-Host "stock FDT pull: $($report.adb.fdtPull.status)"
+ }
 }finally{
  if($StartAdb -and $report.start -and $report.start -ne 'skipped: already open' -and $report.after -eq 'open'){
   $report.cleanup.adbStop=Adb "-s $device shell killall adbd" 3500

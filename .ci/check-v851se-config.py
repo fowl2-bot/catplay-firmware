@@ -1,0 +1,123 @@
+#!/usr/bin/env python3
+"""Check the experimental 64 MiB V851SE build configuration before BitBake.
+
+These are consistency checks, NOT boot, recovery, flash or driver validation.
+The expected values are from the user's private stock FDT and stock /proc/mtd.
+No private FDT bytes are required by CI.
+"""
+from __future__ import annotations
+
+from pathlib import Path
+import re
+
+ROOT = Path(__file__).resolve().parents[1]
+MACHINE = ROOT / "meta-sunxi/conf/machine/v851se-yunlian.conf"
+UBOOT = ROOT / "meta-sunxi/recipes-bsp/u-boot/files/v851s3/v851se_yunlian_defconfig"
+UBOOT_DTS = ROOT / "meta-sunxi/recipes-bsp/u-boot/files/v851s3/board/sun8i-v851s-yunlian.dts"
+LINUX_DTS = ROOT / "meta-sunxi/recipes-kernel/v851s3-dtb/files/v851se-yunlian.dts"
+REFERENCE = ROOT / "meta-sunxi/recipes-bsp/u-boot/files/v851s3/v851s_defconfig"
+
+BASE = 0x40000000
+SIZE = 0x04000000
+END = BASE + SIZE
+
+
+def config(path: Path) -> dict[str, str]:
+    result = {}
+    for line in path.read_text().splitlines():
+        if line.startswith("CONFIG_") and "=" in line:
+            key, value = line.split("=", 1)
+            if key in result:
+                raise ValueError(f"duplicate key {key} in {path}")
+            result[key] = value
+    return result
+
+
+def require(condition: bool, explanation: str) -> None:
+    if not condition:
+        raise AssertionError(explanation)
+
+
+def number(values: dict[str, str], name: str) -> int:
+    return int(values[f"CONFIG_{name}"], 0)
+
+
+def check() -> None:
+    machine = MACHINE.read_text()
+    values = config(UBOOT)
+    expected = {
+        "SUNXI_MINIMUM_DRAM_MB": 64,
+        "DRAM_CLK": 533,
+        "DRAM_ZQ": 0x7B7BF9,
+        "DRAM_SUNXI_ODT_EN": 0,
+        "DRAM_SUNXI_PARA1": 0xD2,
+        "DRAM_SUNXI_PARA2": 0,
+        "DRAM_SUNXI_MR0": 0xE73,
+        "DRAM_SUNXI_MR1": 2,
+        "DRAM_SUNXI_MR2": 0,
+        "DRAM_SUNXI_TPR0": 0x471992,
+        "DRAM_SUNXI_TPR1": 0x131A10C,
+        "DRAM_SUNXI_TPR2": 0x57041,
+        "DRAM_SUNXI_TPR3": 0xB4787896,
+        "DRAM_SUNXI_TPR4": 0,
+        "DRAM_SUNXI_TPR7": 0x1621121E,
+        "DRAM_SUNXI_TPR11": 0x22,
+        "DRAM_SUNXI_TPR12": 0x77,
+        "DRAM_SUNXI_TPR13": 0x34000100,
+        "SPL_SUNXI_SPI_NAND_PAGE_SIZE": 4096,
+        "SPL_SUNXI_SPI_NAND_OOB_SIZE": 128,
+        "SPL_SUNXI_SPI_NAND_PAGES_PER_BLOCK": 64,
+        "SPL_SUNXI_SPI_NAND_PAGE_COUNT": 32768,
+        "SPL_SUNXI_SPI_NAND_SAMPLE_MODE": 1,
+        "SPL_SUNXI_SPI_NAND_SAMPLE_DELAY": 27,
+        "SPL_SUNXI_SPI_NAND_FIRST_BLOCK": 4,
+        "SPL_SUNXI_SPI_NAND_BLOCK_COUNT": 12,
+    }
+    for key, value in expected.items():
+        require(number(values, key) == value, f"Unexpected CONFIG_{key}")
+    require(values["CONFIG_SUNXI_DRAM_TYPE_DDR2"] == "y", "Stock DDR2 setting lost")
+    require(
+        values["CONFIG_DEFAULT_DEVICE_TREE"] == '"sun8i-v851s-yunlian"',
+        "Bootloader is not selecting the distinct V851SE board DT",
+    )
+
+    for name in ("TEXT_BASE", "SPL_STACK_R_ADDR", "SPL_BSS_START_ADDR"):
+        ptr = number(values, name)
+        require(BASE <= ptr < END, f"{name} outside 64 MiB DRAM: {ptr:#x}")
+    require(number(values, "SPL_BSS_START_ADDR") + number(values, "SPL_BSS_MAX_SIZE") <= END,
+            "SPL BSS exceeds 64 MiB RAM")
+
+    page = number(values, "SPL_SUNXI_SPI_NAND_PAGE_SIZE")
+    erase = page * number(values, "SPL_SUNXI_SPI_NAND_PAGES_PER_BLOCK")
+    require(erase == 0x40000, "NAND erase size differs from stock MTD")
+    require(page * number(values, "SPL_SUNXI_SPI_NAND_PAGE_COUNT") == 128 * 1024 * 1024,
+            "NAND size differs from stock MTD")
+
+    first = number(values, "SPL_SUNXI_SPI_NAND_FIRST_BLOCK")
+    count = number(values, "SPL_SUNXI_SPI_NAND_BLOCK_COUNT")
+    require(first * erase == 0x100000 and count * erase == 0x300000,
+            "U-Boot scan interval is outside vendor MTD1; NOT proof of bootability")
+
+    for path in (UBOOT_DTS, LINUX_DTS):
+        dts = path.read_text()
+        require(re.search(r"reg\s*=\s*<0x40000000\s+0x04000000>", dts) is not None,
+                f"Wrong 64 MiB memory node in {path}")
+        require("flash@0" in dts and "spi-nand" in dts, f"NAND not defined in {path}")
+        require("partition@" not in dts, f"Unreviewed partition table in {path}")
+
+    require('C2A_V851_UBOOT_DEFCONFIG = "v851se_yunlian_defconfig"' in machine,
+            "Machine not selecting experimental U-Boot config")
+    require('FIT_CONF_DEFAULT_DTB = "v851se-yunlian.dtb"' in machine,
+            "Machine not selecting experimental kernel DT")
+    require('UBOOT_DTB_LOADADDRESS = "0x43000000"' in machine,
+            "DTB load address not the reviewed 64 MiB candidate")
+    require("flash-nand.conf" not in [line.strip().removeprefix("require ") for line in machine.splitlines()],
+            "Unsafe inherited reference NAND flash recipe")
+    require(number(config(REFERENCE), "SUNXI_MINIMUM_DRAM_MB") == 128,
+            "Reference V851S3 bootloader config unexpectedly modified")
+
+    print("V851SE configuration consistency checks: PASS (build-only, not flash-safe)")
+
+
+if __name__ == "__main__":
+    check()

@@ -68,10 +68,12 @@ function Read-Boot0Pilot {
  }
  $f=$null
  $success=$false
+ $started=$false
  try {
   $f=[System.IO.File]::Open($dest,[System.IO.FileMode]::CreateNew,
     [System.IO.FileAccess]::Write,[System.IO.FileShare]::None)
   [void]$p.Start()
+  $started=$true
   $copy=$p.StandardOutput.BaseStream.CopyToAsync($f)
   if(-not $copy.Wait(15000)){return @{status='stream-timeout'}}
   if(-not $p.WaitForExit(5000)){return @{status='adb-exit-timeout'}}
@@ -88,7 +90,7 @@ function Read-Boot0Pilot {
   return @{status='error';detail=$_.Exception.Message}
  }finally{
   if($f){$f.Dispose()}
-  if(-not $p.HasExited){try{$p.Kill($true)}catch{}}
+  if($started -and -not $p.HasExited){try{$p.Kill($true)}catch{}}
   $p.Dispose()
   if(-not $success -and (Test-Path -LiteralPath $dest)){
    Remove-Item -LiteralPath $dest -Force -ErrorAction SilentlyContinue

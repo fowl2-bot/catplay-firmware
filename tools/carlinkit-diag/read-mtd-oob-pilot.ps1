@@ -31,9 +31,12 @@ try {
  if(-not(Test-Path -LiteralPath $AdbExe -PathType Leaf)){throw "Missing adb.exe"}
  $report.binarySha256=(Get-FileHash -LiteralPath $ProbeExe -Algorithm SHA256).Hash.ToLowerInvariant()
  if($report.binarySha256 -ne 'c96c6101856687f6b4a65158eeed236b7892ff1435fcca72f43432251d25f5c9'){throw "Wrong ARM probe binary hash"}
- $mount=Invoke-Adb @('-s',$Device,'shell','cat','/proc/mounts')
- Require-Success $mount 'mount check'
- if($mount.stdout -notmatch '(?m)^tmpfs\s+/tmp\s+tmpfs\s'){throw 'Refusing: /tmp is not verified tmpfs'}
+ $tmpfsConfirmed=$false
+ for($i=1;$i -le 5;$i++){
+  $mount=Invoke-Adb @('-s',$Device,'shell','cat','/proc/mounts')
+  if($mount.status -eq 0 -and $mount.stdout -match '(?m)^tmpfs\s+/tmp\s+tmpfs\s'){$tmpfsConfirmed=$true;break}
+ }
+ if(-not $tmpfsConfirmed){throw 'Refusing: /tmp not confirmed as tmpfs after five read-only probes'}
  Require-Success (Invoke-Adb @('-s',$Device,'push',$ProbeExe,$remote) 15000) 'RAM binary staging'
  Require-Success (Invoke-Adb @('-s',$Device,'shell','chmod','700',$remote)) 'chmod RAM binary'
  Require-Success (Invoke-Adb @('-s',$Device,'shell',$remote,'--selftest')) 'ARM binary selftest'

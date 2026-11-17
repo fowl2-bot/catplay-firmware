@@ -51,14 +51,21 @@ try {
   $report.badblocks['mtd'+$part]=Invoke-Adb @('-s',$Device,'shell',$remote,'--badblocks',$dev) 12000
  }
  $null=New-Item -ItemType Directory -Path $OutputDirectory -Force
- foreach($part in 3,0){
+ # Include adjacent pages and another partition to distinguish an unsupported
+ # ioctl from a bad argument or region-specific NAND controller behaviour.
+ foreach($entry in @('3:0','3:1','3:64','1:0','0:1')){
+  $parts=$entry.Split(':')
+  $part=[int]$parts[0]
+  $page=[int]$parts[1]
   $dev='/dev/mtd'+$part+'ro'
-  $remoteOob='/tmp/v851se-oob-mtd'+$part+'-p00000-'+$stamp+'.bin'
+  $remoteOob='/tmp/v851se-oob-mtd'+$part+'-p'+$page+'-'+$stamp+'.bin'
   $remoteFiles+=$remoteOob
-  $r=Invoke-Adb @('-s',$Device,'shell',$remote,'--oob',$dev,'0',$remoteOob) 12000
-  $record=[ordered]@{partition=$part;page=0;status=$r.status;stdout=$r.stdout;stderr=$r.stderr}
-  if($r.status -eq 0){
-   $local=Join-Path $OutputDirectory ('v851se-mtd'+$part+'-page0-oob-'+$stamp+'.bin')
+  $r=Invoke-Adb @('-s',$Device,'shell',$remote,'--oob',$dev,"$page",$remoteOob) 12000
+  $record=[ordered]@{partition=$part;page=$page;status=$r.status;stdout=$r.stdout;stderr=$r.stderr}
+  # Vendor adbd reports shell exit 0 even when the command exited nonzero.
+  # Require an explicit successful read marker, never assume exit status.
+  if($r.status -eq 0 -and $r.stdout -match 'oob_read=ok\s+page='){
+   $local=Join-Path $OutputDirectory ('v851se-mtd'+$part+'-page'+$page+'-oob-'+$stamp+'.bin')
    $pulled=$false
    for($attempt=1;$attempt -le 4;$attempt++){
     $x=Invoke-Adb @('-s',$Device,'pull',$remoteOob,$local) 12000
@@ -101,6 +108,9 @@ try {
      }
     }
    }
+  }
+  if($r.status -eq 0 -and $r.stdout -notmatch 'oob_read=ok\s+page='){
+   $record.status='remote-command-failed-or-unsupported'
   }
   $report.oob+=$record
  }

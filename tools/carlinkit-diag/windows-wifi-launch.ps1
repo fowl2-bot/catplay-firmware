@@ -4,6 +4,7 @@ param(
  [switch]$DryRun,
  [switch]$ReadOnlyPilot,
  [switch]$BackupBoot0,
+ [switch]$BackupSmallPartitions,
  [string]$ReportDirectory = '\\wsl.localhost\Ubuntu\home\user\src\catplay-firmware\tools\carlinkit-diag\reports\v851se\adb'
 )
 $ErrorActionPreference='Stop'
@@ -16,6 +17,7 @@ $id=[DateTime]::UtcNow.ToString('yyyyMMddTHHmmssZ')+'-auto'
 $arguments='-NoLogo -NoProfile -File "'+$script+'" -RunId '+$id
 if($ReadOnlyPilot){$arguments+=' -ReadOnlyPilot'}
 if($BackupBoot0){$arguments+=' -BackupBoot0'}
+if($BackupSmallPartitions){$arguments+=' -BackupSmallPartitions'}
 if(-not $DryRun){
  $arguments+=' -Execute'
  if($ReportDirectory){$arguments+=' -ReportDirectory "'+$ReportDirectory+'"'}

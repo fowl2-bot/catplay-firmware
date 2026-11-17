@@ -269,6 +269,27 @@ try{
   $shell=(Get-Process -Id $PID).Path
   $report.adb.smallBackups=@()
   foreach($part in @('uboot','secure_storage')){
+   # Skip only an existing double-read image matching its private manifest.
+   $expect=if($part -eq 'uboot'){@{source='/dev/mtd1ro';bytes=3145728}}else{@{source='/dev/mtd2ro';bytes=1048576}}
+   $found=$false
+   if(Test-Path -LiteralPath $backupDir){
+    foreach($mf in @(Get-ChildItem -LiteralPath $backupDir -Filter "v851se-$part-*.bin.manifest.json" -File)){
+     try{
+      $meta=Get-Content -LiteralPath $mf.FullName -Raw|ConvertFrom-Json
+      $bin=$mf.FullName.Substring(0,$mf.FullName.Length-'.manifest.json'.Length)
+      if($meta.source -ne $expect.source -or $meta.bytes -ne $expect.bytes -or -not $meta.twoIndependentReadsMatch){continue}
+      if(-not(Test-Path -LiteralPath $bin -PathType Leaf)){continue}
+      if((Get-Item -LiteralPath $bin).Length -ne $expect.bytes){continue}
+      $sha=(Get-FileHash -LiteralPath $bin -Algorithm SHA256).Hash.ToLowerInvariant()
+      if($sha -ne $meta.sha256){continue}
+      $report.adb.smallBackups+= @{status='existing-verified';bytes=$expect.bytes;sha256=$sha;localFile=$bin;twoIndependentReadsMatch=$true}
+      Write-Host "Read-only $part backup: already verified on this host; skipping duplicate read."
+      $found=$true
+      break
+     }catch{continue}
+    }
+   }
+   if($found){continue}
    Write-Host "Read-only ${part}: 256 KiB RAM chunks, two independent reads"
    $lines=@(& $shell -NoLogo -NoProfile -File $backupTool -AdbExe $adb -Device $device -OutputDirectory $backupDir -Partition $part)
    if($LASTEXITCODE -ne 0){throw "Read-only $part backup failed (exit $LASTEXITCODE)"}

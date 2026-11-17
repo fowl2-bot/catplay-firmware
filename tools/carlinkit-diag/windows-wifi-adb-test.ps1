@@ -147,7 +147,11 @@ try{
   modules='cat /proc/modules';interrupts='cat /proc/interrupts'
   mounts='cat /proc/mounts';partitions='cat /proc/partitions'
   dma='ls -l /dev/ion /dev/dma_heap /dev/dmabuf';display='ls -l /dev/disp /dev/fb0'
-  graphics_class='ls -l /sys/class/graphics';g2d_class='ls -l /sys/class/g2d'
+  graphics_class='ls -l /sys/class/graphics';g2d_class='ls -l /sys/class/g2d';
+  dt_model='cat /proc/device-tree/model';dt_compatible='cat /proc/device-tree/compatible'
+  dt_top='ls -l /proc/device-tree';fdt_available='ls -l /sys/firmware/fdt'
+  nand_type='cat /sys/class/mtd/mtd0/type';nand_writesize='cat /sys/class/mtd/mtd0/writesize'
+  nand_oobsize='cat /sys/class/mtd/mtd0/oobsize';nand_erasesize='cat /sys/class/mtd/mtd0/erasesize'
  }
  foreach($name in $cmds.Keys){
   $report.adb[$name]=Adb "-s $device shell $($cmds[$name])" 6000

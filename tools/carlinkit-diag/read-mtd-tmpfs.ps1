@@ -15,14 +15,14 @@ $ChunkBytes=262144
 $PagesPerChunk=$ChunkBytes/4096
 
 function Invoke-AdbChecked {
- param([string[]]$CommandArgs,[int]$TimeoutMs=20000)
+ param([string]$Arguments,[int]$TimeoutMs=20000)
  $p=[System.Diagnostics.Process]::new()
  $p.StartInfo.FileName=$AdbExe
  $p.StartInfo.UseShellExecute=$false
  $p.StartInfo.CreateNoWindow=$true
  $p.StartInfo.RedirectStandardOutput=$true
  $p.StartInfo.RedirectStandardError=$true
- foreach($arg in $CommandArgs){[void]$p.StartInfo.ArgumentList.Add($arg)}
+ $p.StartInfo.Arguments=$Arguments
  $started=$false
  try{
   [void]$p.Start()
@@ -77,9 +77,8 @@ try{
     try{
      # Only the read-only MTD char device is opened. The output is temporary
      # RAM-backed /tmp (verified separately from /proc/mounts).
-     $null=Invoke-AdbChecked -CommandArgs @('-s',$Device,'shell',
-       "dd if=/dev/$Mtd of=$remote bs=4096 skip=$skip count=$PagesPerChunk 2>/dev/null")
-     $null=Invoke-AdbChecked -CommandArgs @('-s',$Device,'pull',$remote,$chunk)
+     $null=Invoke-AdbChecked -Arguments "-s $Device shell dd if=/dev/$Mtd of=$remote bs=4096 skip=$skip count=$PagesPerChunk 2>/dev/null"
+     $null=Invoke-AdbChecked -Arguments ('-s {0} pull {1} "{2}"' -f $Device,$remote,$chunk)
      if(-not (Test-Path -LiteralPath $chunk -PathType Leaf)){throw 'Missing ADB sync chunk'}
      $length=(Get-Item -LiteralPath $chunk).Length
      if($length -ne $ChunkBytes){throw "Unexpected binary chunk length: $length"}
@@ -88,7 +87,7 @@ try{
     }finally{
      # Must clean remote tmpfs regardless of pull/checksum outcome.
      try{
-      $null=Invoke-AdbChecked -CommandArgs @('-s',$Device,'shell',"rm -f $remote")
+      $null=Invoke-AdbChecked -Arguments "-s $Device shell rm -f $remote"
      }catch{Write-Warning 'Could not confirm remote temporary file cleanup';throw}
      if(Test-Path -LiteralPath $chunk){Remove-Item -LiteralPath $chunk -Force}
     }

@@ -62,7 +62,7 @@ DRAM values copied from the **private stock DTB**, not assumed from upstream: DD
 
 **Still unverified (must be resolved before any boot attempt):**
 
-- NAND manufacturer and ID: the prototype still inherits `0xd8:0x81` from the *reference* V851S3 config. The **actual target's JEDEC ID is not confirmed**.
+- NAND manufacturer and ID: the prototype still inherits `0xd8:0x81` from the *reference* V851S3 config. The **actual target's JEDEC ID is not confirmed**. A follow-up temporary root-ADB probe found the MTD device bound to `spi0.0`; `dmesg | grep -i nand` returned no lines, so it did **not** identify the chip. The probe automatically restored the laptop's Wi-Fi and stopped temporary ADB.
 - SPL loader expects a FIT boot image in the vendor `uboot` MTD address range, but the existing factory image's header/boot stages and bad-block treatment have not been matched. The current `FIRST_BLOCK=4, BLOCK_COUNT=12` merely bounds the 3 MiB MTD1 region.
 - DDR calibration values from a Linux device tree do not prove that U-Boot can initialize this particular RAM controller; the reference's U-Boot DRAM driver and SoC selection still need a non-destructive boot test.
 - Kernel FIT load, overlapping memory reservations, and MFi/SDIO/USB runtime support remain untested.

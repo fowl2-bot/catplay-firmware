@@ -8,6 +8,7 @@ param(
  [switch]$BackupSmallPartitions,
  [switch]$ProbeSecureStorage,
  [switch]$BackupSys,
+ [switch]$ProbeNand,
  [ValidateRange(1,492)][int]$SysMaxNewChunks=492,
  [string]$RunId,
  [string]$HomeProfile,
@@ -105,6 +106,7 @@ try {
  if($BackupSmallPartitions){$diagArgs+='-BackupSmallPartitions'}
  if($ProbeSecureStorage){$diagArgs+='-ProbeSecureStorage'}
  if($BackupSys){$diagArgs+=@('-BackupSys','-SysMaxNewChunks',"$SysMaxNewChunks")}
+ if($ProbeNand){$diagArgs+='-ProbeNand'}
  & $shell @diagArgs *> $diagOutput
  $diagExit=$LASTEXITCODE
  Write-Log "Diagnostic exit=$diagExit; output=$diagOutput."

@@ -4,6 +4,7 @@ param(
  [switch]$Execute,
  [switch]$Watchdog,
  [switch]$ReadOnlyPilot,
+ [switch]$BackupBoot0,
  [string]$RunId,
  [string]$HomeProfile,
  [string]$TargetProfile = 'VehiConn_5CCD',
@@ -96,6 +97,7 @@ try {
  Write-Log 'Connected to dongle Wi-Fi; running diagnostic script in local Windows PowerShell.'
  $diagArgs=@('-NoLogo','-NoProfile','-File',$diag,'-StartAdb','-NoPrompt')
  if($ReadOnlyPilot){$diagArgs+='-ReadOnlyPilot'}
+ if($BackupBoot0){$diagArgs+='-BackupBoot0'}
  & $shell @diagArgs *> $diagOutput
  $diagExit=$LASTEXITCODE
  Write-Log "Diagnostic exit=$diagExit; output=$diagOutput."

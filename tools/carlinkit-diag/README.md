@@ -35,6 +35,8 @@ All normal USB and Wi-Fi inventory scripts are read-only. **Exception:** `window
 
 ## Local WSL workspace and current ADB test
 
+Windows **PowerShell 7.7** is installed and its execution of the diagnostic test was verified in preflight mode (including correct ADB host startup); the active dongle test remains pending. Prefer `pwsh` for new Windows scripts. The original Windows PowerShell versions remain usable where necessary.
+
 The laptop has a **sparse checkout** at `~/src/catplay-firmware`, on branch `research/carlinkit-diagnostics`, containing only `tools/carlinkit-diag` (plus Git metadata). To receive scripts committed upstream, run `git pull --ff-only` from that directory. GitHub authentication is still needed for direct local `git push`; we currently publish via the connected GitHub integration and pull into WSL.
 
 Raw results are local and Git-ignored under `tools/carlinkit-diag/reports/`; several previous Windows USB ETW and Wi-Fi inventory captures have been copied there. Do **not** push serials, device identifiers or raw ETL/binary firmware to the public fork. Commit sanitised analyses to the docs instead.
@@ -42,7 +44,7 @@ Raw results are local and Git-ignored under `tools/carlinkit-diag/reports/`; sev
 A copy of the current opt-in ADB test and Google's portable `adb.exe` have been staged in Windows Temp. In **Windows PowerShell**, while connected to normal Wi-Fi, start:
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File "$env:TEMP\carlinkit-wifi-adb-test.ps1" -StartAdb
+pwsh -NoProfile -File "$env:TEMP\carlinkit-wifi-adb-test.ps1" -StartAdb
 ```
 
 When prompted, join the dongle Wi-Fi, then press Enter. It targets only `192.168.50.100`. If the documented CGI method works, it uses ADB for read-only CPU, RAM, MTD, G2D and FEL-sysfs inventory, then tries to stop ADB. Its report is written locally under `%TEMP%\carlinkit-diag-reports`; reconnect to normal Wi-Fi when done so we can inspect it from WSL. **First live result:** the CGI request was followed by an open TCP 5555 listener, but Windows ADB timed out while the initial firewall prompt was unresolved. The script now starts the local ADB server first and verifies an ADB protocol handshake before connecting. The revised test has not yet been exercised on this dongle; see the no-disassembly research notes.

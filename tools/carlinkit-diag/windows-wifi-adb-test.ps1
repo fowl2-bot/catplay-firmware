@@ -1,5 +1,5 @@
 # One-shot, opt-in ADB test on user's own V851SE. No firmware writes or persistent changes.
-param([switch]$StartAdb,[switch]$NoPrompt,[switch]$ReadOnlyPilot)
+param([switch]$StartAdb,[switch]$NoPrompt,[switch]$ReadOnlyPilot,[switch]$BackupBoot0)
 $ErrorActionPreference='Stop'
 $ip='192.168.50.100';$device=$ip+':5555'
 $adb=Join-Path $env:TEMP 'carlinkit-platform-tools\platform-tools\adb.exe'
@@ -235,6 +235,28 @@ try{
    $report.adb.boot0Pilot=@{status='refused-tmp-not-verified-tmpfs'}
   }
  }
+ if($BackupBoot0){
+  if($report.adb.mounts.stdout -notmatch '(?m)^tmpfs\s+/tmp\s+tmpfs\s'){
+   throw 'Refusing backup: RAM-backed /tmp not verified'
+  }
+  $backupTool=Join-Path $env:TEMP 'carlinkit-read-mtd-tmpfs.ps1'
+  if(-not(Test-Path -LiteralPath $backupTool -PathType Leaf)){
+   throw 'RAM-backed backup helper not staged'
+  }
+  $backupDir=Join-Path $env:LOCALAPPDATA 'Carlinkit\private-backups\v851se'
+  $shell=(Get-Process -Id $PID).Path
+  Write-Host 'Reading 1 MiB from boot0ro via 256 KiB tmpfs chunks, twice...'
+  $lines=@(& $shell -NoLogo -NoProfile -File $backupTool -AdbExe $adb -Device $device -OutputDirectory $backupDir)
+  if($LASTEXITCODE -ne 0){throw "Read-only backup helper failed (exit $LASTEXITCODE)"}
+  $jsonLine=@($lines|Where-Object{$_ -is [string] -and $_.TrimStart().StartsWith('{')})|Select-Object -Last 1
+  if(-not $jsonLine){throw 'No backup verification metadata returned'}
+  $report.adb.boot0Backup=$jsonLine|ConvertFrom-Json
+  if($report.adb.boot0Backup.status -ne 'ok' -or -not $report.adb.boot0Backup.twoIndependentReadsMatch){
+   throw 'Read-only backup not independently verified'
+  }
+  Write-Host 'Read-only boot0 backup complete: exactly 1 MiB; two matching hashes.'
+ }
+
 }finally{
  if($StartAdb -and $report.start -and $report.start -ne 'skipped: already open' -and $report.after -eq 'open'){
   $report.cleanup.adbStop=Adb "-s $device shell killall adbd" 3500

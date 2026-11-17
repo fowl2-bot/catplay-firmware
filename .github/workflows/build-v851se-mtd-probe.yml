@@ -23,7 +23,7 @@ jobs:
       - name: Install ARMv7 cross compiler
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends gcc-arm-linux-gnueabihf binutils-arm-linux-gnueabihf
+          sudo apt-get install -y --no-install-recommends gcc-arm-linux-gnueabihf binutils-arm-linux-gnueabihf libc6-dev-armhf-cross linux-libc-dev-armhf-cross
       - name: Compile static ARM Linux probe
         run: |
           mkdir -p dist

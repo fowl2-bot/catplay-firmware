@@ -116,7 +116,7 @@ try{
     $sha|Set-Content -LiteralPath "$file.sha256.new" -Encoding ascii
     Move-Item -LiteralPath "$file.sha256.new" -Destination "$file.sha256"
     $new++
-    if($new -eq 1 -or $new%10 -eq 0){Write-Host "sys pass $pass: $new new chunks, latest $i/$($ChunkCount-1)"}
+    if($new -eq 1 -or $new%10 -eq 0){Write-Host "sys pass ${pass}: $new new chunks, latest $i/$($ChunkCount-1)"}
    }finally{
     try{
      $null=Invoke-AdbChecked -Stage 'delete remote RAM chunk' -TimeoutMs 5000 -Arguments "-s $Device shell rm -f $remote"

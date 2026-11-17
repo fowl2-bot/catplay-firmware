@@ -24,6 +24,8 @@ Full instructions: **[USB-FIRST-SESSION.md](docs/USB-FIRST-SESSION.md)**.
 | `windows-usb-etw.ps1` | Windows USB enumeration ETW trace | Host-side trace only; requires Administrator |
 | `windows-wifi-readonly.ps1` | Offline Wi-Fi service and firmware inventory | Local TCP connects and one known GET |
 | `windows-wifi-adb-test.ps1` | **Explicit opt-in** one-shot CGI ADB test + Linux inventory | Starts and attempts to stop `adbd`; no flash or reboot |
+| `windows-wifi-cycle.ps1` | Autonomous Windows Wi-Fi change, ADB capture, restore + watchdog | Temporarily changes connected Wi-Fi; no firmware writes |
+| `windows-wifi-launch.ps1` | Start the Wi-Fi cycle detached from WSL/tmux | Launches cycle so the remote connection may drop safely |
 | `ondevice-readonly.sh` | Optional authenticated device-shell inventory: RAM, MTD, graphics, USB, device tree | Reads `/proc`, `/sys` and device-node filenames; **no writes** |
 | `carlinkit_diag.py` | Offline `.swu` checks, component comparisons, one HTTP GET to `getversion.cgi` | Offline or *one* read-only GET |
 | `firmware_evidence.py` | Offline U-Boot CRC verification, boot container metadata, vendor update stages | Offline only |
@@ -48,6 +50,20 @@ pwsh -NoProfile -File "$env:TEMP\carlinkit-wifi-adb-test.ps1" -StartAdb
 ```
 
 When prompted, join the dongle Wi-Fi, then press Enter. It targets only `192.168.50.100`. It starts temporary ADB over the stock web interface, verifies a real ADB handshake, collects read-only CPU, RAM, MTD, G2D, Cedar, drivers and FEL-sysfs inventory, then tries to stop ADB. Its report is written locally under `%TEMP%\carlinkit-diag-reports`; reconnect to normal Wi-Fi when done so we can inspect it from WSL. **Confirmed live result (2026-11-17):** the CGI request timed out (expected while the spawned service runs), TCP 5555 opened, the probe received ADB `CNXN`, `adb connect` and shell commands succeeded, and cleanup closed TCP 5555. See [live shell and hardware findings](docs/V851SE-NO-DISASSEMBLY-ACCESS.md#2026-11-17-adb-shell-confirmed-on-the-actual-v851se). Raw device results are private. The latest script also waits for Wi-Fi HTTP readiness to avoid repeating an initially timed-out run.
+
+## Unattended Wi-Fi diagnostics
+
+**Proven on the user's V851SE:** Windows switched from the home network to the dongle Wi-Fi, ran the full root-ADB inventory, stopped ADB and restored the home network in **39 seconds**, without manual intervention. The Windows-side process continues even while the WSL tunnel disconnects.
+
+When asked to run another capture, trigger from the existing `carplay` tmux session using the already-staged Windows launcher:
+
+```powershell
+pwsh.exe -NoProfile -File "C:\Users\fowlt\AppData\Local\Temp\carlinkit-wifi-launch.ps1"
+```
+
+For a no-network-change test, append `-DryRun`. The launcher returns the run ID immediately, with private Windows logs under `%TEMP%\carlinkit-diag-reports\wifi-cycle-<run-id>*`. The cycle joins the **saved** dongle WLAN profile, executes `windows-wifi-adb-test.ps1 -StartAdb -NoPrompt`, restores the original WLAN in a `finally` block, and starts an independent **210-second restoration watchdog** in case the main process crashes. A successful capture is also copied through the verified `\\wsl.localhost\Ubuntu\...` share into the Git-ignored local `reports/v851se/adb/` folder; script arguments can override the destination.
+
+This is deliberately a **manually triggered on-demand task**, not a persistent Wi-Fi service or recurring job. The scripts do not reveal WLAN credentials, upload raw captures, persist a root service, flash vendor firmware or enter FEL. The user's initial approval to start temporary ADB applies to this diagnostic workflow. The logs and raw reports may contain private device information and are not committed.
 
 ## Offline firmware checks
 

@@ -45,7 +45,7 @@ A copy of the current opt-in ADB test and Google's portable `adb.exe` have been 
 powershell -NoProfile -ExecutionPolicy Bypass -File "$env:TEMP\carlinkit-wifi-adb-test.ps1" -StartAdb
 ```
 
-When prompted, join the dongle Wi-Fi, then press Enter. It targets only `192.168.50.100`. If the documented CGI method works, it uses ADB for read-only CPU, RAM, MTD, G2D and FEL-sysfs inventory, then tries to stop ADB. Its report is written locally under `%TEMP%\carlinkit-diag-reports`; reconnect to normal Wi-Fi when done so we can inspect it from WSL. **This active test is not yet verified against this particular firmware.**
+When prompted, join the dongle Wi-Fi, then press Enter. It targets only `192.168.50.100`. If the documented CGI method works, it uses ADB for read-only CPU, RAM, MTD, G2D and FEL-sysfs inventory, then tries to stop ADB. Its report is written locally under `%TEMP%\carlinkit-diag-reports`; reconnect to normal Wi-Fi when done so we can inspect it from WSL. **First live result:** the CGI request was followed by an open TCP 5555 listener, but Windows ADB timed out while the initial firewall prompt was unresolved. The script now starts the local ADB server first and verifies an ADB protocol handshake before connecting. The revised test has not yet been exercised on this dongle; see the no-disassembly research notes.
 
 ## Offline firmware checks
 

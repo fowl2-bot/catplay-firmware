@@ -18,24 +18,35 @@ Target: the user's Allwinner V851SE Yunlian Carlinkit dongle. The stock 4.9.191 
 - No standalone `nanddump` under `/usr/sbin`, `/sbin` or `/bin`. BusyBox applet availability is **not established**.
 - The kernel did not expose a useful NAND manufacturer ID in the read-only `dmesg` probe. Upstream [issue #22](https://github.com/catplay-labs/catplay-firmware/issues/22) reports the same SoC/RAM/MTD partition sizes with FORESEE F35SQA001G. However [XFEL's chip database](https://github.com/xboot/xfel/blob/main/spinand.c) specifies 2048-byte pages, 64-byte OOB and 128 KiB blocks for that chip, **not** our 4096/128/256 KiB geometry. It must not be assumed compatible.
 
-## Read-only backup progress (2026-11-17)
+## Read-only backup progress (2026-11-17, independently verified)
 
-The following backups were captured **privately on Windows**, outside the source checkout, using `/dev/mtdNro`. The established transfer mechanism is 256 KiB at a time: read NAND into stock kernel RAM-backed `/tmp`, binary-safe ADB sync pull, then delete the remote RAM file. Each complete partition was read **twice independently**, and both resulting SHA-256 hashes matched. Host-side recomputation also matched each private manifest.
+**All four MTD partitions have been read in full into private Windows host files.** The reads do **not** constitute a full physical NAND or tested recovery image.
 
 | MTD | Expected bytes | Status |
 |---|---:|---|
-| `boot0` (`mtd0ro`) | 1,048,576 | **Verified two-pass backup** |
-| `uboot` (`mtd1ro`) | 3,145,728 | **Verified two-pass backup** |
-| `secure_storage` (`mtd2ro`) | 1,048,576 | **Verified two-pass backup**; an earlier interrupted ADB pull was retried |
-| `sys` (`mtd3ro`) | 128,974,848 | **Partial resumable capture**: last confirmed 145/492 SHA-256-checked chunks (36.25 MiB), first pass only, 19:38 AEDT |
+| `boot0` (`mtd0ro`) | 1,048,576 | **Complete, two identical reads, host SHA-256 verified** |
+| `uboot` (`mtd1ro`) | 3,145,728 | **Complete, two identical reads, host SHA-256 verified** |
+| `secure_storage` (`mtd2ro`) | 1,048,576 | **Complete, two identical reads, host SHA-256 verified** |
+| `sys` (`mtd3ro`) | 128,974,848 | **Two complete independent reads, each with internally valid chunks and UBI headers; 78 of 492 blocks changed between reads** |
 
-The three verified backups total **5 MiB**. Private binaries and adjacent `.manifest.json` files live beneath `%LOCALAPPDATA%\\Carlinkit\\private-backups\\v851se`; **never upload these backups to GitHub or CI**. These files have **not been separately encrypted**; keep them on the private host and use a portable encrypted archive before transferring them elsewhere. Partial files were removed after failed attempts, and Windows Wi-Fi was restored by the independent watchdog on all recorded cycles.
+### Acquisition and verification
 
-The `sys` capture uses `read-mtd-sys.ps1` and `run-sys-backup-cycles.ps1` to checkpoint each 256 KiB chunk separately in `%LOCALAPPDATA%\\Carlinkit\\private-backups\\v851se\\sys-readonly\\pass-1` and `pass-2`. A sidecar SHA-256 validates each completed chunk before reuse. The driver stops at a bounded time/cycle limit, aborts on persistent ADB errors, and insists that Windows Wi-Fi be restored between cycles. Live stock MTD3 sysfs initially reported `bad_blocks=0`, `bbt_blocks=0`, `ecc_failures=0`, `corrected_bits=0`; these are **not** proof of a complete bad-block/OOB map.
+- Device: stock Linux 4.9.191, temporary root ADB via dongle Wi-Fi. Read-only MTD character devices exclusively; no flash writes, erase, or reboot.
+- Per transfer: 256 KiB read from `/dev/mtdNro` to the device's verified RAM-backed `/tmp`, followed by binary-safe `adb pull`, deletion of the RAM file, and host SHA-256 checkpoint. The old ADB daemon intermittently rejects pulls; bounded retries and resumable checkpoints recover without skipping unreadable blocks.
+- The `sys` volume was captured as 492 × 256 KiB for **each** pass (123 MiB each). The bounded Windows supervisor finished seven additional cycles on **2026-11-17 at 19:57 AEDT**, restoring the original Wi-Fi profile between cycles.
+- Every **984/984** `sys` chunk had the correct length and independently recomputed SHA-256 matching its sidecar.
+- `assemble-sys.py` created two **separate** 128,974,848-byte `sys` images from the chunks, with independently verified full-image SHA-256 manifest records. The two copies were **not merged**.
+- The `sys` passes differ in **78** eraseblocks. On detailed comparison, the median changed eraseblock differs by only five bytes, and most differences involve UBI erase counter/volume-ID headers; active UBI can migrate blocks and change erase counts. These are genuine differences between complete reads, **not a transfer-integrity error**. They mean neither read can be claimed to be an atomic filesystem snapshot.
+- `verify-ubi-headers.py` independently validated **all 492/492 UBI erase-counter headers** in each image by checking the stored CRC. All UBI VID headers present are structurally valid and have matching CRC: pass 1 has **344 active / 148 erased**, pass 2 has **348 active / 144 erased**. All 492 eraseblocks in both images start with the `UBI#` magic.
+- During initial read-only diagnosis, MTD3 sysfs reported `bad_blocks=0`, `bbt_blocks=0`, `ecc_failures=0`, `corrected_bits=0`. These counters do **not** amount to a native physical bad-block or OOB image.
 
-The independent Windows supervisor was launched after the 145-chunk checkpoint, but the WSL remote shell connection was lost during its subsequent Wi-Fi switching, so **later progress has not been verified in this record**. Consult `sys-readonly\\status.json` and `%TEMP%\\carlinkit-diag-reports\\sys-backup-supervisor.log` on the Windows host for the authoritative current state. Do not promote a partial capture into a full backup.
+### Private storage and remaining limitations
 
-These are **ECC-corrected data-stream copies, not restoration-grade NAND images**. They exclude OOB, native bad-block maps, boot-ROM formatting information and verification of a compatible restore mechanism. Also, the live `sys` UBI partition may change while mounted, so a two-pass raw read is not necessarily an atomic snapshot. Preserve the current working dongle firmware.
+All files stay below `%LOCALAPPDATA%\\Carlinkit\\private-backups\\v851se` on the Windows laptop, **outside Git**. The three small partitions retain their `.bin` files and manifests. The `sys-readonly` directory retains all original checkpointed chunks, and its parent contains `v851se-sys-pass1-ecc-corrected.bin`, `v851se-sys-pass2-ecc-corrected.bin`, and `v851se-sys-two-pass-manifest.json`.
+
+Never upload these images, factory secrets, or log contents to GitHub or CI. The private files have **not** been separately encrypted; protect them at rest and encrypt before transferring elsewhere.
+
+**Critical:** these are ECC-corrected **MTD data-stream** backups, not recovery-grade physical NAND dumps. They omit per-page OOB data, the original physical bad-block mapping, and an independently tested restore/FEL route. The `sys` UBI volume was active throughout capture, so **neither pass is an atomic, consistent volume snapshot**. Preserve the working stock firmware and do not flash the experimental port.
 
 ## Safe preparation sequence
 
@@ -53,4 +64,4 @@ These are **ECC-corrected data-stream copies, not restoration-grade NAND images*
 - Cannot reliably restore laptop Wi-Fi after ADB capture.
 - No demonstrated compatible FEL/bootloader recovery process.
 
-**Current gate:** the three small MTD partitions have verified backups. The `sys` partition is only partially captured at the last confirmed checkpoint; complete status, physical OOB/bad-block preservation, the NAND chip ID and a tested restore route remain **unverified**. The experimental U-Boot artifacts in this fork must not be flashed.
+**Current gate:** full ECC-corrected read-only data copies of all 128 MiB MTD partitions are now retained privately. Physical OOB/bad-block preservation, the NAND chip ID, an atomic live UBI snapshot, and a tested restore route remain **unverified**. Do not flash the experimental U-Boot or kernel. The experimental U-Boot artifacts in this fork must not be flashed.

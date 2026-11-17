@@ -1,0 +1,42 @@
+name: V851SE bring-up static checks
+
+on:
+  push:
+    branches:
+      - 'port/v851se-*'
+    paths:
+      - '.github/workflows/v851se-static.yml'
+      - '.ci/check-v851se-config.py'
+      - 'meta-sunxi/conf/machine/v851se-yunlian.conf'
+      - 'meta-sunxi/recipes-bsp/u-boot/**'
+      - 'meta-sunxi/recipes-kernel/v851s3-dtb/**'
+  pull_request:
+    paths:
+      - '.github/workflows/v851se-static.yml'
+      - '.ci/check-v851se-config.py'
+      - 'meta-sunxi/conf/machine/v851se-yunlian.conf'
+      - 'meta-sunxi/recipes-bsp/u-boot/**'
+      - 'meta-sunxi/recipes-kernel/v851s3-dtb/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  safety-invariants:
+    name: V851SE hardware and build invariants
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Validate build-only board invariants
+        run: python3 .ci/check-v851se-config.py
+      - name: Check parser syntax
+        run: python3 -m py_compile .ci/check-v851se-config.py tools/carlinkit-diag/dtb-summary.py
+      - name: Assert private hardware blobs are not tracked
+        run: |
+          if git ls-files | grep -Ei '(^|/)(v851se-stock-fdt-.*\.dtb|v851se-adb-.*\.json|.*nand.*\.dump)$'; then
+            echo 'Unexpected private V851SE dump tracked' >&2
+            exit 1
+          fi

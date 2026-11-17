@@ -21,7 +21,8 @@ def padded(data):
 
 
 def sample_dtb():
-    names = ("model", "#address-cells", "#size-cells", "device_type", "reg", "compatible")
+    names = ("model", "#address-cells", "#size-cells", "device_type", "reg", "compatible",
+             "phandle", "allwinner,pins", "pinctrl-0")
     strings = b""
     offsets = {}
     for name in names:
@@ -44,6 +45,13 @@ def sample_dtb():
         prop("device_type", b"memory\0"),
         prop("reg", word(0x40000000) + word(0x04000000)),
         word(2),
+        begin("pinctrl@0"),
+        prop("phandle", word(42)),
+        prop("allwinner,pins", b"PC0\0PC2\0PC3\0"),
+        word(2),
+        begin("spi@0"),
+        prop("pinctrl-0", word(42)),
+        word(2),
         word(2),
         word(9),
     ))
@@ -65,6 +73,13 @@ class DtbSummaryTests(unittest.TestCase):
         self.assertIn("V851SE test board", output.getvalue())
         self.assertIn("64 MiB", output.getvalue())
         self.assertIn("allwinner,v851se", output.getvalue())
+
+    def test_pinctrl_phandle_resolves_only_pin_names(self):
+        nodes = parse_dtb(sample_dtb())
+        output = StringIO()
+        with redirect_stdout(output):
+            print_summary(nodes, r"spi@0")
+        self.assertIn("pinctrl-0=PC0,PC2,PC3", output.getvalue())
 
     def test_bad_magic_rejected(self):
         data = bytearray(sample_dtb())

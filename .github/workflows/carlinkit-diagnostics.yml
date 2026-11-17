@@ -33,12 +33,13 @@ jobs:
         run: python -m unittest discover -s tests -v
       - name: Compile Python sources
         working-directory: tools/carlinkit-diag
-        run: python -m compileall -q carlinkit_diag.py firmware_evidence.py usb_probe.py assemble-sys.py verify-ubi-headers.py inspect-ubi-volumes.py scripts tests
+        run: python -m compileall -q carlinkit_diag.py firmware_evidence.py usb_probe.py assemble-sys.py verify-ubi-headers.py inspect-ubi-volumes.py verify-sunxi-boot-copies.py scripts tests
       - name: Offline MTD assembly and UBI header verification self-tests
         working-directory: tools/carlinkit-diag
         run: |
           python assemble-sys.py --self-test
           python verify-ubi-headers.py --self-test
+          python verify-sunxi-boot-copies.py --selftest
       - name: Check tracked files for firmware/keys/large binaries
         working-directory: tools/carlinkit-diag
         run: python scripts/check_tracked_files.py

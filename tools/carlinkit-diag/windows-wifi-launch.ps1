@@ -7,6 +7,7 @@ param(
  [switch]$BackupSmallPartitions,
  [switch]$ProbeSecureStorage,
  [switch]$BackupSys,
+ [switch]$ProbeNand,
  [ValidateRange(1,492)][int]$SysMaxNewChunks=492,
  [string]$ReportDirectory = '\\wsl.localhost\Ubuntu\home\user\src\catplay-firmware\tools\carlinkit-diag\reports\v851se\adb'
 )
@@ -23,6 +24,7 @@ if($BackupBoot0){$arguments+=' -BackupBoot0'}
 if($BackupSmallPartitions){$arguments+=' -BackupSmallPartitions'}
 if($ProbeSecureStorage){$arguments+=' -ProbeSecureStorage'}
 if($BackupSys){$arguments+=' -BackupSys -SysMaxNewChunks '+$SysMaxNewChunks}
+if($ProbeNand){$arguments+=' -ProbeNand'}
 if(-not $DryRun){
  $arguments+=' -Execute'
  if($ReportDirectory){$arguments+=' -ReportDirectory "'+$ReportDirectory+'"'}

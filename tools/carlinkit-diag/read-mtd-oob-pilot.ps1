@@ -1,4 +1,4 @@
-# V851SE private read-only MTD ioctl/OOB pilot. No flash writes.
+# V851SE private read-only MTD geometry/badblock probe. OOB reads disabled after kernel/ABI error.
 param([Parameter(Mandatory)][string]$AdbExe,[Parameter(Mandatory)][string]$Device,[Parameter(Mandatory)][string]$OutputDirectory,[string]$ProbeExe=(Join-Path $env:TEMP 'v851se-mtd-ro-probe.armhf'))
 $ErrorActionPreference='Stop'
 $remote='/tmp/v851se-mtd-ro-probe'
@@ -51,69 +51,11 @@ try {
   $report.badblocks['mtd'+$part]=Invoke-Adb @('-s',$Device,'shell',$remote,'--badblocks',$dev) 12000
  }
  $null=New-Item -ItemType Directory -Path $OutputDirectory -Force
- # Include adjacent pages and another partition to distinguish an unsupported
- # ioctl from a bad argument or region-specific NAND controller behaviour.
- foreach($entry in @('3:0','3:1','3:64','1:0','0:1')){
-  $parts=$entry.Split(':')
-  $part=[int]$parts[0]
-  $page=[int]$parts[1]
-  $dev='/dev/mtd'+$part+'ro'
-  $remoteOob='/tmp/v851se-oob-mtd'+$part+'-p'+$page+'-'+$stamp+'.bin'
-  $remoteFiles+=$remoteOob
-  $r=Invoke-Adb @('-s',$Device,'shell',$remote,'--oob',$dev,"$page",$remoteOob) 12000
-  $record=[ordered]@{partition=$part;page=$page;status=$r.status;stdout=$r.stdout;stderr=$r.stderr}
-  # Vendor adbd reports shell exit 0 even when the command exited nonzero.
-  # Require an explicit successful read marker, never assume exit status.
-  if($r.status -eq 0 -and $r.stdout -match 'oob_read=ok\s+page='){
-   $local=Join-Path $OutputDirectory ('v851se-mtd'+$part+'-page'+$page+'-oob-'+$stamp+'.bin')
-   $pulled=$false
-   for($attempt=1;$attempt -le 4;$attempt++){
-    $x=Invoke-Adb @('-s',$Device,'pull',$remoteOob,$local) 12000
-    if($x.status -eq 0 -and (Test-Path -LiteralPath $local) -and (Get-Item -LiteralPath $local).Length -eq 128){
-     $record.sha256=(Get-FileHash -LiteralPath $local -Algorithm SHA256).Hash.ToLowerInvariant()
-     $record.bytes=128
-     $record.localFile=$local
-     $pulled=$true
-     break
-    }
-   }
-   if(-not $pulled){
-    # Vendor adbd rejects binary sync/pull sometimes. Hex text is safe over
-    # its PTY-only shell, unlike streaming raw bytes through that PTY.
-    $dump=Invoke-Adb @('-s',$Device,'shell','hexdump','-v','-C',$remoteOob) 8000
-    if($dump.status -ne 0){
-     $record.status='binary-and-text-transfer-failed'
-     $record.transferError=$dump.stderr
-    }else{
-     $bytes=[System.Collections.Generic.List[byte]]::new()
-     foreach($line in ($dump.stdout -split '[\r\n]+')){
-      if($line -notmatch '^[0-9a-fA-F]{8}\s+'){continue}
-      $lhs=($line -split '\|',2)[0]
-      if($lhs.Length -le 8){continue}
-      foreach($match in [regex]::Matches($lhs.Substring(8),'(?i)\b[0-9a-f]{2}\b')){
-       $bytes.Add([Convert]::ToByte($match.Value,16))
-      }
-     }
-     if($bytes.Count -ne 128){
-      $record.status='hex-transfer-wrong-byte-count'
-      $record.hexDecodedBytes=$bytes.Count
-     }else{
-      [System.IO.File]::WriteAllBytes($local,$bytes.ToArray())
-      $record.sha256=(Get-FileHash -LiteralPath $local -Algorithm SHA256).Hash.ToLowerInvariant()
-      $record.bytes=128
-      $record.localFile=$local
-      $record.transfer='canonical-hex-over-pty'
-      $record.status=0
-      $pulled=$true
-     }
-    }
-   }
-  }
-  if($r.status -eq 0 -and $r.stdout -notmatch 'oob_read=ok\s+page='){
-   $record.status='remote-command-failed-or-unsupported'
-  }
-  $report.oob+=$record
- }
+ # OOB reads intentionally disabled. The stock kernel returned EINVAL for
+ # MTD3 and subsequently reported a segmentation fault; repeated shell
+ # attempts timed out. A separate HTTP-only check confirmed port 80 alive.
+ # Retain this safe geometry/badblock-only diagnostic until driver review.
+ $report.oob=@(@{status='disabled-after-mtd3-einval-and-segfault';reason='Requires separate reviewed reader and explicit opt-in'})
  $report.status='complete'
 }catch{
  $report.status='error'

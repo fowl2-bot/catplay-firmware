@@ -27,9 +27,13 @@ The following backups were captured **privately on Windows**, outside the source
 | `boot0` (`mtd0ro`) | 1,048,576 | **Verified two-pass backup** |
 | `uboot` (`mtd1ro`) | 3,145,728 | **Verified two-pass backup** |
 | `secure_storage` (`mtd2ro`) | 1,048,576 | **Verified two-pass backup**; an earlier interrupted ADB pull was retried |
-| `sys` (`mtd3ro`) | 128,974,848 | **Not backed up** |
+| `sys` (`mtd3ro`) | 128,974,848 | **Partial resumable capture**: last confirmed 145/492 SHA-256-checked chunks (36.25 MiB), first pass only, 19:38 AEDT |
 
 The three verified backups total **5 MiB**. Private binaries and adjacent `.manifest.json` files live beneath `%LOCALAPPDATA%\\Carlinkit\\private-backups\\v851se`; **never upload these backups to GitHub or CI**. These files have **not been separately encrypted**; keep them on the private host and use a portable encrypted archive before transferring them elsewhere. Partial files were removed after failed attempts, and Windows Wi-Fi was restored by the independent watchdog on all recorded cycles.
+
+The `sys` capture uses `read-mtd-sys.ps1` and `run-sys-backup-cycles.ps1` to checkpoint each 256 KiB chunk separately in `%LOCALAPPDATA%\\Carlinkit\\private-backups\\v851se\\sys-readonly\\pass-1` and `pass-2`. A sidecar SHA-256 validates each completed chunk before reuse. The driver stops at a bounded time/cycle limit, aborts on persistent ADB errors, and insists that Windows Wi-Fi be restored between cycles. Live stock MTD3 sysfs initially reported `bad_blocks=0`, `bbt_blocks=0`, `ecc_failures=0`, `corrected_bits=0`; these are **not** proof of a complete bad-block/OOB map.
+
+The independent Windows supervisor was launched after the 145-chunk checkpoint, but the WSL remote shell connection was lost during its subsequent Wi-Fi switching, so **later progress has not been verified in this record**. Consult `sys-readonly\\status.json` and `%TEMP%\\carlinkit-diag-reports\\sys-backup-supervisor.log` on the Windows host for the authoritative current state. Do not promote a partial capture into a full backup.
 
 These are **ECC-corrected data-stream copies, not restoration-grade NAND images**. They exclude OOB, native bad-block maps, boot-ROM formatting information and verification of a compatible restore mechanism. Also, the live `sys` UBI partition may change while mounted, so a two-pass raw read is not necessarily an atomic snapshot. Preserve the current working dongle firmware.
 
@@ -49,4 +53,4 @@ These are **ECC-corrected data-stream copies, not restoration-grade NAND images*
 - Cannot reliably restore laptop Wi-Fi after ADB capture.
 - No demonstrated compatible FEL/bootloader recovery process.
 
-**Current gate:** the three small MTD partitions now have independently verified read-only data backups. The 123 MiB `sys` partition, OOB/bad-block handling, NAND chip ID, and a tested restore route are **not verified**. The experimental U-Boot artifacts in this fork must not be flashed.
+**Current gate:** the three small MTD partitions have verified backups. The `sys` partition is only partially captured at the last confirmed checkpoint; complete status, physical OOB/bad-block preservation, the NAND chip ID and a tested restore route remain **unverified**. The experimental U-Boot artifacts in this fork must not be flashed.

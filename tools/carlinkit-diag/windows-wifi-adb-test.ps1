@@ -6,7 +6,7 @@ $adb=Join-Path $env:TEMP 'carlinkit-platform-tools\platform-tools\adb.exe'
 $dir=Join-Path $env:TEMP 'carlinkit-diag-reports'
 $null=New-Item -ItemType Directory -Path $dir -Force
 $path=Join-Path $dir ('v851se-adb-'+[DateTime]::UtcNow.ToString('yyyyMMddTHHmmssZ')+'.json')
-$report=[ordered]@{tool='carlinkit-wifi-adb-v1';target=$ip;timeUTC=[DateTime]::UtcNow.ToString('o');initial=@{};start=$null;after=$null;adb=@{};cleanup=@{}}
+$report=[ordered]@{tool='carlinkit-wifi-adb-v2';target=$ip;timeUTC=[DateTime]::UtcNow.ToString('o');initial=@{};start=$null;after=$null;adb=@{};cleanup=@{}}
 function Port([int]$port) {
  $c=New-Object System.Net.Sockets.TcpClient
  try {
@@ -45,7 +45,54 @@ function Adb([string]$args,[int]$timeout=4500){
  }catch{return @{status='error';message=$_.Exception.Message}}
  finally{$p.Dispose()}
 }
+# Send a minimal ADB CNXN packet, without authentication attempts or shell commands.
+# AUTH or CNXN proves an ADB protocol peer is responding, not merely an open TCP port.
+function Probe-AdbProtocol {
+ $client=New-Object System.Net.Sockets.TcpClient
+ try {
+  $pending=$client.BeginConnect($ip,5555,$null,$null)
+  if(-not $pending.AsyncWaitHandle.WaitOne(1250)){return @{status='connect-timeout'}}
+  $client.EndConnect($pending)
+  $stream=$client.GetStream()
+  $stream.ReadTimeout=1800;$stream.WriteTimeout=1200
+  $payload=[System.Text.Encoding]::ASCII.GetBytes("host::"+[char]0)
+  $header=New-Object byte[] 24
+  $values=@(
+   [uint32]0x4e584e43, # CNXN
+   [uint32]0x01000001, # ADB version
+   [uint32]4096,
+   [uint32]$payload.Length,
+   [uint32](($payload | Measure-Object -Sum).Sum),
+   [uint32]0xB1A7B1BC  # CNXN XOR 0xffffffff
+  )
+  for($i=0;$i -lt $values.Count;$i++){
+   [System.Buffer]::BlockCopy([BitConverter]::GetBytes($values[$i]),0,$header,$i*4,4)
+  }
+  $stream.Write($header,0,$header.Length)
+  $stream.Write($payload,0,$payload.Length)
+  $reply=New-Object byte[] 24
+  $n=0
+  while($n -lt $reply.Length){
+   $got=$stream.Read($reply,$n,$reply.Length-$n)
+   if($got -eq 0){return @{status='disconnected';bytes=$n}}
+   $n+=$got
+  }
+  $command=[System.Text.Encoding]::ASCII.GetString($reply,0,4)
+  if($command -in @('AUTH','CNXN')){
+   return @{status='adb-response';command=$command}
+  }
+  return @{status='unexpected-response';command=$command;headerHex=[BitConverter]::ToString($reply)}
+ }catch{return @{status='error-or-timeout';detail=$_.Exception.Message}}
+ finally {$client.Close()}
+}
 try{
+ if($StartAdb){
+  # Initialise the laptop's ADB server while still online, before changing Wi-Fi.
+  # It listens on loopback port 5037; Windows firewall inbound access is unnecessary.
+  $report.adb.hostPreflight=Adb 'start-server' 12000
+  Write-Host "Local ADB server preflight: $($report.adb.hostPreflight.status)"
+  if($report.adb.hostPreflight.status -ne 0){Write-Warning 'ADB server may not be ready; continue with protocol-only check.'}
+ }
  if(-not $NoPrompt){Write-Host 'Connect Windows Wi-Fi to V851SE, then press Enter.';$null=Read-Host 'Ready'}
  $ips=@(Get-NetIPAddress -InterfaceAlias WiFi -AddressFamily IPv4 -ErrorAction SilentlyContinue|ForEach-Object IPAddress)
  $report.initial.wifiIPs=$ips
@@ -63,7 +110,13 @@ try{
  for($n=0;$n -lt 12;$n++){$report.after=Port 5555;if($report.after -eq 'open'){break};Start-Sleep -Milliseconds 500}
  Write-Host "After: ADB=$($report.after)"
  if($report.after -ne 'open'){return}
- $report.adb.connect=Adb "connect $device" 7000
+ $report.adb.protocol=Probe-AdbProtocol
+ Write-Host "ADB protocol: $($report.adb.protocol.status) $($report.adb.protocol.command)"
+ if($report.adb.protocol.status -ne 'adb-response'){
+  Write-Host 'Port is open but no valid ADB reply arrived. Skipping adb connect.'
+  return
+ }
+ $report.adb.connect=Adb "connect $device" 9000
  Write-Host "ADB connect: $($report.adb.connect.stdout)"
  $report.adb.state=Adb "-s $device get-state" 3500
  if($report.adb.state.stdout -ne 'device'){Write-Host 'ADB unavailable or authorisation required.';return}

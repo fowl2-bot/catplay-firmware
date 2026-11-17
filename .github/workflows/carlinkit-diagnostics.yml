@@ -50,7 +50,17 @@ jobs:
           foreach ($file in $files) {
             $tokens = $null
             $parseErrors = $null
-            [void][System.Management.Automation.Language.Parser]::ParseFile($file.FullName, [ref]$tokens, [ref]$parseErrors)
+            $ast = [System.Management.Automation.Language.Parser]::ParseFile($file.FullName, [ref]$tokens, [ref]$parseErrors)
+            $functions = $ast.FindAll({ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] }, $true)
+            foreach ($function in $functions) {
+              $parameters = @($function.Parameters)
+              if ($function.Body.ParamBlock) { $parameters += @($function.Body.ParamBlock.Parameters) }
+              foreach ($parameter in $parameters) {
+                if ($parameter.Name.VariablePath.UserPath -eq 'args') {
+                  throw "Reserved PowerShell automatic variable used as parameter: $($file.Name):$($function.Name) - args"
+                }
+              }
+            }
             if ($parseErrors.Count -gt 0) {
               $parseErrors | ForEach-Object { Write-Error $_.ToString() }
               throw "PowerShell syntax error: $($file.Name)"

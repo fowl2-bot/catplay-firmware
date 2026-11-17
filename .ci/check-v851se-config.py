@@ -107,6 +107,14 @@ def check() -> None:
 
     require('C2A_V851_UBOOT_DEFCONFIG = "v851se_yunlian_defconfig"' in machine,
             "Machine not selecting experimental U-Boot config")
+    require('MACHINEOVERRIDES = "v851:v851s:allwinner:v851se:${MACHINE}"' in machine,
+            "Machine must exclude the unrelated V851S3 Wooboobox PCB override")
+    require('C2A_KERNEL_EXTRA_CONFIG[CONFIG_I2C_GPIO] = "y"' in machine,
+            "V851SE must enable software I2C separately from hardware TWI3")
+    require('gpio_i2c0: i2c-gpio' in LINUX_DTS.read_text(),
+            "Missing distinct stock-compatible GPIO I2C bus")
+    require('i2c0 = &gpio_i2c0;' in LINUX_DTS.read_text(),
+            "GPIO I2C adapter number must be stable for MFi investigation")
     require('FIT_CONF_DEFAULT_DTB = "v851se-yunlian.dtb"' in machine,
             "Machine not selecting experimental kernel DT")
     require('UBOOT_DTB_LOADADDRESS = "0x43000000"' in machine,

@@ -76,7 +76,10 @@ def main() -> None:
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("image", type=Path, help="private ECC-corrected sys image")
     p.add_argument("--inventory", type=Path, help="public-safe SWU hash metadata JSON")
+    p.add_argument("--extract-verified-to", type=Path, help="PRIVATE destination for SHA-verified immutable boot/rootfs/recovery only")
     args = p.parse_args()
+    if args.extract_verified_to and not args.inventory:
+        raise ValueError("Refusing extraction without known original firmware hashes")
     if args.image.stat().st_size != PEB * PEBS:
         raise ValueError("unexpected sys MTD image size")
     layout = []
@@ -136,7 +139,21 @@ def main() -> None:
                 if len(selected) < e["size"]:
                     print("    SWU comparison: cannot fill expected length")
                 else:
-                    print(f"    cached firmware.swu {key}: expected length={e['size']}; exact SHA-256 match={hashlib.sha256(selected).hexdigest()==e['sha256']}")
+                    match = hashlib.sha256(selected).hexdigest() == e["sha256"]
+                    print(f"    cached firmware.swu {key}: expected length={e['size']}; exact SHA-256 match={match}")
+                    if args.extract_verified_to:
+                        if not match:
+                            raise ValueError(f"Refusing to extract nonmatching immutable component {key}")
+                        dest_dir = args.extract_verified_to.expanduser().resolve()
+                        if not dest_dir.is_dir():
+                            raise ValueError("Private extraction directory must already exist")
+                        if (dest_dir / ".git").exists():
+                            raise ValueError("Refusing extraction into a Git repository")
+                        suffix = ".squashfs" if key == "rootfs" else ".img"
+                        target = dest_dir / ("v851se-stock-" + key + suffix)
+                        with target.open("xb") as out:
+                            out.write(selected)
+                        print(f"    extracted verified {key} to private destination")
             if v["name"] == "recovery":
                 length = be32(payload, 12)
                 recorded = be32(payload, 24)

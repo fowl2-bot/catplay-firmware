@@ -24,6 +24,20 @@ jobs:
           submodules: recursive
           persist-credentials: false
 
+      - name: Checkout pinned CatPlay engine
+        uses: actions/checkout@v4
+        with:
+          repository: fowl2-bot/catplay
+          ref: 54ab42d657330d49eacb13099de6563a2922a240
+          path: catplay-source
+          persist-credentials: false
+
+      - name: Bundle engine sources for BitBake recipes
+        run: |
+          bash meta-catplay/scripts/create-src-bundle.sh "$GITHUB_WORKSPACE/catplay-source"
+          sha256sum meta-catplay/recipes-apps/files/catplay*.tar.gz
+          git -C catplay-source rev-parse HEAD
+
       - name: Reclaim runner disk
         uses: ./.github/actions/cleanup
         with:

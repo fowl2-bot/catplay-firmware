@@ -48,6 +48,28 @@ The original flash contains persistent and device-specific data. **Do not publis
 
 Even a bootloader that **compiles** is not safe to run until memory, flash, pinmux and recovery assumptions are validated. Upstream produces a valid reference firmware for its *different* V851S3 board; it is not a vendor-compatible update for ours.
 
+## Experimental U-Boot candidate (branch `port/v851se-uboot`)
+
+A **non-flashable, compile-only** candidate is present in:
+
+- `meta-sunxi/recipes-bsp/u-boot/files/v851s3/v851se_yunlian_defconfig`
+- `meta-sunxi/recipes-bsp/u-boot/files/v851s3/board/sun8i-v851s-yunlian.dts`
+- `meta-sunxi/conf/machine/v851se-yunlian.conf`
+
+The default Yocto recipe remains unchanged for the upstream reference board; a machine-scoped `C2A_V851_UBOOT_DEFCONFIG` selects the new configuration. The candidate changes the U-Boot relocation/stack/BSS from addresses above 64 MiB to addresses within the known 0x40000000–0x44000000 DRAM window.
+
+DRAM values copied from the **private stock DTB**, not assumed from upstream: DDR2, 533 MHz, ZQ `0x7b7bf9`, PARA1 `0xd2`, PARA2 0, MR0 `0xe73`, MR1 2, MR2 0, TPR0 `0x471992`, TPR1 `0x131a10c`, TPR2 `0x57041`, TPR3 `0xb4787896`, TPR7 `0x1621121e`, TPR11 `0x22`, TPR12 `0x77`, TPR13 `0x34000100`.
+
+**Still unverified (must be resolved before any boot attempt):**
+
+- NAND manufacturer and ID: the prototype still inherits `0xd8:0x81` from the *reference* V851S3 config. The **actual target's JEDEC ID is not confirmed**.
+- SPL loader expects a FIT boot image in the vendor `uboot` MTD address range, but the existing factory image's header/boot stages and bad-block treatment have not been matched. The current `FIRST_BLOCK=4, BLOCK_COUNT=12` merely bounds the 3 MiB MTD1 region.
+- DDR calibration values from a Linux device tree do not prove that U-Boot can initialize this particular RAM controller; the reference's U-Boot DRAM driver and SoC selection still need a non-destructive boot test.
+- Kernel FIT load, overlapping memory reservations, and MFi/SDIO/USB runtime support remain untested.
+- **No verified full NAND backup or tested recovery route yet. Do not flash or boot the experimental binary.**
+
+`.ci/check-v851se-config.py` enforces the known geometry and physical address bounds before compiling; it is a **configuration consistency test, not an assurance of boot safety**.
+
 ## Bring-up order
 
 1. **CI baseline:** Build upstream V851S3 bootloader unchanged in the fork; capture logs, source SHA and Actions cache hit/miss timings. Then warm-cache re-run.

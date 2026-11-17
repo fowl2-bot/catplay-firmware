@@ -291,13 +291,13 @@ try{
   try{
    # This probe reads only 4 KiB, copies it into RAM, and returns file
    # metadata. It does not retrieve or log factory data bytes.
-   $read=Adb "-s $device shell dd if=/dev/mtd2ro of=$remote bs=4096 count=1" 9000
+   $read=Adb "-s $device shell dd if=/dev/mtd2ro of=$remote bs=4096 count=64" 9000
    $stat=Adb "-s $device shell ls -l $remote" 4000
    $report.adb.secureStorageProbe=@{
     readStatus=$read.status;readMessage=$read.stdout;readError=$read.stderr
     statStatus=$stat.status;statMessage=$stat.stdout;statError=$stat.stderr
    }
-   Write-Host "secure_storage 4KiB staging: read=$($read.status); stat=$($stat.status)"
+   Write-Host "secure_storage 256KiB staging: read=$($read.status); stat=$($stat.status)"
   }finally{
    $cleanup=Adb "-s $device shell rm -f $remote" 4000
    $report.adb.secureStorageProbeCleanup=$cleanup.status

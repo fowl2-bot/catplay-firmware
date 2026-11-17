@@ -39,8 +39,8 @@ function Read-Status {
 }
 try{
  $handle=[System.IO.File]::Open($lock,[System.IO.FileMode]::OpenOrCreate,[System.IO.FileAccess]::ReadWrite,[System.IO.FileShare]::None)
- $home=Get-CurrentWifi
- if($home -eq 'VehiConn_5CCD'){throw 'Already connected to dongle; refusing to guess restoration profile'}
+ $homeWifi=Get-CurrentWifi
+ if($homeWifi -eq 'VehiConn_5CCD'){throw 'Already connected to dongle; refusing to guess restoration profile'}
  Report "Starting bounded read-only sys backup on Windows; up to $MaxCycles cycles"
  $pwsh=(Get-Command pwsh.exe -ErrorAction Stop).Source
  $done=$false
@@ -58,7 +58,7 @@ try{
   # ReportDirectory is optional: if WSL is unavailable, retain on Windows.
   & $pwsh -NoLogo -NoProfile -File $cycle -Execute -BackupSys -RunId $run -ReportDirectory $reports
   $code=$LASTEXITCODE
-  if((Get-CurrentWifi) -ne $home){
+  if((Get-CurrentWifi) -ne $homeWifi){
    throw "Cycle $index did not confirm original Wi-Fi restoration; aborting"
   }
   if($code -ne 0){throw "Wi-Fi/ADB cycle $index failed with exit $code; aborting"}

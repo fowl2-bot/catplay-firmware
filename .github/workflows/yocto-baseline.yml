@@ -5,12 +5,14 @@ on:
     branches:
       - ci/yocto-baseline-cache
       - port/v851se-hardware
+      - port/v851se-i2c
       - port/v851se-uboot
     paths:
       - '.github/workflows/yocto-baseline.yml'
       - '.ci/**'
       - '.gitmodules'
       - 'meta-sunxi/**'
+      - 'meta-carplay/**'
       - 'meta-catplay/**'
       - 'meta-carlinkit/**'
       - 'meta-carlinkit-mini/**'
@@ -28,9 +30,9 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 300
     env:
-      MACHINE: ${{ (github.ref_name == 'port/v851se-hardware' || github.ref_name == 'port/v851se-uboot') && 'v851se-yunlian' || 'v851s3-aic8800d80' }}
-      TARGET: ${{ github.ref_name == 'port/v851se-hardware' && 'v851s3-dtb' || 'virtual/bootloader' }}
-      ALIAS: ${{ (github.ref_name == 'port/v851se-hardware' || github.ref_name == 'port/v851se-uboot') && 'gha-v851se' || 'gha-v851s3' }}
+      MACHINE: ${{ (github.ref_name == 'port/v851se-hardware' || github.ref_name == 'port/v851se-i2c' || github.ref_name == 'port/v851se-uboot') && 'v851se-yunlian' || 'v851s3-aic8800d80' }}
+      TARGET: ${{ (github.ref_name == 'port/v851se-hardware' || github.ref_name == 'port/v851se-i2c') && 'v851s3-dtb' || 'virtual/bootloader' }}
+      ALIAS: ${{ (github.ref_name == 'port/v851se-hardware' || github.ref_name == 'port/v851se-i2c' || github.ref_name == 'port/v851se-uboot') && 'gha-v851se' || 'gha-v851s3' }}
     steps:
       - name: Checkout pinned Yocto layers
         uses: actions/checkout@v4
@@ -53,7 +55,7 @@ jobs:
           git -C catplay-source rev-parse HEAD
 
       - name: Check V851SE build invariants
-        if: github.ref_name == 'port/v851se-uboot'
+        if: github.ref_name == 'port/v851se-uboot' || github.ref_name == 'port/v851se-i2c'
         run: python3 .ci/check-v851se-config.py
 
       - name: Reclaim runner disk

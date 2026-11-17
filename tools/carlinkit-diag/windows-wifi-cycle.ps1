@@ -7,6 +7,7 @@ param(
  [string]$HomeProfile,
  [string]$TargetProfile = 'VehiConn_5CCD',
  [string]$Interface = 'WiFi',
+ [string]$ReportDirectory = '',
  [int]$WatchdogDelaySeconds = 210
 )
 $ErrorActionPreference = 'Stop'
@@ -105,6 +106,19 @@ try {
  if($restored) {
   Set-Content -LiteralPath $marker -Value 'Home Wi-Fi restored' -Encoding UTF8
   Write-Log 'Original WLAN profile restored.'
+  if($ReportDirectory) {
+   try {
+    $newest = Get-ChildItem -LiteralPath $root -Filter 'v851se-adb-*.json' -File |
+      Where-Object { $_.LastWriteTimeUtc -ge $start.AddSeconds(-5) } |
+      Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1
+    if($newest) {
+     $null = New-Item -ItemType Directory -Path $ReportDirectory -Force
+     $dest = Join-Path $ReportDirectory $newest.Name
+     Copy-Item -LiteralPath $newest.FullName -Destination $dest -Force
+     Write-Log "Copied private ADB report to WSL workspace: $dest"
+    } else { Write-Log 'No new ADB report found to copy.' }
+   } catch { Write-Log "WARNING: optional WSL report copy failed: $($_.Exception.Message)" }
+  }
  } else {
   Write-Log 'WARNING: could not confirm Wi-Fi restoration; recovery guard remains armed.'
  }

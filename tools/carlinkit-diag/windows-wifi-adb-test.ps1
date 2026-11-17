@@ -211,6 +211,7 @@ try{
   mtd_nodes='ls -l /dev/mtd*';mtd_uevent='cat /sys/class/mtd/mtd0/device/uevent'
   encoding_tools='ls -l /bin/base64 /usr/bin/base64 /bin/openssl /usr/bin/openssl /bin/hexdump /usr/bin/hexdump /bin/od /usr/bin/od /bin/xxd /usr/bin/xxd /bin/uuencode /usr/bin/uuencode /bin/gzip /bin/sha256sum /bin/toybox /bin/busybox /bin/dd /usr/bin/dd'
   encoder_resolution='which base64 openssl hexdump od xxd uuencode gzip sha256sum'
+  hex_pilot='dd if=/dev/mtd0ro bs=256 count=1 2>/dev/null | hexdump -v -C'
  }
  foreach($name in $cmds.Keys){
   $report.adb[$name]=Adb "-s $device shell $($cmds[$name])" 6000

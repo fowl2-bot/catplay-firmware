@@ -25,9 +25,13 @@
         i2c3 = &i2c3;
     };
 
+    /* No explicit bootargs while the build defines none; preserve optional
+     * bootloader-supplied command line until the boot path is validated. */
+#ifdef C2A_BOOTARGS
     chosen {
         bootargs = C2A_BOOTARGS;
     };
+#endif
 
     memory@40000000 {
         device_type = "memory";

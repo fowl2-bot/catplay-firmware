@@ -63,7 +63,10 @@ function Read-Boot0Pilot {
  $p.StartInfo.RedirectStandardOutput=$true
  # dd's small transfer summary may go to the existing local diagnostic log.
  $p.StartInfo.RedirectStandardError=$false
- foreach($arg in @('-s',$device,'exec-out','dd if=/dev/mtd0ro bs=4096 count=1')){
+ # Vendor's old adbd responds to 'shell' but closes 'exec-out'. Since
+ # stdout is redirected, adb shell uses a raw pipe, without a PTY.
+ # Disable remote dd diagnostics because old shell-v1 merges stderr/stdout.
+ foreach($arg in @('-s',$device,'shell','dd if=/dev/mtd0ro bs=4096 count=1 2>/dev/null')){
   [void]$p.StartInfo.ArgumentList.Add($arg)
  }
  $f=$null

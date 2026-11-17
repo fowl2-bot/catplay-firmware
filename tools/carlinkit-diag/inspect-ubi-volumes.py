@@ -162,7 +162,7 @@ def main() -> None:
             if v["name"] == "rootfs":
                 used = struct.unpack_from("<Q",payload,40)[0]
                 print(f"    SquashFS bytes_used={used}; compression-id={struct.unpack_from('<H',payload,20)[0]}")
-    print("All contents were inspected offline; no private binaries extracted or uploaded.")
+    print("Offline inspection completed. Immutable images, if requested, were written only to the supplied private directory; nothing was uploaded.")
 
 if __name__ == "__main__":
     main()

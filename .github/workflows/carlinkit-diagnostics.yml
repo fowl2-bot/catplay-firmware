@@ -76,6 +76,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "Hexdump backup self-test failed" }
           & pwsh -NoProfile -File ./read-mtd-sys.ps1 -SelfTest
           if ($LASTEXITCODE -ne 0) { throw "Resumable sys backup self-test failed" }
+          & pwsh -NoProfile -File ./run-sys-backup-cycles.ps1 -SelfTest
+          if ($LASTEXITCODE -ne 0) { throw "Sys backup supervisor self-test failed" }
           foreach ($part in @('boot0', 'uboot', 'secure_storage')) {
             & pwsh -NoProfile -File ./read-mtd-tmpfs.ps1 -SelfTest -Partition $part
             if ($LASTEXITCODE -ne 0) { throw "Read-only $part backup self-test failed" }

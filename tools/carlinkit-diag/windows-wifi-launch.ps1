@@ -2,6 +2,7 @@
 # Safe to call from tmux/WSL: the caller returns before any WLAN switch.
 param(
  [switch]$DryRun,
+ [switch]$ReadOnlyPilot,
  [string]$ReportDirectory = '\\wsl.localhost\Ubuntu\home\user\src\catplay-firmware\tools\carlinkit-diag\reports\v851se\adb'
 )
 $ErrorActionPreference='Stop'
@@ -12,6 +13,7 @@ if(-not(Test-Path -LiteralPath $script)){throw "Missing local Wi-Fi automation: 
 $pwsh=(Get-Command pwsh.exe -ErrorAction Stop).Source
 $id=[DateTime]::UtcNow.ToString('yyyyMMddTHHmmssZ')+'-auto'
 $arguments='-NoLogo -NoProfile -File "'+$script+'" -RunId '+$id
+if($ReadOnlyPilot){$arguments+=' -ReadOnlyPilot'}
 if(-not $DryRun){
  $arguments+=' -Execute'
  if($ReportDirectory){$arguments+=' -ReportDirectory "'+$ReportDirectory+'"'}

@@ -35,3 +35,29 @@ The public TinyVision **sample board config has `CONFIG_SUNXI_G2D` disabled**, w
 - No case opening requested.
 - The laptop has one active Wi-Fi interface; the offline Windows PowerShell 7 capture must complete before reconnecting home Wi-Fi and resuming the tmux MCP connection.
 - No changes to vendor boot mode, flash, user configuration or persistent services during passive diagnostics.
+
+## 2026-11-17: expanded inventory from unattended Wi-Fi cycle
+
+The first detached Windows orchestration cycle ran at **13:08–13:09 Melbourne time**, taking **39 seconds** end-to-end. Windows associated with the saved dongle WLAN profile, received its 192.168.50.x address, started temporary ADB using the previously approved CGI method, collected all diagnostic fields, stopped ADB, and restored the original WLAN profile. A separately launched 210-second Windows watchdog was armed as a fallback. No case opening, flash writes, USB driver changes, or boot-mode changes.
+
+Private raw report: `reports/v851se/adb/v851se-adb-20261117T020838Z.json` (Git-ignored). **Do not commit or share the raw report.**
+
+New runtime evidence:
+
+- `cat /proc/self/status` showed `Uid: 0 0 0 0`, `Gid: 0 0 0 0`; the ADB shell is effectively **root**.
+- `/proc/modules` listed only `aic8800_fdrv` and `aic8800_bsp` (wireless). G2D and Cedar do **not** appear as loadable modules in that snapshot; they are likely built into the kernel, but verify against kernel config/source.
+- `/proc/interrupts`: IRQ **292** labelled `cedar_dev` and IRQ **298** labelled `5410000.g2d`, both **zero** at capture time. This only shows no recorded interrupts since boot; it neither proves inactivity during a real CarPlay session nor proves the engines are broken.
+- `/dev/ion` exists (character device 10:63). No `/dev/dma_heap` was present. This suggests the legacy Android/Linux ION allocator route is available, but its API and buffer-export capabilities remain untested.
+- `/dev/fb0` exists (29:0); the sysfs graphics class resolves to **`devices/platform/vfb.0/graphics/fb0`**, a virtual framebuffer. `/dev/disp` was absent. This dongle has no confirmed physical display scanout path.
+- `/dev/g2d` remains present, and `/sys/class/g2d/g2d` resolves to a virtual G2D class device.
+- The root filesystem is read-only SquashFS with a writable **UBIFS overlay** (`/dev/by-name/rootfs_data`); the diagnostic performed **no writes** to either. `/mnt/UDISK` is UBIFS.
+
+**Implications:** design a small, separately authorised RAM-only G2D blit/fill test using the exact kernel/userspace ABI, then validate the output. Do not plan on overlaying the `vfb.0` framebuffer as if it were a visible car screen. The actual CarPlay frame path must still be located (decode/compose/re-encode or USB transport) before choosing an overlay architecture.
+
+### Repeatability
+
+- Source: `windows-wifi-launch.ps1` starts `windows-wifi-cycle.ps1` as a detached Windows process.
+- The cycle uses Windows `netsh wlan` to join the saved dongle profile, executes `windows-wifi-adb-test.ps1 -StartAdb -NoPrompt`, and restores the prior WLAN in a `finally` block.
+- A second detached watchdog attempts to restore the prior WLAN if the main process fails.
+- Private JSON reports can be copied to the Git-ignored WSL `reports/v851se/adb/` directory **after** reconnecting; `-ReportDirectory` automates that copy.
+- Captures can be read and sanitised through the `carplay` tmux session after connectivity returns.

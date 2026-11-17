@@ -35,7 +35,7 @@ All normal USB and Wi-Fi inventory scripts are read-only. **Exception:** `window
 
 ## Local WSL workspace and current ADB test
 
-Windows **PowerShell 7.7** is installed and its execution of the diagnostic test was verified in preflight mode (including correct ADB host startup); the active dongle test remains pending. Prefer `pwsh` for new Windows scripts. The original Windows PowerShell versions remain usable where necessary.
+Windows **PowerShell 7.7** is installed and its execution of the diagnostic test was verified in preflight mode (including correct ADB host startup); the active dongle test has now succeeded with an authenticated ADB transport and read-only Linux shell. Prefer `pwsh` for new Windows scripts. The original Windows PowerShell versions remain usable where necessary.
 
 The laptop has a **sparse checkout** at `~/src/catplay-firmware`, on branch `research/carlinkit-diagnostics`, containing only `tools/carlinkit-diag` (plus Git metadata). To receive scripts committed upstream, run `git pull --ff-only` from that directory. GitHub authentication is still needed for direct local `git push`; we currently publish via the connected GitHub integration and pull into WSL.
 
@@ -47,7 +47,7 @@ A copy of the current opt-in ADB test and Google's portable `adb.exe` have been 
 pwsh -NoProfile -File "$env:TEMP\carlinkit-wifi-adb-test.ps1" -StartAdb
 ```
 
-When prompted, join the dongle Wi-Fi, then press Enter. It targets only `192.168.50.100`. If the documented CGI method works, it uses ADB for read-only CPU, RAM, MTD, G2D and FEL-sysfs inventory, then tries to stop ADB. Its report is written locally under `%TEMP%\carlinkit-diag-reports`; reconnect to normal Wi-Fi when done so we can inspect it from WSL. **First live result:** the CGI request was followed by an open TCP 5555 listener, but Windows ADB timed out while the initial firewall prompt was unresolved. The script now starts the local ADB server first and verifies an ADB protocol handshake before connecting. The revised test has not yet been exercised on this dongle; see the no-disassembly research notes.
+When prompted, join the dongle Wi-Fi, then press Enter. It targets only `192.168.50.100`. It starts temporary ADB over the stock web interface, verifies a real ADB handshake, collects read-only CPU, RAM, MTD, G2D, Cedar, drivers and FEL-sysfs inventory, then tries to stop ADB. Its report is written locally under `%TEMP%\carlinkit-diag-reports`; reconnect to normal Wi-Fi when done so we can inspect it from WSL. **Confirmed live result (2026-11-17):** the CGI request timed out (expected while the spawned service runs), TCP 5555 opened, the probe received ADB `CNXN`, `adb connect` and shell commands succeeded, and cleanup closed TCP 5555. See [live shell and hardware findings](docs/V851SE-NO-DISASSEMBLY-ACCESS.md#2026-11-17-adb-shell-confirmed-on-the-actual-v851se). Raw device results are private. The latest script also waits for Wi-Fi HTTP readiness to avoid repeating an initially timed-out run.
 
 ## Offline firmware checks
 
@@ -79,9 +79,9 @@ CI tests this toolkit on GitHub-hosted **Windows and Linux** with Python 3.10/3.
 python3 -m unittest discover -s tests -v
 ```
 
-CI runs offline tests and PowerShell syntax checks; the original firmware evidence was regenerated from three real images. **Live USB enumeration, HID descriptor reads, Windows ETW captures and Wi-Fi inventory have now been tested on the laptop.** The opt-in CGI/ADB test is still pending. See `docs/V851SE-USB-FIRST-SESSION.md` and `docs/V851SE-NO-DISASSEMBLY-ACCESS.md` for results and limitations.
+CI runs offline tests and PowerShell syntax checks; the original firmware evidence was regenerated from three real images. **Live USB enumeration, HID descriptor reads, Windows ETW captures and Wi-Fi inventory have now been tested on the laptop.** The opt-in CGI/ADB test **succeeded on the actual V851SE**; the expanded hardware inventory in the latest version is not yet run. See `docs/V851SE-USB-FIRST-SESSION.md` and `docs/V851SE-NO-DISASSEMBLY-ACCESS.md` for results and limitations.
 
-The tool cannot yet obtain live RAM, NAND make/model, Bluetooth coexistence, serial console access, G2D functional tests, or recoverability without a legitimate working shell or tested hardware path.
+The tool has now obtained live **DRAM size (64 MiB), total MTD flash (128 MiB), CPU/SoC family, a working ADB shell and presence of G2D/Cedar kernel nodes**. It has not yet identified the NAND make/model, proved graphics/codec ioctls work, tested Bluetooth coexistence, or established serial console/recovery reliability. Do not equate the presence of `/dev/g2d` with tested compositing acceleration.
 
 - V851SE first dongle: ARM32, firmware `202507291728CA`, `v851se-yunlian-cp`, combined CarPlay/Android Auto.
 - AX1800 second dongle: Ingenic X1600 MIPS32, firmware `202504171406CA`, firmware variants CP-only and CP+AA, serial has `SD` suffix.

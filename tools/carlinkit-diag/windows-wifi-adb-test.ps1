@@ -52,54 +52,55 @@ function Adb([string]$arguments,[int]$timeout=4500){
  }catch{return @{status='error';message=$_.Exception.Message}}
  finally{$p.Dispose()}
 }
-# Binary-safe, strictly bounded read of *only* 4 KiB from the read-only
-# boot0 MTD character interface. No writes or remote files.
+# This vendor's adbd only offers a PTY for "shell", which changes binary
+# output. Instead create a 4 KiB file in VERIFIED tmpfs (/tmp), then use
+# the working binary-safe ADB sync/pull transport. Delete remote RAM file.
+# No NAND or other persistent writes, no factory identity partition reads.
 function Read-Boot0Pilot {
- $dest=Join-Path $dir ('v851se-boot0-pilot-'+[DateTime]::UtcNow.ToString('yyyyMMddTHHmmssZ')+'.bin')
- $p=New-Object System.Diagnostics.Process
- $p.StartInfo.FileName=$adb
- $p.StartInfo.UseShellExecute=$false
- $p.StartInfo.CreateNoWindow=$true
- $p.StartInfo.RedirectStandardOutput=$true
- # dd's small transfer summary may go to the existing local diagnostic log.
- $p.StartInfo.RedirectStandardError=$false
- # Vendor's old adbd responds to 'shell' but closes 'exec-out'.
- # Force -T (no PTY) explicitly: even with redirected host stdout, a PTY
- # can translate binary LF to CRLF and corrupt NAND data.
- # Suppress dd's text diagnostics; shell-v1 may merge stderr and stdout.
- foreach($arg in @('-s',$device,'shell','-T','dd if=/dev/mtd0ro bs=4096 count=1 2>/dev/null')){
-  [void]$p.StartInfo.ArgumentList.Add($arg)
- }
- $f=$null
+ $stamp=[DateTime]::UtcNow.ToString('yyyyMMddTHHmmssZ')
+ $remote='/tmp/catplay-boot0-pilot-'+$stamp+'.bin'
+ $dest=Join-Path $dir ('v851se-boot0-pilot-'+$stamp+'.bin')
+ $result=@{status='not-started';bytes=0;remoteCleanup='not-attempted'}
  $success=$false
- $started=$false
  try {
-  $f=[System.IO.File]::Open($dest,[System.IO.FileMode]::CreateNew,
-    [System.IO.FileAccess]::Write,[System.IO.FileShare]::None)
-  [void]$p.Start()
-  $started=$true
-  $copy=$p.StandardOutput.BaseStream.CopyToAsync($f)
-  if(-not $copy.Wait(15000)){return @{status='stream-timeout'}}
-  if(-not $p.WaitForExit(5000)){return @{status='adb-exit-timeout'}}
-  $f.Flush()
-  $size=$f.Length
-  $f.Dispose();$f=$null
-  if($p.ExitCode -ne 0 -or $size -ne 4096){
-   return @{status='short-or-failed';exitCode=$p.ExitCode;bytes=$size}
+  $read=Adb "-s $device shell dd if=/dev/mtd0ro of=$remote bs=4096 count=1" 9000
+  if($read.status -ne 0){
+   $result.status='remote-read-error'
+   $result.readStatus=$read.status
+  } else {
+   $pull=Adb ("-s {0} pull {1} `"{2}`"" -f $device,$remote,$dest) 9000
+   if($pull.status -ne 0){
+    $result.status='sync-pull-error'
+    $result.pullStatus=$pull.status
+   } elseif(-not(Test-Path -LiteralPath $dest)){
+    $result.status='missing-host-file'
+   } else {
+    $result.bytes=(Get-Item -LiteralPath $dest).Length
+    if($result.bytes -ne 4096){
+     $result.status='short-or-corrupt'
+    } else {
+     $result.sha256=(Get-FileHash -LiteralPath $dest -Algorithm SHA256).Hash.ToLowerInvariant()
+     $result.localFile=$dest
+     $result.status='ok'
+     $success=$true
+    }
+   }
   }
-  $hash=(Get-FileHash -LiteralPath $dest -Algorithm SHA256).Hash.ToLowerInvariant()
-  $success=$true
-  return @{status='ok';bytes=$size;sha256=$hash;localFile=$dest}
  }catch{
-  return @{status='error';detail=$_.Exception.Message}
+  $result.status='error'
+  $result.detail=$_.Exception.Message
  }finally{
-  if($f){$f.Dispose()}
-  if($started -and -not $p.HasExited){try{$p.Kill($true)}catch{}}
-  $p.Dispose()
+  # Cleanup is attempted even when read or sync failed.
+  $cleanup=Adb "-s $device shell rm -f $remote" 4000
+  $result.remoteCleanup=$cleanup.status
+  if($cleanup.status -ne 0){
+   Write-Warning 'Could not confirm deletion of temporary RAM pilot file'
+  }
   if(-not $success -and (Test-Path -LiteralPath $dest)){
    Remove-Item -LiteralPath $dest -Force -ErrorAction SilentlyContinue
   }
  }
+ return $result
 }
 # Send a minimal ADB CNXN packet, without authentication attempts or shell commands.
 # AUTH or CNXN proves an ADB protocol peer is responding, not merely an open TCP port.
@@ -225,9 +226,13 @@ try{
   Write-Host "stock FDT pull: $($report.adb.fdtPull.status)"
  }
  if($ReadOnlyPilot){
-  Write-Host 'Read-only 4 KiB boot0 transfer pilot (binary output stays on Windows)...'
-  $report.adb.boot0Pilot=Read-Boot0Pilot
-  Write-Host "boot0 pilot: $($report.adb.boot0Pilot.status)"
+  if($report.adb.mounts.stdout -match '(?m)^tmpfs\s+/tmp\s+tmpfs\s'){
+   Write-Host 'Read-only 4 KiB boot0 pilot via RAM staging and binary ADB sync...'
+   $report.adb.boot0Pilot=Read-Boot0Pilot
+   Write-Host "boot0 pilot: $($report.adb.boot0Pilot.status)"
+  }else{
+   $report.adb.boot0Pilot=@{status='refused-tmp-not-verified-tmpfs'}
+  }
  }
 }finally{
  if($StartAdb -and $report.start -and $report.start -ne 'skipped: already open' -and $report.after -eq 'open'){

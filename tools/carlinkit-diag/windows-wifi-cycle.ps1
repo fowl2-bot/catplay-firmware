@@ -5,6 +5,7 @@ param(
  [switch]$Watchdog,
  [switch]$ReadOnlyPilot,
  [switch]$BackupBoot0,
+ [switch]$BackupSmallPartitions,
  [string]$RunId,
  [string]$HomeProfile,
  [string]$TargetProfile = 'VehiConn_5CCD',
@@ -98,6 +99,7 @@ try {
  $diagArgs=@('-NoLogo','-NoProfile','-File',$diag,'-StartAdb','-NoPrompt')
  if($ReadOnlyPilot){$diagArgs+='-ReadOnlyPilot'}
  if($BackupBoot0){$diagArgs+='-BackupBoot0'}
+ if($BackupSmallPartitions){$diagArgs+='-BackupSmallPartitions'}
  & $shell @diagArgs *> $diagOutput
  $diagExit=$LASTEXITCODE
  Write-Log "Diagnostic exit=$diagExit; output=$diagOutput."

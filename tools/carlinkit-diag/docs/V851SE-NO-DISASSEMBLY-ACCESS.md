@@ -57,3 +57,38 @@ The initial ADB experiment was run on the user's own V851SE after connecting Win
 **Updated probe:** `windows-wifi-adb-test.ps1` now starts the Windows ADB server before the Wi-Fi switch and performs a short, minimal ADB CNXN handshake probe; it proceeds to `adb connect` only when the dongle actually replies with `AUTH` or `CNXN`. The host-side packet encoding has been tested on Windows PowerShell. The corrected ADB process wrapper now passes an explicit `$arguments` parameter, and a local dry run confirmed that `adb start-server` returns success quickly. GitHub Actions now rejects reserved `$args` function parameters. The updated probe has **not yet been tested on the dongle**. It retains one-shot CGI startup, read-only inventory and cleanup/power-cycle guidance.
 
 **Nearby prior art:** [OKBox V851SE reverse engineering](https://github.com/kilinccagatay/okbox-v851se-re) independently documents the same CGI-to-`adbd` procedure on `v851se` hardware, with stock kernel `4.9.191`, 64 MB RAM and `05ac:12a8` iPhone emulation. Its vendor and PCB are not verified to match this unit, so the method remains a candidate rather than a guarantee.
+
+## 2026-11-17: **ADB shell confirmed on the actual V851SE**
+
+Two offline Windows PowerShell 7.7 executions were captured, with raw JSON retained **only** in the Git-ignored local directory `tools/carlinkit-diag/reports/v851se/adb/`.
+
+- **12:39 local / first run:** Windows Wi-Fi had `192.168.50.101`, but TCP 80 at `192.168.50.100` timed out. No CGI command was sent. This was likely a Wi-Fi association or device-readiness race; the reason is not definitively established.
+- **12:40 local / second run:** TCP 80 open; TCP 5555 initially timed out. The one-shot POST to `submition.cgi?filename=a;adbd&` timed out awaiting an HTTP response. **This is not a test failure:** the service successfully started as determined from subsequent observations.
+- Port 5555 became open; the custom minimal ADB protocol probe received a genuine **`CNXN`** reply. Windows `adb connect 192.168.50.100:5555` reported **connected**, and `get-state` returned **device**. Read-only `adb shell` commands completed.
+- **Cleanup:** `adb shell killall adbd` returned, Windows disconnected the ADB transport, and the final TCP 5555 probe **timed out**. The temporary service appears stopped; this is not a guarantee against other externally reachable management vulnerabilities. No firmware, MTD partition, boot flag or recovery sysfs was written.
+
+### Read-only facts from this exact unit
+
+| Evidence | Confirmed result |
+|---|---|
+| Linux kernel | `4.9.191`, built 2025-08-08, `armv7l` |
+| Machine | `sun8iw21` (`androidboot.hardware=sun8iw21p1`): live confirmation of Allwinner V851/V853 platform family |
+| CPU | One ARMv7 **Cortex-A7** (implementer 0x41, part 0xC07), revision 5 |
+| DRAM | Boot line reports 64 MiB; `MemTotal` is 60,020 KiB, `MemAvailable` 32,424 KiB at capture time |
+| Flash partitions | `boot0` 1 MiB, `uboot` 3 MiB, `secure_storage` 1 MiB, `sys` 123 MiB = **128 MiB** total MTD flash; driver reports NAND/UBI |
+| Root filesystem | UBI-backed SquashFS at `/dev/ubiblock0_5`, with `rootfs_data` volume listed in boot partitions |
+| Graphics | **`/dev/g2d` exists**, character device major/minor 253:0, owned by root |
+| Video codec | **`/dev/cedar_dev` exists**, character device 150:0, owned by root |
+| V4L2 | `/dev/video0` absent; this does not establish whether a codec or ISP is available through the Cedar driver or other nodes |
+| Software FEL candidate | **`/sys/class/sunxi_dump/write` exists** along with `compare`, `dump`, `rw_byte`. Only listed; never written |
+
+**Important limits:** existence of G2D/Cedar character devices does not prove userspace IOCTL compatibility, accelerator functionality, hardware encoders, pixel formats or throughput. The `id` command was missing on this BusyBox-like rootfs; a remote command's reported `adb` exit code may not accurately reflect shell-command success. The shell's effective UID was **not yet established**. The next read-only probe replaces `id` with `cat /proc/self/status` and inventories `/proc/modules`, `/proc/interrupts`, graphics, DMA and display nodes.
+
+### Updated next steps
+
+1. Use the updated `windows-wifi-adb-test.ps1` only when a further diagnostic session is useful; it now waits for HTTP readiness, recognises the CGI timeout as expected when launching a daemon, and collects expanded read-only hardware evidence before cleanup.
+2. Determine G2D/Cedar driver and userspace ioctl capabilities from **this exact running kernel** and matching Allwinner Tina 4.9 source. Static device nodes are only a starting point.
+3. Plan a private, verified **read-only flash backup** before any software FEL reboot, kernel experiments or firmware modification. Do not publicise `secure_storage` or device-specific pairing/MFi data.
+4. Consider RAM-only instrumentation or a strictly read-only hardware capability test before attempting video overlays, split-screen, or flashing CatPlay.
+
+**No case disassembly is needed to continue software investigation.**

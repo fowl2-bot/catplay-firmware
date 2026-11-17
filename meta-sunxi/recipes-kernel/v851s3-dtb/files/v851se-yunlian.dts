@@ -24,9 +24,13 @@
         i2c3 = &i2c3;
     };
 
+    /* The experimental machine has no bootargs bundle. Only emit this
+     * property when the build system actually defines C2A_BOOTARGS. */
+#ifdef C2A_BOOTARGS
     chosen {
         bootargs = C2A_BOOTARGS;
     };
+#endif
 
     memory@40000000 {
         device_type = "memory";

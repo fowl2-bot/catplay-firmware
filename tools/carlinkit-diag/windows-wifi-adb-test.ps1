@@ -152,6 +152,8 @@ try{
   dt_top='ls -l /proc/device-tree';fdt_available='ls -l /sys/firmware/fdt'
   nand_type='cat /sys/class/mtd/mtd0/type';nand_writesize='cat /sys/class/mtd/mtd0/writesize'
   nand_oobsize='cat /sys/class/mtd/mtd0/oobsize';nand_erasesize='cat /sys/class/mtd/mtd0/erasesize'
+  nand_probe='dmesg | grep -i nand';spi_devices='ls -l /sys/bus/spi/devices'
+  nand_device='ls -l /sys/class/mtd/mtd0/device'
  }
  foreach($name in $cmds.Keys){
   $report.adb[$name]=Adb "-s $device shell $($cmds[$name])" 6000

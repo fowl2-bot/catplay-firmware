@@ -25,7 +25,7 @@ This is the user's **Allwinner V851SE / sun8iw21p1** unit, *not* the upstream Wo
 Read-only extraction of the stock FDT additionally establishes:
 
 - `memory@40000000`: 0x04000000 bytes (64 MiB).
-- NAND on **SPI0** at `0x04025000` (child `spi-nand@0` enabled); the SPIF node is disabled.
+- NAND on **SPI0** at `0x04025000` (child `spi-nand@0` enabled); the SPIF node is disabled. Stock SPI0's two active pinctrl groups resolve to **PC0/PC2/PC3** and **PC1/PC5/PC4** (all six PC0–PC5 lines); sampling mode 1, delay 27.
 - SDIO1 at `0x04021000`: pins **PE0-PE4**; `wlan_regon=PA11`, `chip_en=PE9`.
 - UART2 pinctrl: **PE12, PE13, PE10, PE11**.
 - Hardware TWI3 pinctrl: **PA8/PA9**, with a vendor `allwinner,fm11` node at I²C address 0x57. Its purpose/driver has **not** been established.

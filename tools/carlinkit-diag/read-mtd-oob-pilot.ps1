@@ -67,7 +67,37 @@ try {
      break
     }
    }
-   if(-not $pulled){$record.status='oob-read-ok-but-sync-pull-failed'}
+   if(-not $pulled){
+    # Vendor adbd rejects binary sync/pull sometimes. Hex text is safe over
+    # its PTY-only shell, unlike streaming raw bytes through that PTY.
+    $dump=Invoke-Adb @('-s',$Device,'shell','hexdump','-v','-C',$remoteOob) 8000
+    if($dump.status -ne 0){
+     $record.status='binary-and-text-transfer-failed'
+     $record.transferError=$dump.stderr
+    }else{
+     $bytes=[System.Collections.Generic.List[byte]]::new()
+     foreach($line in ($dump.stdout -split '[\r\n]+')){
+      if($line -notmatch '^[0-9a-fA-F]{8}\s+'){continue}
+      $lhs=($line -split '\|',2)[0]
+      if($lhs.Length -le 8){continue}
+      foreach($match in [regex]::Matches($lhs.Substring(8),'(?i)\b[0-9a-f]{2}\b')){
+       $bytes.Add([Convert]::ToByte($match.Value,16))
+      }
+     }
+     if($bytes.Count -ne 128){
+      $record.status='hex-transfer-wrong-byte-count'
+      $record.hexDecodedBytes=$bytes.Count
+     }else{
+      [System.IO.File]::WriteAllBytes($local,$bytes.ToArray())
+      $record.sha256=(Get-FileHash -LiteralPath $local -Algorithm SHA256).Hash.ToLowerInvariant()
+      $record.bytes=128
+      $record.localFile=$local
+      $record.transfer='canonical-hex-over-pty'
+      $record.status=0
+      $pulled=$true
+     }
+    }
+   }
   }
   $report.oob+=$record
  }

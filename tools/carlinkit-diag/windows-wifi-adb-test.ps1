@@ -32,10 +32,10 @@ function Cgi([string]$action) {
  }catch{return "Request error: $($_.Exception.Message)"}
  finally{if($res){$res.Dispose()}}
 }
-function Adb([string]$args,[int]$timeout=4500){
+function Adb([string]$arguments,[int]$timeout=4500){
  if(-not(Test-Path -LiteralPath $adb)){return @{status='no adb.exe'}}
  $p=New-Object System.Diagnostics.Process
- $p.StartInfo.FileName=$adb;$p.StartInfo.Arguments=$args
+ $p.StartInfo.FileName=$adb;$p.StartInfo.Arguments=$arguments
  $p.StartInfo.UseShellExecute=$false;$p.StartInfo.CreateNoWindow=$true
  $p.StartInfo.RedirectStandardOutput=$true;$p.StartInfo.RedirectStandardError=$true
  try{

@@ -3,6 +3,7 @@
 param(
  [switch]$Execute,
  [switch]$Watchdog,
+ [switch]$ReadOnlyPilot,
  [string]$RunId,
  [string]$HomeProfile,
  [string]$TargetProfile = 'VehiConn_5CCD',
@@ -93,7 +94,9 @@ try {
  $null=Connect-Wlan $TargetProfile
  if(-not (Wait-Wlan $TargetProfile '192.168.50.' 60)){throw 'Cannot confirm dongle Wi-Fi association and 192.168.50.x address within 60 seconds.'}
  Write-Log 'Connected to dongle Wi-Fi; running diagnostic script in local Windows PowerShell.'
- & $shell -NoLogo -NoProfile -File $diag -StartAdb -NoPrompt *> $diagOutput
+ $diagArgs=@('-NoLogo','-NoProfile','-File',$diag,'-StartAdb','-NoPrompt')
+ if($ReadOnlyPilot){$diagArgs+='-ReadOnlyPilot'}
+ & $shell @diagArgs *> $diagOutput
  $diagExit=$LASTEXITCODE
  Write-Log "Diagnostic exit=$diagExit; output=$diagOutput."
 } catch {

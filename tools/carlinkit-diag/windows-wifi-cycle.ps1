@@ -7,6 +7,8 @@ param(
  [switch]$BackupBoot0,
  [switch]$BackupSmallPartitions,
  [switch]$ProbeSecureStorage,
+ [switch]$BackupSys,
+ [ValidateRange(1,492)][int]$SysMaxNewChunks=492,
  [string]$RunId,
  [string]$HomeProfile,
  [string]$TargetProfile = 'VehiConn_5CCD',
@@ -102,6 +104,7 @@ try {
  if($BackupBoot0){$diagArgs+='-BackupBoot0'}
  if($BackupSmallPartitions){$diagArgs+='-BackupSmallPartitions'}
  if($ProbeSecureStorage){$diagArgs+='-ProbeSecureStorage'}
+ if($BackupSys){$diagArgs+=@('-BackupSys','-SysMaxNewChunks',"$SysMaxNewChunks")}
  & $shell @diagArgs *> $diagOutput
  $diagExit=$LASTEXITCODE
  Write-Log "Diagnostic exit=$diagExit; output=$diagOutput."

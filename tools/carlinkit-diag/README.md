@@ -58,7 +58,7 @@ When prompted, join the dongle Wi-Fi, then press Enter. It targets only `192.168
 When asked to run another capture, trigger from the existing `carplay` tmux session using the already-staged Windows launcher:
 
 ```powershell
-pwsh.exe -NoProfile -File "C:\Users\fowlt\AppData\Local\Temp\carlinkit-wifi-launch.ps1"
+pwsh.exe -NoProfile -Command '& (Join-Path $env:TEMP "carlinkit-wifi-launch.ps1")'
 ```
 
 For a no-network-change test, append `-DryRun`. The launcher returns the run ID immediately, with private Windows logs under `%TEMP%\carlinkit-diag-reports\wifi-cycle-<run-id>*`. The cycle joins the **saved** dongle WLAN profile, executes `windows-wifi-adb-test.ps1 -StartAdb -NoPrompt`, restores the original WLAN in a `finally` block, and starts an independent **210-second restoration watchdog** in case the main process crashes. A successful capture is also copied through the verified `\\wsl.localhost\Ubuntu\...` share into the Git-ignored local `reports/v851se/adb/` folder; script arguments can override the destination.

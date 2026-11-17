@@ -6,7 +6,7 @@ $adb=Join-Path $env:TEMP 'carlinkit-platform-tools\platform-tools\adb.exe'
 $dir=Join-Path $env:TEMP 'carlinkit-diag-reports'
 $null=New-Item -ItemType Directory -Path $dir -Force
 $path=Join-Path $dir ('v851se-adb-'+[DateTime]::UtcNow.ToString('yyyyMMddTHHmmssZ')+'.json')
-$report=[ordered]@{tool='carlinkit-wifi-adb-v2';target=$ip;timeUTC=[DateTime]::UtcNow.ToString('o');initial=@{};start=$null;after=$null;adb=@{};cleanup=@{}}
+$report=[ordered]@{tool='carlinkit-wifi-adb-v3';target=$ip;timeUTC=[DateTime]::UtcNow.ToString('o');initial=@{};start=$null;after=$null;adb=@{};cleanup=@{}}
 function Port([int]$port) {
  $c=New-Object System.Net.Sockets.TcpClient
  try {
@@ -29,7 +29,14 @@ function Cgi([string]$action) {
   try{$s.Write([byte[]](120),0,1)}finally{$s.Dispose()}
   $res=[System.Net.HttpWebResponse]$req.GetResponse()
   return "HTTP $([int]$res.StatusCode)"
- }catch{return "Request error: $($_.Exception.Message)"}
+ }catch{
+  # A persistent CGI request may never return because it is waiting for adbd.
+  # The subsequent TCP and ADB protocol checks, not the HTTP status, decide success.
+  if($_.Exception.ToString() -match 'timed out|timeout'){
+   return 'HTTP timeout (expected if spawned adbd keeps CGI busy; verify below)'
+  }
+  return "Request error: $($_.Exception.Message)"
+ }
  finally{if($res){$res.Dispose()}}
 }
 function Adb([string]$arguments,[int]$timeout=4500){
@@ -97,7 +104,18 @@ try{
  $ips=@(Get-NetIPAddress -InterfaceAlias WiFi -AddressFamily IPv4 -ErrorAction SilentlyContinue|ForEach-Object IPAddress)
  $report.initial.wifiIPs=$ips
  if(-not @($ips|Where-Object{$_ -like '192.168.50.*'}).Count){throw 'Wrong Wi-Fi subnet; nothing sent.'}
- $report.initial.http=Port 80;$report.initial.adb=Port 5555
+ # Joining Wi-Fi and receiving DHCP may complete before the dongle HTTP service
+ # becomes reachable. Poll a bounded period rather than requiring a second run.
+ $report.initial.http='timeout'
+ $report.initial.httpAttempts=0
+ for($attempt=1;$attempt -le 24;$attempt++){
+  $report.initial.http=Port 80
+  $report.initial.httpAttempts=$attempt
+  if($report.initial.http -eq 'open'){break}
+  if($attempt -eq 1){Write-Host 'Waiting for dongle HTTP to become reachable (up to ~35 seconds)...'}
+  Start-Sleep -Milliseconds 500
+ }
+ $report.initial.adb=Port 5555
  Write-Host "Before: HTTP=$($report.initial.http) ADB=$($report.initial.adb)"
  if($report.initial.http -ne 'open'){throw 'Management web interface not reachable'}
  if(-not $StartAdb){Write-Host 'Probe-only (no command); add -StartAdb to opt in.';return}
@@ -122,13 +140,17 @@ try{
  if($report.adb.state.stdout -ne 'device'){Write-Host 'ADB unavailable or authorisation required.';return}
  Write-Host 'Collecting read-only Linux details...'
  $cmds=[ordered]@{
-  identity='id';kernel='uname -a';cpu='cat /proc/cpuinfo';memory='cat /proc/meminfo'
+  identity='cat /proc/self/status';kernel='uname -a';cpu='cat /proc/cpuinfo';memory='cat /proc/meminfo'
   flash='cat /proc/mtd';boot='cat /proc/cmdline';version='cat /proc/version'
   g2d='ls -l /dev/g2d';cedar='ls -l /dev/cedar_dev';video='ls -l /dev/video0'
   fel_sysfs='ls -l /sys/class/sunxi_dump'
+  modules='cat /proc/modules';interrupts='cat /proc/interrupts'
+  mounts='cat /proc/mounts';partitions='cat /proc/partitions'
+  dma='ls -l /dev/ion /dev/dma_heap /dev/dmabuf';display='ls -l /dev/disp /dev/fb0'
+  graphics_class='ls -l /sys/class/graphics';g2d_class='ls -l /sys/class/g2d'
  }
  foreach($name in $cmds.Keys){
-  $report.adb[$name]=Adb "-s $device shell $($cmds[$name])" 4000
+  $report.adb[$name]=Adb "-s $device shell $($cmds[$name])" 6000
   Write-Host "$name : $($report.adb[$name].status)"
  }
 }finally{

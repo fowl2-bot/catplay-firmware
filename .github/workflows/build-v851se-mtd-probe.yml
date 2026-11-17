@@ -1,0 +1,42 @@
+name: Build V851SE read-only NAND probe
+
+on:
+  push:
+    paths:
+      - tools/carlinkit-diag/mtd-ro-probe.c
+      - .github/workflows/build-v851se-mtd-probe.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  static-armv7:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and test host parsing safeguards
+        run: |
+          gcc -std=c11 -Os -Wall -Wextra -Werror -o /tmp/mtd-ro-probe-host tools/carlinkit-diag/mtd-ro-probe.c
+          /tmp/mtd-ro-probe-host --selftest
+      - name: Install ARMv7 cross compiler
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends gcc-arm-linux-gnueabihf binutils-arm-linux-gnueabihf
+      - name: Compile static ARM Linux probe
+        run: |
+          mkdir -p dist
+          arm-linux-gnueabihf-gcc -std=c11 -Os -Wall -Wextra -Werror -static -s -o dist/v851se-mtd-ro-probe.armhf tools/carlinkit-diag/mtd-ro-probe.c
+          file dist/v851se-mtd-ro-probe.armhf
+          arm-linux-gnueabihf-readelf -h dist/v851se-mtd-ro-probe.armhf
+          if arm-linux-gnueabihf-readelf -l dist/v851se-mtd-ro-probe.armhf | grep INTERP; then
+            echo 'Refusing dynamically linked executable'; exit 1
+          fi
+          sha256sum dist/v851se-mtd-ro-probe.armhf
+      - uses: actions/upload-artifact@v4
+        with:
+          name: v851se-readonly-mtd-armhf
+          path: dist/v851se-mtd-ro-probe.armhf
+          retention-days: 7
+          if-no-files-found: error

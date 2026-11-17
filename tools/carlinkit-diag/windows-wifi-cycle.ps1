@@ -70,6 +70,7 @@ $log=Join-Path $root ("wifi-cycle-$RunId.log")
 $marker=Join-Path $root ("wifi-cycle-$RunId-restored.marker")
 $diag=Join-Path $env:TEMP 'carlinkit-wifi-adb-test.ps1'
 $diagOutput=Join-Path $root ("wifi-cycle-$RunId-diagnostic.log")
+$start=[DateTime]::UtcNow
 Write-Log "Beginning wifi cycle: mode=$(if($Execute){'execute'}else{'dry-run'})."
 $original=Get-WlanProfile
 if(-not $original){throw 'No connected original WLAN profile. Aborting before network switch.'}

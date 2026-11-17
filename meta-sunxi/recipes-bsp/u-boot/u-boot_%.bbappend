@@ -71,6 +71,7 @@ C2A_UBOOT_V851_FILES = " \
     file://spl/0040-v851s-fel-spinand-linux-stage.patch \
     file://spl/0042-v851s-spl-dcache-poc.patch \
     file://v851s_defconfig \
+    file://v851s3/v851se_yunlian_defconfig \
     file://v851s_defconfig_fel \
     file://v851s_defconfig_staging \
     file://v851s_defconfig_staging_proper \
@@ -111,7 +112,8 @@ v851_apply_soc_overlay() {
     fi
 }
 
-UBOOT_MACHINE:v851s = "v851s_defconfig"
+C2A_V851_UBOOT_DEFCONFIG ?= "v851s_defconfig"
+UBOOT_MACHINE:v851s = "${C2A_V851_UBOOT_DEFCONFIG}"
 UBOOT_ARCH:v851s = "arm"
 
 python c2a_uboot_install_common_files() {
@@ -119,7 +121,7 @@ python c2a_uboot_install_common_files() {
     import shutil
     unpack = pathlib.Path(d.getVar("UNPACKDIR"))
     source = pathlib.Path(d.getVar("S"))
-    for name in ("v851s_defconfig", "v821/v821_defconfig"):
+    for name in ("v851s_defconfig", "v851s3/v851se_yunlian_defconfig", "v821/v821_defconfig"):
         shutil.copyfile(unpack / name, source / "configs" / pathlib.Path(name).name)
     shutil.copyfile(
         unpack / "board/sun8i-v851s-wooboobox-t2.dts",
@@ -141,7 +143,7 @@ do_compile:v851s() {
         "${B}/v851-staging-proper"
     mkdir -p "${B}/v851-main" "${B}/v851-fel" "${B}/v851-staging" \
         "${B}/v851-staging-proper"
-    oe_runmake -C "${S}" O="${B}/v851-main" CROSS_COMPILE="${TARGET_PREFIX}" v851s_defconfig
+    oe_runmake -C "${S}" O="${B}/v851-main" CROSS_COMPILE="${TARGET_PREFIX}" ${C2A_V851_UBOOT_DEFCONFIG}
     v851_apply_soc_overlay "${B}/v851-main"
     grep -q '^# CONFIG_SPL_RAM_DEVICE is not set$' "${B}/v851-main/.config"
     grep -q '^# CONFIG_SPL_SUNXI_FORCE_BOOT_DEVICE is not set$' "${B}/v851-main/.config"
@@ -153,7 +155,7 @@ do_compile:v851s() {
     oe_runmake -C "${S}" O="${B}/v851-main" CROSS_COMPILE="${TARGET_PREFIX}" \
         KCFLAGS=-O3 NPROC=8 LTO_FINAL_LDFLAGS="-fuse-linker-plugin -flto=2 -no-pie" -j"$jobs" spl/sunxi-spl.bin
     install -Dm0644 "${B}/v851-main/spl/sunxi-spl.bin" "${B}/${MACHINE}-u-boot-spl.egon.bin"
-    oe_runmake -C "${S}" O="${B}/v851-fel" CROSS_COMPILE="${TARGET_PREFIX}" v851s_defconfig
+    oe_runmake -C "${S}" O="${B}/v851-fel" CROSS_COMPILE="${TARGET_PREFIX}" ${C2A_V851_UBOOT_DEFCONFIG}
     "${S}/scripts/kconfig/merge_config.sh" -m -O "${B}/v851-fel" \
         "${B}/v851-fel/.config" "${UNPACKDIR}/v851s_defconfig_fel"
     oe_runmake -C "${S}" O="${B}/v851-fel" CROSS_COMPILE="${TARGET_PREFIX}" olddefconfig
@@ -165,7 +167,7 @@ do_compile:v851s() {
     oe_runmake -C "${S}" O="${B}/v851-fel" CROSS_COMPILE="${TARGET_PREFIX}" \
         KCFLAGS=-O3 NPROC=8 LTO_FINAL_LDFLAGS="-fuse-linker-plugin -flto=2 -no-pie" -j"$jobs" spl/sunxi-spl.bin
     install -Dm0644 "${B}/v851-fel/spl/sunxi-spl.bin" "${B}/${MACHINE}-u-boot-fel.egon.bin"
-    oe_runmake -C "${S}" O="${B}/v851-staging" CROSS_COMPILE="${TARGET_PREFIX}" v851s_defconfig
+    oe_runmake -C "${S}" O="${B}/v851-staging" CROSS_COMPILE="${TARGET_PREFIX}" ${C2A_V851_UBOOT_DEFCONFIG}
     "${S}/scripts/kconfig/merge_config.sh" -m -O "${B}/v851-staging" \
         "${B}/v851-staging/.config" "${UNPACKDIR}/v851s_defconfig_fel" \
         "${UNPACKDIR}/v851s_defconfig_staging"
@@ -181,7 +183,7 @@ do_compile:v851s() {
     install -Dm0644 "${B}/v851-staging/spl/sunxi-spl.bin" "${B}/${MACHINE}-u-boot-staging.egon.bin"
 
     oe_runmake -C "${S}" O="${B}/v851-staging-proper" \
-        CROSS_COMPILE="${TARGET_PREFIX}" v851s_defconfig
+        CROSS_COMPILE="${TARGET_PREFIX}" ${C2A_V851_UBOOT_DEFCONFIG}
     "${S}/scripts/kconfig/merge_config.sh" -m -O "${B}/v851-staging-proper" \
         "${B}/v851-staging-proper/.config" \
         "${UNPACKDIR}/v851s_defconfig_staging_proper"

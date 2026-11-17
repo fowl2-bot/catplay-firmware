@@ -54,7 +54,7 @@ try{
   $oldCount=if($before){[int]$before.pass1Chunks+[int]$before.pass2Chunks}else{0}
   $run='sys-'+[DateTime]::UtcNow.ToString('yyyyMMddTHHmmssZ')+'-'+$index
   Report "Cycle $index started; checkpoint chunks=$oldCount"
-  $reports='\\\\wsl.localhost\Ubuntu\home\user\src\catplay-firmware\tools\carlinkit-diag\reports\v851se\adb'
+  $reports='\\wsl.localhost\Ubuntu\home\user\src\catplay-firmware\tools\carlinkit-diag\reports\v851se\adb'
   # ReportDirectory is optional: if WSL is unavailable, retain on Windows.
   & $pwsh -NoLogo -NoProfile -File $cycle -Execute -BackupSys -RunId $run -ReportDirectory $reports
   $code=$LASTEXITCODE

@@ -66,6 +66,16 @@ The initial ARM probe artifact's SHA-256 was independently checked against CI be
 
 **Recovery gate remains closed:** complete ECC-corrected MTD backups and a driver-reported bad-block map exist, but full NAND spare/OOB bytes, the chip ID, verified boot-ROM flash formatting and an independently tested restore method still do not.
 
+## Offline bootloader redundancy verification (2026-11-18)
+
+We examined the **existing ECC-corrected** private Boot0 (MTD0) and U-Boot (MTD1) backups without contacting the dongle. `tools/carlinkit-diag/verify-sunxi-boot-copies.py` independently checked the layout with size/magic guards, full-slot byte comparisons, and Boot0 checksums:
+
+- **Boot0:** exactly eight **identical 128 KiB slots** in the 1 MiB MTD0 partition, beginning at offsets 0, 128, 256, 384, 512, 640, 768 and 896 KiB. Each contains a 45,056-byte `eGON.BT0` boot image with a valid eGON word-sum checksum. Since NAND eraseblocks are 256 KiB, **two slots share each eraseblock**; do not assume they can be rewritten independently.
+- **U-Boot:** exactly three **byte-identical 1 MiB regions** in the 3 MiB MTD1 partition at offsets 0, 1 MiB and 2 MiB. Each starts with `sunxi-package`. This validates redundancy and headers but does not yet establish an internal package checksum, signature, or verified flash format.
+- The verification script also includes corruption-detection self-tests run in CI. It prints only structure and validation results; it never uploads, extracts or discloses private firmware or factory data.
+
+This redundancy is useful for reasoning about the stock boot ROM and backup fidelity, **not** an authorization to flash. ECC spare/OOB, exact NAND chip identity, BROM address/remap semantics and an independently tested restoration path remain unresolved.
+
 ## Safe preparation sequence
 
 1. Inspect BusyBox capabilities and any bundled MTD tools **without** invoking erase/write operations. If necessary, cross-compile **existing mtd-utils/nanddump** (not a novel low-level flash reader) for the vendor ARMv7 Linux ABI. Keep tools in RAM under `/tmp`, not persistent overlay or NAND. Prefer read-only MTD devices.

@@ -107,8 +107,22 @@ try{
    $skip=$i*$PagesPerChunk
    try{
     $null=Invoke-AdbChecked -Stage "read sys pass $pass chunk $i" -Arguments "-s $Device shell dd if=$Source of=$remote bs=$PageBytes skip=$skip count=$PagesPerChunk"
-    $null=Invoke-AdbChecked -Stage "pull sys pass $pass chunk $i" -Arguments ('-s {0} pull {1} "{2}"' -f $Device,$remote,$part)
-    if(-not(Test-Path -LiteralPath $part -PathType Leaf)){throw 'ADB sync returned no chunk'}
+    # Old stock adbd intermittently closes sync pulls; retry transfers
+    # from the same RAM file. Never ignore a read/length/hash error.
+    $pulled=$false
+    for($attempt=1;$attempt -le 4;$attempt++){
+     if(Test-Path -LiteralPath $part){Remove-Item -LiteralPath $part -Force}
+     try{
+      $null=Invoke-AdbChecked -Stage "pull sys pass $pass chunk $i attempt $attempt" -Arguments ('-s {0} pull {1} "{2}"' -f $Device,$remote,$part)
+      $pulled=$true
+      break
+     }catch{
+      if($attempt -eq 4){throw}
+      Write-Host "ADB sync retry $attempt for pass $pass chunk $i"
+      Start-Sleep -Milliseconds 350
+     }
+    }
+    if(-not $pulled -or -not(Test-Path -LiteralPath $part -PathType Leaf)){throw 'ADB sync returned no chunk'}
     $size=(Get-Item -LiteralPath $part).Length
     if($size -ne $ChunkBytes){throw "Short chunk $pass/$i ($size bytes)"}
     $sha=Get-Hash $part

@@ -1,5 +1,5 @@
 # One-shot, opt-in ADB test on user's own V851SE. No firmware writes or persistent changes.
-param([switch]$StartAdb,[switch]$NoPrompt,[switch]$ReadOnlyPilot,[switch]$BackupBoot0,[switch]$BackupSmallPartitions,[switch]$ProbeSecureStorage ,[switch]$BackupSys,[ValidateRange(1,492)][int]$SysMaxNewChunks=492)
+param([switch]$StartAdb,[switch]$NoPrompt,[switch]$ReadOnlyPilot,[switch]$BackupBoot0,[switch]$BackupSmallPartitions,[switch]$ProbeSecureStorage ,[switch]$BackupSys,[switch]$ProbeNand,[ValidateRange(1,492)][int]$SysMaxNewChunks=492)
 $ErrorActionPreference='Stop'
 $ip='192.168.50.100';$device=$ip+':5555'
 $adb=Join-Path $env:TEMP 'carlinkit-platform-tools\platform-tools\adb.exe'
@@ -346,6 +346,20 @@ try{
   if(-not $jsonLine){throw 'Sys backup helper returned no metadata'}
   $report.adb.sysBackup=$jsonLine|ConvertFrom-Json
   Write-Host "Sys status: $($report.adb.sysBackup.status); pass1=$($report.adb.sysBackup.pass1Chunks)/492; pass2=$($report.adb.sysBackup.pass2Chunks)/492; new=$($report.adb.sysBackup.newChunksThisRun)"
+ }
+
+ if($ProbeNand){
+  if($report.adb.mounts.stdout -notmatch '(?m)^tmpfs\s+/tmp\s+tmpfs\s'){throw 'Refusing OOB pilot: /tmp not RAM-backed'}
+  $pilot=Join-Path $env:TEMP 'carlinkit-read-mtd-oob-pilot.ps1'
+  if(-not(Test-Path -LiteralPath $pilot -PathType Leaf)){throw 'Read-only NAND helper not staged'}
+  $backupDir=Join-Path $env:LOCALAPPDATA 'Carlinkit\private-backups\v851se\oob-pilot'
+  $shell=(Get-Process -Id $PID).Path
+  $lines=@(& $shell -NoLogo -NoProfile -File $pilot -AdbExe $adb -Device $device -OutputDirectory $backupDir)
+  $code=$LASTEXITCODE
+  $jsonLine=@($lines|Where-Object{$_ -is [string] -and $_.TrimStart().StartsWith('{')})|Select-Object -Last 1
+  if($jsonLine){$report.adb.nandProbe=$jsonLine|ConvertFrom-Json}
+  if($code -ne 0){throw "Read-only NAND pilot failed: exit $code"}
+  Write-Host "Read-only NAND/OOB pilot finished; private report recorded."
  }
 
 }finally{

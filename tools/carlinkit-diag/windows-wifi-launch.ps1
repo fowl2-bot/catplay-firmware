@@ -2,6 +2,7 @@
 # Safe to call from tmux/WSL: the caller returns before any WLAN switch.
 param(
  [switch]$DryRun,
+ [switch]$HttpOnly,
  [switch]$ReadOnlyPilot,
  [switch]$BackupBoot0,
  [switch]$BackupSmallPartitions,
@@ -25,6 +26,7 @@ if($BackupSmallPartitions){$arguments+=' -BackupSmallPartitions'}
 if($ProbeSecureStorage){$arguments+=' -ProbeSecureStorage'}
 if($BackupSys){$arguments+=' -BackupSys -SysMaxNewChunks '+$SysMaxNewChunks}
 if($ProbeNand){$arguments+=' -ProbeNand'}
+if($HttpOnly){$arguments+=' -HttpOnly'}
 if(-not $DryRun){
  $arguments+=' -Execute'
  if($ReportDirectory){$arguments+=' -ReportDirectory "'+$ReportDirectory+'"'}

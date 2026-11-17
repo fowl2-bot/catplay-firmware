@@ -63,7 +63,7 @@ function Probe-AdbProtocol {
    [uint32]4096,
    [uint32]$payload.Length,
    [uint32](($payload | Measure-Object -Sum).Sum),
-   [uint32]0xB1A7B1BC  # CNXN XOR 0xffffffff
+   [uint32]2980557244  # CNXN XOR 0xffffffff; decimal avoids WinPS signed hex conversion
   )
   for($i=0;$i -lt $values.Count;$i++){
    [System.Buffer]::BlockCopy([BitConverter]::GetBytes($values[$i]),0,$header,$i*4,4)

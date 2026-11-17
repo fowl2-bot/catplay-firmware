@@ -31,6 +31,7 @@ Read-only extraction of the stock FDT additionally establishes:
 - Hardware TWI3 pinctrl: **PA8/PA9**, with a vendor `allwinner,fm11` node at I²C address 0x57. Its purpose/driver has **not** been established.
 - A separate GPIO-I²C controller `i2c3@0` uses **PH13/PH14**; do not confuse it with the hardware TWI3 bus.
 - The private FDT was inspected with `tools/carlinkit-diag/dtb-summary.py` (allowlisted property names/values). The full DTB must remain out of Git and public Actions artifacts.
+- The stock DTB also describes subvolumes `boot-res`, `env`, `env-redund`, `boot`, `rootfs`, `rootfs_data`, `recovery`, and `UDISK` under its `partitions` node. Its numeric `offset`/`size` fields have **not been validated as physical NAND byte offsets** and must not be used for a CatPlay flashing layout.
 
 The original flash contains persistent and device-specific data. **Do not publish raw NAND, MFi data or stock device-tree snapshots without inspection.**
 

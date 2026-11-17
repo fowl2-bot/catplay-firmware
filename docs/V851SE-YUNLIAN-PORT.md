@@ -9,7 +9,10 @@ This is the user's **Allwinner V851SE / sun8iw21p1** unit, *not* the upstream Wo
 | SoC | Allwinner sun8iw21 / sun8iw21p1, Cortex-A7 |
 | RAM | 64 MiB physical; stock kernel reports 60,020 KiB usable |
 | NAND total | 128 MiB |
-| NAND erase size | 0x40000 = 256 KiB (from stock `/proc/mtd`) |
+| NAND erase size | 0x40000 = 256 KiB (`/proc/mtd` and MTD sysfs) |
+| NAND write/page size | 4096 bytes (`/sys/class/mtd/mtd0/writesize`) |
+| NAND OOB size | 128 bytes (`/sys/class/mtd/mtd0/oobsize`) |
+| Stock device tree | FDT v17, 131,072 bytes, compatible `allwinner,v851se` (private copy retained) |
 | MTD0 | `boot0`, 0x00100000 (1 MiB) |
 | MTD1 | `uboot`, 0x00300000 (3 MiB) |
 | MTD2 | `secure_storage`, 0x00100000 (1 MiB) |
@@ -18,6 +21,16 @@ This is the user's **Allwinner V851SE / sun8iw21p1** unit, *not* the upstream Wo
 | Stock kernel | Linux 4.9.191 |
 | Wi-Fi | `aic8800_fdrv` / `aic8800_bsp` loaded |
 | Access | Temporary root ADB via saved-Wi-Fi worker, no persistent change |
+
+Read-only extraction of the stock FDT additionally establishes:
+
+- `memory@40000000`: 0x04000000 bytes (64 MiB).
+- NAND on **SPI0** at `0x04025000` (child `spi-nand@0` enabled); the SPIF node is disabled.
+- SDIO1 at `0x04021000`: pins **PE0-PE4**; `wlan_regon=PA11`, `chip_en=PE9`.
+- UART2 pinctrl: **PE12, PE13, PE10, PE11**.
+- Hardware TWI3 pinctrl: **PA8/PA9**, with a vendor `allwinner,fm11` node at I²C address 0x57. Its purpose/driver has **not** been established.
+- A separate GPIO-I²C controller `i2c3@0` uses **PH13/PH14**; do not confuse it with the hardware TWI3 bus.
+- The private FDT was inspected with `tools/carlinkit-diag/dtb-summary.py` (allowlisted property names/values). The full DTB must remain out of Git and public Actions artifacts.
 
 The original flash contains persistent and device-specific data. **Do not publish raw NAND, MFi data or stock device-tree snapshots without inspection.**
 
@@ -29,7 +42,7 @@ The original flash contains persistent and device-specific data. **Do not publis
 | U-Boot `CONFIG_TEXT_BASE=0x46000000`, relocated SPL stack/BSS at `0x47c00000` / `0x47e00000` | These addresses are outside 64 MiB RAM, whose physical region is `[0x40000000, 0x44000000)`. |
 | FIT DTB load address `0x47000000` | Outside physical RAM. |
 | Main Linux DTS `memory@40000000` size `0x08000000` | Describes 128 MiB instead of the observed 64 MiB (`0x04000000`). |
-| U-Boot NAND page size 2048 and 64 pages per erase block | Implies a 128 KiB erase block, contradicting the *stock kernel's* 256 KiB erase size. Need real page/OOB/JEDEC parameters before configuring a boot loader. |
+| U-Boot NAND page size 2048 and 64 pages per erase block | Implies a 128 KiB erase block, contradicting the *stock kernel's* 256 KiB erase size. Stock sysfs confirms 4096-byte pages, 128-byte OOB and 64 pages per erase block. JEDEC manufacturer/device ID and SPL compatibility still need independent checking. |
 | U-Boot SPL `FIRST_BLOCK=16` and fixed kernel/FIT partition layout | Does not match the four stock MTD partitions + UBI. |
 | DTS: SDIO, UART/Bluetooth, MFi I2C, antenna/gpio wiring | Board-specific assumptions are unverified on the Yunlian device. |
 

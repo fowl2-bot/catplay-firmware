@@ -50,6 +50,7 @@ C2A_UBOOT_V851_FILES = " \
     file://v851s/0018-v851s-soc-dts.patch \
     file://board/0019-v851s-board-dts.patch \
     file://board/sun8i-v851s-wooboobox-t2.dts \
+    file://board/sun8i-v851s-yunlian.dts \
     file://watchdog/0020-v851s-enable-wdt-dt.patch \
     file://spi/0021-spi-sunxi-configure-mode-independently.patch \
     file://spi/0022-spi-sunxi-keep-bootrom-module-clock.patch \
@@ -123,10 +124,11 @@ python c2a_uboot_install_common_files() {
     source = pathlib.Path(d.getVar("S"))
     for name in ("v851s_defconfig", "v851s3/v851se_yunlian_defconfig", "v821/v821_defconfig"):
         shutil.copyfile(unpack / name, source / "configs" / pathlib.Path(name).name)
-    shutil.copyfile(
-        unpack / "board/sun8i-v851s-wooboobox-t2.dts",
-        source / "arch/arm/dts/sun8i-v851s-wooboobox-t2.dts",
-    )
+    for name in ("sun8i-v851s-wooboobox-t2.dts", "sun8i-v851s-yunlian.dts"):
+        shutil.copyfile(
+            unpack / "board" / name,
+            source / "arch/arm/dts" / name,
+        )
 }
 
 python do_patch:append:v851s() {

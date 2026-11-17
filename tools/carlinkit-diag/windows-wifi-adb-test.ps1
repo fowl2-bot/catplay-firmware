@@ -269,7 +269,7 @@ try{
   $shell=(Get-Process -Id $PID).Path
   $report.adb.smallBackups=@()
   foreach($part in @('uboot','secure_storage')){
-   Write-Host "Read-only $part: 256 KiB RAM chunks, two independent reads"
+   Write-Host "Read-only ${part}: 256 KiB RAM chunks, two independent reads"
    $lines=@(& $shell -NoLogo -NoProfile -File $backupTool -AdbExe $adb -Device $device -OutputDirectory $backupDir -Partition $part)
    if($LASTEXITCODE -ne 0){throw "Read-only $part backup failed (exit $LASTEXITCODE)"}
    $jsonLine=@($lines|Where-Object{$_ -is [string] -and $_.TrimStart().StartsWith('{')})|Select-Object -Last 1

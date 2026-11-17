@@ -6,6 +6,7 @@ param(
  [switch]$ReadOnlyPilot,
  [switch]$BackupBoot0,
  [switch]$BackupSmallPartitions,
+ [switch]$ProbeSecureStorage,
  [string]$RunId,
  [string]$HomeProfile,
  [string]$TargetProfile = 'VehiConn_5CCD',
@@ -100,6 +101,7 @@ try {
  if($ReadOnlyPilot){$diagArgs+='-ReadOnlyPilot'}
  if($BackupBoot0){$diagArgs+='-BackupBoot0'}
  if($BackupSmallPartitions){$diagArgs+='-BackupSmallPartitions'}
+ if($ProbeSecureStorage){$diagArgs+='-ProbeSecureStorage'}
  & $shell @diagArgs *> $diagOutput
  $diagExit=$LASTEXITCODE
  Write-Log "Diagnostic exit=$diagExit; output=$diagOutput."

@@ -1,10 +1,19 @@
-name: Yocto reference bootloader (cache experiment)
+name: Yocto firmware smoke (cached)
 
 on:
   push:
     branches:
       - ci/yocto-baseline-cache
       - port/v851se-hardware
+      - port/v851se-uboot
+    paths:
+      - '.github/workflows/yocto-baseline.yml'
+      - '.ci/**'
+      - '.gitmodules'
+      - 'meta-sunxi/**'
+      - 'meta-catplay/**'
+      - 'meta-carlinkit/**'
+      - 'meta-carlinkit-mini/**'
   workflow_dispatch:
 
 permissions:
@@ -15,13 +24,13 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  v851s3-bootloader:
+  yocto-smoke:
     runs-on: ubuntu-24.04
     timeout-minutes: 300
     env:
-      MACHINE: ${{ github.ref_name == 'port/v851se-hardware' && 'v851se-yunlian' || 'v851s3-aic8800d80' }}
+      MACHINE: ${{ (github.ref_name == 'port/v851se-hardware' || github.ref_name == 'port/v851se-uboot') && 'v851se-yunlian' || 'v851s3-aic8800d80' }}
       TARGET: ${{ github.ref_name == 'port/v851se-hardware' && 'v851s3-dtb' || 'virtual/bootloader' }}
-      ALIAS: ${{ github.ref_name == 'port/v851se-hardware' && 'gha-v851se' || 'gha-v851s3' }}
+      ALIAS: ${{ (github.ref_name == 'port/v851se-hardware' || github.ref_name == 'port/v851se-uboot') && 'gha-v851se' || 'gha-v851s3' }}
     steps:
       - name: Checkout pinned Yocto layers
         uses: actions/checkout@v4
@@ -42,6 +51,10 @@ jobs:
           bash meta-catplay/scripts/create-src-bundle.sh "$GITHUB_WORKSPACE/catplay-source"
           sha256sum meta-catplay/recipes-apps/files/catplay*.tar.gz
           git -C catplay-source rev-parse HEAD
+
+      - name: Check V851SE build invariants
+        if: github.ref_name == 'port/v851se-uboot'
+        run: python3 .ci/check-v851se-config.py
 
       - name: Reclaim runner disk
         uses: ./.github/actions/cleanup
@@ -92,8 +105,8 @@ jobs:
         id: import
         run: bash .ci/gha-volume-cache.sh restore "$RUNNER_TEMP/yocto-cache" ${ALIAS}
 
-      # Port branch compiles only the experimental DTS; other branch builds the
-      # unchanged V851S3 bootloader. Neither output is flashed automatically.
+      # The hardware branch builds a device-tree smoke test. The U-Boot port
+      # branch builds an unverified experimental bootloader. Nothing flashes.
       - name: Build machine target
         run: |
           /usr/bin/time -v python3 .ci/build-fw.py \

@@ -2,6 +2,7 @@
 # Uses saved WLAN profiles; no credentials are read or modified.
 param(
  [switch]$Execute,
+ [switch]$HttpOnly,
  [switch]$Watchdog,
  [switch]$ReadOnlyPilot,
  [switch]$BackupBoot0,
@@ -99,7 +100,18 @@ try {
  Write-Log "Started independent Wi-Fi recovery watchdog, PID $($guard.Id)."
  $null=Connect-Wlan $TargetProfile
  if(-not (Wait-Wlan $TargetProfile '192.168.50.' 60)){throw 'Cannot confirm dongle Wi-Fi association and 192.168.50.x address within 60 seconds.'}
- Write-Log 'Connected to dongle Wi-Fi; running diagnostic script in local Windows PowerShell.'
+ if($HttpOnly){
+  # Health check only: one TCP handshake, no CGI, no ADB, no NAND access.
+  $client=[System.Net.Sockets.TcpClient]::new()
+  try{
+   $pending=$client.BeginConnect('192.168.50.100',80,$null,$null)
+   if(-not $pending.AsyncWaitHandle.WaitOne(1800)){throw 'Dongle HTTP TCP port 80 timed out'}
+   $client.EndConnect($pending)
+   $diagExit=0
+   Write-Log 'HTTP-only health check: port 80 reachable, no device commands executed.'
+  }finally{$client.Dispose()}
+ }else{
+  Write-Log 'Connected to dongle Wi-Fi; running diagnostic script in local Windows PowerShell.'
  $diagArgs=@('-NoLogo','-NoProfile','-File',$diag,'-StartAdb','-NoPrompt')
  if($ReadOnlyPilot){$diagArgs+='-ReadOnlyPilot'}
  if($BackupBoot0){$diagArgs+='-BackupBoot0'}
@@ -110,6 +122,7 @@ try {
  & $shell @diagArgs *> $diagOutput
  $diagExit=$LASTEXITCODE
  Write-Log "Diagnostic exit=$diagExit; output=$diagOutput."
+ }
 } catch {
  Write-Log "Run error: $($_.Exception.Message)"
 } finally {

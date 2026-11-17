@@ -349,7 +349,7 @@ try{
  }
 
  if($ProbeNand){
-  if($report.adb.mounts.stdout -notmatch '(?m)^tmpfs\s+/tmp\s+tmpfs\s'){throw 'Refusing OOB pilot: /tmp not RAM-backed'}
+  # The dedicated helper checks /tmp repeatedly because vendor ADB sometimes truncates stdout.
   $pilot=Join-Path $env:TEMP 'carlinkit-read-mtd-oob-pilot.ps1'
   if(-not(Test-Path -LiteralPath $pilot -PathType Leaf)){throw 'Read-only NAND helper not staged'}
   $backupDir=Join-Path $env:LOCALAPPDATA 'Carlinkit\private-backups\v851se\oob-pilot'

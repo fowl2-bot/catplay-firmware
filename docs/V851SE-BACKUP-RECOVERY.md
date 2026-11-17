@@ -48,6 +48,24 @@ Never upload these images, factory secrets, or log contents to GitHub or CI. The
 
 **Critical:** these are ECC-corrected **MTD data-stream** backups, not recovery-grade physical NAND dumps. They omit per-page OOB data, the original physical bad-block mapping, and an independently tested restore/FEL route. The `sys` UBI volume was active throughout capture, so **neither pass is an atomic, consistent volume snapshot**. Preserve the working stock firmware and do not flash the experimental port.
 
+## Later read-only NAND driver probes (2026-11-17, 23:07–23:27 AEDT)
+
+A minimal statically linked ARMv7 Linux diagnostic was built in GitHub Actions from reviewed source **tools/carlinkit-diag/mtd-ro-probe.c**, staged **only in the dongle's verified tmpfs** over ADB, and removed after each run. It opens only the read-only character nodes **/dev/mtd0ro through /dev/mtd3ro** with O_RDONLY, checks exact expected geometry, and uses read-only MEMGETINFO, ECCGETSTATS, MEMGETBADBLOCK and experimental MEMREADOOB64 ioctls. No erase, NAND write, reboot or FEL operation was performed.
+
+Confirmed while stock Linux was running:
+
+- **MEMGETINFO** independently reports NAND type 4, 4,096-byte pages, 128-byte OOB areas, 262,144-byte eraseblocks, and all four expected MTD sizes.
+- **ECCGETSTATS** reports zero corrected errors, uncorrectable errors, badblocks and bad-block table blocks.
+- **MEMGETBADBLOCK checked all 512 physical eraseblocks** (4 + 12 + 4 + 492) and reported 0 badblocks with 0 ioctl errors. This strengthens the driver's zero-badblock observation; it does **not** provide a raw physical page/OOB capture or independent recovery test.
+- **MEMREADOOB64 succeeded for the first page of mtd0ro (boot0).** Its 128-byte result was transferred to the private Windows oob-pilot directory and independently checked for length and SHA-256. The bytes are **not** uploaded or documented here.
+- **MEMREADOOB64 on mtd3ro (sys) did not succeed:** the first attempt reported EINVAL (errno 22). A later attempt reported Segmentation fault, then further shell calls timed out. The vendor ADB shell sometimes reports host exit status 0 even when the remote command failed. **Never treat ADB host exit status alone as evidence an OOB read succeeded; require an explicit verified success marker and complete host file.**
+- The Windows Wi-Fi recovery supervisor restored the original network after each cycle. After the OOB errors, a separate **HTTP-only connectivity test** reconnected to the dongle, confirmed its management TCP port 80 reachable, executed **no on-device commands**, and restored normal Wi-Fi successfully.
+- Because of the EINVAL, segmentation fault, and ADB timeouts, **further OOB operations are disabled in the Windows diagnostic workflow pending vendor driver/ABI review**. Do not re-run the previous OOB pilot or interpret the single successful boot0 page as a complete physical NAND backup.
+
+The initial ARM probe artifact's SHA-256 was independently checked against CI before use. The Windows diagnostic workflow now defaults to geometry/badblock-only probing.
+
+**Recovery gate remains closed:** complete ECC-corrected MTD backups and a driver-reported bad-block map exist, but full NAND spare/OOB bytes, the chip ID, verified boot-ROM flash formatting and an independently tested restore method still do not.
+
 ## Safe preparation sequence
 
 1. Inspect BusyBox capabilities and any bundled MTD tools **without** invoking erase/write operations. If necessary, cross-compile **existing mtd-utils/nanddump** (not a novel low-level flash reader) for the vendor ARMv7 Linux ABI. Keep tools in RAM under `/tmp`, not persistent overlay or NAND. Prefer read-only MTD devices.

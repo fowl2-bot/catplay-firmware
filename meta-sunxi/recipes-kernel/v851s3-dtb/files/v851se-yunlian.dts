@@ -21,6 +21,7 @@
 
     aliases {
         serial0 = &uart0;
+        i2c0 = &gpio_i2c0;
         i2c3 = &i2c3;
     };
 
@@ -31,6 +32,21 @@
     memory@40000000 {
         device_type = "memory";
         reg = <0x40000000 0x04000000>;
+    };
+
+    /*
+     * Stock DT has a separate software I2C controller at PH13/PH14:
+     * /soc@03000000/i2c3@0 -> /dev/i2c-0.
+     * Keep this separate from the hardware PA8/PA9 TWI3 bus, which
+     * has an FM11 device at 0x57. The actual MFi bus is unconfirmed.
+     */
+    gpio_i2c0: i2c-gpio {
+        compatible = "i2c-gpio";
+        sda-gpios = <&pio 7 14 (GPIO_ACTIVE_HIGH | GPIO_OPEN_DRAIN)>;
+        scl-gpios = <&pio 7 13 (GPIO_ACTIVE_HIGH | GPIO_OPEN_DRAIN)>;
+        i2c-gpio,delay-us = <5>;
+        #address-cells = <1>;
+        #size-cells = <0>;
     };
 
     reg_vcc_3v3: vcc-3v3 {

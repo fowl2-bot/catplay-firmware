@@ -1,5 +1,5 @@
 # One-shot, opt-in ADB test on user's own V851SE. No firmware writes or persistent changes.
-param([switch]$StartAdb,[switch]$NoPrompt,[switch]$ReadOnlyPilot,[switch]$BackupBoot0,[switch]$BackupSmallPartitions,[switch]$ProbeSecureStorage)
+param([switch]$StartAdb,[switch]$NoPrompt,[switch]$ReadOnlyPilot,[switch]$BackupBoot0,[switch]$BackupSmallPartitions,[switch]$ProbeSecureStorage ,[switch]$BackupSys,[ValidateRange(1,492)][int]$SysMaxNewChunks=492)
 $ErrorActionPreference='Stop'
 $ip='192.168.50.100';$device=$ip+':5555'
 $adb=Join-Path $env:TEMP 'carlinkit-platform-tools\platform-tools\adb.exe'
@@ -212,6 +212,9 @@ try{
   encoding_tools='ls -l /bin/base64 /usr/bin/base64 /bin/openssl /usr/bin/openssl /bin/hexdump /usr/bin/hexdump /bin/od /usr/bin/od /bin/xxd /usr/bin/xxd /bin/uuencode /usr/bin/uuencode /bin/gzip /bin/sha256sum /bin/toybox /bin/busybox /bin/dd /usr/bin/dd'
   encoder_resolution='which base64 openssl hexdump od xxd uuencode gzip sha256sum'
   hex_pilot='dd if=/dev/mtd0ro bs=256 count=1 2>/dev/null | hexdump -v -C'
+  sys_bad_blocks='cat /sys/class/mtd/mtd3/bad_blocks';sys_bbt_blocks='cat /sys/class/mtd/mtd3/bbt_blocks'
+  sys_ecc_failures='cat /sys/class/mtd/mtd3/ecc_failures';sys_corrected_bits='cat /sys/class/mtd/mtd3/corrected_bits'
+  ubi_info='ls -l /sys/class/ubi';ubi_erase='cat /sys/class/ubi/ubi0/eraseblock_size'
  }
  foreach($name in $cmds.Keys){
   $report.adb[$name]=Adb "-s $device shell $($cmds[$name])" 6000
@@ -323,6 +326,26 @@ try{
    $cleanup=Adb "-s $device shell rm -f $remote" 4000
    $report.adb.secureStorageProbeCleanup=$cleanup.status
   }
+ }
+
+ if($BackupSys){
+  if($report.adb.mounts.stdout -notmatch '(?m)^tmpfs\s+/tmp\s+tmpfs\s'){
+   throw 'Refusing sys backup: /tmp not verified RAM-backed'
+  }
+  if($report.adb.flash.stdout -notmatch '(?m)^mtd3:\s+07b00000\s+00040000\s+"sys"'){
+   throw 'Refusing sys backup: MTD3 geometry differs from expected 123 MiB'
+  }
+  $backupTool=Join-Path $env:TEMP 'carlinkit-read-mtd-sys.ps1'
+  if(-not(Test-Path -LiteralPath $backupTool -PathType Leaf)){throw 'Sys backup helper not staged'}
+  $backupDir=Join-Path $env:LOCALAPPDATA 'Carlinkit\private-backups\v851se'
+  $shell=(Get-Process -Id $PID).Path
+  Write-Host 'Resuming read-only sys MTD3 capture in 256 KiB SHA256-checked chunks'
+  $lines=@(& $shell -NoLogo -NoProfile -File $backupTool -AdbExe $adb -Device $device -OutputDirectory $backupDir -MaxNewChunks $SysMaxNewChunks)
+  if($LASTEXITCODE -ne 0){throw "Read-only sys capture failed (exit $LASTEXITCODE)"}
+  $jsonLine=@($lines|Where-Object{$_ -is [string] -and $_.TrimStart().StartsWith('{')})|Select-Object -Last 1
+  if(-not $jsonLine){throw 'Sys backup helper returned no metadata'}
+  $report.adb.sysBackup=$jsonLine|ConvertFrom-Json
+  Write-Host "Sys status: $($report.adb.sysBackup.status); pass1=$($report.adb.sysBackup.pass1Chunks)/492; pass2=$($report.adb.sysBackup.pass2Chunks)/492; new=$($report.adb.sysBackup.newChunksThisRun)"
  }
 
 }finally{

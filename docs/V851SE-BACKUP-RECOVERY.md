@@ -29,7 +29,7 @@ The following backups were captured **privately on Windows**, outside the source
 | `secure_storage` (`mtd2ro`) | 1,048,576 | **Verified two-pass backup**; an earlier interrupted ADB pull was retried |
 | `sys` (`mtd3ro`) | 128,974,848 | **Not backed up** |
 
-The three verified backups total **5 MiB**. Private binaries and adjacent `.manifest.json` files live beneath `%LOCALAPPDATA%\\Carlinkit\\private-backups\\v851se`; **never upload these backups to GitHub or CI**. Partial files were removed after failed attempts, and Windows Wi-Fi was restored by the independent watchdog on all recorded cycles.
+The three verified backups total **5 MiB**. Private binaries and adjacent `.manifest.json` files live beneath `%LOCALAPPDATA%\\Carlinkit\\private-backups\\v851se`; **never upload these backups to GitHub or CI**. These files have **not been separately encrypted**; keep them on the private host and use a portable encrypted archive before transferring them elsewhere. Partial files were removed after failed attempts, and Windows Wi-Fi was restored by the independent watchdog on all recorded cycles.
 
 These are **ECC-corrected data-stream copies, not restoration-grade NAND images**. They exclude OOB, native bad-block maps, boot-ROM formatting information and verification of a compatible restore mechanism. Also, the live `sys` UBI partition may change while mounted, so a two-pass raw read is not necessarily an atomic snapshot. Preserve the current working dongle firmware.
 

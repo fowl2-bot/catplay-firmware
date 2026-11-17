@@ -67,6 +67,18 @@ jobs:
             }
           }
 
+      - name: Read-only NAND backup offline self-tests
+        if: runner.os == 'Windows'
+        shell: pwsh
+        working-directory: tools/carlinkit-diag
+        run: |
+          & pwsh -NoProfile -File ./read-mtd-hex.ps1 -SelfTest
+          if ($LASTEXITCODE -ne 0) { throw "Hexdump backup self-test failed" }
+          foreach ($part in @('boot0', 'uboot', 'secure_storage')) {
+            & pwsh -NoProfile -File ./read-mtd-tmpfs.ps1 -SelfTest -Partition $part
+            if ($LASTEXITCODE -ne 0) { throw "Read-only $part backup self-test failed" }
+          }
+
   bundle:
     name: Build diagnostic ZIP
     needs: tests

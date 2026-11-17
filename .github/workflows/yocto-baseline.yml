@@ -1,0 +1,119 @@
+name: Yocto reference bootloader (cache experiment)
+
+on:
+  push:
+    branches:
+      - ci/yocto-baseline-cache
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: yocto-baseline-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  v851s3-bootloader:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    steps:
+      - name: Checkout pinned Yocto layers
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          persist-credentials: false
+
+      - name: Reclaim runner disk
+        uses: ./.github/actions/cleanup
+        with:
+          remove-browsers: true
+
+      - name: Inspect build host
+        run: |
+          df -h
+          git submodule status
+          docker version
+
+      # These are separate from BuildKit's image-layer cache. BitBake's
+      # downloads and sstate live in Docker named volumes, not the workspace.
+      # Use per-run immutable keys with a stable restore prefix so each
+      # successful run can incrementally refresh its own cache snapshot.
+      - name: Restore Yocto download cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/yocto-cache/downloads
+          key: yocto-dl-v1-${{ runner.os }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            yocto-dl-v1-${{ runner.os }}-
+
+      - name: Restore Yocto sstate cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/yocto-cache/sstate-cache
+          key: yocto-sstate-v851s3-v1-${{ runner.os }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            yocto-sstate-v851s3-v1-${{ runner.os }}-
+
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build reusable BitBake container
+        id: image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: .ci/Dockerfile
+          load: true
+          tags: catplay-bitbake:ci
+          cache-from: type=gha,scope=catplay-bitbake
+          cache-to: type=gha,scope=catplay-bitbake,mode=max
+
+      - name: Import caches into BitBake volumes
+        id: import
+        run: bash .ci/gha-volume-cache.sh restore "$RUNNER_TEMP/yocto-cache" gha-v851s3
+
+      # Intentionally start with an existing reference machine, not the
+      # unverified 64 MiB V851SE board. Build only the bootloader initially.
+      - name: Build reference V851S3 bootloader
+        run: |
+          /usr/bin/time -v python3 .ci/build-fw.py \
+            --firmware-dir "$GITHUB_WORKSPACE" \
+            --alias gha-v851s3 \
+            --cached-image catplay-bitbake:ci \
+            --machine v851s3-aic8800d80 \
+            --target virtual/bootloader \
+            --no-keep-container \
+            --artifacts-output "$RUNNER_TEMP/firmware-artifacts" \
+            --artifacts-pattern 'tmp*/deploy/images/**'
+
+      - name: Export caches from BitBake volumes
+        if: ${{ always() && steps.import.outcome == 'success' }}
+        id: export
+        run: |
+          bash .ci/gha-volume-cache.sh save "$RUNNER_TEMP/yocto-cache" gha-v851s3
+          df -h
+          du -sh "$RUNNER_TEMP"/yocto-cache/*
+
+      - name: Save Yocto downloads
+        if: ${{ always() && steps.export.outcome == 'success' }}
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/yocto-cache/downloads
+          key: yocto-dl-v1-${{ runner.os }}-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Save Yocto sstate
+        if: ${{ always() && steps.export.outcome == 'success' }}
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/yocto-cache/sstate-cache
+          key: yocto-sstate-v851s3-v1-${{ runner.os }}-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Upload bootloader build outputs
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: v851s3-reference-bootloader
+          path: ${{ runner.temp }}/firmware-artifacts/
+          if-no-files-found: warn
+          retention-days: 7

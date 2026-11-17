@@ -61,3 +61,9 @@ New runtime evidence:
 - A second detached watchdog attempts to restore the prior WLAN if the main process fails.
 - Private JSON reports can be copied to the Git-ignored WSL `reports/v851se/adb/` directory **after** reconnecting; `-ReportDirectory` automates that copy.
 - Captures can be read and sanitised through the `carplay` tmux session after connectivity returns.
+
+### End-to-end automated report delivery verified
+
+A subsequent run at **13:18:47–13:19:15** (28 seconds) used the standalone `windows-wifi-launch.ps1` with no manual Wi-Fi interaction. Windows changed WLAN, ran 23 ADB report sections, cleaned up the temporary daemon (TCP 5555 timed out again), restored the original WLAN, and **automatically copied the new raw JSON report into the Git-ignored WSL workspace** via the verified local WSL UNC share. The report-copy routine's initial missing-timestamp bug was fixed before this run. No raw identifiers or dumps were committed to GitHub.
+
+This proves the workflow can be triggered through the `carplay` tmux MCP, survive temporary remote disconnection, and hand results back to the same local checkout. The main process and separate watchdog are Windows-side; no persistent background service is installed.

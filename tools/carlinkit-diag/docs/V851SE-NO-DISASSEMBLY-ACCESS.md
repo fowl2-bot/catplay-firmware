@@ -42,3 +42,18 @@ Captured locally with `windows-wifi-readonly.ps1` while Windows Wi-Fi was joined
 - No CGI submission, injection attempt, settings change, service start, authentication attempt or firmware write was performed.
 
 **Next candidate:** validate whether the vendor `submition.cgi` endpoint accepts the documented temporary adbd start command. This is **state-changing** (launches a process), and works on some related devices only; request explicit approval and prepare a one-shot reversible test rather than assuming the firmware is identical. If enabled, use read-only shell inventory first; postpone the sysfs FEL marker and reboot.
+
+## 2026-11-17: first CGI-to-ADB test (local capture, tentative)
+
+The initial ADB experiment was run on the user's own V851SE after connecting Windows Wi-Fi to `192.168.50.0/24`.
+
+- At `192.168.50.100`, HTTP 80 accepted connections; TCP 5555 timed out **before** the CGI call.
+- Sent exactly one HTTP POST using CatPlay's documented `submition.cgi?filename=a;adbd&` pattern. The HTTP request **timed out**, consistent with a CGI process that does not return when launching a service, but not proof that it executed successfully.
+- TCP **5555 became connectable afterwards**. This is encouraging but a TCP accept alone does **not prove an ADB protocol implementation or shell access**.
+- Windows `adb connect` and `get-state` timed out. The host had not completed its first ADB daemon startup and displayed a Windows Firewall permission prompt; host-side setup may have confounded the test.
+- A CGI `killall adbd` cleanup request returned HTTP 200, but port 5555 was still connectable afterwards. The service was therefore **not proven stopped by cleanup**. The user subsequently moved the dongle to USB-A and power-cycled it.
+- Separately verified that the host's ADB server listens only on `127.0.0.1:5037`; no inbound Windows Firewall permission is required for host-initiated `adb connect 192.168.50.100:5555`. Deny the inbound firewall prompt rather than exposing the ADB server.
+
+**Updated probe:** `windows-wifi-adb-test.ps1` now starts the Windows ADB server before the Wi-Fi switch and performs a short, minimal ADB CNXN handshake probe; it proceeds to `adb connect` only when the dongle actually replies with `AUTH` or `CNXN`. The host-side packet encoding has been tested on Windows PowerShell. The updated probe has **not yet been tested on the dongle**. It retains one-shot CGI startup, read-only inventory and cleanup/power-cycle guidance.
+
+**Nearby prior art:** [OKBox V851SE reverse engineering](https://github.com/kilinccagatay/okbox-v851se-re) independently documents the same CGI-to-`adbd` procedure on `v851se` hardware, with stock kernel `4.9.191`, 64 MB RAM and `05ac:12a8` iPhone emulation. Its vendor and PCB are not verified to match this unit, so the method remains a candidate rather than a guarantee.

@@ -1,5 +1,5 @@
 # One-shot, opt-in ADB test on user's own V851SE. No firmware writes or persistent changes.
-param([switch]$StartAdb,[switch]$NoPrompt)
+param([switch]$StartAdb,[switch]$NoPrompt,[switch]$ReadOnlyPilot)
 $ErrorActionPreference='Stop'
 $ip='192.168.50.100';$device=$ip+':5555'
 $adb=Join-Path $env:TEMP 'carlinkit-platform-tools\platform-tools\adb.exe'
@@ -51,6 +51,49 @@ function Adb([string]$arguments,[int]$timeout=4500){
   return @{status=$p.ExitCode;stdout=$p.StandardOutput.ReadToEnd().Trim();stderr=$p.StandardError.ReadToEnd().Trim()}
  }catch{return @{status='error';message=$_.Exception.Message}}
  finally{$p.Dispose()}
+}
+# Binary-safe, strictly bounded read of *only* 4 KiB from the read-only
+# boot0 MTD character interface. No writes or remote files.
+function Read-Boot0Pilot {
+ $dest=Join-Path $dir ('v851se-boot0-pilot-'+[DateTime]::UtcNow.ToString('yyyyMMddTHHmmssZ')+'.bin')
+ $p=New-Object System.Diagnostics.Process
+ $p.StartInfo.FileName=$adb
+ $p.StartInfo.UseShellExecute=$false
+ $p.StartInfo.CreateNoWindow=$true
+ $p.StartInfo.RedirectStandardOutput=$true
+ # dd's small transfer summary may go to the existing local diagnostic log.
+ $p.StartInfo.RedirectStandardError=$false
+ foreach($arg in @('-s',$device,'exec-out','dd if=/dev/mtd0ro bs=4096 count=1')){
+  [void]$p.StartInfo.ArgumentList.Add($arg)
+ }
+ $f=$null
+ $success=$false
+ try {
+  $f=[System.IO.File]::Open($dest,[System.IO.FileMode]::CreateNew,
+    [System.IO.FileAccess]::Write,[System.IO.FileShare]::None)
+  [void]$p.Start()
+  $copy=$p.StandardOutput.BaseStream.CopyToAsync($f)
+  if(-not $copy.Wait(15000)){return @{status='stream-timeout'}}
+  if(-not $p.WaitForExit(5000)){return @{status='adb-exit-timeout'}}
+  $f.Flush()
+  $size=$f.Length
+  $f.Dispose();$f=$null
+  if($p.ExitCode -ne 0 -or $size -ne 4096){
+   return @{status='short-or-failed';exitCode=$p.ExitCode;bytes=$size}
+  }
+  $hash=(Get-FileHash -LiteralPath $dest -Algorithm SHA256).Hash.ToLowerInvariant()
+  $success=$true
+  return @{status='ok';bytes=$size;sha256=$hash;localFile=$dest}
+ }catch{
+  return @{status='error';detail=$_.Exception.Message}
+ }finally{
+  if($f){$f.Dispose()}
+  if(-not $p.HasExited){try{$p.Kill($true)}catch{}}
+  $p.Dispose()
+  if(-not $success -and (Test-Path -LiteralPath $dest)){
+   Remove-Item -LiteralPath $dest -Force -ErrorAction SilentlyContinue
+  }
+ }
 }
 # Send a minimal ADB CNXN packet, without authentication attempts or shell commands.
 # AUTH or CNXN proves an ADB protocol peer is responding, not merely an open TCP port.
@@ -172,6 +215,11 @@ try{
   $fdtDest=Join-Path $dir ('v851se-stock-fdt-'+$stamp+'.dtb')
   $report.adb.fdtPull=Adb ("-s {0} pull /sys/firmware/fdt `"{1}`"" -f $device,$fdtDest) 9000
   Write-Host "stock FDT pull: $($report.adb.fdtPull.status)"
+ }
+ if($ReadOnlyPilot){
+  Write-Host 'Read-only 4 KiB boot0 transfer pilot (binary output stays on Windows)...'
+  $report.adb.boot0Pilot=Read-Boot0Pilot
+  Write-Host "boot0 pilot: $($report.adb.boot0Pilot.status)"
  }
 }finally{
  if($StartAdb -and $report.start -and $report.start -ne 'skipped: already open' -and $report.after -eq 'open'){

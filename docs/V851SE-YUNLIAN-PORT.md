@@ -49,6 +49,14 @@ The original flash contains persistent and device-specific data. **Do not publis
 
 Even a bootloader that **compiles** is not safe to run until memory, flash, pinmux and recovery assumptions are validated. Upstream produces a valid reference firmware for its *different* V851S3 board; it is not a vendor-compatible update for ours.
 
+## Same-platform prior art and I²C mapping
+
+- [CatPlay upstream issue #22](https://github.com/catplay-labs/catplay-firmware/issues/22) reports a Lemorele P90 with **identical** sun8iw21p1/V851SE compatible strings, 64 MiB RAM, 128 MiB SPI-NAND, Linux 4.9.191, and the same four MTD partition sizes. The reporter identified its NAND as **FORESEE F35SQA001G** using XFEL. This is a useful candidate for our board, **not proof our NAND matches**. Maintainer marked the reference V851S port incompatible with its PCB and closed the issue 2026-10-30.
+- Our live stock firmware exposes **`i2c-0`** as a GPIO-based I²C adapter on **PH13/PH14** and **`i2c-3`** as the hardware PA8/PA9 TWI3 bus. Only **`3-0057`** (`allwinner,fm11`) appears as a kernel-bound I²C device. Absence of a kernel-bound MFi device does not establish its location.
+- Upstream `boot_params_v851()` configures MFi `bus_offset = 3`, address `0x10`. **Do not assume this applies to our PCB**; the new experimental DT exposes both buses without selecting an MFi address.
+- Upstream `v851s_defconfig` has `# CONFIG_I2C_GPIO is not set`. The V851SE machine enables `CONFIG_I2C_GPIO=y` through the existing `C2A_KERNEL_EXTRA_CONFIG` mechanism rather than changing the reference machine.
+- The stock NAND is bound at `spi0.0`. No `nanddump` binary is present at the standard standalone locations; BusyBox applet availability still needs checking before designing the full verified backup.
+
 ## Experimental U-Boot candidate (branch `port/v851se-uboot`)
 
 A **non-flashable, compile-only** candidate is present in:

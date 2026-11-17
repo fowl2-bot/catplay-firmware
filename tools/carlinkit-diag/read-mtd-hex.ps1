@@ -139,7 +139,7 @@ try {
   if($length -ne $ExpectedBytes){throw "Read $pass length mismatch: $length"}
   $digest=(Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash.ToLowerInvariant()
   $digests+= $digest
-  Write-Host "Read-only pass $pass: $length bytes SHA256 $digest"
+  Write-Host "Read-only pass ${pass}: $length bytes SHA256 $digest"
  }
  if($digests[0] -ne $digests[1]){throw 'Independent backup passes have different SHA256 hashes'}
  Move-Item -LiteralPath $partial1 -Destination $destination

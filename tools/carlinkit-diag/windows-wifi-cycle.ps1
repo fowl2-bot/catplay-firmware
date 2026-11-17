@@ -1,0 +1,115 @@
+# Runs entirely within Windows, surviving temporary loss of WSL connectivity.
+# Uses saved WLAN profiles; no credentials are read or modified.
+param(
+ [switch]$Execute,
+ [switch]$Watchdog,
+ [string]$RunId,
+ [string]$HomeProfile,
+ [string]$TargetProfile = 'VehiConn_5CCD',
+ [string]$Interface = 'WiFi',
+ [int]$WatchdogDelaySeconds = 210
+)
+$ErrorActionPreference = 'Stop'
+$root = Join-Path $env:TEMP 'carlinkit-diag-reports'
+$null = New-Item -ItemType Directory -Force -Path $root
+$me = $PSCommandPath
+function Get-WlanProfile {
+ $lines = @(netsh wlan show interfaces 2>&1)
+ if($LASTEXITCODE -ne 0){ throw 'Cannot inspect Windows WLAN interface' }
+ $match = [regex]::Match(($lines -join [Environment]::NewLine), '(?m)^[ \t]*Profile[ \t]*:[ \t]*(.+?)[ \t]*$')
+ if(-not $match.Success){return ''}
+ return $match.Groups[1].Value.Trim()
+}
+function Get-WlanAddress {
+ return @(Get-NetIPAddress -InterfaceAlias $Interface -AddressFamily IPv4 -ErrorAction SilentlyContinue | ForEach-Object IPAddress)
+}
+function Write-Log([string]$message) {
+ $line = '[{0}] {1}' -f [DateTime]::Now.ToString('yyyy-MM-dd HH:mm:ss'), $message
+ Add-Content -LiteralPath $log -Value $line -Encoding UTF8
+ Write-Host $line
+}
+function Connect-Wlan([string]$profile) {
+ $out = @(netsh wlan connect name="$profile" interface="$Interface" 2>&1)
+ $code=$LASTEXITCODE
+ Write-Log ("WLAN connect request: {0}, exit={1}, detail={2}" -f $profile,$code,(($out -join ' ').Trim()))
+ return ($code -eq 0)
+}
+function Wait-Wlan([string]$profile,[string]$ipPrefix,[int]$seconds) {
+ $deadline=[DateTime]::UtcNow.AddSeconds($seconds)
+ do {
+  if((Get-WlanProfile) -eq $profile) {
+   if(-not $ipPrefix){return $true}
+   $addresses = @(Get-WlanAddress)
+   if(@($addresses | Where-Object { $_.StartsWith($ipPrefix) }).Count -gt 0){return $true}
+  }
+  Start-Sleep -Seconds 2
+ } while([DateTime]::UtcNow -lt $deadline)
+ return $false
+}
+
+if($Watchdog) {
+ if(-not $RunId -or -not $HomeProfile){throw 'Watchdog requires run ID and original Wi-Fi profile'}
+ $log=Join-Path $root ("wifi-cycle-$RunId-watchdog.log")
+ $marker=Join-Path $root ("wifi-cycle-$RunId-restored.marker")
+ Write-Log "Restoration guard started; delay $WatchdogDelaySeconds s."
+ Start-Sleep -Seconds $WatchdogDelaySeconds
+ if(Test-Path -LiteralPath $marker){Write-Log 'Main process confirmed restoration. Exiting.';exit 0}
+ if((Get-WlanProfile) -eq $HomeProfile){Write-Log 'Original Wi-Fi is currently selected. Exiting.';exit 0}
+ Write-Log 'Recovery guard restoring original Wi-Fi.'
+ for($i=0;$i -lt 3;$i++) {
+  $null=Connect-Wlan $HomeProfile
+  if(Wait-Wlan $HomeProfile '' 22){Write-Log 'Guard restored original Wi-Fi.';exit 0}
+ }
+ Write-Log 'WARNING: guard could not confirm Wi-Fi restoration.'
+ exit 2
+}
+
+if(-not $RunId){$RunId=[DateTime]::UtcNow.ToString('yyyyMMddTHHmmssZ')}
+$log=Join-Path $root ("wifi-cycle-$RunId.log")
+$marker=Join-Path $root ("wifi-cycle-$RunId-restored.marker")
+$diag=Join-Path $env:TEMP 'carlinkit-wifi-adb-test.ps1'
+$diagOutput=Join-Path $root ("wifi-cycle-$RunId-diagnostic.log")
+Write-Log "Beginning wifi cycle: mode=$(if($Execute){'execute'}else{'dry-run'})."
+$original=Get-WlanProfile
+if(-not $original){throw 'No connected original WLAN profile. Aborting before network switch.'}
+if($original -eq $TargetProfile){throw 'Already connected to target; cannot determine safe network restoration.'}
+Write-Log "Original Wi-Fi: $original; dongle profile: $TargetProfile."
+$profileOutput=@(netsh wlan show profile name="$TargetProfile" interface="$Interface" 2>&1)
+if($LASTEXITCODE -ne 0 -or ($profileOutput -join ' ') -notmatch [regex]::Escape($TargetProfile)){throw "Missing saved WLAN profile $TargetProfile."}
+if(-not (Test-Path -LiteralPath $diag)){throw "Missing diagnostic at $diag."}
+$shell=(Get-Command pwsh.exe -ErrorAction Stop).Source
+if(-not $Execute){Write-Log 'Dry-run completed: no connection or dongle state changed.';exit 0}
+$restored=$false
+$diagExit=-1
+$guardStarted=$false
+try {
+ # Explicitly detached Windows process; it can run when the WSL tunnel is offline.
+ $guardArgs = @('-NoLogo','-NoProfile','-File',('"' + $me + '"'),'-Watchdog','-RunId',$RunId,'-HomeProfile',('"' + $original + '"'),'-TargetProfile',('"' + $TargetProfile + '"'),'-Interface',('"' + $Interface + '"'),'-WatchdogDelaySeconds',"$WatchdogDelaySeconds")
+ $guard=Start-Process -FilePath $shell -ArgumentList $guardArgs -WindowStyle Hidden -PassThru
+ $guardStarted=$true
+ Write-Log "Started independent Wi-Fi recovery watchdog, PID $($guard.Id)."
+ $null=Connect-Wlan $TargetProfile
+ if(-not (Wait-Wlan $TargetProfile '192.168.50.' 60)){throw 'Cannot confirm dongle Wi-Fi association and 192.168.50.x address within 60 seconds.'}
+ Write-Log 'Connected to dongle Wi-Fi; running diagnostic script in local Windows PowerShell.'
+ & $shell -NoLogo -NoProfile -File $diag -StartAdb -NoPrompt *> $diagOutput
+ $diagExit=$LASTEXITCODE
+ Write-Log "Diagnostic exit=$diagExit; output=$diagOutput."
+} catch {
+ Write-Log "Run error: $($_.Exception.Message)"
+} finally {
+ Write-Log "Restoring original WLAN profile $original."
+ for($i=0;$i -lt 3;$i++) {
+  $null=Connect-Wlan $original
+  if(Wait-Wlan $original '' 22){$restored=$true;break}
+ }
+ if($restored) {
+  Set-Content -LiteralPath $marker -Value 'Home Wi-Fi restored' -Encoding UTF8
+  Write-Log 'Original WLAN profile restored.'
+ } else {
+  Write-Log 'WARNING: could not confirm Wi-Fi restoration; recovery guard remains armed.'
+ }
+ Write-Log "Completed: diagExit=$diagExit, restored=$restored, recoveryGuard=$guardStarted."
+}
+if(-not $restored){exit 3}
+if($diagExit -ne 0){exit 2}
+exit 0

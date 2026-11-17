@@ -359,7 +359,7 @@ try{
   $jsonLine=@($lines|Where-Object{$_ -is [string] -and $_.TrimStart().StartsWith('{')})|Select-Object -Last 1
   if($jsonLine){$report.adb.nandProbe=$jsonLine|ConvertFrom-Json}
   if($code -ne 0){throw "Read-only NAND pilot failed: exit $code"}
-  Write-Host "Read-only NAND/OOB pilot finished; private report recorded."
+  Write-Host "Read-only NAND geometry/badblock check finished; private report recorded."
  }
 
 }finally{

@@ -1,4 +1,4 @@
-# V851SE private read-only MTD geometry/badblock probe. OOB reads disabled after kernel/ABI error.
+# V851SE read-only MTD geometry/badblock probe. No OOB calls or flash writes.
 param([Parameter(Mandatory)][string]$AdbExe,[Parameter(Mandatory)][string]$Device,[Parameter(Mandatory)][string]$OutputDirectory,[string]$ProbeExe=(Join-Path $env:TEMP 'v851se-mtd-ro-probe.armhf'))
 $ErrorActionPreference='Stop'
 $remote='/tmp/v851se-mtd-ro-probe'
@@ -30,7 +30,7 @@ try {
  if(-not(Test-Path -LiteralPath $ProbeExe -PathType Leaf)){throw "Missing ARM probe binary"}
  if(-not(Test-Path -LiteralPath $AdbExe -PathType Leaf)){throw "Missing adb.exe"}
  $report.binarySha256=(Get-FileHash -LiteralPath $ProbeExe -Algorithm SHA256).Hash.ToLowerInvariant()
- if($report.binarySha256 -ne 'c96c6101856687f6b4a65158eeed236b7892ff1435fcca72f43432251d25f5c9'){throw "Wrong ARM probe binary hash"}
+ if($report.binarySha256 -ne 'a311e5a591cf8756876eeabc1365b941467ea3f7f033591f6d7cf22361640370'){throw "Wrong ARM probe binary hash"}
  $tmpfsConfirmed=$false
  for($i=1;$i -le 5;$i++){
   $mount=Invoke-Adb @('-s',$Device,'shell','cat','/proc/mounts')
@@ -55,7 +55,7 @@ try {
  # MTD3 and subsequently reported a segmentation fault; repeated shell
  # attempts timed out. A separate HTTP-only check confirmed port 80 alive.
  # Retain this safe geometry/badblock-only diagnostic until driver review.
- $report.oob=@(@{status='disabled-after-mtd3-einval-and-segfault';reason='Requires separate reviewed reader and explicit opt-in'})
+ $report.oob=@(@{status='disabled';reason='Unsupported in the deployed ARM health-only probe; no OOB ioctl compiled'})
  $report.status='complete'
 }catch{
  $report.status='error'

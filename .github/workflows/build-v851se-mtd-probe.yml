@@ -20,6 +20,13 @@ jobs:
         run: |
           gcc -std=c11 -Os -Wall -Wextra -Werror -o /tmp/mtd-ro-probe-host tools/carlinkit-diag/mtd-ro-probe.c
           /tmp/mtd-ro-probe-host --selftest
+          if /tmp/mtd-ro-probe-host --oob /dev/mtd3ro 0 /tmp/oob.bin; then
+            echo 'Unsafe OOB request unexpectedly accepted'; exit 1
+          fi
+          if /tmp/mtd-ro-probe-host --info /dev/mtd3; then
+            echo 'Writable MTD device unexpectedly accepted'; exit 1
+          fi
+          test ! -e /tmp/oob.bin
       - name: Install ARMv7 cross compiler
         run: |
           sudo apt-get update -qq

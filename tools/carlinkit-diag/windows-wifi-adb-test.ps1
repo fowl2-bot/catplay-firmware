@@ -157,7 +157,7 @@ try{
   i2c_adapters='ls -l /sys/class/i2c-adapter';i2c_devices='ls -l /sys/bus/i2c/devices'
   i2c_nodes='ls -l /dev/i2c*';mtd_tools='ls -l /usr/sbin/nanddump /sbin/nanddump /bin/nanddump /usr/sbin/flash_erase /sbin/flash_erase /bin/busybox'
   mtd_sysfs='ls -l /sys/class/mtd/mtd0'
-  mtd_applets='busybox --list | grep -E "^(nanddump|nandwrite|dd|hexdump|sha256sum|mtd|flash_erase)$"'
+  mtd_applets='busybox --list'
   mtd_nodes='ls -l /dev/mtd*';mtd_uevent='cat /sys/class/mtd/mtd0/device/uevent'
  }
  foreach($name in $cmds.Keys){

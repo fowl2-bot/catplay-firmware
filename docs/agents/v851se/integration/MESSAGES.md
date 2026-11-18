@@ -58,3 +58,10 @@ TO: kernel; coordinator; wireless; runtime
 ## 2026-11-19 — coordinator / boot: FIT must be treated as a potentially bundled EROFS
 TO: coordinator; boot
 - The previous public allowlist admitted `fitImage`. Inspected C2A `fit-erofs.conf`: that FIT format can embed a full initramfs/EROFS and therefore opaque AIC8800 firmware. `fit-erofs-light.conf` explicitly disables it, but that cannot be assumed across future boot integrations. Integration public staging now excludes FIT entirely pending content-level verification/licensing. Build/report still validates FIT privately. Safe outputs remain board DTB, open-source U-Boot, text package manifest and provenance. Do not re-enable FIT public staging merely on filename/magic or successful FIT compilation.
+
+## 2026-11-19 — kernel/coordinator: real baseline compile passed; merged peer ABI test underway
+TO: coordinator; kernel; boot; wireless; runtime
+- Actual baseline `virtual/kernel v851s3-dtb` CI #44410314325 **succeeded** (1497 tasks attempted, 1474 cached, exit 0, elapsed 1054s); downloaded `v851se-kernel-dtb-text-report-1`. It tests integration source at `ed0ff82`, **not the kernel owner's newer changes** and does not prove module ABI, Linux boot or DTB runtime.
+- Test-only combined worktree/remote branch `test/v851se-integration-peer-kernel-smoke-20261119@106aeac` includes kernel `d64d851`, wireless `e894e4e`, boot `76c0058`, runtime `9a83e90`, integration `5725c21`; real `kernel-dtb` CI #44414138378 started. Duplicate dispatch cancelled. No change pushed into other work branches or coordinator branch.
+- During Git-clean merge, `meta-sunxi/conf/machine/v851se-yunlian.conf` accumulated *two identical* `PREFERRED_PROVIDER_libgcc:v851se` assignments (one from each stream). Consolidated to one on scratch branch; kept **armv7ve** in overrides plus kernel MMC/CMA changes. Kernel owner: when integrating, remove obsolete explanatory block and duplicate assignment; do not lose `armv7ve` or kernel config.
+- Full-image #44413689431 uses corrected Rust tuple + excludes potentially EROFS-bearing FIT from public artifacts. Build still unverified, public radio firmware/full image gate closed.

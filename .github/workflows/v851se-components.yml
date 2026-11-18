@@ -1,6 +1,9 @@
 name: V851SE targeted Yocto components (build only)
 
 on:
+  push:
+    branches: [work/v851se-integration]
+    paths: ['.github/workflows/v851se-components.yml']
   workflow_dispatch:
     inputs:
       group:
@@ -28,7 +31,7 @@ jobs:
     env:
       MACHINE: v851se-yunlian
       ALIAS: gha-v851se-components
-      CACHE_MODE: ${{ inputs.cache_mode }}
+      CACHE_MODE: ${{ inputs.cache_mode || 'warm' }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -81,7 +84,7 @@ jobs:
         run: |
           set +e
           set -uo pipefail
-          case '${{ inputs.group }}' in
+          case '${{ inputs.group || 'kernel-dtb' }}' in
             kernel-dtb) targets=(virtual/kernel v851s3-dtb) ;;
             bootloader) targets=(virtual/bootloader) ;;
             wireless) targets=(aic8800 hostapd bluez5 busybox carlinkit-mini-nvram) ;;
@@ -90,7 +93,7 @@ jobs:
           esac
           args=()
           for target in "${targets[@]}"; do args+=(--target "$target"); done
-          echo "group=${{ inputs.group }} targets=${targets[*]} NOT FLASHABLE"
+          echo "group=${{ inputs.group || 'kernel-dtb' }} targets=${targets[*]} NOT FLASHABLE"
           start=$(date +%s)
           python3 .ci/build-fw.py \
             --firmware-dir "$GITHUB_WORKSPACE" \
@@ -113,13 +116,13 @@ jobs:
           if test -f "$RUNNER_TEMP/component-result.txt"; then
             cp "$RUNNER_TEMP/component-result.txt" "$RUNNER_TEMP/component-report/result.txt"
           fi
-          printf 'group=%s\nhead=%s\nNOT FLASHABLE; no device or recovery proof\n' '${{ inputs.group }}' "$GITHUB_SHA" > "$RUNNER_TEMP/component-report/provenance.txt"
+          printf 'group=%s\nhead=%s\nNOT FLASHABLE; no device or recovery proof\n' '${{ inputs.group || 'kernel-dtb' }}' "$GITHUB_SHA" > "$RUNNER_TEMP/component-report/provenance.txt"
           df -h > "$RUNNER_TEMP/component-report/disk.txt"
       - name: Upload text report only (never firmware or module binaries)
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: v851se-${{ inputs.group }}-text-report-${{ github.run_attempt }}
+          name: v851se-${{ inputs.group || 'kernel-dtb' }}-text-report-${{ github.run_attempt }}
           path: ${{ runner.temp }}/component-report/
           retention-days: 7
       - name: Export warm cache

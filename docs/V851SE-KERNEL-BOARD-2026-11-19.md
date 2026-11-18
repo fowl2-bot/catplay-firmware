@@ -1,0 +1,38 @@
+# V851SE Yunlian Linux / board configuration (offline checkpoint)
+
+**Safety:** Experimental CatPlay V851SE board only; **not flashable, bootable, or hardware-validated**. No dongle was accessed. The stock FDT is private and is neither embedded nor required by this work.
+
+## Source and evidence
+
+- Linux: `meta-sunxi/recipes-kernel/linux-sunxi/linux-sunxi_git.bb` pins **Linux 7.2.13**, `SRCREV=3c172eede0d6b889ead876f45cc843070209208f` plus CatPlay patches. SoC DTSI: `.../files/arch/arm/boot/dts/allwinner/sun8i-v853.dtsi`.
+- Machine: `meta-sunxi/conf/machine/v851se-yunlian.conf`; standalone device tree: `meta-sunxi/recipes-kernel/v851s3-dtb/files/v851se-yunlian.dts`. Reference config (`v851s_defconfig`) is shared with the **different** Wooboobox PCB.
+- Observed hardware evidence: `docs/V851SE-YUNLIAN-PORT.md` (stock FDT summaries, 2026-11-17) and `docs/V851SE-OFFLINE-RESEARCH-2026-11-19.md`. The observed stock 4.9.191 platform is **not** proof that the CatPlay 7.2 drivers work.
+- Reference driver and FIT behavior: `meta-sunxi/recipes-kernel/linux-sunxi/files/drivers/spi/0002-*.patch` and `0003-*.patch`; `meta-sunxi/conf/machine/include/v851s3/kernel.conf`.
+
+## Board/driver matrix
+
+| Subsystem | Stock observation / board wiring | CatPlay 7.2 source configuration | Evidence and validation gap |
+|---|---|---|---|
+| RAM / DMA / CMA | 64 MiB physical DDR2, `[0x40000000,0x44000000)` | DTS 64 MiB; `CONFIG_DMA_SUN6I=y`; board override reduces inherited CMA **32 → 16 MiB** | Source and standalone DTB only. 16 MiB is provisional; no runtime allocator or VE workload data. Verify resolved `.config` and RAM/FDT overlap at boot. |
+| SPI-NAND | SPI0 `0x04025000`, PC0–PC5, stock sample mode **1**, delay tap **27**; SPIF disabled | `CONFIG_SPI_SUN6I=y`, `CONFIG_MTD_SPI_NAND=y`, `CONFIG_MTD_UBI=y`; board DTS adds mode/delay; SPIF off | Standalone DTB verified. No confirmed NAND JEDEC ID, physical ECC/OOB/geometry, bad-block restore, or known-working 7.2 chip driver. **Never use the reference flash layout.** |
+| SDIO Wi-Fi | SDIO1 at `0x04021000`; documented PE0–PE4; PA11 `wlan_regon`, PE9 `chip_en` | `CONFIG_MMC_SUNXI=y` (previously a module), `CONFIG_PWRSEQ_SIMPLE=y`, Wi-Fi reset/regulator and 4-bit pinctrl | Shared DTSI assigns **PE0–PE5** (six signals). Difference from the five documented stock pins needs a raw pinctrl-group check **later**; neither SDIO enumeration nor AIC8800 firmware/AP works proven. |
+| I²C: hardware TWI3 | PA8/PA9 mux 4, stock `i2c-3`, FM11 at 0x57 | `CONFIG_I2C_MV64XXX=y`; board pinctrl+alias to `i2c3` | DTB compiled and pinctrl resolved. FM11 function/driver remains unknown; intentionally no guessed client node. |
+| I²C: GPIO bus | Separate PH13/PH14 stock GPIO-I²C adapter exposed as `i2c-0` | Machine `CONFIG_I2C_GPIO=y`; `i2c0` alias and open-drain GPIOs | Source/DTB checked; GPIO polarity and live adapter enumeration **not** tested. Do not assume an MFi device or address on either bus. |
+| USB gadget / CarPlay link | Physical USB controller, stock device function details not established | `CONFIG_USB_MUSB_HDRC=y`, `USB_MUSB_SUNXI=y`, gadget/configfs/ACM/NCM built in; `usb_otg` peripheral; PHY enabled | This is **MUSB, not DWC2** (DWC2 patches in recipe are other-platform code). No endpoint enumeration, role-switch, throughput or host compatibility validation. |
+| Bluetooth UART | Stock UART2 PE10–PE13 | `CONFIG_BT_HCIUART=m`, AIC HCI support and UART2 DTS node | Driver/module load and baud/RTS/CTS need hardware tests; UART2 operation not established. |
+| Video engine / graphics | No known screen/display requirement for the headless relay | Cedrus/video driver configured; `&ve` enabled, but `CONFIG_DRM` and `CONFIG_FB` **off** | Kernel video-engine support does **not** imply graphics compositing or display overlay capability. VE DMA consumption may require revising CMA. |
+| ALSA / audio | CarPlay audio transported through protocol/USB rather than a confirmed board codec | `CONFIG_SOUND` **off** | No ALSA board codec; runtime must confirm it does not need one. Do not infer audio playback support. |
+| Kernel image / FIT | Bootloader path not verified; 64 MiB RAM | Entry point `0x40008000`, provisional FDT placement `0x43000000` | FDT is within RAM and 48 MiB above base, but kernel Image size/BSS, reservations, initramfs, FIT/SPL and firmware layout need real build+safe boot validation. |
+
+## Validation on this branch
+
+- `python3 .ci/check-v851se-config.py` — **PASS** (existing hardware consistency checks).
+- `python3 .ci/check-v851se-kernel-config.py` — **PASS** (source/feature/board override checks; does not resolve Kconfig dependencies).
+- `python3 -m py_compile .ci/check-v851se-kernel-{config,dtb}.py` — **PASS**.
+- **Standalone DT source compile:** GCC 12.2 preprocessor + DTC 1.6.1 on the DawnHA host. Used checked-in public `sun8i-v853.dtsi`, extracted the four V853 CCU/reset headers from the checked-in `0006-clk-sunxi-ng-add-V853-V851S-CCU-support.patch`, and used other public binding headers from `torvalds/linux` master at `20eef29b7c8465ac98d7dd6d6f2ac07a8d8056ca`. Preprocess with `cpp -nostdinc -I <headers> -I <board-dtsi-dir> -undef -D__DTS__ -x assembler-with-cpp`, then `dtc -I dts -O dtb`. Produced **15,347-byte** DTB, SHA-256 `afc43399a79f2247e86281e9e9ce0c08cc8643cfb6dc78360cb006488db51c13`. Two nonfatal **inherited DTSI** warnings about missing `#address-cells` on pinctrl/interrupt-controller providers; no fatal errors. This is *not* a bit-for-bit Yocto-kernel-DTB proof: source baseline headers were mixed for the standalone test.
+- `python3 .ci/check-v851se-kernel-dtb.py <compiled-public-v851se-yunlian.dtb>` — **PASS**. Reuses `tools/carlinkit-diag/dtb-summary.py`'s FDT parser; asserts compiled RAM, SPI sample settings and no partitions, GPIO/SDIO pinctrl, two I²C aliases, Wi-Fi GPIOs and USB gadget mode.
+- **Full patched kernel build `virtual/kernel` plus `v851s3-dtb`: NOT YET RUN** on this branch. DawnHA shell lacks Docker/BitBake/compiler and existing Yocto Actions target the bootloader or standalone DT recipe, not the *work/v851se-kernel* kernel. A build request is in `docs/agents/v851se/kernel/MESSAGES.md`.
+
+## Required Yocto proof (integration-owned CI)
+
+After the integration stream wires a **build-only** branch dispatch, use existing `.ci/build-fw.py` and pinned CatPlay engine bundle with `--machine v851se-yunlian --targets virtual/kernel v851s3-dtb` in the pinned Docker BitBake image. Preserve logs and capture the **resolved** `linux-sunxi` `.config`, `Image`, `System.map`, and resulting `v851se-yunlian.dtb`; run both new checks against that output and review any kernel `olddefconfig` changes. Do not package or publish as flashable. A green source/DT smoke test does not prove a valid kernel build, module ABI, AIC firmware support, boot, NAND restore or CarPlay.

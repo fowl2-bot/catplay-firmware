@@ -1,0 +1,116 @@
+#!/usr/bin/env python3
+"""Offline V851SE Linux/DT source invariants; not a substitute for BitBake.
+
+Only public, source-controlled inputs are read. In particular this checker does
+not need the private stock DTB or touch a device. The Linux kernel's *resolved*
+.config and final DTB must also be inspected after a real kernel/DT build.
+"""
+from __future__ import annotations
+
+from pathlib import Path
+import re
+
+ROOT = Path(__file__).resolve().parents[1]
+MACHINE = ROOT / 'meta-sunxi/conf/machine/v851se-yunlian.conf'
+DEFCONFIG = ROOT / 'meta-sunxi/recipes-kernel/linux-sunxi/files/v851s_defconfig'
+DTS = ROOT / 'meta-sunxi/recipes-kernel/v851s3-dtb/files/v851se-yunlian.dts'
+DTSI = ROOT / 'meta-sunxi/recipes-kernel/linux-sunxi/files/arch/arm/boot/dts/allwinner/sun8i-v853.dtsi'
+KERNEL = ROOT / 'meta-sunxi/recipes-kernel/linux-sunxi/linux-sunxi_git.bb'
+
+
+def require(test: bool, detail: str) -> None:
+    if not test:
+        raise AssertionError(detail)
+
+
+def option(source: str, name: str) -> str | None:
+    """Return a Kconfig symbol's value, or None for its explicit 'not set'."""
+    set_values = re.findall(rf'^CONFIG_{re.escape(name)}=(\S+)$', source, re.M)
+    unset = re.findall(rf'^# CONFIG_{re.escape(name)} is not set$', source, re.M)
+    require(len(set_values) + len(unset) == 1, f'CONFIG_{name}: missing/duplicate defconfig entry')
+    return set_values[0] if set_values else None
+
+
+def machine_option(source: str, name: str) -> str:
+    values = re.findall(
+        rf'^C2A_KERNEL_EXTRA_CONFIG\[CONFIG_{re.escape(name)}\]\s*=\s*"([^"]+)"\s*$',
+        source, re.M)
+    require(len(values) == 1, f'V851SE CONFIG_{name}: missing/duplicate machine override')
+    return values[0]
+
+
+def node_header(source: str, name: str, first_child: str | None = None) -> str:
+    """Read direct properties until the first child; enough for these invariants."""
+    match = re.search(rf'&{re.escape(name)}\s*\{{(.*?)\n\}};', source, re.S)
+    require(match is not None, f'Linux DTS node &{name} missing')
+    contents = match.group(1)
+    return contents.split(first_child, 1)[0] if first_child else contents
+
+
+def check() -> None:
+    machine, base, dts, dtsi, recipe = (
+        p.read_text() for p in (MACHINE, DEFCONFIG, DTS, DTSI, KERNEL)
+    )
+    # The shared V851S3 config is reference hardware, never patch its global
+    # defconfig to force a change on one unrelated Yunlian PCB.
+    for key, inherited, board in (
+        ('I2C_GPIO', None, 'y'),
+        ('MMC_SUNXI', 'm', 'y'),
+        ('CMA_SIZE_MBYTES', '32', '16'),
+    ):
+        require(option(base, key) == inherited, f'Inherited CONFIG_{key} changed unexpectedly')
+        require(machine_option(machine, key) == board, f'Board CONFIG_{key} must be {board}')
+
+    for key in ('ARCH_SUNXI', 'MTD_SPI_NAND', 'MTD_UBI', 'SPI_SUN6I',
+                'I2C_MV64XXX', 'USB_MUSB_HDRC', 'USB_MUSB_SUNXI',
+                'USB_GADGET', 'USB_LIBCOMPOSITE', 'USB_CONFIGFS',
+                'USB_CONFIGFS_ACM', 'USB_CONFIGFS_NCM', 'DMA_SUN6I',
+                'MMC', 'PWRSEQ_SIMPLE', 'REGULATOR_FIXED_VOLTAGE',
+                'PINCTRL_SUN8I_V853', 'PHY_SUN4I_USB'):
+        require(option(base, key) == 'y', f'Baseline needs CONFIG_{key}=y')
+    require(option(base, 'USB_DWC2') is None,
+            'This SoC uses MUSB; do not assume DWC2 gadget support')
+    require(option(base, 'DRM') is None and option(base, 'SOUND') is None,
+            'Graphics/audio assumptions changed: review feature matrix')
+
+    require(re.search(r'reg\s*=\s*<0x40000000\s+0x04000000>', dts) is not None,
+            'Kernel DT does not declare the observed 64 MiB physical RAM')
+    require('"v851se-yunlian.dtb"' in machine, 'Wrong machine FIT DT')
+    require('"0x43000000"' in machine, 'Provisional DTB address lost')
+    spi = node_header(dts, 'spi0', 'flash@0')
+    for property_name, value in [('allwinner,sample-mode', '1'),
+                                 ('allwinner,sample-delay', '27')]:
+        require(re.search(rf'{re.escape(property_name)}\s*=\s*<{value}>;', spi) is not None,
+                f'Stock-derived SPI0 {property_name} setting missing')
+    require('status = "okay"' in spi, 'SPI0 NAND controller disabled')
+    require('compatible = "spi-nand"' in dts and 'flash@0' in dts,
+            'SPI0 NAND child missing')
+    require('partition@' not in dts and 'fixed-partitions' not in dts,
+            'Do not import a guessed physical NAND/UBI partition map')
+    require('status = "disabled"' in node_header(dts, 'spif'),
+            'SPIF conflicts with stock-enabled SPI0')
+    require('status = "okay"' in node_header(dts, 'mmc1'), 'SDIO1 disabled')
+    require('pinctrl-0 = <&mmc1_pins>' in dts, 'SDIO1 pinctrl changed')
+    require('reset-gpios = <&pio 0 11 GPIO_ACTIVE_LOW>' in dts,
+            'Wi-Fi PA11 reset missing')
+    require('gpio = <&pio 4 9 GPIO_ACTIVE_HIGH>' in dts,
+            'Wi-Fi PE9 supply enable missing')
+    require('i2c0 = &gpio_i2c0;' in dts and 'i2c3 = &i2c3;' in dts,
+            'Stock GPIO-I2C and hardware TWI3 must remain distinct')
+    require('sda-gpios = <&pio 7 14' in dts and 'scl-gpios = <&pio 7 13' in dts,
+            'GPIO-I2C PH13/PH14 pins changed: confirm against stock pinctrl')
+    require('pins = "PA8", "PA9"' in dts and 'allwinner,pinmux = <4>' in dts,
+            'Hardware TWI3 PA8/PA9 mux changed')
+    require('compatible = "allwinner,sun8i-a33-musb"' in dtsi,
+            'DTSI USB controller incompatible with assumed MUSB driver')
+    require('status = "okay"' in node_header(dts, 'usb_otg'),
+            'Peripheral USB controller disabled')
+    require('dr_mode = "peripheral"' in node_header(dts, 'usb_otg'),
+            'CarPlay USB gadget currently expects peripheral mode')
+    require('LINUX_VERSION = "7.2.13"' in recipe,
+            'Kernel version changed: re-review feature/driver matrix')
+    print('V851SE Linux/board source invariants: PASS (static only; no kernel/DT build or hardware validation)')
+
+
+if __name__ == '__main__':
+    check()

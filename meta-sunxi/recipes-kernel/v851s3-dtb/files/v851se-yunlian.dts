@@ -151,6 +151,9 @@
  */
 &spi0 {
     compatible = "allwinner,sun8i-v851-spi", "allwinner,sun50i-r329-spi";
+    /* Stock SPI0: mode 1 / delay tap 27; reference board uses tap 18. */
+    allwinner,sample-mode = <1>;
+    allwinner,sample-delay = <27>;
     pinctrl-names = "default";
     pinctrl-0 = <&spi0_pins>;
     status = "okay";

@@ -71,3 +71,40 @@ The shared V853 DTSI also omits `#address-cells` on the GIC and PIO interrupt pr
 Independent compiled-FDT checks now cover: linked SDIO1 `vmmc-supply` and `mmc-pwrseq` phandles (not just the existence of the regulator nodes), 3.3 V regulator bounds and GPIO polarity, Wi-Fi `cap-sdio-irq` and 50 MHz host ceiling, PH13/PH14 GPIO-I²C cells with open-drain flag 6, MUSB `usb-role-switch` and link to the enabled V853 USB PHY plus expected clock/reset references. Kernel-source and resolved-config checks require ConfigFS ACM/NCM, MUSB USB role switch/PHY, sunxi CE crypto/AES-CTR and user crypto APIs as well as earlier SDIO/I²C/UART/DMA options. No generic HID or physical audio/display interfaces were enabled without source evidence.
 
 **Offline result:** GCC 12.2 preprocessing against the repository's checked-in V853 DTSI, extracted in-tree V853 binding patch headers and public reference bindings followed by DTC 1.6.1 produced a **15,395-byte** public `v851se-yunlian.dtb` (SHA-256 `2e5b3ca8e74dc86d5cbfc58ca6dd4e13424a42443d7f892df34e995d96881250`) with **zero** DTC diagnostics. `.ci/check-v851se-kernel-dtb.py` passed; the previous branch-head DTS (lacking osc24M rate) was separately compiled and deliberately rejected by the new validator. These are genuine standalone DT syntax/compiled-tree checks and negative proof, **not** a Yocto Linux kernel or hardware test.
+
+## Follow-up: model memory addresses before choosing a CMA or FIT layout
+
+The image/FDT artifact validator now also models the actual physical ranges of a built ARM kernel (from `Image` and linked `System.map`), the DTB at `UBOOT_DTB_LOADADDRESS=0x43000000`, and **optional caller-supplied** FIT/initramfs/other load ranges. Pass a region only after its address/size has been verified from that particular build and U-Boot configuration:
+
+```sh
+python3 .ci/check-v851se-kernel-artifacts.py \
+  --config /actual/build/.config \
+  --image /actual/build/arch/arm/boot/Image \
+  --system-map /actual/build/System.map \
+  --dtb /actual/deploy/v851se-yunlian.dtb \
+  --region fit@0xVERIFIEDADDRESS+0xVERIFIEDSIZE
+```
+
+The last `--region` line illustrates the expected *hexadecimal* argument shape, **not a valid command** until its address and size are filled in. Repeat `--region` for measured initramfs or other staging ranges. The validator rejects region overlaps/out-of-64 MiB ranges and duplicate names. Its synthetic host tests now include both passing and failing placements.
+
+**Specific unresolved CMA/FDT collision candidate:** The 64 MiB physical window ends at `0x44000000`. The board's provisional **16 MiB** `CONFIG_CMA_SIZE_MBYTES` equals the entire interval `[0x43000000,0x44000000)` *if* the Linux allocator chooses a top-of-RAM CMA reservation. The FDT **begins exactly at `0x43000000`**. The validator emits `cma_top_candidate_fdt_overlap_possible=True`; this does **not** mean Linux actually places CMA there, because the kernel's early FDT reservation and allocator may select another interval. Neither the runtime CMA base, FIT load/staging buffer, U-Boot temporary area, nor initramfs placement is confirmed. Do **not** move the load address or resize CMA blindly based on this candidate; integration/boot need to supply actual FIT/kernel/initrd load ranges and later hardware validation after the recovery gate.
+
+The `illustrative_budget_excluding_unmodelled_allocations` value is an **arithmetic illustration only** (physical RAM minus linked-kernel footprint minus FDT bytes minus 16 MiB CMA). It explicitly omits the actual FIT/initramfs/buffer placement and dynamic kernel/userspace allocations and must not be interpreted as free RAM at boot.
+
+## Follow-up: pinned Linux NAND support and stock multi-plane caveat
+
+Checked the public stable kernel source at the **exact pinned** `linux-sunxi_git.bb` revision `3c172eede0d6b889ead876f45cc843070209208f`, file `drivers/mtd/nand/spi/foresee.c` (GitHub `gregkh/linux` mirror). It **already contains** `SPINAND_INFO("F35SQA001G")` with dummy-opcode ID bytes `0x71,0x71` under FORESEE manufacturer `0xCD`, `NAND_MEMORG(1,2048,64,64,1024,20,1,1,1)` and on-die ECC callback `f35sqa002g_ecc_get_status`. Therefore the current kernel candidate does not require inventing a new SPI-NAND ID entry *for that specific candidate*. This exact chip is **not verified** on the Yunlian. The extra CatPlay patch `0003-mtd-spinand-add-Foresee-FS35ND01G-S1F1.patch` targets a *different* `CD:B1` model and must not be taken as proof of either chip.
+
+Independently, pinned public TinyVision `356b949`, `kernel/linux-4.9/drivers/mtd/awnand/spinand/physic/id.c` identifies F35SQA001G as `CD 71 71` with 2 KiB physical page, 64-byte physical spare, 64 pages per physical block and 1,024 blocks. Its Kconfig `AW_SPINAND_SIMULATE_MULTIPLANE` defaults `y`; `physic/id.c` doubles the logical page/OOB/block dimensions. More importantly, `physic/ops.c:addr_to_req()` and `sunxi-core.c:aw_spinand_erase()` select **physical** page/block address translation *below* `get_sys_part_offset()`, but simulated **superpages/superblocks** for `sys` and later. This directly supports why the stock *MTD-exposed* 4096/128/256 KiB geometry must **not** be used as raw SPL bootloader geometry. The installed vendor kernel's exact compiled settings, the physical NAND ID, OOB/ECC/BBM and erase safety still are unknown. No device or private blob was examined by this work.
+
+## Pinned CatPlay `g_iphone` gadget source audit — HID and audio without ALSA
+
+Examined the **same** `fowl2-bot/catplay` engine revision pinned by integration (`54ab42d657330d49eacb13099de6563a2922a240`), under `usb/catplay_iap2_usb_host/g_iphone/` (public GitHub source only):
+
+- `Makefile` builds five external modules `g_iphone.ko`, `iap2_char.ko`, `iap2_hid.ko`, `iap2_usb_bulk.ko`, and `iap2_scan.ko`. The composite gadget links `gadget/iphone_hid.o` and `gadget/iphone_audio.o` **directly**. The kernel module recipe is `meta-catplay/recipes-apps/catplay-g-iphone_git.bb`, `inherit module`; it needs a real `linux-sunxi` kernel build and headers for ABI verification.
+- `gadget/iphone_hid.c` references Linux HID descriptor/request constants and its own `iap2_hid` backend, but no kernel HID device registration in this inspected file. It implements USB EP0/HID reports via `usb_ep_*` and a private composite function. `gadget/iphone_audio.c` uses `linux/usb/audio.h`, `usb/composite.h` and USB endpoint requests, with no ALSA `snd_*` calls or `sound/*` includes in the inspected implementation. Thus **generic** `CONFIG_USB_CONFIGFS_F_HID`, `CONFIG_HID_SUPPORT` or local `CONFIG_SOUND` are not established as requirements for these custom gadget functions. They still require compiling and probing the **actual** external modules, not just a defconfig grep.
+- The separate **recovery NCM gadget** in `carlinkit-otalib/src/boot/recovery_gadget.rs` *does* require `CONFIG_CONFIGFS_FS`, `CONFIG_USB_CONFIGFS`, and `CONFIG_USB_CONFIGFS_NCM`; these and `USB_F_NCM`, ACM, MUSB, PHY and role switch are checked in the expanded source/resolved config contracts.
+- This kernel's MUSB config selects `CONFIG_MUSB_PIO_ONLY=y`. It is a potential CPU/USB throughput cost, especially for sustained iAP2/video/audio, **not** a measured failure. Do not enable an unverified DMA mode without first proving 7.2 MUSB DMA integration.
+- The existing V851S3 firmware profile hardcodes a `musb-hdrc.*.auto` UDC string. The Yunlian UDC instance name is unknown before real kernel enumeration; a working MUSB source/DTB does **not** establish that the runtime string is correct. Runtime and integration own that selection and live verification.
+
+**No new device dependencies were enabled** based solely on these source observations. Compile `catplay-g-iphone` against the exact V851SE kernel ABI in an isolated Yocto component job and inspect `modpost`/undefined symbols, module load order and USB function/endpoint resource limits before calling it operational.

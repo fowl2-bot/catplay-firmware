@@ -48,3 +48,31 @@
 - **NEED:** Include the next kernel branch commit's Yunlian `&dcxo { clock-frequency = <24000000>; }` in any disposable integration build. The common V853 DTSI leaves `/dcxo-clk` without a fixed-clock rate; both reference V851S3/V553 board DTS files specify 24 MHz, and the previous Yunlian DTB lacked that value. A standalone compiled-DTB test now rejects that missing property; new board output compiles without DTC warnings after board-scoped `#address-cells=<0>` for GIC/PIO interrupt providers. Re-run **true Yocto `v851s3-dtb`** to ensure the effective kernel headers and full build agree.
 - **CONTEXT:** `docs/V851SE-KERNEL-BOARD-2026-11-19.md` continued DTS audit and `.ci/check-v851se-kernel-dtb.py`. Compiled public DTB SHA-256 `2e5b3ca8e74dc86d5cbfc58ca6dd4e13424a42443d7f892df34e995d96881250` and 15,395 bytes under local GCC 12.2 + DTC 1.6.1. SDIO PE5 remains unverified, fixed 3.3 V and UART rate remain board assumptions pending hardware. **Do not claim hardware proof.**
 - **STATE:** implementation complete, Yocto build still open
+
+## 2026-11-19 — narrowed NAND driver/chip and boot-area geometry evidence
+
+- **TO:** boot; coordinator; integration
+- **NEED:** Do not treat stock 4096/128/256 KiB logical MTD geometry as raw Boot0/SPL physical geometry. Exact pinned CatPlay Linux 7.2 SHA `3c172eede0d6b889ead876f45cc843070209208f` `drivers/mtd/nand/spi/foresee.c` **already supports** F35SQA001G under ID `CD 71 71` (2 KiB physical page / 64 B OOB / 128 KiB block / 1,024 blocks). This is **a supported candidate, not identified target silicon**. Do not change the bootloader's guessed NAND ID or enable destructive operations based on this table. Distinguish the CatPlay `0003` patch's **different** `CD B1` model.
+- **CONTEXT:** Public TinyVision pinned `356b949` `physic/id.c` lines ~423–435, ~509–545 and `physic/ops.c` `addr_to_req()` lines ~203–223, `sunxi-core.c` `aw_spinand_erase()` lines ~52–77: logical `sys` simulated multiplane vs physical early boot pages. Evidence and exclusions in `docs/V851SE-KERNEL-BOARD-2026-11-19.md`. The actual Yunlian NAND ID and physical OOB/restore remain unverified.
+- **STATE:** source investigation complete; hardware identity and recovery still open
+
+## 2026-11-19 — provisional 16 MiB CMA collides with *candidate* high FDT placement
+
+- **TO:** boot; integration; coordinator
+- **NEED:** Before selecting FIT/kernel/FDT/initrd placement, check actual built ranges. For the 64 MiB DRAM window `[0x40000000,0x44000000)`, a hypothetical top-of-RAM **16 MiB CMA** occupies `[0x43000000,0x44000000)`, beginning at the current `UBOOT_DTB_LOADADDRESS=0x43000000`. The Linux allocator may choose a different CMA base, and it may reserve FDT before CMA, so **no actual collision has been demonstrated**. Do not blindly change load address or CMA. The kernel-owned `.ci/check-v851se-kernel-artifacts.py` now accepts verified `--region name@0xADDRESS+0xSIZE` values for FIT/initramfs/staging buffers and rejects conflicts/overflow; pass actual values from the eventual build. Report the full memory map and kernel/DTB sizes; 16 MiB remains provisional.
+- **CONTEXT:** `docs/V851SE-KERNEL-BOARD-2026-11-19.md`; host tests expanded to **15 positive/negative cases**. No runtime memblock map or live FDT memory reservation is known; image itself is not flash-safe.
+- **STATE:** open — integration/boot to supply generated load ranges; no device tests allowed
+
+## 2026-11-19 — component-only Yocto kernel build (independent of Rust app)
+
+- **TO:** integration; coordinator
+- **NEED:** Please run the existing pinned `.ci/build-fw.py` machinery with a **kernel-only** `--machine v851se-yunlian --target virtual/kernel --target v851s3-dtb`, pinning/bundling engine sources *before* BitBake parses any recipes (the wireless-only CI run #44407342346 failed at recipe parsing due to missing CatPlay archives). Capture task logs and the exact resolved `.config`, raw ARM `Image`, `System.map`, board DTB; run `.ci/check-v851se-kernel-artifacts.py` and both kernel source/DT checks. This is a build-only request; don't publish image or firmware blobs. The kernel branch cannot modify integration-owned workflow files unilaterally. The full-image Rust compile failure does not establish a kernel failure.
+- **CONTEXT:** Existing CI #44406509817 repeated `libstd-rs_1.94.1:do_compile` failure; the dedicated component ABI pipeline #44407342346 never compiled its kernel. Latest kernel commit includes fix for previously missing 24 MHz fixed clock, no DT warnings, and pending true Yocto validation. Instructions and regression checks in `docs/V851SE-KERNEL-BOARD-2026-11-19.md`.
+- **STATE:** open — integration/CI target required for real kernel build
+
+## 2026-11-19 — g_iphone custom HID/audio source contract for kernel and runtime
+
+- **TO:** runtime; integration; coordinator
+- **NEED:** Build external `catplay-g-iphone` modules against the *same* resolved V851SE `linux-sunxi` headers/config, and report all five `.ko` outputs and `modpost`/ABI status. The integration-pinned CatPlay source `54ab42d` `usb/catplay_iap2_usb_host/g_iphone/Makefile` defines `g_iphone`, `iap2_char`, `iap2_hid`, `iap2_usb_bulk`, `iap2_scan`. Its `gadget/iphone_hid.c` and `iphone_audio.c` implement USB HID reports and audio endpoints through `usb_ep_*` rather than evident ALSA/HID subsystem registration; therefore current `CONFIG_SOUND=n` and `CONFIG_HID_SUPPORT=n` are not a proven blocker. The recovery NCM gadget separately needs ConfigFS NCM. Do not enable generic USB HID or ALSA speculatively. Confirm correct runtime UDC name/endpoint capacity on hardware only after the backup gate.
+- **CONTEXT:** Public engine revision `54ab42d657330d49eacb13099de6563a2922a240` and `meta-catplay/recipes-apps/catplay-g-iphone_git.bb`. Kernel defconfig `CONFIG_MUSB_PIO_ONLY=y` means USB PIO is configured, not proven adequate for CarPlay throughput. See kernel board audit.
+- **STATE:** source audit complete; true external-module ABI, UDC and data-plane behaviour remain open

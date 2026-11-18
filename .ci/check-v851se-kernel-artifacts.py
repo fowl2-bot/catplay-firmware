@@ -11,14 +11,17 @@ from __future__ import annotations
 import argparse
 import hashlib
 import importlib.util
+import itertools
 from pathlib import Path
 import re
+import struct
 
 BASE = 0x40000000
 SIZE = 0x04000000
 ENTRY = 0x40008000
 FDT_LOAD = 0x43000000
 END = BASE + SIZE
+CMA_SIZE = 16 * 1024 * 1024  # provisional; resolved config check below
 
 REQUIRED = {
     'ARCH_SUNXI': 'y',
@@ -120,8 +123,62 @@ def check_image(image: Path, map_text: str) -> tuple[int, int, int]:
     return image_end, mapped_bss_end, footprint_end
 
 
+def check_placement(image_end: int, footprint_end: int, dtb_size: int,
+                    extra_regions: tuple[tuple[str, int, int], ...] = ()) -> dict[str, str | int | bool]:
+    """Validate *supplied* physical ranges; CMA's location is unknown.
+
+    FIT, initrd, staging and hardware DMA buffer positions MUST be supplied
+    from actual build metadata to be checked. Do not infer them from the
+    bootloader's NAND/flash map or from the Linux .config.
+    """
+    require(footprint_end >= image_end >= ENTRY, 'Invalid kernel memory footprint')
+    regions = [('kernel-image-and-linked-sections', ENTRY, footprint_end),
+               ('fdt', FDT_LOAD, FDT_LOAD + dtb_size), *extra_regions]
+    names = set()
+    for name, begin, end in regions:
+        require(name not in names, f'Duplicate memory region name: {name}')
+        names.add(name)
+        require(BASE <= begin < end <= END,
+                f'{name} physical range {begin:#x}..{end:#x} outside 64 MiB RAM')
+    for (first, a, b), (second, c, d) in itertools.combinations(regions, 2):
+        require(b <= c or d <= a,
+                f'{first} {a:#x}..{b:#x} overlaps {second} {c:#x}..{d:#x}')
+
+    # The normal arm32 CMA pool has no fixed physical base. This range is a
+    # candidate if Linux allocates it at the top of 64 MiB RAM; report the
+    # conflict, but do NOT claim a real allocator overlap or a boot failure.
+    candidate_start = END - CMA_SIZE
+    candidate_overlap = FDT_LOAD < END and FDT_LOAD + dtb_size > candidate_start
+    budget = SIZE - (footprint_end - ENTRY) - dtb_size - CMA_SIZE
+    return {
+        'physical_ram_bytes': SIZE,
+        'nominal_cma_bytes': CMA_SIZE,
+        'upper_16m_cma_candidate_start': f'{candidate_start:#x}',
+        'cma_top_candidate_fdt_overlap_possible': candidate_overlap,
+        'illustrative_budget_excluding_unmodelled_allocations': budget,
+        'supplied_extra_region_count': len(extra_regions),
+    }
+
+
+def parse_extra_region(argument: str) -> tuple[str, int, int]:
+    """Parse name@physical_address+size supplied by boot/integration.
+
+    For example `--region fit@0x41000000+0x400000`. The caller must know
+    that the region is actually loaded at that address before using it.
+    """
+    match = re.fullmatch(r'([a-z][a-z0-9_-]{0,40})@(0x[0-9a-fA-F]+)\+(0x[0-9a-fA-F]+)', argument)
+    require(match is not None, f'Invalid --region {argument!r}; expected name@0xADDRESS+0xSIZE')
+    name, start_text, size_text = match.groups()
+    require(name not in ('fdt', 'kernel-image-and-linked-sections'),
+            'Reserved region name in --region')
+    start, size = int(start_text, 16), int(size_text, 16)
+    require(size > 0, 'Memory region size must be positive')
+    return name, start, start + size
+
+
 def check(config: Path, image: Path, system_map: Path, dtb: Path,
-          dtb_validator=None) -> dict[str, int | str]:
+          dtb_validator=None,
+          extra_regions: tuple[tuple[str, int, int], ...] = ()) -> dict[str, int | str | bool]:
     for path in (config, image, system_map, dtb):
         require(path.is_file(), f'Missing required kernel/board build artifact: {path}')
     check_config(config.read_text())
@@ -136,7 +193,10 @@ def check(config: Path, image: Path, system_map: Path, dtb: Path,
         spec.loader.exec_module(module)
         dtb_validator = module.check
     dtb_validator(dtb)
+    placement = check_placement(image_end, footprint_end, dtb.stat().st_size,
+                                extra_regions)
     return {
+        **placement,
         'image_bytes': image.stat().st_size,
         'image_end': f'{image_end:#x}',
         'bss_end': f'{bss_end:#x}',
@@ -152,7 +212,11 @@ if __name__ == '__main__':
     cli = argparse.ArgumentParser(description=__doc__)
     for name in ('config', 'image', 'system-map', 'dtb'):
         cli.add_argument('--' + name, type=Path, required=True)
+    cli.add_argument('--region', action='append', default=[],
+                     help='Optional verified placement: fit@0xADDRESS+0xSIZE (repeatable)')
     args = cli.parse_args()
-    for name, value in check(args.config, args.image, args.system_map, args.dtb).items():
+    extra_regions = tuple(parse_extra_region(value) for value in args.region)
+    for name, value in check(args.config, args.image, args.system_map, args.dtb,
+                             extra_regions=extra_regions).items():
         print(f'{name}={value}')
     print('V851SE real kernel/DT artifact contract: PASS (build-only, not a boot test)')

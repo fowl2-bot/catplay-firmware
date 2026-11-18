@@ -70,6 +70,47 @@ class KernelArtifactTests(unittest.TestCase):
         with self.assertRaisesRegex(AssertionError, 'DTB does not fit'):
             self.run_contract()
 
+    def test_nominal_top_cma_candidate_overlaps_provisional_fdt(self):
+        # A potential dynamic allocator clash, NOT a declared fixed-CMA base.
+        result = self.run_contract()
+        self.assertTrue(result['cma_top_candidate_fdt_overlap_possible'])
+        self.assertEqual('0x43000000', result['upper_16m_cma_candidate_start'])
+
+    def test_extra_fit_region_inside_free_ram(self):
+        result = contract.check(self.config, self.image, self.sysmap, self.dtb,
+                                dtb_validator=lambda path: None,
+                                extra_regions=(contract.parse_extra_region('fit@0x41000000+0x100000'),))
+        self.assertEqual(1, result['supplied_extra_region_count'])
+
+    def test_extra_fit_overlaps_kernel_fails(self):
+        with self.assertRaisesRegex(AssertionError, 'overlaps'):
+            contract.check(self.config, self.image, self.sysmap, self.dtb,
+                           dtb_validator=lambda path: None,
+                           extra_regions=(contract.parse_extra_region('fit@0x40200000+0x100000'),))
+
+    def test_extra_fit_overlaps_fdt_fails(self):
+        with self.assertRaisesRegex(AssertionError, 'overlaps'):
+            contract.check(self.config, self.image, self.sysmap, self.dtb,
+                           dtb_validator=lambda path: None,
+                           extra_regions=(contract.parse_extra_region('fit@0x43000000+0x100000'),))
+
+    def test_extra_fit_outside_ram_fails(self):
+        with self.assertRaisesRegex(AssertionError, 'outside 64 MiB RAM'):
+            contract.check(self.config, self.image, self.sysmap, self.dtb,
+                           dtb_validator=lambda path: None,
+                           extra_regions=(contract.parse_extra_region('fit@0x43f00000+0x200000'),))
+
+    def test_invalid_or_duplicate_region_fails(self):
+        for value in ('fit@0x41000000', 'fit@0x41000000+0x0',
+                      'fdt@0x41000000+0x1000', 'FIT@0x41000000+0x1000'):
+            with self.subTest(value=value), self.assertRaises(AssertionError):
+                contract.parse_extra_region(value)
+        with self.assertRaisesRegex(AssertionError, 'Duplicate'):
+            contract.check(self.config, self.image, self.sysmap, self.dtb,
+                           dtb_validator=lambda path: None,
+                           extra_regions=(contract.parse_extra_region('fit@0x41000000+0x1000'),
+                                          contract.parse_extra_region('fit@0x42000000+0x1000')))
+
     def test_missing_image_fails(self):
         self.image.unlink()
         with self.assertRaisesRegex(AssertionError, 'Missing required'):

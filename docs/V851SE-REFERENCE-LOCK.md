@@ -14,6 +14,22 @@ Pinned: **2026-11-18** (Australia/Melbourne). Purpose: preserve *which versions 
 | [catplay-labs/catplay-firmware](https://github.com/catplay-labs/catplay-firmware) | `master` | [`9915e71a77e7`](https://github.com/catplay-labs/catplay-firmware/tree/9915e71a77e7075c6268e662b52c9b738dd1cb4f) | Firmware Yocto upstream; patch rather than replace. Our working fork already exists. |
 | [catplay-labs/catplay](https://github.com/catplay-labs/catplay) | `master` | [`ca30c1365ea9`](https://github.com/catplay-labs/catplay/tree/ca30c1365ea9bad931143097079ea388243542f8) | Core CatPlay implementation. Reuse upstream components. |
 
+## Complete upstream histories preserved on unrelated Git branches
+
+On **2026-11-19**, full pinned upstream commit trees **and their original ancestry** were retained as separate, disconnected branches of this fork. These are **not** curated snapshots, forks with rewritten history, or CatPlay merges. Each branch tip equals the source commit SHA; all seven tip trees and at least one parent commit per repository were verified through the destination Git API against upstream. No device data or vendor backups were imported.
+
+| Pinned source | Complete reference branch |
+|---|---|
+| TinyVision | [`references/tinyvision-356b949`](https://github.com/fowl2-bot/catplay-firmware/tree/references/tinyvision-356b949) |
+| Dongshan V851S Tina overlay | [`references/dongshan-v851s-fbd6fc0`](https://github.com/fowl2-bot/catplay-firmware/tree/references/dongshan-v851s-fbd6fc0) |
+| Similar AA wireless firmware | [`references/aa-wireless-10926ea`](https://github.com/fowl2-bot/catplay-firmware/tree/references/aa-wireless-10926ea) |
+| sunxi-fw | [`references/sunxi-fw-2e2aaf4`](https://github.com/fowl2-bot/catplay-firmware/tree/references/sunxi-fw-2e2aaf4) |
+| XFEL | [`references/xfel-445e8ae`](https://github.com/fowl2-bot/catplay-firmware/tree/references/xfel-445e8ae) |
+| SyterKit | [`references/syterkit-61ac087`](https://github.com/fowl2-bot/catplay-firmware/tree/references/syterkit-61ac087) |
+| TinaSDK Docs | [`references/tina-sdk-docs-ab9a40d`](https://github.com/fowl2-bot/catplay-firmware/tree/references/tina-sdk-docs-ab9a40d) |
+
+Implementation: GitHub's Git References API accepted the external commit SHAs directly without transferring objects locally. Full commit trees and ancestry were then verified via the target repository API. This ability to reference cross-repository Git objects should be tested for future additions rather than assumed to be a documented guarantee. Keep these read-only reference branches immutable; if the upstream pin changes, create a *new* reference branch rather than moving an existing one. **Never merge the references into CatPlay's development branches.**
+
 ## Read these files first
 
 **V851SE vendor kernel** — [TinyVision at locked revision](https://github.com/YuzukiHD/TinyVision/tree/356b94946a4887b721423f41711c7bc94fe74a18/kernel/linux-4.9):
@@ -41,7 +57,7 @@ Pinned: **2026-11-18** (Australia/Melbourne). Purpose: preserve *which versions 
 ## How we preserve and use it
 
 1. **Keep this lock file and the analyses in our CatPlay fork.** Read [V851SE-BSP-PRIOR-ART.md](V851SE-BSP-PRIOR-ART.md), [V851SE-BACKUP-RECOVERY.md](V851SE-BACKUP-RECOVERY.md), and [V851SE-YUNLIAN-PORT.md](V851SE-YUNLIAN-PORT.md) before new board/driver/recovery work.
-2. **Fork or mirror the exceptional sources when needed.** TinyVision is the first preservation candidate because it contains the full relevant Linux 4.9 source and board files. Do not fork every utility or giant SDK by default; only fork when maintaining patches or mitigating real loss risk. Upstream SHA pins alone are not durable backups if a repository disappears.
+2. **Complete Git reference branches now exist for the seven relevant external sources** (table above). Prefer these verified, immutable original-history refs over duplicating files inside the CatPlay branch. Only fork separately when maintaining patches or mitigating another specific risk; do not vendor the giant BSP into the application tree.
 3. **For repeatable local analysis**, fetch a chosen locked commit to an isolated checkout (or sparse checkout for a large repo). Do not checkout vendor branches into another agent's working tree; use a separately named folder/worktree. Reference snapshots must stay outside CatPlay's Git history unless a reviewed source import is actually necessary.
 4. **Private, proprietary stock NAND data and backups are never references to copy into public GitHub.** Keep existing private Windows files private. Source-tree licences differ by component; preserve notices and verify permissions before copying vendor code, binaries or documentation.
 5. **Prior-art gate:** search and read matching existing implementation + its history, compare against observed exact-device evidence, record source commit and gap, **then** decide whether to implement.

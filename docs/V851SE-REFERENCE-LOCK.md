@@ -32,6 +32,10 @@ Pinned: **2026-11-18** (Australia/Melbourne). Purpose: preserve *which versions 
 - [sunxi-fw offline parser](https://github.com/apritzel/sunxi-fw/tree/2e2aaf484efe2fc0218561d2c4f231f7fd76fb34): check prior art before writing custom firmware parsers.
 - [SPI-NAND development guide](https://github.com/DongshanPI/TinaSDK-Docs/blob/ab9a40d58a4709d9ab63ed8ea429c060004aaf4b/docs/SdkModule/Linux_SPINAND_DevelopmentGuide-02.md) and [offline SPI-NAND/UBI guide](https://github.com/DongshanPI/TinaSDK-Docs/blob/ab9a40d58a4709d9ab63ed8ea429c060004aaf4b/docs/SdkModule/Linux_Spinubi_OfflineBurning_DevelopmentGuide-02.md). **Read for understanding only; never run the flashing steps on our dongle.**
 
+## Follow-up audit
+
+- [Offline OOB ioctl source trace](V851SE-OOB-SOURCE-TRACE.md) follows the full dispatch through `mtdpart` into the Allwinner driver. This **does not** establish a defect in the installed stock binary.
+
 ## How we preserve and use it
 
 1. **Keep this lock file and the analyses in our CatPlay fork.** Read [V851SE-BSP-PRIOR-ART.md](V851SE-BSP-PRIOR-ART.md), [V851SE-BACKUP-RECOVERY.md](V851SE-BACKUP-RECOVERY.md), and [V851SE-YUNLIAN-PORT.md](V851SE-YUNLIAN-PORT.md) before new board/driver/recovery work.

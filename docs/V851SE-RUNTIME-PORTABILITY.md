@@ -3,7 +3,7 @@
 **2026-11-19 — host-only research and testing; NOT a device validation or flashable image.**
 
 Engine fork: `fowl2-bot/catplay`, `work/v851se-runtime` at
-[`9a329da56f8395bc1a50aac4da875cacc4c397dd`](https://github.com/fowl2-bot/catplay/commit/9a329da56f8395bc1a50aac4da875cacc4c397dd),
+[`a2db887124d66e1ff38ce6c0e5bc4e0bc2c1793e`](https://github.com/fowl2-bot/catplay/commit/a2db887124d66e1ff38ce6c0e5bc4e0bc2c1793e),
 which includes the Bluetooth portability implementation
 [`aefa912248e881e9598fd2cf8bc26be09a797c22`](https://github.com/fowl2-bot/catplay/commit/aefa912248e881e9598fd2cf8bc26be09a797c22).
 Upstream engine at `54ab42d657330d49eacb13099de6563a2922a240` remains the pinned baseline in `yocto-baseline.yml` until the image integration owner selects another revision.
@@ -74,9 +74,9 @@ bash meta-catplay/scripts/create-src-bundle.sh /path/to/engine-checkout
 sha256sum meta-catplay/recipes-apps/files/catplay*.tar.gz
 ```
 
-At exact engine commit `9a329da`, the resulting archives were verified with:
+At exact engine commit `a2db887`, the resulting archives were verified with:
 
-* `catplay.tar.gz`: SHA256 `2af81da04039755549fce418c745c32ec3b9d79ffe9cc55a09e91ccd9ead9b65`
+* `catplay.tar.gz`: SHA256 `0a646d4a154eda22dc1b1e0100bf1fd028581a7bd3960a5f84e096b3d777d9cb`
 * `catplay-g-iphone.tar.gz`: SHA256 `304ff8ed7373d890e260ed265d754dad4c6eaafac0bd0a51eff02e1fdc85e812`
 
 The complete engine checkout (including `.github` changes) is part of the first bundle, so recalculate these hashes if the engine revision changes. Archives are Git-ignored and **are not public release artifacts**.
@@ -101,4 +101,10 @@ Focused host Rust tests in `carlinkit_otalib` passed (formatter legacy + Yunlian
 
 **ALSA/DRM kernel question:** source inspection of `catplay_c2a`, `catplay_fb`, `catplay_audio` and `Cargo.lock` shows no ALSA, SDL2, FFmpeg or DRM Rust package and no `/dev/snd`, `/dev/fb`, or `/dev/dri` access in the headless CarPlay proxy/overlay. Frames are composed/encoded in memory (pixman/libyuv/x264/TurboJPEG); sound is processed by software codecs (Opus, AAC) then proxied over the USB/CarPlay transports. Thus **no local ALSA/DRM sound card or display device appears necessary** for headless runtime operation. The USB *gadget audio* functions, NCM and role switch remain required and are independent of physical ALSA/DRM. Packaging still lists `alsa-lib`, `libsdl2` and `ffmpeg-mini`; avoid changing that Yocto recipe until integration verifies its dependency graph. 64 MiB RAM viability remains wholly unproven.
 
-**Native app CI:** engine `a5beb99` reached complete Rust source compilation but linked to system TurboJPEG 2.1 from `libturbojpeg0-dev` instead of the freshly built TurboJPEG 3, giving undefined `tj3*` symbols. Engine `9a329da` removes unused ALSA, SDL2, FFmpeg and system TurboJPEG development packages from the host CI apt graph, retains the separately built TurboJPEG 3, and targets the previous slow EC2 archive by mirror replacement. Full app results must be read from the latest run; keep `yocto-baseline.yml` pinned at `54ab42d` until green.
+**Native app CI:** engine `a5beb99` reached complete Rust source compilation but linked to system TurboJPEG 2.1 from `libturbojpeg0-dev` instead of the freshly built TurboJPEG 3, giving undefined `tj3*` symbols. Engine `a2db887` removes unused ALSA, SDL2, FFmpeg and system TurboJPEG development packages from the host CI apt graph, retains the separately built TurboJPEG 3, and targets the previous slow EC2 archive by mirror replacement. Full app results must be read from the latest run; keep `yocto-baseline.yml` pinned at `54ab42d` until green.
+
+### Synthetic loopback signer transport proof
+
+Engine commit `9148d0e` adds a real local TCP listener test in `catplay_mfi` using a synthetic signer and the **production `MfiDeviceRemoteClient`** API. It exercises certificate read and challenge-response over `127.0.0.1` with no Apple credentials or hardware, and passed locally (1/1), then in engine CI's protocol job (run `44408401826`). The fake credentials are test-only and not a substitute for real MFi. Engine `a2db887` also corrects the Bluetooth adapter test's expectation for `macaddr`'s canonical uppercase formatting.
+
+Engine `9a329da`'s full native application CI (`44407174032`) reached full compilation and linkage, then ran the adapter tests: 1 passed, 1 failed because `macaddr` displays upper-case hex; this is a **test-only assertion**, fixed in `a2db887` and queued for rerun `44408526895`. The latest engine SHA retains source changes and uses a smaller native apt graph (no SDL2, ALSA, FFmpeg or system libturbojpeg-dev) and a freshly built TurboJPEG 3. Retain the existing image pin until a completed green run.

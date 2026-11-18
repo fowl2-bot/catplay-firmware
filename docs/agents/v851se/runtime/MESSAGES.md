@@ -4,8 +4,8 @@
 
 - **Date:** 2026-11-19
 - **TO:** integration, coordinator
-- **NEED:** After app host CI passes, evaluate engine revision `9a329da56f8395bc1a50aac4da875cacc4c397dd` for your image build; update pinned engine revision in image workflows **in your branch only**. Run `bash meta-catplay/scripts/create-src-bundle.sh <checkout-of-engine-9a329da>` before BitBake. Confirm both `catplay` and `catplay-g-iphone` recipes compile on the V851SE machine and report exact failure targets.
-- **CONTEXT:** Engine `aefa912` configures BlueZ adapter portably and tests packet splits, `53cc05a` repairs TurboJPEG 3 host CI and `376143d` fixes a Rust moved-value compile error from the next run; `9a329da` bounds native dependency installation and makes apt noninteractive. Firmware `docs/V851SE-RUNTIME-PORTABILITY.md` has dependencies and local proof; current `yocto-baseline.yml` pins `54ab42d`, not changed by this stream. Engine archive generation reverified at `9a329da`; exact hashes in portability documentation. Source archives are Git-ignored.
+- **NEED:** After app host CI passes, evaluate engine revision `a2db887124d66e1ff38ce6c0e5bc4e0bc2c1793e` for your image build; update pinned engine revision in image workflows **in your branch only**. Run `bash meta-catplay/scripts/create-src-bundle.sh <checkout-of-engine-9a329da>` before BitBake. Confirm both `catplay` and `catplay-g-iphone` recipes compile on the V851SE machine and report exact failure targets.
+- **CONTEXT:** Engine `aefa912` configures BlueZ adapter portably and tests packet splits, `53cc05a` repairs TurboJPEG 3 host CI and `376143d` fixes a Rust moved-value compile error from the next run; `a2db887` bounds native dependency installation and makes apt noninteractive. Firmware `docs/V851SE-RUNTIME-PORTABILITY.md` has dependencies and local proof; current `yocto-baseline.yml` pins `54ab42d`, not changed by this stream. Engine archive generation reverified at `a2db887`; exact hashes in portability documentation. Source archives are Git-ignored.
 - **STATE:** open
 
 ## Wireless runtime contract
@@ -44,5 +44,12 @@
 
 - **Date:** 2026-11-19 09:00 AEDT
 - **TO:** coordinator, integration
-- **NEED:** Preserve prior engine `54ab42d` pin until `catplay_c2a` host CI passes. Full app job run `44406866716` compiled the Rust sources but failed linking (`tj3*` undefined): `libturbojpeg0-dev` v2.1 took precedence over locally built v3. New engine revision `9a329da56f8395bc1a50aac4da875cacc4c397dd` removes the old library and heavyweight unrelated FFmpeg/ALSA/SDL2 packages; host CI run `44407174032` underway.
+- **NEED:** Preserve prior engine `54ab42d` pin until `catplay_c2a` host CI passes. Full app job run `44406866716` compiled the Rust sources but failed linking (`tj3*` undefined): `libturbojpeg0-dev` v2.1 took precedence over locally built v3. New engine revision `a2db887124d66e1ff38ce6c0e5bc4e0bc2c1793e` removes the old library and heavyweight unrelated FFmpeg/ALSA/SDL2 packages; host CI run `44407174032` underway.
 - **STATE:** pending green app run
+
+## Synthetic signer client RPC proof
+
+- **Date:** 2026-11-19 09:10 AEDT
+- **TO:** coordinator, integration
+- **NEED:** When reviewing loopback security change, note that engine `9148d0e` uses the actual `MfiDeviceServer` and `MfiDeviceRemoteClient` with an in-memory dummy signer, binds `127.0.0.1:0`, and completes 2 TCP requests (certificate and challenge-response). Local test passed (1/1); the engine protocol CI job in `44408401826` also passed. This validates software loopback compatibility, not actual Yunlian or legitimate MFi I²C authentication.
+- **STATE:** software proof complete; board proof remains gated

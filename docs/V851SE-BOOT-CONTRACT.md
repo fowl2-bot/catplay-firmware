@@ -55,7 +55,7 @@ python3 tools/carlinkit-diag/verify-sunxi-boot-copies.py --selftest
 python3 .ci/check-v851se-config.py
 ```
 
-`.ci/boot/check-v851se-boot.py` checks the quilt patch's hunk counts, fail-closed C source patterns, FIT-only flags and geometry/config assumptions. Its machine-readable output explicitly marks all device/recovery gates `false` and `resolved_config_validated=false` until an actual main-build `.config` is supplied. **25 host-only synthetic/source tests** intentionally reintroduce ID bypass, raw fallback, enabled legacy/raw image handlers, disabled FIT hash verification, wrong NAND ID and wrong board/SRAM settings. A passing static test does **not** substitute for an actual patched U-Boot build, emulator, ROM analysis or hardware validation.
+`.ci/boot/check-v851se-boot.py` checks the quilt patch's hunk counts, fail-closed C source patterns, FIT-only flags and geometry/config assumptions. Its machine-readable output explicitly marks all device/recovery gates `false` and `resolved_config_validated=false` until an actual main-build `.config` is supplied. **40 host-only synthetic/source tests** intentionally reintroduce ID bypass, raw fallback, enabled legacy/raw image handlers, disabled FIT hash verification, wrong NAND ID and wrong board/SRAM settings. A passing static test does **not** substitute for an actual patched U-Boot build, emulator, ROM analysis or hardware validation.
 
 ### FIT hash presence is now mandatory on V851SE
 
@@ -68,6 +68,24 @@ python3 .ci/boot/check-v851se-patchstack.py --source /path/to/pinned/u-boot --js
 ```
 
 This uses an automatically removed temporary Git worktree and `patch --fuzz=0` to match the actual quilt patch formats. It is a **patch-application proof**, not Kconfig generation or a C compilation; those must still run inside BitBake.
+
+### Build-output eGON and 64 MiB memory checks
+
+A separate `.ci/boot/check-v851se-artifacts.py` validates **only build-produced files**: exact ARM eGON.BT0 magic and 96-byte U-Boot SPL header (not the vendor's 48-byte stock Boot0 header), 512-byte length alignment, the additive checksum with stamp `0x5f0a6c39`, the configured SRAM/size bounds and `CONFIG_SPL_TEXT_BASE=0x20060`. Optional `--u-boot` checks its file extent against the assumed 64 MiB DDR window (0x40000000..0x44000000); optional `--fit` checks only the FDT header/offsets, not its images or signatures. The source `bootm 0x41000000`, `SYS_BOOTM_LEN=0x01000000`, U-Boot `TEXT_BASE=0x42000000`, SPL BSS `0x43e00000..0x43e80000` and stack pointer `0x43c00000` are checked for the **configured** RAM floor, not validated runtime DRAM. This staging window ends exactly where U-Boot text begins; an extra byte of FIT staging beyond its allowed budget is refused.
+
+When integration has real, **non-published** `sunxi-spl.bin`/`u-boot.bin`/FIT outputs:
+
+```sh
+python3 .ci/boot/check-v851se-artifacts.py \
+  --spl /real/build/v851-main/spl/sunxi-spl.bin \
+  --u-boot /real/build/v851-main/u-boot.bin \
+  --fit /real/generated/fit.itb \
+  --resolved-config /real/build/v851-main/.config
+```
+
+Omit `--fit` if the build did not generate one; **do not substitute a stock `sunxi-package`**. The optional `--load-map` accepts a JSON object with exactly `kernel`, `fdt`, `initrd` regions, each with `load` (hex string or integer) and `size` (positive bytes), to check they fit in 64 MiB and avoid overlapping SPL BSS, U-Boot text, staged FIT and one another. Such metadata must be populated from a genuine build/packaging step, not guessed. Even if provided, the tool explicitly records `runtime_load_addresses_proven=false` and `flashable=false`; external BootROM/FEL and proper NAND OOB backup still need separate evidence. The **15 new additional** eGON/FDT/RAM negative/positive fixtures are synthetic and cannot prove the real artifacts.
+
+Note: signed FIT authentication is not configured. Hash presence+matching alone does not prevent deliberate FIT replacement, and checking the FDT header alone does not prove the embedded images' hashes.
 
 ### Integration's exact compile-only handoff
 

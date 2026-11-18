@@ -1,12 +1,31 @@
 # Boot & recovery status
 
-- State: Not started (handoff created 2026-11-19)
-- Branch: work/v851se-boot
-- Last pushed implementation commit: none
-- Validations/CI: none run by this stream
-- Completed: none
-- Current work: read HANDOFF.md, verify existing source and prior art, start first milestone
-- Blockers / cross-stream needs: none reported yet
-- Next actions: follow HANDOFF.md and commit tested work
+- State: **Checkpoint 1 delivered (offline/static); compile and physical proof pending**
+- Branch: `work/v851se-boot`, isolated `/data/workspace/v851se-stream-boot`
+- Implementation commit: `18b56a9354842640fdb3e9726e5aee4d787b7ecd` — `fix(v851se): reject unknown NAND IDs and boot formats in SPL`
+- Scope: `meta-sunxi/recipes-bsp/u-boot/files/v851s3/spl/0039-sunxi-spinand-spl-loader.patch`, `.ci/boot/`, `docs/V851SE-BOOT-CONTRACT.md`.
 
-Update this file in your own branch as you work; include exact commit IDs, errors and proof status.
+## Completed, 2026-11-19
+
+- Restored the existing chip-ID mismatch failure (`-ENODEV` + `goto out`) that was commented out in the patch. No payload read with an unexpected 2-byte chip ID.
+- Restricted SPL's payload path to FIT (`FDT_MAGIC`) and uncompressed legacy (`IH_MAGIC`); anything else, including stock `sunxi-package`, returns `-EINVAL` instead of risking U-Boot's raw-image fallback.
+- Documented stock BootROM/Boot0/`sunxi-package`/UBI chain alongside our eGON SPL/FIT chain, identified current virtual MTD vs candidate physical geometry (4/12 versus 8/24 blocks), and explicit FEL limitations. No new on-device image parsers or stock bytes.
+- Added offline source-contract checker and 6 regression tests, including intentional ID-bypass, raw-fallback and geometry corruptions. Uses only standard-library Python and public files.
+
+## Exact validation
+
+- `python3 .ci/boot/check-v851se-boot.py --json` — **PASS**, emits `flashable=false`, all physical/recovery gates false.
+- `python3 -m unittest discover -s .ci/boot -p 'test_*.py' -v` — **6/6 PASS**.
+- `python3 tools/carlinkit-diag/verify-sunxi-boot-copies.py --selftest` — **PASS** (synthetic fixtures; no private stock data).
+- `python3 .ci/check-v851se-config.py` — **PASS**, warns NAND values unverified.
+- `python3 -m py_compile .ci/boot/check-v851se-boot.py .ci/boot/test_boot_contract.py` — **PASS**.
+- `git diff --check` — **PASS**.
+- **Not run:** compilation of modified U-Boot, Linux boot, FEL, SPI-NAND or device tests. DawnHA shell container does not provide `make`, `gcc` or `patch`; request integration's actual toolchain build.
+
+## Blocking questions / cross-stream requests
+
+1. **Integration:** execute pinned `virtual/bootloader` build with this patch and include host-only `.ci/boot` regressions in CI; record full actual step outcomes (not a green skipped smoke test). Message in `boot/MESSAGES.md`.
+2. **Coordinator:** physical chip ID/3-byte variant, real BootROM physical SPI-NAND page/ECC scan and usable ROM FEL entry remain unknown. Need a choice of whether the first full-image compilation assumes replacing stock Boot0 with CatPlay eGON SPL (no flash) versus stock Boot0 compatibility as a separate design path.
+3. Do not change MTD-derived guessed config values to FORESEE merely because source tables and other devices match it. The loader's two-byte ID contract is not enough to validate a specific three-byte part, even with the fail-closed check.
+
+Next: integrate a real compile check, audit the BootROM scanning rules using pinned sources, and test any follow-on changes offline. **Restore/flash gate remains CLOSED.**

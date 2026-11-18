@@ -108,3 +108,21 @@ Examined the **same** `fowl2-bot/catplay` engine revision pinned by integration 
 - The existing V851S3 firmware profile hardcodes a `musb-hdrc.*.auto` UDC string. The Yunlian UDC instance name is unknown before real kernel enumeration; a working MUSB source/DTB does **not** establish that the runtime string is correct. Runtime and integration own that selection and live verification.
 
 **No new device dependencies were enabled** based solely on these source observations. Compile `catplay-g-iphone` against the exact V851SE kernel ABI in an isolated Yocto component job and inspect `modpost`/undefined symbols, module load order and USB function/endpoint resource limits before calling it operational.
+
+## Reproducible standalone DTS compiler (no full kernel build required)
+
+`.ci/check-v851se-kernel-dts-compile.py` makes the source/DTB proof self-contained and reproducible without using an unpinned system kernel tree:
+
+```sh
+# On an Ubuntu runner with Python 3, cpp and device-tree-compiler installed:
+python3 .ci/check-v851se-kernel-dts-compile.py
+
+# Optional host-local flags when tools were installed outside PATH:
+python3 .ci/check-v851se-kernel-dts-compile.py \
+  --cpp /path/to/cpp --dtc /path/to/dtc \
+  --output /tmp/v851se-yunlian.dtb
+```
+
+The script pulls five **public** binding headers exclusively from pinned Linux commit `3c172eede0d6b889ead876f45cc843070209208f` through `raw.githubusercontent.com/gregkh/linux` with exact SHA-256 verification, and extracts four matching clock/reset binding headers from the checked-in V853 patch. It builds against the checked-in `sun8i-v853.dtsi`, invokes CPP and DTC, requires **zero** DTC diagnostics, and runs the repository's compiled-DTB invariant checker. To avoid external HTTP while still checking provenance, pass `--header-cache /path/to/public/include` holding the five previously downloaded files as `dt-bindings/...` (also hash-verified). It does **not** read private stock images, flash data or any dongle.
+
+Positive run with Debian GNU cpp 12.2 and DTC 1.6.1: **PASS**, 15,395 bytes, SHA-256 `2e5b3ca8e74dc86d5cbfc58ca6dd4e13424a42443d7f892df34e995d96881250`, **identical** whether using network-fetched or offline SHA-pinned headers. Two separate negative runs correctly failed: (1) prior Yunlian board with the missing 24 MHz `&dcxo` property (after removing the unrelated old IRQ provider warnings), and (2) an offline cache whose `gpio/gpio.h` had been changed. This is real compilation of a standalone public **DTS**, not a Linux binary, kernel Kconfig, `v851s3-dtb` Yocto task, MUSB/AIC module ABI or boot verification. Integration must still run its separate BitBake component job and the post-build kernel artifact contract on actual results.

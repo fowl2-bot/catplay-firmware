@@ -125,6 +125,27 @@ class WirelessRecipeTest(unittest.TestCase):
             missing = run_install(self.recipe, source.parent, Path(temp) / "out")
             self.assertNotEqual(0, missing.returncode, "missing firmware must fail the recipe")
 
+    def test_wireless_userspace_and_image_dependencies_are_declared(self) -> None:
+        distro = (ROOT / "meta-carplay/conf/distro/include/c2a/common.conf").read_text()
+        for package in ("busybox", "bluez5", "dbus", "hostapd", "wireless-regdb-static"):
+            self.assertRegex(distro, rf"(?m)^\s+{re.escape(package)} ")
+        image = (ROOT / "meta-carplay/classes/c2a-x-ro.bbclass").read_text()
+        self.assertIn("${MACHINE_FIRMWARE}", image)
+        self.assertIn("kernel-modules", image)
+        machine = (ROOT / "meta-sunxi/conf/machine/include/v851s3/shared.conf").read_text()
+        for package in ("aic8800", "aic8800-fw-aic8800d80", "carlinkit-mini-nvram"):
+            self.assertIn(package, machine)
+        # OE-Core module.bbclass makes the empty aic8800 PN depend on all
+        # auto-split kernel-module-* subpackages. A full image must still prove
+        # that the effective dependency resolver installs those exact modules.
+        self.assertIn('ALLOW_EMPTY:${PN} = "1"', self.recipe)
+        radio = (ROOT / "meta-carlinkit/recipes-bsp/carlinkit-otalib/src/boot/boot_radio.rs").read_text()
+        for token in ('"aic8800_fdrv"', '"hci_uart"', '"wlan0"', 'Udhcpd::start(UdhcpdMode::Wlan)'):
+            self.assertIn(token, radio)
+        dhcp = (ROOT / "meta-carlinkit/recipes-bsp/carlinkit-otalib/src/boot/udhcpd/udhcpd_boot.rs").read_text()
+        for token in ('"wlan0"', '"192.168.50.100"', '"192.168.50.200"', '"/usr/sbin/udhcpd"'):
+            self.assertIn(token, dhcp)
+
     def test_bluetooth_and_sdio_contract_is_declared(self) -> None:
         config = (ROOT / "meta-sunxi/recipes-kernel/linux-sunxi/files/v851s_defconfig").read_text()
         for option in ("CONFIG_CFG80211=y", "CONFIG_BT_HCIUART=m", "CONFIG_BT_HCIUART_SERDEV=y", "CONFIG_BT_HCIUART_AIC=y"):

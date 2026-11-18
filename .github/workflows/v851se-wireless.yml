@@ -39,3 +39,110 @@ jobs:
         run: |
           python3 -m compileall -q tools/v851se-wireless
           git diff --exit-code --check
+
+  # A manual, intentionally non-release compile probe. Keep ordinary pushes
+  # cheap; this job can run independently of the full Rust/CatPlay image.
+  wireless-abi:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    env:
+      MACHINE: v851se-yunlian
+      ALIAS: gha-v851se-wireless
+    steps:
+      - name: Checkout pinned Yocto layers
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          persist-credentials: false
+
+      - name: Reclaim runner disk
+        uses: ./.github/actions/cleanup
+        with:
+          remove-browsers: true
+
+      - name: Restore Yocto downloads
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/yocto-cache/downloads
+          key: yocto-dl-v1-${{ runner.os }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            yocto-dl-v1-${{ runner.os }}-
+
+      - name: Restore V851SE BitBake sstate
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/yocto-cache/sstate-cache
+          key: yocto-sstate-${{ env.MACHINE }}-v1-${{ runner.os }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            yocto-sstate-${{ env.MACHINE }}-v1-${{ runner.os }}-
+
+      - uses: docker/setup-buildx-action@v3
+      - name: Build reusable BitBake container
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: .ci/Dockerfile
+          load: true
+          tags: catplay-bitbake:ci
+          cache-from: type=gha,scope=catplay-bitbake
+          cache-to: type=gha,scope=catplay-bitbake,mode=max
+
+      - name: Import caches into an isolated wireless builder
+        id: import
+        run: bash .ci/gha-volume-cache.sh restore "$RUNNER_TEMP/yocto-cache" "$ALIAS"
+
+      - name: Compile kernel ABI + wireless AP/BT/userspace packages (no image)
+        id: compile
+        shell: bash
+        run: |
+          set -o pipefail
+          echo 'V851SE WIRELESS COMPILATION ONLY — NO IMAGE, NO BOOT, NO FLASH'
+          # No engine checkout: this path must reach AIC8800 even while Rust
+          # libstd-rs blocks the unrelated complete image build.
+          python3 .ci/build-fw.py \
+            --firmware-dir "$GITHUB_WORKSPACE" \
+            --alias "$ALIAS" \
+            --cached-image catplay-bitbake:ci \
+            --machine "$MACHINE" \
+            --target aic8800 \
+            --target hostapd \
+            --target bluez5 \
+            --target busybox \
+            --target carlinkit-mini-nvram \
+            --no-keep-container \
+            2>&1 | tee "$RUNNER_TEMP/v851se-wireless-build.log"
+
+      - name: Publish diagnostic TEXT ONLY, never firmware or modules
+        if: always()
+        run: |
+          mkdir -p "$RUNNER_TEMP/wireless-report"
+          printf 'branch=%s\ncommit=%s\ncompile_result=%s\nnot_flashable=true\n' \
+            "$GITHUB_REF_NAME" "$GITHUB_SHA" "${{ steps.compile.outcome }}" > "$RUNNER_TEMP/wireless-report/build-status.txt"
+          if [ -f "$RUNNER_TEMP/v851se-wireless-build.log" ]; then
+            tail -n 1000 "$RUNNER_TEMP/v851se-wireless-build.log" > "$RUNNER_TEMP/wireless-report/bitbake-tail.log"
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: v851se-wireless-text-diagnostics
+          path: ${{ runner.temp }}/wireless-report/
+          retention-days: 7
+          if-no-files-found: error
+
+      - name: Export V851SE wireless BitBake cache
+        if: always() && steps.import.outcome == 'success'
+        id: export
+        run: bash .ci/gha-volume-cache.sh save "$RUNNER_TEMP/yocto-cache" "$ALIAS"
+      - name: Save Yocto downloads
+        if: always() && steps.export.outcome == 'success'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/yocto-cache/downloads
+          key: yocto-dl-v1-${{ runner.os }}-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Save Yocto sstate
+        if: always() && steps.export.outcome == 'success'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/yocto-cache/sstate-cache
+          key: yocto-sstate-${{ env.MACHINE }}-v1-${{ runner.os }}-${{ github.run_id }}-${{ github.run_attempt }}

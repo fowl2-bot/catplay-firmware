@@ -13,3 +13,9 @@
 - Public artifact staging now excludes full CatPlay initrd, UBI and opaque wireless blobs (AIC8800 redistribution rights unverified); image still built/validated/hashed within runner.
 - Next: push hardened publishing gate, observe first actual complete BitBake attempt, triage precise recipe failures. No full-image success yet.
 - Hardware: not accessed. Flash/release gate remains CLOSED.
+
+## 2026-11-19 full-image CI checkpoint
+- Run #44340448472 reached actual BitBake, parsed 1,772 recipes, but failed **at parsing** before compilation: "No recipes in default available for /workdir/meta-sunxi/recipes-system/c2a-initrd-image_%.bbappend".
+- Integration fix: rename to exact c2a-initrd-image.bbappend matching the unversioned base recipe; add explicit static preflight guard.
+- Failure bookkeeping fix: persist BitBake return code and elapsed time to runner files because GitHub step outputs can be unavailable for failed steps.
+- No component recipe has compiled successfully yet; next CI run will test real dependency resolution.

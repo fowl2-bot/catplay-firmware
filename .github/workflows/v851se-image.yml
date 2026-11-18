@@ -60,7 +60,9 @@ jobs:
           python3 -m py_compile .ci/v851se-image-manifest.py .ci/v851se-public-artifacts.py
           git submodule status
           git -C catplay-source rev-parse HEAD
-          grep -F 'PACKAGE_INSTALL:append:v851se-yunlian' meta-sunxi/recipes-system/c2a-initrd-image_%.bbappend
+          test -f meta-carplay/recipes-system/c2a-initrd-image.bb
+          test -f meta-sunxi/recipes-system/c2a-initrd-image.bbappend
+          grep -F 'PACKAGE_INSTALL:append:v851se-yunlian' meta-sunxi/recipes-system/c2a-initrd-image.bbappend
 
       - name: Bundle pinned CatPlay engine source
         run: |
@@ -133,8 +135,11 @@ jobs:
             --artifacts-pattern 'tmp-c2a/v851se-yunlian/*' \
             2>&1 | tee "$RUNNER_TEMP/v851se-build.log"
           rc=${PIPESTATUS[0]}
+          elapsed=$(($(date +%s)-start))
+          echo "$rc" > "$RUNNER_TEMP/v851se-build-exit"
+          echo "$elapsed" > "$RUNNER_TEMP/v851se-build-elapsed"
           echo "exit_code=$rc" >> "$GITHUB_OUTPUT"
-          echo "elapsed_seconds=$(($(date +%s)-start))" >> "$GITHUB_OUTPUT"
+          echo "elapsed_seconds=$elapsed" >> "$GITHUB_OUTPUT"
           exit "$rc"
 
       - name: Validate and record image/build provenance
@@ -143,14 +148,18 @@ jobs:
         run: |
           phase=preflight
           if [[ "${{ steps.build.outcome }}" != "skipped" ]]; then phase=bitbake; fi
+          rc=125
+          if test -f "$RUNNER_TEMP/v851se-build-exit"; then rc="$(cat "$RUNNER_TEMP/v851se-build-exit")"; fi
+          elapsed=0
+          if test -f "$RUNNER_TEMP/v851se-build-elapsed"; then elapsed="$(cat "$RUNNER_TEMP/v851se-build-elapsed")"; fi
           python3 .ci/v851se-image-manifest.py \
             --source "$GITHUB_WORKSPACE" \
             --engine "$GITHUB_WORKSPACE/catplay-source" \
             --artifacts "$RUNNER_TEMP/v851se-build-output" \
             --output "$RUNNER_TEMP/v851se-report" \
             --log "$RUNNER_TEMP/v851se-build.log" \
-            --build-exit "${{ steps.build.outputs.exit_code || '125' }}" \
-            --elapsed-seconds "${{ steps.build.outputs.elapsed_seconds || '0' }}" \
+            --build-exit "$rc" \
+            --elapsed-seconds "$elapsed" \
             --cache-mode "$CACHE_MODE" \
             --phase "$phase" \
             --run-url "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"

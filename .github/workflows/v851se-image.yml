@@ -95,6 +95,7 @@ jobs:
         uses: docker/setup-buildx-action@v3
 
       - name: Build pinned BitBake container
+        id: container-image
         uses: docker/build-push-action@v6
         with:
           context: .
@@ -140,6 +141,8 @@ jobs:
         id: validation
         if: always()
         run: |
+          phase=preflight
+          if [[ "${{ steps.build.outcome }}" != "skipped" ]]; then phase=bitbake; fi
           python3 .ci/v851se-image-manifest.py \
             --source "$GITHUB_WORKSPACE" \
             --engine "$GITHUB_WORKSPACE/catplay-source" \
@@ -149,6 +152,7 @@ jobs:
             --build-exit "${{ steps.build.outputs.exit_code || '125' }}" \
             --elapsed-seconds "${{ steps.build.outputs.elapsed_seconds || '0' }}" \
             --cache-mode "$CACHE_MODE" \
+            --phase "$phase" \
             --run-url "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
 
       - name: Preserve diagnostics even on failed BitBake recipes

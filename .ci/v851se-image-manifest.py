@@ -130,7 +130,10 @@ def generate(args: argparse.Namespace) -> int:
     if not root.exists():
         problems.append("Missing build artifacts output directory")
     if not successful:
-        problems.append("Yocto build exited " + str(args.build_exit))
+        if args.phase == "preflight":
+            problems.append("CI prerequisite failed before BitBake started; inspect failed workflow step")
+        else:
+            problems.append("BitBake build exited " + str(args.build_exit))
     source = args.source.resolve()
     provenance = {
         "firmware_git_revision": git_rev(source),
@@ -150,6 +153,7 @@ def generate(args: argparse.Namespace) -> int:
         "generated_utc": datetime.now(timezone.utc).isoformat(),
         "provenance": provenance,
         "build_exit_code": args.build_exit,
+        "build_phase": args.phase,
         "warnings_in_build_log": len(WARNING_RE.findall(log)),
         "errors_in_build_log": len(ERROR_RE.findall(log)),
         "problems": problems,
@@ -169,7 +173,7 @@ def generate(args: argparse.Namespace) -> int:
              f"- CatPlay engine: `{provenance['engine_git_revision']}`",
              f"- MACHINE: `{MACHINE}`; distro: `c2a-musl`",
              f"- Targets: {', '.join(provenance['targets'])}",
-             f"- Cache: {args.cache_mode}; build exit: {args.build_exit}; elapsed: {args.elapsed_seconds}s",
+             f"- Cache: {args.cache_mode}; phase: {args.phase}; exit: {args.build_exit}; elapsed: {args.elapsed_seconds}s",
              f"- Build-log warnings: {result['warnings_in_build_log']}; errors: {result['errors_in_build_log']}",
              f"- Files hashed: {len(artifacts)}", "",
              "## Problems", ""]
@@ -194,6 +198,7 @@ def main() -> int:
     parser.add_argument("--log", type=Path, required=True)
     parser.add_argument("--build-exit", type=int, required=True)
     parser.add_argument("--cache-mode", choices=("warm", "cold"), required=True)
+    parser.add_argument("--phase", choices=("preflight", "bitbake"), default="bitbake")
     parser.add_argument("--run-url", default="")
     parser.add_argument("--elapsed-seconds", type=int, default=0)
     return generate(parser.parse_args())

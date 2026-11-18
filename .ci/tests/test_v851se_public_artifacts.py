@@ -16,6 +16,8 @@ class PublicArtifactsTests(unittest.TestCase):
             "fmacfw_8800d80_u02.bin",
             "catplay-svc.bin",
             "catplay-full-bundle.7z",
+            "fitImage",  # FIT can embed initramfs with proprietary radio blobs.
+            "fitImage-v851se-yunlian.bin",
             "mtd0-nand.dump",
         ):
             self.assertFalse(MODULE.permitted(name), name)
@@ -25,10 +27,11 @@ class PublicArtifactsTests(unittest.TestCase):
             root = Path(tmp) / "source"
             board = root / "tmp/deploy/images/v851se-yunlian"
             board.mkdir(parents=True)
-            allowed = ["v851se-yunlian.dtb", "fitImage", "v851se-yunlian-u-boot-spl.egon.bin"]
+            allowed = ["v851se-yunlian.dtb", "v851se-yunlian-u-boot-spl.egon.bin"]
             for filename in allowed:
                 (board / filename).write_bytes(b"synthetic test")
             (board / "c2a-initrd-image-v851se-yunlian.erofs-lz4hc").write_bytes(b"vendor firmware inside")
+            (board / "fitImage").write_bytes(b"vendor firmware inside FIT ramdisk")
             target = Path(tmp) / "public"
             selected = MODULE.stage(root, target)
             self.assertEqual(sorted(selected), sorted(allowed))

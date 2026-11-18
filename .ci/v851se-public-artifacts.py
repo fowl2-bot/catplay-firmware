@@ -15,10 +15,13 @@ MACHINE = "v851se-yunlian"
 
 
 def permitted(name: str) -> bool:
-    """Deliberately narrow allowlist: never infer safety from file extensions."""
+    """Deliberately narrow allowlist: never infer safety from file extensions.
+
+    A FIT may include a bundled initramfs/EROFS with unlicensed AIC8800
+    firmware, not just a kernel/DTB. Do not publish a FIT based on its name.
+    """
     return (
         name == MACHINE + ".dtb" or
-        name == "fitImage" or name.startswith("fitImage-" ) or
         ("u-boot" in name and name.endswith(".bin")) or
         (name.startswith("c2a-initrd-image-" + MACHINE) and name.endswith(".manifest"))
     )
@@ -46,8 +49,6 @@ def stage(root: Path, destination: Path) -> list[str]:
         copied.append(path.name)
     if not any(name == MACHINE + ".dtb" for name in copied):
         raise ValueError("board DTB not staged")
-    if not any(name == "fitImage" or name.startswith("fitImage-") for name in copied):
-        raise ValueError("FIT kernel not staged")
     if not any("u-boot" in name for name in copied):
         raise ValueError("bootloader component not staged")
     return copied

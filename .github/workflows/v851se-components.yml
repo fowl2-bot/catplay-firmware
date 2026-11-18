@@ -2,7 +2,9 @@ name: V851SE targeted Yocto components (build only)
 
 on:
   push:
-    branches: [work/v851se-integration]
+    branches:
+      - work/v851se-integration
+      - test/v851se-integration-peer-kernel-smoke-20261119
     paths: ['.github/workflows/v851se-components.yml']
   workflow_dispatch:
     inputs:

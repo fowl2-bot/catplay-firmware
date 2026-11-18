@@ -46,6 +46,7 @@ jobs:
       - name: Check build-only inputs
         run: |
           python3 .ci/check-v851se-config.py
+          python3 .ci/check-v851se-rust-tune.py --require-source
           python3 -m unittest discover -s .ci/tests -p 'test_v851se_*.py' -v
           bash meta-catplay/scripts/create-src-bundle.sh "$GITHUB_WORKSPACE/catplay-source"
       - uses: ./.github/actions/cleanup

@@ -55,7 +55,19 @@ python3 tools/carlinkit-diag/verify-sunxi-boot-copies.py --selftest
 python3 .ci/check-v851se-config.py
 ```
 
-`.ci/boot/check-v851se-boot.py` checks the quilt patch's hunk counts, fail-closed C source patterns, FIT-only flags and geometry/config assumptions. Its machine-readable output explicitly marks all device/recovery gates `false` and `resolved_config_validated=false` until an actual main-build `.config` is supplied. **15 host-only synthetic/source tests** intentionally reintroduce ID bypass, raw fallback, enabled legacy/raw image handlers, disabled FIT hash verification, wrong NAND ID and wrong board/SRAM settings. A passing static test does **not** substitute for an actual patched U-Boot build, emulator, ROM analysis or hardware validation.
+`.ci/boot/check-v851se-boot.py` checks the quilt patch's hunk counts, fail-closed C source patterns, FIT-only flags and geometry/config assumptions. Its machine-readable output explicitly marks all device/recovery gates `false` and `resolved_config_validated=false` until an actual main-build `.config` is supplied. **25 host-only synthetic/source tests** intentionally reintroduce ID bypass, raw fallback, enabled legacy/raw image handlers, disabled FIT hash verification, wrong NAND ID and wrong board/SRAM settings. A passing static test does **not** substitute for an actual patched U-Boot build, emulator, ROM analysis or hardware validation.
+
+### FIT hash presence is now mandatory on V851SE
+
+The earlier `shared/0043-spl-fit-verify-image-hashes.patch` only verified *present* hashes. U-Boot's `fit_image_verify_with_data()` succeeds for images with **no image hash nodes** and ignores any `hash*` node carrying the `ignore` property. A new V851S-optional `spl/0061-v851s-spl-require-fit-image-hashes.patch` adds `CONFIG_SPL_FIT_REQUIRE_IMAGE_HASHES` and refuses both cases **before** trusting a loaded image. Only `v851se_yunlian_defconfig` enables it. The already-present underlying verifier still checks supported algorithms and rejects wrong digests. The source and negative-mutation gate covers both cases. This is **data integrity**, not authentication: anyone capable of rewriting the FIT can also recompute an unkeyed hash. A signed image policy is separate work.
+
+All **59 U-Boot recipe patches** (20 shared, 26 V851S, 13 V821) now apply in recipe order to the actual pinned `u-boot/u-boot@3cb2cbbc` source with GNU patch **`--fuzz=0`**. The isolated test is reproducible and does not modify the supplied checkout:
+
+```sh
+python3 .ci/boot/check-v851se-patchstack.py --source /path/to/pinned/u-boot --json
+```
+
+This uses an automatically removed temporary Git worktree and `patch --fuzz=0` to match the actual quilt patch formats. It is a **patch-application proof**, not Kconfig generation or a C compilation; those must still run inside BitBake.
 
 ### Integration's exact compile-only handoff
 

@@ -15,6 +15,8 @@ import re
 ROOT = Path(__file__).resolve().parents[2]
 SPL_PATCH = ROOT / "meta-sunxi/recipes-bsp/u-boot/files/v851s3/spl/0039-sunxi-spinand-spl-loader.patch"
 DEFCONFIG = ROOT / "meta-sunxi/recipes-bsp/u-boot/files/v851s3/v851se_yunlian_defconfig"
+FIT_HASH_PATCH = ROOT / "meta-sunxi/recipes-bsp/u-boot/files/v851s3/spl/0061-v851s-spl-require-fit-image-hashes.patch"
+RECIPE = ROOT / "meta-sunxi/recipes-bsp/u-boot/u-boot_%.bbappend"
 
 # Evidence from the stock, ECC-corrected MTD data stream (NOT physical OOB).
 # The 2 KiB hypothesis derives from pinned TinyVision multi-plane code.
@@ -73,6 +75,24 @@ def verify_patch_hunks(patch: str) -> None:
         assert (before, after) == expected, f"bad hunk counts: {lines[start]} expected {expected}, got {(before, after)}"
 
 
+def check_hash_guard_patch(patch: str, recipe: str) -> None:
+    verify_patch_hunks(patch)
+    assert "file://spl/0061-v851s-spl-require-fit-image-hashes.patch" in recipe, (
+        "required FIT hash patch missing from V851S build recipe"
+    )
+    source = added_source(patch)
+    assert re.search(
+        r"if \(IS_ENABLED\(CONFIG_SPL_FIT_REQUIRE_IMAGE_HASHES\)\).*?"
+        r"fdt_for_each_subnode\(subnode, fit, node\).*?"
+        r"if \(fdt_getprop\(fit, subnode, \"ignore\", NULL\)\) \{"
+        r"\s*puts\([^;]+;\s*return -EPERM;.*?"
+        r"if \(!found_hash\) \{\s*puts\([^;]+;\s*return -EPERM;",
+        source, flags=re.DOTALL,
+    ), "missing/ignored FIT hash must abort in SPL"
+    assert "config SPL_FIT_REQUIRE_IMAGE_HASHES" in source, "hash policy Kconfig option missing"
+    assert "depends on SPL_FIT_HASH_VERIFY" in source, "hash policy needs image verification"
+
+
 def check_resolved_config(resolved: str, source: str) -> None:
     """Validate actual olddefconfig output; a source defconfig alone is weak.
 
@@ -83,6 +103,7 @@ def check_resolved_config(resolved: str, source: str) -> None:
         "CONFIG_SPL_SUNXI_SPI_NAND=y",
         "CONFIG_SPL_LOAD_FIT=y",
         "CONFIG_SPL_FIT_HASH_VERIFY=y",
+        "CONFIG_SPL_FIT_REQUIRE_IMAGE_HASHES=y",
         "# CONFIG_SPL_RAW_IMAGE_SUPPORT is not set",
         "# CONFIG_SPL_LEGACY_IMAGE_FORMAT is not set",
     )
@@ -147,6 +168,9 @@ def check_contract(patch: str, defconfig: str) -> dict[str, object]:
     assert "# CONFIG_SPL_LEGACY_IMAGE_FORMAT is not set" in defconfig, (
         "V851SE is FIT-only until a separate legacy image protocol is reviewed"
     )
+    assert "CONFIG_SPL_FIT_REQUIRE_IMAGE_HASHES=y" in defconfig, (
+        "V851SE must reject FITs without image hash nodes"
+    )
 
     values = config_values(defconfig)
     configured = candidate_geometry(values)
@@ -179,6 +203,7 @@ def main() -> None:
     args = parser.parse_args()
     source_config = DEFCONFIG.read_text()
     status = check_contract(SPL_PATCH.read_text(), source_config)
+    check_hash_guard_patch(FIT_HASH_PATCH.read_text(), RECIPE.read_text())
     status["resolved_config_validated"] = False
     if args.resolved_config:
         # Do not accidentally certify the source defconfig as a compiled

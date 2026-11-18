@@ -17,6 +17,8 @@ class ContractTests(unittest.TestCase):
     def setUpClass(cls) -> None:
         cls.patch = contract.SPL_PATCH.read_text()
         cls.defconfig = contract.DEFCONFIG.read_text()
+        cls.hash_patch = contract.FIT_HASH_PATCH.read_text()
+        cls.recipe = contract.RECIPE.read_text()
 
     def test_repository_contract(self) -> None:
         result = contract.check_contract(self.patch, self.defconfig)
@@ -72,6 +74,44 @@ class ContractTests(unittest.TestCase):
         without_gate = self.patch.replace(with_gate, "+\t} else if (\n", 1)
         with self.assertRaisesRegex(AssertionError, "unknown payload"):
             contract.check_contract(without_gate, self.defconfig)
+
+    def test_fit_hash_presence_guard(self) -> None:
+        contract.check_hash_guard_patch(self.hash_patch, self.recipe)
+
+    def test_fit_hash_guard_rejects_missing_hash_bypass(self) -> None:
+        mutate = self.hash_patch.replace(
+            "+\t\tif (!found_hash) {",
+            "+\t\tif (0 && !found_hash) {", 1,
+        )
+        with self.assertRaisesRegex(AssertionError, "missing/ignored FIT hash"):
+            contract.check_hash_guard_patch(mutate, self.recipe)
+
+    def test_fit_hash_guard_rejects_ignore_bypass(self) -> None:
+        mutate = self.hash_patch.replace(
+            '+\t\t\tif (fdt_getprop(fit, subnode, "ignore", NULL)) {',
+            '+\t\t\tif (false && fdt_getprop(fit, subnode, "ignore", NULL)) {', 1,
+        )
+        # A source-level assertion must see a harmless error-ignoring branch.
+        # The mutation preserves the number of lines in the hunk.
+        with self.assertRaisesRegex(AssertionError, "missing/ignored FIT hash"):
+            contract.check_hash_guard_patch(mutate, self.recipe)
+
+    def test_fit_hash_guard_required_in_defconfig(self) -> None:
+        mutate = self.defconfig.replace(
+            "CONFIG_SPL_FIT_REQUIRE_IMAGE_HASHES=y",
+            "# CONFIG_SPL_FIT_REQUIRE_IMAGE_HASHES is not set",
+        )
+        with self.assertRaisesRegex(AssertionError, "FITs without image hash"):
+            contract.check_contract(self.patch, mutate)
+
+    def test_fit_hash_guard_recipe_presence(self) -> None:
+        mutate = self.recipe.replace(
+            "    file://spl/0061-v851s-spl-require-fit-image-hashes.patch \\\n",
+            "", 1,
+        )
+        self.assertNotEqual(mutate, self.recipe)
+        with self.assertRaisesRegex(AssertionError, "missing from V851S build recipe"):
+            contract.check_hash_guard_patch(self.hash_patch, mutate)
 
     def test_unreviewed_raw_geometry_regression(self) -> None:
         changed = self.defconfig.replace(

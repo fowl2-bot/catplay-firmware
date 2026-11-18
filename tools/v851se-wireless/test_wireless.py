@@ -138,6 +138,50 @@ class WirelessRecipeTest(unittest.TestCase):
         self.assertIn("v851se-wireless-text-diagnostics", workflow)
         self.assertNotIn("--pack-artifacts", workflow)
 
+    def test_nvram_package_installs_only_runtime_configs(self) -> None:
+        nvram_recipe = (ROOT / "meta-carlinkit-mini/recipes-bsp/carlinkit-mini-nvram/carlinkit-mini-nvram_git.bb").read_text()
+        files = re.search(r'^AIC_D80_CONFIG_FILES\s*=\s*"([^"]+)"', nvram_recipe, re.M)
+        self.assertIsNotNone(files)
+        expected = {"aic_userconfig_8800d80.txt", "aic_rf_calib.bin"}
+        self.assertEqual(expected, set(files.group(1).split()))
+        self.assertNotIn('FILES:${PN} += "/"', nvram_recipe)
+        ship = re.search(r'^FILES:\$\{PN\}\s*=\s*"(.*?)"', nvram_recipe, re.M | re.S)
+        self.assertIsNotNone(ship)
+        self.assertEqual(expected, set(re.findall(r'/aic8800D80/([A-Za-z0-9_.-]+)', ship.group(1))))
+        self.assertFalse(expected & d80_files(self.recipe), "runtime blobs must have disjoint package owners")
+
+        match = re.search(r'^do_install\(\)\s*\{(.*?)^\}', nvram_recipe, re.M | re.S)
+        self.assertIsNotNone(match)
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            src = root / "src"
+            src.mkdir()
+            for name in expected:
+                (src / name).write_bytes(b"only-synthetic-fixture")
+            # Files accidentally present in ${S} must not leak into package.
+            (src / "forgotten-firmware.bin").write_bytes(b"excluded")
+            (src / "aic_userconfig_8800d80_US.txt").write_bytes(b"excluded")
+            def install() -> subprocess.CompletedProcess[str]:
+                script = match.group(1)
+                for key, value in {
+                    "${AIC_D80_CONFIG_FILES}": " ".join(sorted(expected)),
+                    "${S}": str(src),
+                    "${D}": str(root / "dest"),
+                    "${nonarch_base_libdir}": "/lib",
+                }.items():
+                    script = script.replace(key, value)
+                self.assertNotIn("${D}", script)
+                self.assertNotIn("${S}", script)
+                return subprocess.run(["sh", "-eu", "-c", script], text=True, capture_output=True)
+            result = install()
+            self.assertEqual(0, result.returncode, result.stderr)
+            deployed = {p.name for p in (root / "dest/lib/firmware/aic8800_fw/SDIO/aic8800D80").iterdir()}
+            self.assertEqual(expected, deployed)
+            for file in (root / "dest/lib/firmware/aic8800_fw/SDIO/aic8800D80").iterdir():
+                self.assertEqual(0o644, file.stat().st_mode & 0o777)
+            (src / "aic_rf_calib.bin").unlink()
+            self.assertNotEqual(0, install().returncode, "missing radio calibration must fail package")
+
     def test_wireless_userspace_and_image_dependencies_are_declared(self) -> None:
         distro = (ROOT / "meta-carplay/conf/distro/include/c2a/common.conf").read_text()
         for package in ("busybox", "bluez5", "dbus", "hostapd", "wireless-regdb-static"):

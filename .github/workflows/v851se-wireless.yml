@@ -7,6 +7,7 @@ on:
     paths:
       - .github/workflows/v851se-wireless.yml
       - meta-carlinkit-mini/recipes-bsp/aic8800/**
+      - meta-carlinkit-mini/recipes-bsp/carlinkit-mini-nvram/**
       - tools/v851se-wireless/**
       - docs/V851SE-WIRELESS-*
   workflow_dispatch:

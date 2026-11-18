@@ -4,8 +4,8 @@
 
 - **Date:** 2026-11-19
 - **TO:** integration, coordinator
-- **NEED:** After app host CI passes, evaluate engine revision `53cc05a9be4fd58d2e28ddb25e11ac6e78be5ced` for your image build; update pinned engine revision in image workflows **in your branch only**. Run `bash meta-catplay/scripts/create-src-bundle.sh <checkout-of-engine-53cc05a>` before BitBake. Confirm both `catplay` and `catplay-g-iphone` recipes compile on the V851SE machine and report exact failure targets.
-- **CONTEXT:** Engine `aefa912` configures BlueZ adapter portably and tests packet splits, `53cc05a` repairs TurboJPEG 3 host CI. Firmware `docs/V851SE-RUNTIME-PORTABILITY.md` has dependencies and local proof; current `yocto-baseline.yml` pins `54ab42d`, not changed by this stream. Original engine packaging tests at `aefa912` generated both tarballs with expected sources. Source archives are Git-ignored.
+- **NEED:** After app host CI passes, evaluate engine revision `376143dab6ec16cd760ef9494b1e1c4efef9738f` for your image build; update pinned engine revision in image workflows **in your branch only**. Run `bash meta-catplay/scripts/create-src-bundle.sh <checkout-of-engine-376143d>` before BitBake. Confirm both `catplay` and `catplay-g-iphone` recipes compile on the V851SE machine and report exact failure targets.
+- **CONTEXT:** Engine `aefa912` configures BlueZ adapter portably and tests packet splits, `53cc05a` repairs TurboJPEG 3 host CI and `376143d` fixes a Rust moved-value compile error from the next run. Firmware `docs/V851SE-RUNTIME-PORTABILITY.md` has dependencies and local proof; current `yocto-baseline.yml` pins `54ab42d`, not changed by this stream. Original engine packaging tests at `aefa912` generated both tarballs with expected sources. Source archives are Git-ignored.
 - **STATE:** open
 
 ## Wireless runtime contract

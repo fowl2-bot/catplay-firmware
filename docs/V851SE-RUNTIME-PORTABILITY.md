@@ -3,7 +3,7 @@
 **2026-11-19 — host-only research and testing; NOT a device validation or flashable image.**
 
 Engine fork: `fowl2-bot/catplay`, `work/v851se-runtime` at
-[`53cc05a9be4fd58d2e28ddb25e11ac6e78be5ced`](https://github.com/fowl2-bot/catplay/commit/53cc05a9be4fd58d2e28ddb25e11ac6e78be5ced),
+[`376143dab6ec16cd760ef9494b1e1c4efef9738f`](https://github.com/fowl2-bot/catplay/commit/376143dab6ec16cd760ef9494b1e1c4efef9738f),
 which includes the Bluetooth portability implementation
 [`aefa912248e881e9598fd2cf8bc26be09a797c22`](https://github.com/fowl2-bot/catplay/commit/aefa912248e881e9598fd2cf8bc26be09a797c22).
 Upstream engine at `54ab42d657330d49eacb13099de6563a2922a240` remains the pinned baseline in `yocto-baseline.yml` until the image integration owner selects another revision.
@@ -62,7 +62,7 @@ cargo test --locked -p catplay_plist --tests
 cargo test --locked -p catplay_c2a --lib --no-default-features runtime_adapter_tests
 ```
 
-On the DawnHA shell, the first two commands passed **40/40** and **54/54**, respectively, with an isolated Rust 1.100.0 + Zig 0.14.1 toolchain under `/data/workspace/v851se-runtime-tooling`. Full app tests could not run in that minimal local host: missing native `pkg-config`/DBus development files. Engine GitHub Actions `V851SE runtime host tests (no device)` installs native deps to execute the full app gate. Its initial run at `aefa912` passed protocol fixtures but failed on Ubuntu's TurboJPEG 2.1.5; follow-up engine commit `53cc05a` reuses the engine `Dockerfile.ci` procedure to build TurboJPEG 3.0.1. **CI app test should not be considered passing without a completed green run.**
+On the DawnHA shell, the first two commands passed **40/40** and **54/54**, respectively, with an isolated Rust 1.100.0 + Zig 0.14.1 toolchain under `/data/workspace/v851se-runtime-tooling`. Full app tests could not run in that minimal local host: missing native `pkg-config`/DBus development files. Engine GitHub Actions `V851SE runtime host tests (no device)` installs native deps to execute the full app gate. Its initial run at `aefa912` passed protocol fixtures but failed on Ubuntu's TurboJPEG 2.1.5; engine commit `53cc05a` reuses the engine `Dockerfile.ci` procedure to build TurboJPEG 3.0.1. The subsequent `376143d` fixes the async Bluetooth handler compile error found in CI. **CI app test should not be considered passing without a completed green run.**
 
 Integration bundle milestone, run in firmware checkout:
 
@@ -71,9 +71,9 @@ bash meta-catplay/scripts/create-src-bundle.sh /path/to/engine-checkout
 sha256sum meta-catplay/recipes-apps/files/catplay*.tar.gz
 ```
 
-At exact engine commit `53cc05a`, the resulting archives were verified with:
+At exact engine commit `376143d`, the resulting archives were verified with:
 
-* `catplay.tar.gz`: SHA256 `20cd22a265f2c05b0dff5b408b49fed476b88c4fb681c0be978b12871d682bba`
+* `catplay.tar.gz`: SHA256 `40bdb2f567def9aabe829ffe437aee169212300f11a10dcc4d3dad3c36769998`
 * `catplay-g-iphone.tar.gz`: SHA256 `304ff8ed7373d890e260ed265d754dad4c6eaafac0bd0a51eff02e1fdc85e812`
 
 The complete engine checkout (including `.github` changes) is part of the first bundle, so recalculate these hashes if the engine revision changes. Archives are Git-ignored and **are not public release artifacts**.

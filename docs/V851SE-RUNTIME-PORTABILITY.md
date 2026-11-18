@@ -71,7 +71,12 @@ bash meta-catplay/scripts/create-src-bundle.sh /path/to/engine-checkout
 sha256sum meta-catplay/recipes-apps/files/catplay*.tar.gz
 ```
 
-At engine `53cc05a` (the CI change only alters `.github` files), initial local output at `aefa912` produced `catplay.tar.gz` SHA256 `faeaa0579d9a4b600ae5f3efe01025dad4c4f70fedff7f450b30baa66da86537` and `catplay-g-iphone.tar.gz` SHA256 `304ff8ed7373d890e260ed265d754dad4c6eaafac0bd0a51eff02e1fdc85e812`. Recalculate after the final commit; the bundle contains the entire engine checkout and therefore `.github` changes can modify its hash. Archives are Git-ignored and **are not public release artifacts**.
+At exact engine commit `53cc05a`, the resulting archives were verified with:
+
+* `catplay.tar.gz`: SHA256 `20cd22a265f2c05b0dff5b408b49fed476b88c4fb681c0be978b12871d682bba`
+* `catplay-g-iphone.tar.gz`: SHA256 `304ff8ed7373d890e260ed265d754dad4c6eaafac0bd0a51eff02e1fdc85e812`
+
+The complete engine checkout (including `.github` changes) is part of the first bundle, so recalculate these hashes if the engine revision changes. Archives are Git-ignored and **are not public release artifacts**.
 
 ## Deferred hardware-only proof gates (no authorization granted)
 

@@ -31,3 +31,8 @@
 - Exact diagnostic: `/sysroot-providers/libgcc` installed by **both `libgcc` and `compiler-rt`**. This is a toolchain/sysroot dependency conflict, not a kernel/boot/wireless/runtime compile failure.
 - The report step failed as expected; diagnostic report artifact `v851se-build-report-1` was uploaded. Its printed summary incorrectly shows exit 125, elapsed 0, zero log errors and missing artifacts: failure exit bookkeeping is not surviving this step, so report diagnostics are incomplete.
 - No later integration-branch run exists at this checkpoint. Need determine why both providers enter libcxx's sysroot despite `PREFERRED_PROVIDER_libgcc:armv7ve = "compiler-rt"` in shared distro configuration; do not blindly change shared toolchain policy. Build success and image artifact validation remain unproven.
+
+## 2026-11-19 07:18 AEDT — warm-cache confirmation and report repair
+- Later run #44381857932 completed failure after 12m45s. Warm cache reused 1,482 tasks; BitBake again failed solely at `libcxx_22.1.3:do_prepare_recipe_sysroot` with `/sysroot-providers/libgcc` owned by both `libgcc` and `compiler-rt` (1,644 tasks attempted). This is reproducible, not a transient cache or network failure.
+- CI's failed-step report still showed exit 125 and elapsed 0 because GitHub's `bash -e` terminates immediately when the piped build command fails. Fixed by disabling errexit around the captured pipeline; retain `PIPESTATUS[0]` and explicitly exit with that status after persisting diagnostics.
+- Offline V851SE static validation, seven host tests and `git diff --check` passed. The provider conflict remains unresolved: do not change shared clang policy without resolved dependency/provider evidence. No successful bundle or artifact validation.

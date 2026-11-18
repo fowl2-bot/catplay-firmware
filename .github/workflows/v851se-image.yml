@@ -118,6 +118,9 @@ jobs:
         id: build
         shell: bash
         run: |
+          # GitHub invokes bash with -e; disable it around the tee pipeline so
+          # PIPESTATUS and elapsed time survive a failed BitBake invocation.
+          set +e
           set -uo pipefail
           start="$(date +%s)"
           echo "MACHINE=$MACHINE cache=$CACHE_MODE; NOT FLASHABLE / NO VERIFIED RECOVERY"

@@ -17,3 +17,9 @@ TO: coordinator; integration
 CONTEXT: run https://github.com/fowl2-bot/catplay-firmware/actions/runs/44343129040; `libcxx_22.1.3:do_prepare_recipe_sysroot` fails because `/sysroot-providers/libgcc` is staged by both `libgcc` and `compiler-rt`. Shared `meta-carplay/conf/distro/include/c2a/clang.conf` already sets `PREFERRED_PROVIDER_libgcc:armv7ve = "compiler-rt"`.
 NEED: Coordinate any fix to shared distro/toolchain policy; inspect actual resolved `DEPENDS`, `PROVIDES` and overrides for `libcxx`/`compiler-rt`/`libgcc` before choosing a V851SE-scoped override. Also repair CI failure report's missing exit/elapsed/log provenance. No component-owner change requested.
 STATE: open
+
+## 2026-11-19 07:18 AEDT — reproducible libcxx provider collision
+TO: coordinator; integration
+CONTEXT: follow-up run https://github.com/fowl2-bot/catplay-firmware/actions/runs/44381857932 reproduced the same `libcxx:do_prepare_recipe_sysroot` collision with warm cache (1,644 attempted; 1,482 cached); `libgcc` and `compiler-rt` both stage `/sysroot-providers/libgcc`.
+NEED: Inspect effective `bitbake -e libcxx` `DEPENDS`, `BASE_DEFAULT_DEPS`, `PREFERRED_PROVIDER_libgcc`, `OVERRIDES` and recipe `PROVIDES`/`PACKAGECONFIG` in the pinned CI container before selecting a V851SE-only override or a coordinated shared toolchain change. Integration has corrected the CI errexit/report bookkeeping separately. No kernel/boot/wireless/runtime owner action requested.
+STATE: open

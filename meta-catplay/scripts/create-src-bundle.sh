@@ -31,14 +31,20 @@ tar_options=(
     --pax-option=exthdr.name=%d/PaxHeaders/%f,delete=atime,delete=ctime
 )
 
-tar "${tar_options[@]}" \
-    --exclude='./git' \
-    --exclude='.git' \
-    --exclude='./.git' \
-    --exclude='./target' \
-    --exclude='./firmware' \
-    -C "${repo_root}" \
-    -cf - . | gzip -n > "${staging_dir}/catplay.tar.gz"
+# Use Git's source manifest rather than recursively tarring the checkout:
+# nested target/, generated outputs, ignored firmware and tool caches are not
+# application sources. Include tracked edits and non-ignored new source files,
+# so the output can still be used during development.
+git -C "${repo_root}" ls-files --cached --others --exclude-standard -z |
+    while IFS= read -r -d '' file; do
+        if [ -e "${repo_root}/${file}" ] || [ -L "${repo_root}/${file}" ]; then
+            printf '%s\0' "${file}"
+        fi
+    done | sort -zu > "${staging_dir}/source-files"
+
+tar "${tar_options[@]}" --null --no-recursion \
+    -C "${repo_root}" -cf - -T "${staging_dir}/source-files" |
+    gzip -n > "${staging_dir}/catplay.tar.gz"
 
 # Keep local edits and new sources, but exclude ignored build products (dist/,
 # *.o, *.ko, etc.). A Git archive of HEAD would discard development changes.

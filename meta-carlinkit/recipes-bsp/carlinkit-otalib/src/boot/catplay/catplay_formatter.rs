@@ -13,6 +13,8 @@ pub struct CatplayConfig<'a> {
     pub udc_extra: Option<&'a str>,
     pub mfi_bus: &'a str,
     pub mfi_dev_addr: &'a str,
+    /// Local signer RPC listener; per-board policy, not a fixed public bind.
+    pub mfi_server_bind: &'a str,
     pub disable_gadget: bool,
 }
 
@@ -41,7 +43,7 @@ impl<'a> CatplayConfig<'a> {
 
         pushf!("[mfi.server]\n");
         pushf!("enabled = true\n");
-        pushf!("bind = \"0.0.0.0:9000\"\n\n");
+        pushf!("bind = \"{}\"\n\n", self.mfi_server_bind);
 
         pushf!("[bluetooth]\n");
         pushf!("enabled = false\n");
@@ -85,6 +87,7 @@ fn format_catplay() {
         udc_extra: None,
         mfi_bus: "0",
         mfi_dev_addr: "0x10",
+        mfi_server_bind: "0.0.0.0:9000", // legacy platforms retain existing behavior
         disable_gadget: false,
         channel: Some("48"),
     }
@@ -128,4 +131,27 @@ pinned = false
 udc_car = "udc"
 "#
     );
+}
+
+#[test]
+fn yunlian_local_signing_endpoint_preserves_other_config() {
+    let config = CatplayConfig {
+        ssid: "ssid",
+        wpa_passphrase: "pass",
+        channel: None,
+        wlan_dev: "wlan0",
+        hci_dev: "hci0",
+        name: "name",
+        udc: "udc",
+        udc_extra: None,
+        mfi_bus: "0",
+        mfi_dev_addr: "0x10",
+        mfi_server_bind: "127.0.0.1:9000",
+        disable_gadget: false,
+    }
+    .format()
+    .unwrap();
+    assert!(config.contains("[mfi.server]\nenabled = true\nbind = \"127.0.0.1:9000\"\n"));
+    assert!(!config.contains("bind = \"0.0.0.0:9000\""));
+    assert!(config.contains("[mfi.i2c]\nbus_offset = 0\ndev_addr = 0x10\n"));
 }

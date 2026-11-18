@@ -1,12 +1,14 @@
-# CarPlay runtime status
+# CarPlay runtime status — 2026-11-19
 
-- State: Not started (handoff created 2026-11-19)
-- Branch: work/v851se-runtime
-- Last pushed implementation commit: none
-- Validations/CI: none run by this stream
-- Completed: none
-- Current work: read HANDOFF.md, verify existing source and prior art, start first milestone
-- Blockers / cross-stream needs: none reported yet
-- Next actions: follow HANDOFF.md and commit tested work
-
-Update this file in your own branch as you work; include exact commit IDs, errors and proof status.
+- **State:** Engine implementation and host protocol milestone pushed; complete application CI not yet certified; no hardware access.
+- **Firmware branch:** `work/v851se-runtime` (`fowl2-bot/catplay-firmware`); this docs/status commit.
+- **Engine branch:** `fowl2-bot/catplay` `work/v851se-runtime`, `a2db887124d66e1ff38ce6c0e5bc4e0bc2c1793e`. Functional engine commit: `aefa912248e881e9598fd2cf8bc26be09a797c22`.
+- **Security (coordinator authorised):** Firmware `c2af157` restricts Yunlian MFi signing server to `127.0.0.1:9000` by exact DT compatible; other board defaults unchanged. Focused host tests **3/3 passed**, and firmware CI `44407288625` **success**; local consumer reachability on a device is unverified.
+- **Implemented:** Configured HCI adapter propagated to overlay pairing and Bluetooth disconnect (no remaining hardcoded `"hci0"` in `catplay_c2a/src`); mock USB/Bluetooth iAP2 packet split tests; synthetic MFi RPC loopback test; dedicated branch CI with full host app job; dependency map in `docs/V851SE-RUNTIME-PORTABILITY.md`.
+- **Local host proof:** `cargo test --locked -p catplay_iap2_link --lib`: **40 passed**. `cargo test --locked -p catplay_plist --tests`: **54 passed**. `git diff --check`: clean. Reduced-feature `cargo check` passed for iAP2 `std,lingo` and plist no-default-features (not iAP2 no-std). Runtime source bundling verified at engine `a2db887` (hashes in portability doc).
+- **CI:** Engine `9a329da` run `44407174032` **fully compiled and linked** `catplay_c2a`, then ran 2 adapter tests: 1 passed, 1 assertion failed only because `macaddr` prints hexadecimal letters upper-case. Fixed in engine `a2db887`; full app rerun `44408526895` pending. Engine commit `9148d0e` added synthetic `MfiDeviceRemoteClient` + localhost signer RPC test; **1 local + 1 CI passed** (protocol job `44408401826`). Engine protocol 40/40 and plist 54/54 pass. Firmware security CI `44407288625` succeeded.
+- **Full native local test:** blocked by missing `pkg-config` and DBus development files on minimal DawnHA shell; use GitHub Actions native-dependency job for the application compile proof.
+- **Boot/image proof:** not attempted; runtime build and synthetic tests do not imply hardware functionality. Existing image workflow pins engine `54ab42d`, unchanged here.
+- **Headless kernel question:** Source has no local ALSA/DRM device access or Rust dependencies; software audio/video proxy only. Kernel still needs USB gadget audio/NCM and UDC. Yocto `alsa-lib`/`ffmpeg-mini`/`libsdl2` recipe dependencies need integration review, not speculative removal.
+- **Cross-stream requests:** `MESSAGES.md`: exact engine SHA only after app CI green, signer DT/loopback integration, wireless AP/HCI readiness and kernel UDC/MFi I²C unknowns.
+- **Next:** inspect new CI result; fix any app Rust/API errors discovered; ask integration to run complete image assembly only after selecting exact SHA; defer all live checks and MFi probing until separate authorization.

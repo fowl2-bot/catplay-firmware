@@ -11,7 +11,7 @@ impl Hostapd {
         let cfg = params.format(template).map_err(|_| "failed to format hostapd config")?;
         {
             let fd = SmallFd::create("/etc/hostapd.conf").map_err(|_| "failed to create file")?;
-            let _ = fd.write(cfg.as_bytes());
+            fd.write(cfg.as_bytes()).map_err(|_| "failed to write hostapd config")?;
         }
 
         let mut ret = Ok(());
@@ -35,7 +35,8 @@ impl Hostapd {
         let _ = SystemUtil::unlink_if_exists("/etc/wpa_supplicant.conf");
         let cfg = params.format(template).map_err(|_| "failed to format wpa_supplicant config")?;
 
-        let _ = SystemUtil::write_file("/etc/wpa_supplicant.conf", cfg.as_str());
+        SystemUtil::write_file("/etc/wpa_supplicant.conf", cfg.as_str())
+            .map_err(|_| "failed to write wpa_supplicant config")?;
         dmesg!("[boot] Starting wpa_supplicant");
         if SystemUtil::exec(
             "/usr/sbin/wpa_supplicant",

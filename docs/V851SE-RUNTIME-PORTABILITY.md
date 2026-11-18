@@ -3,7 +3,7 @@
 **2026-11-19 — host-only research and testing; NOT a device validation or flashable image.**
 
 Engine fork: `fowl2-bot/catplay`, `work/v851se-runtime` at
-[`af0a9c93a07952032cc5936cddaf33136eff5c51`](https://github.com/fowl2-bot/catplay/commit/af0a9c93a07952032cc5936cddaf33136eff5c51),
+[`9a329da56f8395bc1a50aac4da875cacc4c397dd`](https://github.com/fowl2-bot/catplay/commit/9a329da56f8395bc1a50aac4da875cacc4c397dd),
 which includes the Bluetooth portability implementation
 [`aefa912248e881e9598fd2cf8bc26be09a797c22`](https://github.com/fowl2-bot/catplay/commit/aefa912248e881e9598fd2cf8bc26be09a797c22).
 Upstream engine at `54ab42d657330d49eacb13099de6563a2922a240` remains the pinned baseline in `yocto-baseline.yml` until the image integration owner selects another revision.
@@ -45,7 +45,7 @@ Two new iAP2 host tests cover every split of a synthetic packet over a streaming
 | Kernel | UDC/device role + `g_iphone` kernel module compatibility, USB NCM/iAP2 HID handling, BlueZ socket support, WLAN and I²C userspace devices | Reference `boot_params_v851()` assumes `musb-hdrc.2.auto` and `4100000.usb`; actual Yunlian UDC/OTG topology and driver compatibility remain unverified |
 | Kernel / integration | Correct MFi backend selection or safe explicit failure (never guess an I²C address) | Reference boot values bus `3`, address `0x10` are **not board evidence**. Stock `i2c-3` has `3-0057` (`allwinner,fm11`), plus `i2c-0`; signer location is unknown |
 | Integration | Engine pin, `catplay` Rust and `catplay-g-iphone` kernel-module source bundles, essential libraries, launcher order | `yocto-baseline.yml` currently pins old engine `54ab42d`; upgrade to **exact** engine SHA above only after host-app CI and integration review |
-| Integration / security | Review whether MFi signer RPC should bind to all interfaces | Existing boot TOML generation enables `[mfi.server]` on `0.0.0.0:9000`, potentially exposing a signing service on the AP; the V851SE image should restrict/disable this unless justified |
+| Integration / security | Keep Yunlian signer RPC loopback-only by exact DT match | Runtime firmware commit `c2af157` binds `127.0.0.1:9000` only when `compatible` includes `catplay,v851se-yunlian`; older board families retain legacy `0.0.0.0:9000`. Loopback should permit local RPC, but real boot DT identity and MFi backend remain unverified |
 
 `[bluetooth] enabled=false` and `[wifi] enabled=false` in the existing boot TOML do **not** mean the runtime is radio-independent: `ProdGadget` still initializes a wireless CarPlay receiver when `[gadget] enabled=true`. Boot orchestration owns radio setup.
 
@@ -74,9 +74,9 @@ bash meta-catplay/scripts/create-src-bundle.sh /path/to/engine-checkout
 sha256sum meta-catplay/recipes-apps/files/catplay*.tar.gz
 ```
 
-At exact engine commit `af0a9c9`, the resulting archives were verified with:
+At exact engine commit `9a329da`, the resulting archives were verified with:
 
-* `catplay.tar.gz`: SHA256 `2ea43a7432cab998ae0cec90b439df80168da267a90e3a77373caeffba1eeaf0`
+* `catplay.tar.gz`: SHA256 `2af81da04039755549fce418c745c32ec3b9d79ffe9cc55a09e91ccd9ead9b65`
 * `catplay-g-iphone.tar.gz`: SHA256 `304ff8ed7373d890e260ed265d754dad4c6eaafac0bd0a51eff02e1fdc85e812`
 
 The complete engine checkout (including `.github` changes) is part of the first bundle, so recalculate these hashes if the engine revision changes. Archives are Git-ignored and **are not public release artifacts**.
@@ -91,3 +91,14 @@ The complete engine checkout (including `.github` changes) is part of the first 
 6. Phone/head-unit CarPlay audio/video/HID session, teardown/recovery and CPU/memory/thermal headroom.
 
 None of these were attempted; no dongle, laptop radio, flashing, OTA or live USB was accessed.
+
+## Coordinator 08:50 AEDT checkpoint response
+
+The exact-target security fix landed in firmware commit `c2af157dfdc51c663ead53ae6e2db7a290defffb` (independent test workflow `V851SE runtime boot config host tests`).
+The boot-configuration formatter now accepts `mfi_server_bind`; the boot caller selects `127.0.0.1:9000` **only** when the runtime DT's NUL-delimited compatible list contains exactly `catplay,v851se-yunlian`. A new helper checks actual DT compatible files and returns false otherwise. This prevents changing Imx, Ingenic, V821 or other V851S3 reference boards. No configured caller of `MfiDeviceRemoteClient` was found in this firmware; engine `MfiDeviceServer` is a standard `TcpListener`. Local-only clients can still reach loopback; this is a source/host assertion, **not** a runtime or network test on the dongle.
+
+Focused host Rust tests in `carlinkit_otalib` passed (formatter legacy + Yunlian: 2, DT exact-match: 1). The entire library has three other failing pre-existing tests (a hostapd expected-string mismatch and tests requiring missing Imx / OTA files); do not report the full suite as passing. The dedicated branch CI targets only the specific security tests and passed.
+
+**ALSA/DRM kernel question:** source inspection of `catplay_c2a`, `catplay_fb`, `catplay_audio` and `Cargo.lock` shows no ALSA, SDL2, FFmpeg or DRM Rust package and no `/dev/snd`, `/dev/fb`, or `/dev/dri` access in the headless CarPlay proxy/overlay. Frames are composed/encoded in memory (pixman/libyuv/x264/TurboJPEG); sound is processed by software codecs (Opus, AAC) then proxied over the USB/CarPlay transports. Thus **no local ALSA/DRM sound card or display device appears necessary** for headless runtime operation. The USB *gadget audio* functions, NCM and role switch remain required and are independent of physical ALSA/DRM. Packaging still lists `alsa-lib`, `libsdl2` and `ffmpeg-mini`; avoid changing that Yocto recipe until integration verifies its dependency graph. 64 MiB RAM viability remains wholly unproven.
+
+**Native app CI:** engine `a5beb99` reached complete Rust source compilation but linked to system TurboJPEG 2.1 from `libturbojpeg0-dev` instead of the freshly built TurboJPEG 3, giving undefined `tj3*` symbols. Engine `9a329da` removes unused ALSA, SDL2, FFmpeg and system TurboJPEG development packages from the host CI apt graph, retains the separately built TurboJPEG 3, and targets the previous slow EC2 archive by mirror replacement. Full app results must be read from the latest run; keep `yocto-baseline.yml` pinned at `54ab42d` until green.

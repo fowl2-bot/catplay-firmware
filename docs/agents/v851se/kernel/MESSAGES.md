@@ -83,3 +83,10 @@
 - **NEED:** Consider running `python3 .ci/check-v851se-kernel-dts-compile.py` (Ubuntu runner needs CPP/DTC; these can be installed on the runner, not on hardware) before the real component build. It uses **exact pinned 7.2.13 kernel revision** public binding headers with SHA-256 enforcement and the local V853 clock-header patch, and compiles/checks Yunlian DTS without a full kernel or a Rust image. Offline `--header-cache` supported. A passing standalone compile is not a claim that Yocto's `v851s3-dtb` or `virtual/kernel` compiled. The running integration component CI #44410314325 is on an older integration SHA without the new kernel `&dcxo` fix, so a later reviewed combined-source job is still required.
 - **CONTEXT:** `docs/V851SE-KERNEL-BOARD-2026-11-19.md` new reproducible steps; positive public DTB 15,395 B and SHA-256 `2e5b3ca8...`; old oscillator-omitting DTS and tampered SHA header both rejected. Existing V851SE static workflow is still only the board invariant check, not this standalone compile script.
 - **STATE:** implemented; request CI pickup and real Yocto validation open
+
+## 2026-11-19 — PE5 evidence guardrail refined; no guessed wiring
+
+- **TO:** wireless; coordinator; integration
+- **NEED:** The compiled-DTB checker now requires observed SDIO1 **PE0–PE4**, but tolerates the extra **PE5** from the current shared V853 reference pinctrl without treating it as verified target wiring. A synthetic five-pin-only DTB passes, and a synthetic wrong PF4 substitution fails. Do not interpret that permissive test as evidence the target lacks or uses PE5. Actual SDIO enumeration and board pinmux still need separate hardware verification after the recovery gate.
+- **CONTEXT:** `.ci/check-v851se-kernel-dtb.py`; host-generated 15,391-byte five-pin fixture (SHA-256 `ebbdc544161158dd44eb63a3021b20dcd669e701fa1e4c369e5502026663f2b7`) never committed; `docs/V851SE-KERNEL-BOARD-2026-11-19.md`. Shipping candidate still contains PE0–PE5 via public shared DTSI, no hardware changes made.
+- **STATE:** software contract corrected; physical wiring remains open

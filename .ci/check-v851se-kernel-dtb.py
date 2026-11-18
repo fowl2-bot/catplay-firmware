@@ -99,8 +99,13 @@ def check(dtb: Path) -> None:
     require(pinctrl('/soc/i2c@2502c00') == ('PA8', 'PA9'), 'TWI3 wrong pins')
     require(pinctrl('/soc/spi@4025000') == tuple(f'PC{i}' for i in range(6)),
             'SPI0 NAND wrong pinctrl')
-    require(pinctrl('/soc/mmc@4021000') == tuple(f'PE{i}' for i in range(6)),
-            'SDIO1 pinctrl changed; verify observed PE0-PE4 before live testing')
+    # Public stock-FDT summary confirms PE0..PE4 only. The common V853 DTSI
+    # currently also selects PE5; accept (but never assert) that extra pin.
+    # A future evidence-backed PE5 removal should not fail this contract.
+    mmc_pins = pinctrl('/soc/mmc@4021000')
+    require(mmc_pins in (tuple(f'PE{i}' for i in range(5)),
+                         tuple(f'PE{i}' for i in range(6))),
+            'SDIO1 must keep observed PE0-PE4; reference PE5 is unverified')
     require(ints(enabled('/soc/mmc@4021000')['bus-width']) == (4,),
             'SDIO1 bus width changed')
     mmc = enabled('/soc/mmc@4021000')

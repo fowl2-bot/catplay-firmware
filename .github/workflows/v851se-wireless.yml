@@ -56,6 +56,28 @@ jobs:
           submodules: recursive
           persist-credentials: false
 
+      # BitBake parses every enabled recipe, including the local CatPlay app
+      # recipes, even if the requested targets are exclusively kernel/radio.
+      # Missing local tarballs caused initial ABI run #44407342346 to fail
+      # at 97% recipe parsing, before any wireless compilation.
+      - name: Checkout baseline CatPlay source for BitBake recipe parsing
+        uses: actions/checkout@v4
+        with:
+          repository: fowl2-bot/catplay
+          ref: 54ab42d657330d49eacb13099de6563a2922a240
+          path: catplay-source
+          persist-credentials: false
+
+      - name: Generate required local CatPlay recipe source bundles
+        run: |
+          set -euo pipefail
+          test "$(git -C catplay-source rev-parse HEAD)" = 54ab42d657330d49eacb13099de6563a2922a240
+          bash meta-catplay/scripts/create-src-bundle.sh "$GITHUB_WORKSPACE/catplay-source"
+          for bundle in catplay.tar.gz catplay-g-iphone.tar.gz; do
+            test -s "meta-catplay/recipes-apps/files/$bundle"
+          done
+          echo 'Local CatPlay SRC_URI bundles available; engine itself is NOT a wireless build target'
+
       - name: Reclaim runner disk
         uses: ./.github/actions/cleanup
         with:
@@ -98,8 +120,9 @@ jobs:
         run: |
           set -o pipefail
           echo 'V851SE WIRELESS COMPILATION ONLY — NO IMAGE, NO BOOT, NO FLASH'
-          # No engine checkout: this path must reach AIC8800 even while Rust
-          # libstd-rs blocks the unrelated complete image build.
+          # Source tarballs are needed to parse unrelated CatPlay recipes;
+          # no CatPlay app target is selected. This stays independent of the
+          # Rust libstd-rs image failure.
           python3 .ci/build-fw.py \
             --firmware-dir "$GITHUB_WORKSPACE" \
             --alias "$ALIAS" \

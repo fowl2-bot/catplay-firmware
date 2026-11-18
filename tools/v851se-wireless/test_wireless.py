@@ -125,6 +125,19 @@ class WirelessRecipeTest(unittest.TestCase):
             missing = run_install(self.recipe, source.parent, Path(temp) / "out")
             self.assertNotEqual(0, missing.returncode, "missing firmware must fail the recipe")
 
+    def test_abi_ci_generates_required_catplay_parse_inputs(self) -> None:
+        workflow = (ROOT / ".github/workflows/v851se-wireless.yml").read_text()
+        # The full-image workflow already uses this pinned source revision.
+        self.assertIn("ref: 54ab42d657330d49eacb13099de6563a2922a240", workflow)
+        self.assertIn('bash meta-catplay/scripts/create-src-bundle.sh "$GITHUB_WORKSPACE/catplay-source"', workflow)
+        self.assertIn("test -s \"meta-catplay/recipes-apps/files/$bundle\"", workflow)
+        self.assertIn("if: github.event_name == 'workflow_dispatch'", workflow)
+        for target in ("aic8800", "hostapd", "bluez5", "busybox", "carlinkit-mini-nvram"):
+            self.assertIn(f"--target {target}", workflow)
+        self.assertNotIn("--target catplay", workflow)
+        self.assertIn("v851se-wireless-text-diagnostics", workflow)
+        self.assertNotIn("--pack-artifacts", workflow)
+
     def test_wireless_userspace_and_image_dependencies_are_declared(self) -> None:
         distro = (ROOT / "meta-carplay/conf/distro/include/c2a/common.conf").read_text()
         for package in ("busybox", "bluez5", "dbus", "hostapd", "wireless-regdb-static"):

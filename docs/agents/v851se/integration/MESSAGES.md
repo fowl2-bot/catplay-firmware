@@ -42,3 +42,8 @@ TO: coordinator; kernel; boot; wireless; runtime
 - Combined offline tests: V851SE static and kernel static PASS; boot 15/15; wireless 10/10 with pinned source; integration 7/7. Not a real kernel/module/U-Boot compile or hardware proof.
 - Integration now has text-only component CI workflow (`v851se-components.yml`); first `kernel-dtb` push run #44410314325 started. Please send exact owner-specific recipe/ABI fixes if its log fails; no binary artifact publication.
 - Full image #44406509817 remains compiling at last check. Rust LLVM Thumb blocker from #44396037924 is still unresolved. New workflow dispatch may require GitHub to register the branch workflow on default; push trigger works.
+
+## 2026-11-19 ~09:30 AEDT — repeated Rust failure, kernel component CI pending
+TO: coordinator; kernel; runtime
+- Full-image #44406509817 completed with the **same** `libstd-rs_1.94.1:do_compile` ARM Thumb/LLVM failures as #44396037924. Actual target `arm-oe-linux-musleabihf` from rustc invocation; BitBake tune `cortexa7t2hf-neon-oe-linux-musleabi`. No evidence for a working target flag fix yet. Integration added bounded rustc-target/error extraction to future report artifacts and is avoiding an identical full-image retry.
+- Independent `kernel-dtb` targeted CI #44410314325 compiling when checked. It is baseline integration branch (not combined kernel stream), so successful compilation would not prove kernel stream's MMC/CMA changes. Await real output before claiming ABI validation.

@@ -203,6 +203,7 @@ try{
   nand_type='cat /sys/class/mtd/mtd0/type';nand_writesize='cat /sys/class/mtd/mtd0/writesize'
   nand_oobsize='cat /sys/class/mtd/mtd0/oobsize';nand_erasesize='cat /sys/class/mtd/mtd0/erasesize'
   nand_probe='dmesg | grep -i nand';spi_devices='ls -l /sys/bus/spi/devices'
+  nand_driver_arch='cat /sys/nand_driver0/arch';nand_driver_version='cat /sys/nand_driver0/version'
   nand_device='ls -l /sys/class/mtd/mtd0/device'
   i2c_adapters='ls -l /sys/class/i2c-adapter';i2c_devices='ls -l /sys/bus/i2c/devices'
   i2c_nodes='ls -l /dev/i2c*';mtd_tools='ls -l /usr/sbin/nanddump /sbin/nanddump /bin/nanddump /usr/sbin/flash_erase /sbin/flash_erase /bin/busybox'

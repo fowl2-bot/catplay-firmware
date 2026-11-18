@@ -21,9 +21,21 @@ NEEDED_PACKAGES = frozenset({
     "hostapd", "bluez5",
 })
 FORBIDDEN_NAMES = re.compile(r"(?:stock|nand.*dump|mtd.*dump|private.*backup)", re.I)
-WARNING_RE = re.compile(r"(?:^|\s)WARNING:", re.M)
-ERROR_RE = re.compile(r"(?:^|\s)ERROR:", re.M)
+ANSI_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 NOTICE = "NOT FLASHABLE / NO VERIFIED RECOVERY"
+
+
+def build_log_diagnostics(raw: str) -> tuple[list[str], list[str]]:
+    """Extract actual BitBake WARNING/ERROR lines even when colored."""
+    lines = ANSI_RE.sub("", raw).splitlines()
+    warnings, errors = [], []
+    for line in lines:
+        candidate = line.strip()
+        if candidate.startswith("WARNING:"):
+            warnings.append(candidate[:500])
+        elif candidate.startswith("ERROR:"):
+            errors.append(candidate[:500])
+    return warnings, errors
 
 
 def git_rev(directory: Path) -> str | None:
@@ -125,6 +137,7 @@ def generate(args: argparse.Namespace) -> int:
     output.mkdir(parents=True, exist_ok=True)
     root = args.artifacts.resolve()
     log = args.log.read_text(errors="replace") if args.log.is_file() else ""
+    warnings, errors = build_log_diagnostics(log)
     successful = args.build_exit == 0
     artifacts, problems, image = inspect(root, successful) if root.exists() else ([], [], {})
     if not root.exists():
@@ -154,8 +167,10 @@ def generate(args: argparse.Namespace) -> int:
         "provenance": provenance,
         "build_exit_code": args.build_exit,
         "build_phase": args.phase,
-        "warnings_in_build_log": len(WARNING_RE.findall(log)),
-        "errors_in_build_log": len(ERROR_RE.findall(log)),
+        "warnings_in_build_log": len(warnings),
+        "errors_in_build_log": len(errors),
+        "build_errors": errors[:30],
+        "build_warnings": warnings[:30],
         "problems": problems,
         "image": image,
         "artifacts": artifacts,
@@ -179,6 +194,8 @@ def generate(args: argparse.Namespace) -> int:
              f"- Files hashed: {len(artifacts)}", "",
              "## Problems", ""]
     lines.extend(["- " + problem for problem in problems] or ["- None in compile/artifact checks"])
+    lines += ["", "## BitBake diagnostics", ""]
+    lines.extend(["- " + error for error in errors[:30]] or ["- No BitBake ERROR lines detected"])
     lines += ["", "## Safety", "",
               "No device execution, bootability, wireless AP operation, NAND geometry or recovery validated.",
               "A successful build is not permission to flash.", ""]

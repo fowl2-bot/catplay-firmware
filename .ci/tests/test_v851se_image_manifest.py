@@ -11,6 +11,15 @@ SPEC.loader.exec_module(MODULE)
 
 
 class ImageManifestTests(unittest.TestCase):
+    def test_colorized_bitbake_errors_and_warnings_counted(self):
+        warnings, errors = MODULE.build_log_diagnostics(
+            "\x1b[1;33mWARNING\x1b[0m: configure warning\n"
+            "\x1b[1;31mERROR\x1b[0m: No recipes in default available for:\n"
+            "  /workdir/meta-sunxi/recipes-system/example.bbappend\n"
+        )
+        self.assertEqual(warnings, ["WARNING: configure warning"])
+        self.assertEqual(errors, ["ERROR: No recipes in default available for:"])
+
     def test_absent_success_artifacts_fail_closed(self):
         with tempfile.TemporaryDirectory() as directory:
             items, problems, _ = MODULE.inspect(Path(directory), True)

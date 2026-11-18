@@ -19,3 +19,9 @@
 - Integration fix: rename to exact c2a-initrd-image.bbappend matching the unversioned base recipe; add explicit static preflight guard.
 - Failure bookkeeping fix: persist BitBake return code and elapsed time to runner files because GitHub step outputs can be unavailable for failed steps.
 - No component recipe has compiled successfully yet; next CI run will test real dependency resolution.
+
+## 2026-11-19 cross-stream offline compatibility
+- In disposable local branch test/v851se-integration-wireless, merged origin/work/v851se-wireless into integration base with no conflicts.
+- Wireless test suite: all 9 passed using pinned public vendor source 6e076049, plus 6 integration tests passed and V851SE static config check passed. No wireless changes merged into the integration stream; awaiting coordinator.
+- Run #44343129040 is the next full BitBake test with corrected unversioned .bbappend; observed active in full build phase at 2026-11-19 03:13 AEDT. Outcome not yet known.
+- Follow-up improvement: build manifest now strips ANSI color codes when counting and listing BitBake warnings/errors, covered by seventh host test.

@@ -10,7 +10,7 @@ Depdendencies:
 
 ## V851SE Yunlian port and reference sources
 
-Before adding diagnostics or porting the board, consult the [pinned vendor BSP / prior-art source lock](docs/V851SE-REFERENCE-LOCK.md), [research inventory](docs/V851SE-BSP-PRIOR-ART.md), and [backup/recovery safety gate](docs/V851SE-BACKUP-RECOVERY.md). The V851SE experimental port is **build-only**: flashing and NAND writes are not authorised.
+Before adding diagnostics or porting the board, consult the [pinned vendor BSP / prior-art source lock](docs/V851SE-REFERENCE-LOCK.md), [research inventory](docs/V851SE-BSP-PRIOR-ART.md), [backup/recovery safety gate](docs/V851SE-BACKUP-RECOVERY.md), and [19 November offline follow-up](docs/V851SE-OFFLINE-RESEARCH-2026-11-19.md). The V851SE experimental port is **build-only**: flashing and NAND writes are not authorised.
 
 ## Flashing tools
 

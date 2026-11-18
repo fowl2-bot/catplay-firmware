@@ -2,7 +2,9 @@
 """Check the experimental 64 MiB V851SE build configuration before BitBake.
 
 These are consistency checks, NOT boot, recovery, flash or driver validation.
-The expected values are from the user's private stock FDT and stock /proc/mtd.
+The DRAM/board values are from the private stock FDT; NAND values below
+are unverified *raw SPI-NAND placeholders* inferred from MTD virtual geometry.
+Passing this check cannot validate the physical chip, its ID, ECC or boot scan.
 No private FDT bytes are required by CI.
 """
 from __future__ import annotations
@@ -64,6 +66,10 @@ def check() -> None:
         "DRAM_SUNXI_TPR11": 0x22,
         "DRAM_SUNXI_TPR12": 0x77,
         "DRAM_SUNXI_TPR13": 0x34000100,
+        # WARNING: these raw SPI NAND fields are only MTD-derived placeholders.
+        # TinyVision may translate physical 2 KiB/64 B/128 KiB to virtual 4 KiB/128 B/256 KiB.
+        "SPL_SUNXI_SPI_NAND_MFR": 0xd8,
+        "SPL_SUNXI_SPI_NAND_DEVID": 0x81,
         "SPL_SUNXI_SPI_NAND_PAGE_SIZE": 4096,
         "SPL_SUNXI_SPI_NAND_OOB_SIZE": 128,
         "SPL_SUNXI_SPI_NAND_PAGES_PER_BLOCK": 64,
@@ -89,14 +95,14 @@ def check() -> None:
 
     page = number(values, "SPL_SUNXI_SPI_NAND_PAGE_SIZE")
     erase = page * number(values, "SPL_SUNXI_SPI_NAND_PAGES_PER_BLOCK")
-    require(erase == 0x40000, "NAND erase size differs from stock MTD")
+    require(erase == 0x40000, "MTD-derived NAND placeholder changed; physical geometry remains unverified")
     require(page * number(values, "SPL_SUNXI_SPI_NAND_PAGE_COUNT") == 128 * 1024 * 1024,
-            "NAND size differs from stock MTD")
+            "MTD-derived NAND placeholder total changed; physical geometry remains unverified")
 
     first = number(values, "SPL_SUNXI_SPI_NAND_FIRST_BLOCK")
     count = number(values, "SPL_SUNXI_SPI_NAND_BLOCK_COUNT")
     require(first * erase == 0x100000 and count * erase == 0x300000,
-            "U-Boot scan interval is outside vendor MTD1; NOT proof of bootability")
+            "MTD-derived U-Boot scan placeholders changed; NOT physical boot scan proof")
 
     for path in (UBOOT_DTS, LINUX_DTS):
         dts = path.read_text()
@@ -125,7 +131,7 @@ def check() -> None:
     require(number(config(REFERENCE), "SUNXI_MINIMUM_DRAM_MB") == 128,
             "Reference V851S3 bootloader config unexpectedly modified")
 
-    print("V851SE configuration consistency checks: PASS (build-only, not flash-safe)")
+    print("V851SE configuration consistency checks: PASS (build-only; raw NAND ID/geometry/scan are UNVERIFIED placeholders; NOT flash-safe)")
 
 
 if __name__ == "__main__":

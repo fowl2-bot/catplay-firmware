@@ -9,9 +9,9 @@ This is the user's **Allwinner V851SE / sun8iw21p1** unit, *not* the upstream Wo
 | SoC | Allwinner sun8iw21 / sun8iw21p1, Cortex-A7 |
 | RAM | 64 MiB physical; stock kernel reports 60,020 KiB usable |
 | NAND total | 128 MiB |
-| NAND erase size | 0x40000 = 256 KiB (`/proc/mtd` and MTD sysfs) |
-| NAND write/page size | 4096 bytes (`/sys/class/mtd/mtd0/writesize`) |
-| NAND OOB size | 128 bytes (`/sys/class/mtd/mtd0/oobsize`) |
+| MTD-exposed erase size | 0x40000 = 256 KiB (`/proc/mtd` and MTD sysfs); potentially simulated from **128 KiB physical blocks** |
+| MTD-exposed write/page size | 4096 bytes (`/sys/class/mtd/mtd0/writesize`); potentially two **2 KiB physical pages** |
+| MTD-exposed OOB size | 128 bytes (`/sys/class/mtd/mtd0/oobsize`); not proof of 128 **raw** spare bytes |
 | Stock device tree | FDT v17, 131,072 bytes, compatible `allwinner,v851se` (private copy retained) |
 | MTD0 | `boot0`, 0x00100000 (1 MiB) |
 | MTD1 | `uboot`, 0x00300000 (3 MiB) |
@@ -43,7 +43,7 @@ The original flash contains persistent and device-specific data. **Do not publis
 | U-Boot `CONFIG_TEXT_BASE=0x46000000`, relocated SPL stack/BSS at `0x47c00000` / `0x47e00000` | These addresses are outside 64 MiB RAM, whose physical region is `[0x40000000, 0x44000000)`. |
 | FIT DTB load address `0x47000000` | Outside physical RAM. |
 | Main Linux DTS `memory@40000000` size `0x08000000` | Describes 128 MiB instead of the observed 64 MiB (`0x04000000`). |
-| U-Boot NAND page size 2048 and 64 pages per erase block | Implies a 128 KiB erase block, contradicting the *stock kernel's* 256 KiB erase size. Stock sysfs confirms 4096-byte pages, 128-byte OOB and 64 pages per erase block. JEDEC manufacturer/device ID and SPL compatibility still need independent checking. |
+| U-Boot NAND page size 2048 and 64 pages per erase block | This **could actually match the physical NAND** even though the stock *MTD-exposed* geometry is 4096 B/128 B/256 KiB. The current V851SE candidate also uses unverified raw geometry and block offsets. Neither target chip identity nor SPL layout is established; see [the 2026-11-19 offline audit](V851SE-OFFLINE-RESEARCH-2026-11-19.md). |
 | U-Boot SPL `FIRST_BLOCK=16` and fixed kernel/FIT partition layout | Does not match the four stock MTD partitions + UBI. |
 | DTS: SDIO, UART/Bluetooth, MFi I2C, antenna/gpio wiring | Board-specific assumptions are unverified on the Yunlian device. |
 
@@ -51,11 +51,11 @@ Even a bootloader that **compiles** is not safe to run until memory, flash, pinm
 
 ## Same-platform prior art and I²C mapping
 
-- [CatPlay upstream issue #22](https://github.com/catplay-labs/catplay-firmware/issues/22) reports a Lemorele P90 with **identical** sun8iw21p1/V851SE compatible strings, 64 MiB RAM, 128 MiB SPI-NAND, Linux 4.9.191, and the same four MTD partition sizes. The reporter identified its NAND as **FORESEE F35SQA001G** using XFEL. **Not a chip match:** XFEL's chip database specifies a 2048-byte page, 64-byte OOB and 128 KiB erase block for that part. Our chip is 4096/128/256 KiB, so its identity must be established separately. Maintainer marked the reference V851S port incompatible with its PCB and closed the issue 2026-10-30.
+- [CatPlay upstream issue #22](https://github.com/catplay-labs/catplay-firmware/issues/22) reports a Lemorele P90 with **identical** sun8iw21p1/V851SE compatible strings, 64 MiB RAM, 128 MiB SPI-NAND, Linux 4.9.191, and the same four MTD partition sizes. The reporter identified its NAND as **FORESEE F35SQA001G** using XFEL. **Possible chip match, not confirmed:** XFEL and TinyVision describe the FORESEE chip as physical 2048 B page / 64 B OOB / 128 KiB block, which the vendor kernel can expose as virtualised 4096 B / 128 B / 256 KiB. Our actual JEDEC ID must still be established separately; see [the 2026-11-19 audit](V851SE-OFFLINE-RESEARCH-2026-11-19.md). Maintainer marked the reference V851S port incompatible with its PCB and closed the issue 2026-10-30.
 - Our live stock firmware exposes **`i2c-0`** as a GPIO-based I²C adapter on **PH13/PH14** and **`i2c-3`** as the hardware PA8/PA9 TWI3 bus. Only **`3-0057`** (`allwinner,fm11`) appears as a kernel-bound I²C device. Absence of a kernel-bound MFi device does not establish its location.
 - Upstream `boot_params_v851()` configures MFi `bus_offset = 3`, address `0x10`. **Do not assume this applies to our PCB**; the new experimental DT exposes both buses without selecting an MFi address.
 - Upstream `v851s_defconfig` has `# CONFIG_I2C_GPIO is not set`. The V851SE machine enables `CONFIG_I2C_GPIO=y` through the existing `C2A_KERNEL_EXTRA_CONFIG` mechanism rather than changing the reference machine.
-- The stock NAND is bound at `spi0.0`. No `nanddump` binary is present at the standard standalone locations; BusyBox applet availability still needs checking before designing the full verified backup.
+- The stock NAND is bound at `spi0.0`. [The 2026-11-19 offline source audit](V851SE-OFFLINE-RESEARCH-2026-11-19.md) provides a 1,024-physical-block layout hypothesis and explains why the candidate SPL's MTD-derived geometry is not a verified raw SPI-NAND configuration. No `nanddump` binary is present at the standard standalone locations; BusyBox applet availability still needs checking before designing the full verified backup.
 
 ## Experimental U-Boot candidate (branch `port/v851se-uboot`)
 
@@ -75,7 +75,7 @@ DRAM values copied from the **private stock DTB**, not assumed from upstream: DD
 - SPL loader expects a FIT boot image in the vendor `uboot` MTD address range, but the existing factory image's header/boot stages and bad-block treatment have not been matched. The current `FIRST_BLOCK=4, BLOCK_COUNT=12` merely bounds the 3 MiB MTD1 region.
 - DDR calibration values from a Linux device tree do not prove that U-Boot can initialize this particular RAM controller; the reference's U-Boot DRAM driver and SoC selection still need a non-destructive boot test.
 - Kernel FIT load, overlapping memory reservations, and MFi/SDIO/USB runtime support remain untested.
-- **No verified full NAND backup or tested recovery route yet. Do not flash or boot the experimental binary.**
+- **All MTD data streams have ECC-corrected private backups, but no verified *physical NAND + OOB* image or tested restore route exists. Do not flash or boot the experimental binary.**
 
 `.ci/check-v851se-config.py` enforces the known geometry and physical address bounds before compiling; it is a **configuration consistency test, not an assurance of boot safety**.
 

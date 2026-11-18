@@ -8,6 +8,7 @@ Pinned: **2026-11-18** (Australia/Melbourne). Purpose: preserve *which versions 
 | [DongshanPI/Yuzukilizard-v851s-TinaSDK](https://github.com/DongshanPI/Yuzukilizard-v851s-TinaSDK) | `master` | [`fbd6fc0f5ffe`](https://github.com/DongshanPI/Yuzukilizard-v851s-TinaSDK/tree/fbd6fc0f5ffe33223e11d6c5787d3a6f2b99b914) | V851S board-support overlay, bootloader configuration, older chip ID table. Not the whole vendor SDK. |
 | [iglooom/aa-wireless-fw](https://github.com/iglooom/aa-wireless-fw) | `master` | [`10926ea4d780`](https://github.com/iglooom/aa-wireless-fw/tree/10926ea4d780169c5447f7d681e167e06bfec392) | Similar V851SE/AIC8800 adapter and nearly identical stock flash/UBI topology. |
 | [apritzel/sunxi-fw](https://github.com/apritzel/sunxi-fw) | `main` | [`2e2aaf484efe`](https://github.com/apritzel/sunxi-fw/tree/2e2aaf484efe2fc0218561d2c4f231f7fd76fb34) | Existing offline Allwinner Boot0 and firmware-inspection utility. |
+| [xboot/xfel](https://github.com/xboot/xfel) | `main` | [`445e8aefe691`](https://github.com/xboot/xfel/tree/445e8aefe6914c85817cc9bd1d201629364b0ec6) | Public `F35SQA001G` NAND ID and raw geometry; note helper mutates a protection feature register, so even ID probing requires command-path review. |
 | [YuzukiHD/SyterKit](https://github.com/YuzukiHD/SyterKit) | `main` | [`61ac087b0ffd`](https://github.com/YuzukiHD/SyterKit/tree/61ac087b0ffdb82a7e6a5bf868948df14af381ca) | Open-source sun8iw21 bare-metal/DRAM/USB work; candidate later for RAM-only FEL investigation. |
 | [DongshanPI/TinaSDK-Docs](https://github.com/DongshanPI/TinaSDK-Docs) | `master` | [`ab9a40d58a47`](https://github.com/DongshanPI/TinaSDK-Docs/tree/ab9a40d58a4709d9ab63ed8ea429c060004aaf4b) | SPI-NAND and UBI development guides. Prefer vendor docs before implementing low-level tooling. |
 | [catplay-labs/catplay-firmware](https://github.com/catplay-labs/catplay-firmware) | `master` | [`9915e71a77e7`](https://github.com/catplay-labs/catplay-firmware/tree/9915e71a77e7075c6268e662b52c9b738dd1cb4f) | Firmware Yocto upstream; patch rather than replace. Our working fork already exists. |
@@ -34,6 +35,7 @@ Pinned: **2026-11-18** (Australia/Melbourne). Purpose: preserve *which versions 
 
 ## Follow-up audit
 
+- [2026-11-19 offline NAND / boot ROM / Wi-Fi research](V851SE-OFFLINE-RESEARCH-2026-11-19.md) compares exact model IDs, possible physical-block accounting, existing FEL boot paths and the latest AIC8800D80 SDIO AP gap.
 - [Offline OOB ioctl source trace](V851SE-OOB-SOURCE-TRACE.md) follows the full dispatch through `mtdpart` into the Allwinner driver. This **does not** establish a defect in the installed stock binary.
 
 ## How we preserve and use it

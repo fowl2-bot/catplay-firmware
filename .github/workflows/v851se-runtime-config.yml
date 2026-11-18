@@ -5,6 +5,8 @@ on:
     branches: [work/v851se-runtime]
     paths:
       - 'meta-carlinkit/recipes-bsp/carlinkit-otalib/**'
+      - 'meta-catplay/scripts/create-src-bundle.sh'
+      - '.ci/runtime/**'
       - '.github/workflows/v851se-runtime-config.yml'
   workflow_dispatch:
 
@@ -19,6 +21,8 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - name: Verify deterministic source-bundle manifest
+        run: python3 -m unittest discover -s .ci/runtime -p 'test_*.py' -v
       - name: Check compiler
         run: rustc --version && cargo --version
       - name: Check legacy and Yunlian signing RPC policy

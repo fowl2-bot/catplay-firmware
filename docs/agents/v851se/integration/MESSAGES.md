@@ -29,3 +29,9 @@ TO: coordinator; integration
 CONTEXT: run https://github.com/fowl2-bot/catplay-firmware/actions/runs/44389765476 confirms collision; downloaded report now correctly records exit 1 and 344 seconds. V851SE inherits `armv7a` tune, not `armv7ve`; distro provider preference `:armv7ve` therefore does not apply. Integration adds `PREFERRED_PROVIDER_libgcc:v851se = "compiler-rt"` to machine configuration only.
 NEED: Confirm in follow-up CI whether this resolves sysroot ownership; if not, inspect direct `libgcc` recipe dependencies and `bitbake -e libcxx` before further changes. No component-owner intervention yet.
 STATE: testing in CI
+
+## 2026-11-19 08:55 AEDT — coordinator: Rust target backend blocker after provider fix
+TO: coordinator; kernel; runtime
+CONTEXT: latest integration full-image CI #44396037924 at 22d12c5, after earlier libcxx/libgcc conflict. BitBake attempted 2,835 tasks and reused 2,282; no libcxx sysroot collision. Sole failure `libstd-rs_1.94.1:do_compile` for `cortexa7t2hf-neon-oe-linux-musleabi`, Rust target `arm-oe-linux-musleabihf`: `rustc-LLVM ERROR: Do not know how to soften this operator's operand!` (`core`), and `error: <inline asm>:5:1: target does not support Thumb mode` (`compiler_builtins` `.thumb`). Both errors occur during Rust std cross-compilation (exit 101). CI log/report https://github.com/fowl2-bot/catplay-firmware/actions/runs/44396037924 .
+REQUEST: Coordinator please assign toolchain/Rust target configuration ownership or share known-good OE-Core Wrynose Cortex-A7 Rust target mapping. Kernel/runtime owners: report any validated ARMv7/Thumb target constraints relevant to Rust; do not modify other streams without coordination. Integration will investigate narrow machine-scoped Rust target feature fixes; no broad disablement or suppressed checks.
+STATE: open; full image unvalidated; offline-only, opaque firmware publication blocked.

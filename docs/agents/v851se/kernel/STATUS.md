@@ -1,12 +1,13 @@
 # Kernel & board status
 
-- State: Not started (handoff created 2026-11-19)
-- Branch: work/v851se-kernel
-- Last pushed implementation commit: none
-- Validations/CI: none run by this stream
-- Completed: none
-- Current work: read HANDOFF.md, verify existing source and prior art, start first milestone
-- Blockers / cross-stream needs: none reported yet
-- Next actions: follow HANDOFF.md and commit tested work
+2026-11-19 | Branch: `work/v851se-kernel` | **offline implementation checkpoint complete; real Yocto kernel build outstanding**
 
-Update this file in your own branch as you work; include exact commit IDs, errors and proof status.
+- **Last pushed implementation commit:** `4815861885b9b6007ebf9c495050a380acc37dab` (UART/AIC config and compiled DTB tests), following `08e1d9e54e684f4702056e3dcd983578b3493467` (board SPI, CMA, MMC and first validators).
+- **Board changes:** match observed stock SPI0 sample mode 1/delay 27; reduce machine-specific CMA from inherited 32 MiB to 16 MiB for 64 MiB RAM; make `CONFIG_MMC_SUNXI=y` for SDIO1; preserve GPIO I2C alias (PH13/PH14), TWI3 PA8/PA9, USB MUSB gadget and distinct no-partition NAND tree. Reference V851S3 defconfig/DTS unchanged.
+- **Validation:** `python3 .ci/check-v851se-config.py`, `python3 .ci/check-v851se-kernel-config.py`, `python3 .ci/check-v851se-kernel-dtb.py <public-built-dtb>` all PASS; `git diff --check` PASS; standalone GCC 12.2/DTC 1.6.1 DT compilation yielded 15,347-byte DTB SHA-256 `afc43399a79f2247e86281e9e9ce0c08cc8643cfb6dc78360cb006488db51c13`, with two inherited interrupt-provider warnings and no fatal errors. Negative SPI delay mutation was rejected by the DTB validator. New validations run locally; existing static workflow does not yet invoke both new validators.
+- **GitHub Actions:** [V851SE static #44338534817](https://github.com/fowl2-bot/catplay-firmware/actions/runs/44338534817) at `08e1d9e`: PASS; [V851SE static #44339072235](https://github.com/fowl2-bot/catplay-firmware/actions/runs/44339072235) at `4815861`: PASS. Both are **static** checks, not kernel/DT Yocto builds.
+- **Detailed findings:** `docs/V851SE-KERNEL-BOARD-2026-11-19.md` has feature/driver matrix and exact compile provenance.
+- **Cross-stream:** `kernel/MESSAGES.md` requests integration-owned `virtual/kernel` plus `v851s3-dtb` CI, real resolved `.config` and artifact/log inspection; replies to wireless about SDIO/cfg80211/regulators and AIC UART serdev `max-speed` + RTS/CTS patch.
+- **Blockers:** no full patched Linux 7.2.13 kernel build, resolved `.config`, AIC module ABI proof or actual Yocto-generated DTB from this branch. Stock summary says SDIO PE0–PE4; shared DTSI pinctrl assigns PE0–PE5 (requires later hardware pinmux confirmation). NAND ID/ECC/raw geometry, SPL/FIT/UBI recovery, USB enumeration, Bluetooth baud/link and actual CarPlay remain unverified. The 16 MiB CMA reserve is provisional.
+- **Hardware:** no dongle access; no flash/FEL/boot/ADB experiments. Public output **NOT FLASHABLE**.
+- **Next:** integration pulls this branch and builds `virtual/kernel v851s3-dtb` or full image, captures true compile/QA errors and resolved kernel flags, then requests kernel-owned fixes if needed. Validate kernel Image/FDT reservations and radio/module ABIs before any live test gate.

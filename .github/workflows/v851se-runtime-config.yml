@@ -37,6 +37,10 @@ jobs:
         run: |
           cargo test --locked --manifest-path meta-carlinkit/recipes-bsp/carlinkit-otalib/Cargo.toml \
             --lib boot::udhcpd::
+      - name: Check AP hostapd configuration fixtures
+        run: |
+          cargo test --locked --manifest-path meta-carlinkit/recipes-bsp/carlinkit-otalib/Cargo.toml \
+            --lib boot::hostapd::
       - name: Compile boot entrypoints (not a target hardware build)
         run: |
           cargo check --locked --manifest-path meta-carlinkit/recipes-bsp/carlinkit-otalib/Cargo.toml \

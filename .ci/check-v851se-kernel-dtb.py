@@ -91,6 +91,13 @@ def check(dtb: Path) -> None:
     require(ints(enabled('/regulator-vcc-wifi')['gpio'])[:3] == (pio_id, 4, 9),
             'Wi-Fi PE9 chip enable GPIO lost')
 
+    require(pinctrl('/soc/serial@2500800') ==
+            ('PE10', 'PE11', 'PE12', 'PE13'), 'UART2 pinctrl changed')
+    bt = enabled('/soc/serial@2500800/bluetooth')
+    require(text(bt['compatible']) == 'aic,aic-bt', 'AIC serdev binding lost')
+    require(ints(bt['max-speed']) == (115200,), 'AIC HCI UART speed changed')
+    require('uart-has-rtscts' in bt, 'AIC UART hardware flow control missing')
+
     usb = enabled('/soc/usb@4100000')
     require(text(usb['dr_mode']) == 'peripheral', 'CarPlay gadget needs peripheral USB')
     require(text(usb['compatible']) == 'allwinner,sun8i-a33-musb',

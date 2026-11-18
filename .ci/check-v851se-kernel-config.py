@@ -66,8 +66,10 @@ def check() -> None:
                 'USB_GADGET', 'USB_LIBCOMPOSITE', 'USB_CONFIGFS',
                 'USB_CONFIGFS_ACM', 'USB_CONFIGFS_NCM', 'DMA_SUN6I',
                 'MMC', 'PWRSEQ_SIMPLE', 'REGULATOR_FIXED_VOLTAGE',
-                'PINCTRL_SUN8I_V853', 'PHY_SUN4I_USB'):
+                'PINCTRL_SUN8I_V853', 'PHY_SUN4I_USB', 'CFG80211',
+                'BT_HCIUART_SERDEV', 'BT_HCIUART_H4', 'BT_HCIUART_AIC'):
         require(option(base, key) == 'y', f'Baseline needs CONFIG_{key}=y')
+    require(option(base, 'BT_HCIUART') == 'm', 'Bluetooth serdev transport module missing')
     require(option(base, 'USB_DWC2') is None,
             'This SoC uses MUSB; do not assume DWC2 gadget support')
     require(option(base, 'DRM') is None and option(base, 'SOUND') is None,
@@ -101,6 +103,8 @@ def check() -> None:
             'GPIO-I2C PH13/PH14 pins changed: confirm against stock pinctrl')
     require('pins = "PA8", "PA9"' in dts and 'allwinner,pinmux = <4>' in dts,
             'Hardware TWI3 PA8/PA9 mux changed')
+    require('max-speed = <115200>' in dts and 'uart-has-rtscts;' in dts,
+            'Stock-derived UART2/BT transport settings lost')
     require('compatible = "allwinner,sun8i-a33-musb"' in dtsi,
             'DTSI USB controller incompatible with assumed MUSB driver')
     require('status = "okay"' in node_header(dts, 'usb_otg'),

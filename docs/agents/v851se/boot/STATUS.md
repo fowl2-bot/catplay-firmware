@@ -10,6 +10,7 @@
 - Restored the existing chip-ID mismatch failure (`-ENODEV` + `goto out`) that was commented out in the patch. No payload read with an unexpected 2-byte chip ID.
 - Restricted SPL's payload path to FIT (`FDT_MAGIC`) and uncompressed legacy (`IH_MAGIC`); anything else, including stock `sunxi-package`, returns `-EINVAL` instead of risking U-Boot's raw-image fallback.
 - Documented stock BootROM/Boot0/`sunxi-package`/UBI chain alongside our eGON SPL/FIT chain, identified current virtual MTD vs candidate physical geometry (4/12 versus 8/24 blocks), and explicit FEL limitations. No new on-device image parsers or stock bytes.
+- Extended the source trace with public `sun8iw21p1` Brandy code at `lindenis-org/lindenis-v853-lichee-brandy-2.0-spl-pub@d36b228` and `CrealityTech/sonic_pad_os@7f37a7f`: block-8 second-stage start, `load_package()`/`load_image()`/`FEL_BASE` handoff, TOC1 structures; independently corroborated by another V851SE Boot0 log with block range 8..32. The public NAND-loader library is a **binary archive**, so ROM scan/ECC remain unknown. See `docs/V851SE-BOOT-CONTRACT.md`.
 - Added offline source-contract checker and 6 regression tests, including intentional ID-bypass, raw-fallback and geometry corruptions. Uses only standard-library Python and public files.
 
 ## Exact validation

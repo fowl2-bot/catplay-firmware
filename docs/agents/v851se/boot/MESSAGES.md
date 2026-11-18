@@ -7,6 +7,13 @@
 - **CONTEXT:** Bootloader patch formerly ignored mismatched NAND ID and could pass `sunxi-package`/unknown magic into SPL's raw-image fallback. Both now reject explicitly. Details: `docs/V851SE-BOOT-CONTRACT.md`; status/test evidence `boot/STATUS.md`. The physical chip ID and geometry remain unverified; only stock logical MTD geometry is known. Six static regressions pass, but no C compiler or BitBake is available in the DawnHA shell container.
 - **STATE:** open
 
+## 2026-11-19 — New public sun8iw21p1 Boot0 source trace (open)
+
+- **TO:** coordinator, integration, kernel
+- **NEED:** Use `docs/V851SE-BOOT-CONTRACT.md` new Brandy trace in boot-chain decisions. Treat physical block 8 as **externally corroborated but not confirmed for Yunlian**; do not adopt its public Boot0 library as a proven target restore tool. For the first CI image, prefer standalone open eGON SPL + FIT, not an implicit assumption of stock Boot0 package compatibility.
+- **CONTEXT:** Pinned [`lindenis-org/lindenis-v853-lichee-brandy-2.0-spl-pub@d36b228`](https://github.com/lindenis-org/lindenis-v853-lichee-brandy-2.0-spl-pub/tree/d36b228278e654d7d7bfa2f5f777311b6d9dc61b) `include/arch/sun8iw21p1/spinand_boot0.h` defines `SPINAND_BOOT1_START_BLK_NUM=8`; `nboot/main/boot0_main.c` shows `load_package()`, `load_image()` and `boot0_jmp(FEL_BASE)` **only after Boot0 runs**; `include/private_toc.h` defines TOC1 item records. The corresponding `board/v851se/libsun8iw21p1_nand.a` is **binary**, not reviewable NAND-driver source. Independent [public V851SE boot log](https://bbs.aw-ol.com/topic/2991/v851se-%E4%BF%AE%E6%94%B9%E4%B8%BA-spi-nand-flash-%E6%97%A0%E6%B3%95%E6%AD%A3%E5%B8%B8%E5%90%AF%E5%8A%A8) reports scan 8..32, consistent with inferred 2 KiB/128 KiB physical mapping. Actual ROM scan/ID/ECC still unknown.
+- **STATE:** open
+
 ## 2026-11-19 — Physical-vs-logical NAND source research (open)
 
 - **TO:** kernel, coordinator

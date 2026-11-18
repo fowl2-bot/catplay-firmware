@@ -169,11 +169,15 @@ impl BootUltra {
             dmesg!("[boot] Failed to fully apply sysctls: {err}");
         }
 
-        if let Some(_fork_guard) = SystemUtil::fork_guard() {
-            if let Ok(t) = TelnetServer::new(4444) {
-                let _ = t.run_forked();
+        if boot.spawn_legacy_debug_telnet() {
+            if let Some(_fork_guard) = SystemUtil::fork_guard() {
+                if let Ok(t) = TelnetServer::new(4444) {
+                    let _ = t.run_forked();
+                }
+                return;
             }
-            return;
+        } else {
+            dmesg!("[boot] Unauthenticated debug Telnet disabled on Yunlian AP");
         }
 
         if let Some(_fork_guard) = SystemUtil::fork_guard() {

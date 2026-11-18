@@ -370,6 +370,12 @@ impl BootPlatform {
 }
 
 impl<'a> Boot<'a> {
+    /// The legacy debug shell is unauthenticated and binds all interfaces.
+    /// Never publish it automatically on the experimental Yunlian AP.
+    pub fn spawn_legacy_debug_telnet(&self) -> bool {
+        self.platform != BootPlatform::V851SeYunlian
+    }
+
     pub fn carplay_io(&self) -> Option<(&str, &str, &str)> {
         Some((self.main_udc?, self.mfi_bus?, self.mfi_dev_addr?))
     }
@@ -416,6 +422,7 @@ mod v851se_profile_tests {
         assert_eq!(profile.mfi_dev_addr, None);
         assert_eq!(profile.main_rs_name, None);
         assert!(!profile.p2p_allow);
+        assert!(!profile.spawn_legacy_debug_telnet());
     }
 
     #[test]
@@ -424,6 +431,7 @@ mod v851se_profile_tests {
         assert_eq!(reference.platform, BootPlatform::V851);
         assert_eq!(reference.carplay_io(), Some(("musb-hdrc.2.auto", "3", "0x10")));
         assert_eq!(reference.recovery_io(), Some(("musb-hdrc.2.auto", "4100000.usb")));
+        assert!(reference.spawn_legacy_debug_telnet());
     }
 
     #[test]

@@ -1,12 +1,22 @@
 # Wireless networking status
 
-- State: Not started (handoff created 2026-11-19)
-- Branch: work/v851se-wireless
-- Last pushed implementation commit: none
-- Validations/CI: none run by this stream
-- Completed: none
-- Current work: read HANDOFF.md, verify existing source and prior art, start first milestone
-- Blockers / cross-stream needs: none reported yet
-- Next actions: follow HANDOFF.md and commit tested work
+2026-11-19 | `work/v851se-wireless` | **offline implementation + CI passed; hardware not tested**
 
-Update this file in your own branch as you work; include exact commit IDs, errors and proof status.
+- Last pushed implementation commit: `b65832aa899123d227338a7a7ddce2ef25f85f1f` (driver/firmware packaging hardening, host tests, matrix, dedicated CI).
+- Validation: `python3 -m unittest discover -s tools/v851se-wireless -p 'test_*.py' -v` — 6 host contract tests passed, 3 source-dependent tests skipped without a source path. `AIC8800_SOURCE=/data/workspace/v851se-wireless-sources/aic8800` with exact `6e076049b719ac2ff7ce5c92786a680407b11cdb` — all 9 tests passed. `git diff --check` passed.
+- GitHub Actions: [wireless offline contract run #44338266104](https://github.com/fowl2-bot/catplay-firmware/actions/runs/44338266104) **success** (pinned public SDK fetched/verified; no firmware binary artifacts uploaded).
+- Current approach: retain AIC8800 vendor SDIO BSP/FDRV with existing cfg80211 AP callbacks and built-in HCI UART transport; station-only upstream v5 does not replace SoftAP. See [radio matrix](../../../V851SE-WIRELESS-2026-11-19.md).
+- Completed: installed D80 firmware matches six runtime-requested U02 binaries; unused D80 extras no longer silently staged; other family packages preserved; firmware files 0644; missing blobs fail install; QA suppression removed; vendor patch failure propagation fixed; mocks and pinned-source offline checks added.
+- Not established: Linux 7.2.13 kernel module compile/load, SDIO enumeration, Bluetooth firmware initialization, hostapd WPA2/AP association, dynamic regulatory channel, DHCP, iOS pairing, concurrent STA/AP, signal/stability or commercial firmware redistribution rights. No image was flashed or hardware accessed.
+- Cross-stream requests (see MESSAGES.md): kernel validate SDIO/UART/flow/CLK; runtime recognise V851SE board and AP settings; integration compile actual driver and capture QA + package manifest.
+- Next: verify the integration stream's first full Yocto build outcome. If the aic8800 recipe fails, fix only owned driver recipe/patches and re-run. Keep public firmware release gate closed until licensing and recovery are resolved.
+
+## 2026-11-19 09:00 AEDT — coordinator outbox checkpoint acted upon
+
+- Fetched latest `port/v851se-i2c` coordinator outbox at `2bd83f4233e81087dbe6cc5cde4ef488a6e4b780` and latest peer branches. Coordinator confirms vendor SoftAP remains the choice; full image currently blocked by `libstd-rs` ARM/Thumb LLVM errors, not wireless compile.
+- **New pushed implementation:** `7a163c7ed65680c5c74928169ca4cff9d8045b73`: manual CI `wireless-abi` builds `aic8800`, `hostapd`, `bluez5`, `busybox`, `carlinkit-mini-nvram` for V851SE without Rust app/image, and uploads **text-only** diagnostics. The separate builder uses warm Yocto cache restore but is not merged with the kernel, integration or boot branches. No firmware/module binaries are published as artifacts.
+- **Tests:** offline static/source-backed suite expanded from 9 to **10/10 PASS** locally against pinned Radxa source SHA `6e076049`; synthetic-only **7 PASS + 3 expected skips**. GitHub static run [#44407312099](https://github.com/fowl2-bot/catplay-firmware/actions/runs/44407312099) **passed**. Manual kernel ABI compile run [#44407342346](https://github.com/fowl2-bot/catplay-firmware/actions/runs/44407342346) dispatched, **running/pending actual BitBake result** at this checkpoint.
+- Source-level package dependency proof: `c2a-x-ro.bbclass` installs `${MACHINE_FIRMWARE}` and `kernel-modules`; the pinned OE-Core `module.bbclass` arranges `aic8800` PN to depend on auto-split `kernel-module-*`. Common distro includes `hostapd bluez5 dbus busybox wireless-regdb-static`; pinned BusyBox default enables `udhcpd`, but effective target config still needs inspection. Machine removes `wpa-supplicant` intentionally; STA+AP not asserted.
+- Kernel replied: `CONFIG_MMC_SUNXI=y`, `CFG80211`, pwrseq/regulator and AIC UART serdev options are source-validated on kernel stream. DTS Bluetooth child `max-speed=115200` overrides driver's fallback baud; no live HCI proof. **PE5 ambiguity remains:** public DTSI pinctrl PE0–PE5 versus stock-FDT summary PE0–PE4. No new pins invented or changed.
+- Existing boot order: CatPlay process begins before AP/BlueZ readiness; it must wait internally. `Udhcpd::start` ignores DHCP exec result; this was reported to runtime as a potential false-positive startup status. Expected AP interface `wlan0`; HCI name configurable, `hci0` only a default (not proven).
+- **Next gates:** inspect exact component-only CI kernel build task/log; fix owned AIC recipe if it fails. Hand integration effective package/module/firmware manifest requirements. Kernel+wireless+boot disposable merge and full-image ABI/DT are integration-owned once Rust build is unblocked. All RF, iOS pairing, licensing, and flash/recovery checks remain **unverified**; no device access.

@@ -245,6 +245,13 @@ impl BootUltra {
                 udc_extra: boot.extra_udc,
                 mfi_bus: boot.mfi_bus,
                 mfi_dev_addr: boot.mfi_dev_addr,
+                // Yunlian's AP must not expose the MFi signer. Loopback allows
+                // any future local RPC consumer without changing other boards.
+                mfi_server_bind: if BootPlatform::is_v851se_yunlian() {
+                    "127.0.0.1:9000"
+                } else {
+                    "0.0.0.0:9000"
+                },
                 disable_gadget: false,
                 channel: Some(channel),
             };

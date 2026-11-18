@@ -277,6 +277,28 @@ impl BootPlatform {
         }
     }
 
+    /// The Yunlian DT identifies this exact board, rather than every V851S3
+    /// reference platform. Never apply board-specific security policy based
+    /// solely on the SoC's generic compatible string.
+    pub fn is_v851se_yunlian() -> bool {
+        for path in [
+            "/proc/device-tree/compatible",
+            "/sys/firmware/devicetree/base/compatible",
+        ] {
+            let Ok(fd) = SmallFd::open_readonly(path) else {
+                continue;
+            };
+            let mut bytes = [0u8; 512];
+            let Ok(len) = fd.read(&mut bytes) else {
+                continue;
+            };
+            if dt_has_compatible(&bytes[..len], b"catplay,v851se-yunlian") {
+                return true;
+            }
+        }
+        false
+    }
+
     pub fn is_v851() -> bool {
         for path in [
             "/proc/device-tree/compatible",
@@ -321,5 +343,27 @@ impl BootPlatform {
             true => BootPlatform::Ingenic,
             false => BootPlatform::Imx,
         }
+    }
+}
+
+fn dt_has_compatible(data: &[u8], compatible: &[u8]) -> bool {
+    data.split(|byte| *byte == 0).any(|entry| entry == compatible)
+}
+
+#[cfg(test)]
+mod yunlian_identification_tests {
+    use super::dt_has_compatible;
+
+    #[test]
+    fn matches_only_exact_nul_delimited_yunlian_board_id() {
+        let compatible = b"catplay,v851se-yunlian";
+        assert!(dt_has_compatible(
+            b"catplay,v851se-yunlian\0allwinner,v851se\0allwinner,sun8i-v853\0",
+            compatible,
+        ));
+        assert!(!dt_has_compatible(b"catplay,v851se-yunlian-other\0", compatible));
+        assert!(!dt_has_compatible(b"other-catplay,v851se-yunlian\0", compatible));
+        assert!(!dt_has_compatible(b"allwinner,sun8i-v853\0", compatible));
+        assert!(!dt_has_compatible(b"", compatible));
     }
 }

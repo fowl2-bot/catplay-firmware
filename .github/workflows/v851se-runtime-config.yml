@@ -1,0 +1,31 @@
+name: V851SE runtime boot config host tests
+
+on:
+  push:
+    branches: [work/v851se-runtime]
+    paths:
+      - 'meta-carlinkit/recipes-bsp/carlinkit-otalib/**'
+      - '.github/workflows/v851se-runtime-config.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  signing-configuration:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check compiler
+        run: rustc --version && cargo --version
+      - name: Check legacy and Yunlian signing RPC policy
+        run: |
+          cargo test --locked --manifest-path meta-carlinkit/recipes-bsp/carlinkit-otalib/Cargo.toml \
+            --lib boot::catplay::catplay_formatter::
+      - name: Verify exact device-tree compatibility match
+        run: |
+          cargo test --locked --manifest-path meta-carlinkit/recipes-bsp/carlinkit-otalib/Cargo.toml \
+            --lib boot::boot_platform::yunlian_identification_tests::

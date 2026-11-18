@@ -3,7 +3,7 @@
 **2026-11-19 — host-only research and testing; NOT a device validation or flashable image.**
 
 Engine fork: `fowl2-bot/catplay`, `work/v851se-runtime` at
-[`376143dab6ec16cd760ef9494b1e1c4efef9738f`](https://github.com/fowl2-bot/catplay/commit/376143dab6ec16cd760ef9494b1e1c4efef9738f),
+[`af0a9c93a07952032cc5936cddaf33136eff5c51`](https://github.com/fowl2-bot/catplay/commit/af0a9c93a07952032cc5936cddaf33136eff5c51),
 which includes the Bluetooth portability implementation
 [`aefa912248e881e9598fd2cf8bc26be09a797c22`](https://github.com/fowl2-bot/catplay/commit/aefa912248e881e9598fd2cf8bc26be09a797c22).
 Upstream engine at `54ab42d657330d49eacb13099de6563a2922a240` remains the pinned baseline in `yocto-baseline.yml` until the image integration owner selects another revision.
@@ -74,9 +74,9 @@ bash meta-catplay/scripts/create-src-bundle.sh /path/to/engine-checkout
 sha256sum meta-catplay/recipes-apps/files/catplay*.tar.gz
 ```
 
-At exact engine commit `376143d`, the resulting archives were verified with:
+At exact engine commit `af0a9c9`, the resulting archives were verified with:
 
-* `catplay.tar.gz`: SHA256 `40bdb2f567def9aabe829ffe437aee169212300f11a10dcc4d3dad3c36769998`
+* `catplay.tar.gz`: SHA256 `2ea43a7432cab998ae0cec90b439df80168da267a90e3a77373caeffba1eeaf0`
 * `catplay-g-iphone.tar.gz`: SHA256 `304ff8ed7373d890e260ed265d754dad4c6eaafac0bd0a51eff02e1fdc85e812`
 
 The complete engine checkout (including `.github` changes) is part of the first bundle, so recalculate these hashes if the engine revision changes. Archives are Git-ignored and **are not public release artifacts**.

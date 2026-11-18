@@ -73,6 +73,50 @@ def verify_patch_hunks(patch: str) -> None:
         assert (before, after) == expected, f"bad hunk counts: {lines[start]} expected {expected}, got {(before, after)}"
 
 
+def check_resolved_config(resolved: str, source: str) -> None:
+    """Validate actual olddefconfig output; a source defconfig alone is weak.
+
+    Call this only on the V851SE main SPL build's resolved .config, never the
+    FEL/staging variants. A PASS is compile-configuration evidence, not boot.
+    """
+    expected = (
+        "CONFIG_SPL_SUNXI_SPI_NAND=y",
+        "CONFIG_SPL_LOAD_FIT=y",
+        "CONFIG_SPL_FIT_HASH_VERIFY=y",
+        "# CONFIG_SPL_RAW_IMAGE_SUPPORT is not set",
+        "# CONFIG_SPL_LEGACY_IMAGE_FORMAT is not set",
+    )
+    # Work only with complete config lines so a comment or partial match
+    # cannot spoof this gate.
+    lines = set(resolved.splitlines())
+    for line in expected:
+        assert line in lines, f"resolved U-Boot config missing {line}"
+    assert "CONFIG_SPL_RAW_IMAGE_SUPPORT=y" not in lines
+    assert "CONFIG_SPL_LEGACY_IMAGE_FORMAT=y" not in lines
+
+    actual_values = config_values(resolved)
+    source_values = config_values(source)
+    for name in (*NAND_KEYS, "MFR", "DEVID", "ECC_MASK", "ECC_UNCORRECTABLE"):
+        assert actual_values.get(name) == source_values.get(name), (
+            f"resolved NAND config differs from experimental defconfig: {name}"
+        )
+
+    def setting_number(text: str, key: str) -> int:
+        match = re.search(rf"^CONFIG_{re.escape(key)}=(0x[0-9a-fA-F]+|[0-9]+)$", text,
+                          re.MULTILINE)
+        assert match, f"resolved config missing numeric {key}"
+        return int(match[1], 0)
+
+    assert 'CONFIG_DEFAULT_DEVICE_TREE="sun8i-v851s-yunlian"' in lines, (
+        "resolved U-Boot tree is not the V851SE Yunlian board"
+    )
+    assert "CONFIG_MACH_SUN8I_V851S=y" in lines, "wrong resolved V851 SoC"
+    for name in ("SPL_TEXT_BASE", "EGON_MAX_SIZE", "SUNXI_MINIMUM_DRAM_MB"):
+        assert setting_number(resolved, name) == setting_number(source, name), (
+            f"resolved boot memory config differs: {name}"
+        )
+
+
 def check_contract(patch: str, defconfig: str) -> dict[str, object]:
     verify_patch_hunks(patch)
     source = added_source(patch)
@@ -87,7 +131,8 @@ def check_contract(patch: str, defconfig: str) -> dict[str, object]:
     assert re.search(
         r"if \(IS_ENABLED\(CONFIG_SPL_LOAD_FIT\) &&\s*"
         r"image_get_magic\(header\) == FDT_MAGIC\).*?"
-        r"\} else if \(image_get_magic\(header\) == IH_MAGIC\) \{.*?"
+        r"\} else if \(IS_ENABLED\(CONFIG_SPL_LEGACY_IMAGE_FORMAT\) &&\s*"
+        r"image_get_magic\(header\) == IH_MAGIC\) \{.*?"
         r"\} else \{\s*/\*[^\n]*\*/\s*ret = -EINVAL;\s*\}",
         source, flags=re.DOTALL,
     ), "unknown payload format must be rejected, not treated as raw U-Boot"
@@ -95,6 +140,13 @@ def check_contract(patch: str, defconfig: str) -> dict[str, object]:
     assert "spl_parse_image_header(spl_image" in source
     assert "CONFIG_SPL_SUNXI_SPI_NAND_QUAD" in source
     assert "# EXPERIMENTAL" in defconfig and "NOT FLASHABLE" in defconfig
+    # V851SE must not fall back to undocumented executable raw images.
+    assert "# CONFIG_SPL_RAW_IMAGE_SUPPORT is not set" in defconfig, (
+        "raw-image fallback must be explicitly disabled on V851SE"
+    )
+    assert "# CONFIG_SPL_LEGACY_IMAGE_FORMAT is not set" in defconfig, (
+        "V851SE is FIT-only until a separate legacy image protocol is reviewed"
+    )
 
     values = config_values(defconfig)
     configured = candidate_geometry(values)
@@ -122,8 +174,21 @@ def check_contract(patch: str, defconfig: str) -> dict[str, object]:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--json", action="store_true", help="print machine-readable gate state")
+    parser.add_argument("--resolved-config", type=Path, metavar="UBOOT_CONFIG",
+                        help="also verify main SPL's Kconfig-generated .config")
     args = parser.parse_args()
-    status = check_contract(SPL_PATCH.read_text(), DEFCONFIG.read_text())
+    source_config = DEFCONFIG.read_text()
+    status = check_contract(SPL_PATCH.read_text(), source_config)
+    status["resolved_config_validated"] = False
+    if args.resolved_config:
+        # Do not accidentally certify the source defconfig as a compiled
+        # .config; only accept the V851SE main build's resolved Kconfig file.
+        assert (args.resolved_config.name == ".config" and
+                args.resolved_config.parent.name == "v851-main"), (
+            "--resolved-config must point to main build's v851-main/.config"
+        )
+        check_resolved_config(args.resolved_config.read_text(), source_config)
+        status["resolved_config_validated"] = True
     if args.json:
         print(json.dumps(status, indent=2))
     else:

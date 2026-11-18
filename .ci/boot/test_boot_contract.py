@@ -33,18 +33,45 @@ class ContractTests(unittest.TestCase):
             contract.check_contract(bypass, self.defconfig)
 
     def test_raw_fallback_regression(self) -> None:
-        bypass = self.patch.replace(
-            "+\t} else if (image_get_magic(header) == IH_MAGIC) {",
-            "+\t} else {", 1,
+        guard = (
+            "+\t} else if (IS_ENABLED(CONFIG_SPL_LEGACY_IMAGE_FORMAT) &&\n"
+            "+\t\t   image_get_magic(header) == IH_MAGIC) {"
         )
+        self.assertIn(guard, self.patch)
+        bypass = self.patch.replace(guard, "+\t} else {\n+\t\t/* bypass */", 1)
         with self.assertRaisesRegex(AssertionError, "unknown payload"):
             contract.check_contract(bypass, self.defconfig)
 
     def test_patch_hunk_count_regression(self) -> None:
         with self.assertRaisesRegex(AssertionError, "bad hunk counts"):
             contract.verify_patch_hunks(self.patch.replace(
-                "@@ -411,3 +492,270 @@", "@@ -411,3 +492,271 @@", 1
+                "@@ -411,3 +492,271 @@", "@@ -411,3 +492,272 @@", 1
             ))
+
+    def test_raw_images_disabled_regression(self) -> None:
+        config = self.defconfig.replace(
+            "# CONFIG_SPL_RAW_IMAGE_SUPPORT is not set",
+            "CONFIG_SPL_RAW_IMAGE_SUPPORT=y",
+        )
+        self.assertNotEqual(config, self.defconfig)
+        with self.assertRaisesRegex(AssertionError, "raw-image fallback"):
+            contract.check_contract(self.patch, config)
+
+    def test_legacy_images_disabled_regression(self) -> None:
+        config = self.defconfig.replace(
+            "# CONFIG_SPL_LEGACY_IMAGE_FORMAT is not set",
+            "CONFIG_SPL_LEGACY_IMAGE_FORMAT=y",
+        )
+        self.assertNotEqual(config, self.defconfig)
+        with self.assertRaisesRegex(AssertionError, "FIT-only"):
+            contract.check_contract(self.patch, config)
+
+    def test_loader_legacy_gate_regression(self) -> None:
+        with_gate = "+\t} else if (IS_ENABLED(CONFIG_SPL_LEGACY_IMAGE_FORMAT) &&\n"
+        self.assertIn(with_gate, self.patch)
+        without_gate = self.patch.replace(with_gate, "+\t} else if (\n", 1)
+        with self.assertRaisesRegex(AssertionError, "unknown payload"):
+            contract.check_contract(without_gate, self.defconfig)
 
     def test_unreviewed_raw_geometry_regression(self) -> None:
         changed = self.defconfig.replace(
@@ -53,6 +80,49 @@ class ContractTests(unittest.TestCase):
         )
         with self.assertRaisesRegex(AssertionError, "unreviewed NAND geometry"):
             contract.check_contract(self.patch, changed)
+
+    def test_resolved_config_synthetic(self) -> None:
+        contract.check_resolved_config(self.defconfig, self.defconfig)
+
+    def test_resolved_config_rejects_enabled_raw(self) -> None:
+        corrupted = self.defconfig.replace(
+            "# CONFIG_SPL_RAW_IMAGE_SUPPORT is not set",
+            "CONFIG_SPL_RAW_IMAGE_SUPPORT=y",
+        )
+        with self.assertRaisesRegex(AssertionError, "resolved U-Boot config"):
+            contract.check_resolved_config(corrupted, self.defconfig)
+
+    def test_resolved_config_rejects_fit_hash_disabled(self) -> None:
+        corrupted = self.defconfig.replace(
+            "CONFIG_SPL_FIT_HASH_VERIFY=y",
+            "# CONFIG_SPL_FIT_HASH_VERIFY is not set",
+        )
+        with self.assertRaisesRegex(AssertionError, "resolved U-Boot config"):
+            contract.check_resolved_config(corrupted, self.defconfig)
+
+    def test_resolved_config_rejects_nand_id_drift(self) -> None:
+        corrupted = self.defconfig.replace(
+            "CONFIG_SPL_SUNXI_SPI_NAND_DEVID=0x81",
+            "CONFIG_SPL_SUNXI_SPI_NAND_DEVID=0x71",
+        )
+        with self.assertRaisesRegex(AssertionError, "resolved NAND config differs"):
+            contract.check_resolved_config(corrupted, self.defconfig)
+
+    def test_resolved_config_rejects_spl_sram_drift(self) -> None:
+        corrupted = self.defconfig.replace(
+            "CONFIG_SPL_TEXT_BASE=0x20060",
+            "CONFIG_SPL_TEXT_BASE=0x28060",
+        )
+        with self.assertRaisesRegex(AssertionError, "resolved boot memory config"):
+            contract.check_resolved_config(corrupted, self.defconfig)
+
+    def test_resolved_config_rejects_wrong_board(self) -> None:
+        corrupted = self.defconfig.replace(
+            'CONFIG_DEFAULT_DEVICE_TREE="sun8i-v851s-yunlian"',
+            'CONFIG_DEFAULT_DEVICE_TREE="sun8i-v851s-wooboobox-t2"',
+        )
+        with self.assertRaisesRegex(AssertionError, "resolved U-Boot tree"):
+            contract.check_resolved_config(corrupted, self.defconfig)
 
     def test_physical_mapping_is_not_virtual_mapping(self) -> None:
         p = contract.PHYSICAL_HYPOTHESIS

@@ -320,7 +320,7 @@ index 4de81ae5..f2af5533 100644
  static void sunxi_spi0_read_data(u8 *buf, u32 addr, u32 bufsize,
  				 ulong spi_ctl_reg,
  				 ulong spi_ctl_xch_bitmask,
-@@ -411,3 +492,270 @@ static int spl_spi_load_image(struct spl_image_info *spl_image,
+@@ -411,3 +492,271 @@ static int spl_spi_load_image(struct spl_image_info *spl_image,
  }
  /* Use priorty 0 to override the default if it happens to be linked in */
  SPL_LOAD_IMAGE_METHOD("sunxi SPI", 0, BOOT_DEVICE_SPI, spl_spi_load_image);
@@ -551,7 +551,8 @@ index 4de81ae5..f2af5533 100644
 +		ret = spl_load_simple_fit(spl_image, &load,
 +				  CONFIG_SPL_SUNXI_SPI_NAND_IMAGE_OFFSET,
 +				  header);
-+	} else if (image_get_magic(header) == IH_MAGIC) {
++	} else if (IS_ENABLED(CONFIG_SPL_LEGACY_IMAGE_FORMAT) &&
++		   image_get_magic(header) == IH_MAGIC) {
 +		if (image_get_comp(header) != IH_COMP_NONE) {
 +			ret = -EOPNOTSUPP;
 +			goto out;

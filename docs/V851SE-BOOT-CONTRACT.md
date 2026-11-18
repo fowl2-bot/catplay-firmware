@@ -8,7 +8,7 @@
 |---|---|---|
 | Immutable BootROM | Datasheet describes SPI0 NAND and USB FEL; *exact block scan/ECC and dongle FEL access not verified* | Must recognise a correctly encoded eGON image on physical NAND; **not demonstrated** |
 | First stage | Private read-only `boot0` MTD backup: eight identical checksum-valid `eGON.BT0` copies, each occupying a 128 KiB data-stream slot; internal image length 45,056 bytes | CatPlay `spl/sunxi-spl.bin` with eGON wrapper, intended as Boot0 replacement, DRAM initialisation and raw SPI-NAND reader. Compile-only. |
-| Second stage | Private `uboot` MTD backup: three identical 1 MiB `sunxi-package` slots. Public sun8iw21p1 Brandy source invokes `load_package()`/`load_image()`; whether the target uses that exact code is unverified, and package loader details are not reviewable in the public snapshot. | The SPL's SPI-NAND reader begins at **logical** offset zero of a bounded **physical** block range, skipping bad-block markers, and accepts only `FDT_MAGIC` FIT or uncompressed `IH_MAGIC` legacy U-Boot image after this checkpoint. It does **not** decode `sunxi-package`. |
+| Second stage | Private `uboot` MTD backup: three identical 1 MiB `sunxi-package` slots. Public sun8iw21p1 Brandy source invokes `load_package()`/`load_image()`; whether the target uses that exact code is unverified, and package loader details are not reviewable in the public snapshot. | The SPL's SPI-NAND reader begins at **logical** offset zero of a bounded **physical** block range, skipping bad-block markers, and on V851SE is configured to accept **FIT (`FDT_MAGIC`) only**. Legacy (`IH_MAGIC`) parsing remains available to other boards only if explicitly enabled by their Kconfig. It does **not** decode `sunxi-package`. |
 | OS handoff | Stock `sys` is UBI; the `boot`/`recovery` volumes exist. Exactly which package component loads which volume is not independently traced. | Standard CatPlay U-Boot/FIT path or SPL Linux path; no V851SE execution evidence. |
 
 The stock copies prove **ECC-corrected MTD data-stream redundancy**, not physical page positions or a restore image. Both chains may initialise DRAM and flash differently. There is no evidence that stock `sunxi-package` can simply replace the FIT expected by the CatPlay loader.
@@ -38,11 +38,11 @@ Public source is available at [`lindenis-org/lindenis-v853-lichee-brandy-2.0-spl
 
 This two-to-one transformation matches `CONFIG_AW_SPINAND_SIMULATE_MULTIPLANE` in pinned TinyVision but is not proof of the target binary's configuration. Its driver explicitly handles boot-region pages separately from `sys` super-pages, so the *same* MTD sizes do not certify that sequential MTD offsets equal raw page addressing. The physical hypothesis also matches the published FORESEE F35SQA001G geometry and candidate `CD 71 71`, but the **actual target NAND ID is unverified**. Do not silently replace the configured `D8 81` two-byte ID or its ECC mask with the FORESEE candidate. The loader only reads two ID bytes and uses per-model ECC status/bad-block assumptions; full model identification is a separate requirement.
 
-**Important:** Even setting first physical block to 8 and count to 24 would not establish a usable boot sequence. The stock `sunxi-package` format is not the CatPlay SPL's FIT/legacy format, and a known-good writer-side bad-block/ECC/ROM layout agreement is absent. The loader is not a general SPI-NAND recovery utility.
+**Important:** Even setting first physical block to 8 and count to 24 would not establish a usable boot sequence. The stock `sunxi-package` format is not CatPlay SPL's FIT format, and a known-good writer-side bad-block/ECC/ROM layout agreement is absent. The loader is not a general SPI-NAND recovery utility.
 
 ## Concrete implementation checkpoint
 
-The existing `0039-sunxi-spinand-spl-loader.patch` formerly *commented out* its `-ENODEV` mismatch branch. This checkpoint makes it fail closed before NAND payload reads. It also restricts the image dispatch to FIT or legacy-image magic: an unknown header (including the stock `sunxi-package`) now returns `-EINVAL` before `spl_parse_image_header()`. The latter matters because pinned U-Boot `common/spl/spl.c` explicitly supports a raw-image fallback when `CONFIG_SPL_RAW_IMAGE_SUPPORT` is enabled. A random or vendor package must not be interpreted as a raw U-Boot executable.
+The existing `0039-sunxi-spinand-spl-loader.patch` formerly *commented out* its `-ENODEV` mismatch branch. This checkpoint makes it fail closed before NAND payload reads. It also restricts image dispatch to FIT or **explicitly enabled** legacy-image magic: an unknown header (including stock `sunxi-package`) returns `-EINVAL` before `spl_parse_image_header()`. The V851SE main defconfig now explicitly disables `CONFIG_SPL_RAW_IMAGE_SUPPORT` (which upstream U-Boot Kconfig defaults to **yes**) and `CONFIG_SPL_LEGACY_IMAGE_FORMAT`; this makes the target intentionally FIT-only, without changing the legacy route of boards that select it. The latter matters because pinned U-Boot `common/spl/spl.c` explicitly supports a raw-image fallback when `CONFIG_SPL_RAW_IMAGE_SUPPORT` is enabled. A random or vendor package must not be interpreted as a raw U-Boot executable.
 
 These changes are **format/identity safety improvements**, not a functional boot port. In particular, configured NAND identity, geometry, clock/sampling, ECC interpretation, bad-block marking, FIT placement and BootROM eGON loading remain experimental.
 
@@ -55,7 +55,27 @@ python3 tools/carlinkit-diag/verify-sunxi-boot-copies.py --selftest
 python3 .ci/check-v851se-config.py
 ```
 
-`.ci/boot/check-v851se-boot.py` checks the quilt patch's hunk counts, fail-closed C source patterns and geometry/config assumptions. Its machine-readable output explicitly marks all device/recovery gates `false`. Tests intentionally reintroduce both fail-open bugs and invalid geometry. A passing static test does **not** substitute for an actual patched U-Boot build, emulator, ROM analysis or hardware validation.
+`.ci/boot/check-v851se-boot.py` checks the quilt patch's hunk counts, fail-closed C source patterns, FIT-only flags and geometry/config assumptions. Its machine-readable output explicitly marks all device/recovery gates `false` and `resolved_config_validated=false` until an actual main-build `.config` is supplied. **15 host-only synthetic/source tests** intentionally reintroduce ID bypass, raw fallback, enabled legacy/raw image handlers, disabled FIT hash verification, wrong NAND ID and wrong board/SRAM settings. A passing static test does **not** substitute for an actual patched U-Boot build, emulator, ROM analysis or hardware validation.
+
+### Integration's exact compile-only handoff
+
+Follow the existing `meta-sunxi/recipes-bsp/u-boot/u-boot_%.bbappend` on `work/v851se-boot` rather than inventing a new U-Boot build. Use the pinned `u-boot/u-boot@3cb2cbbc75aa7fe2391f662607d6b2f46c1292a7` source and `MACHINE=v851se-yunlian`; preserve other stream files in a **disposable integration test merge**, not on the boot branch. The recipe already asserts a number of `.config` settings and compiles `v851-main`, `v851-fel`, and staging variants. Require its **actual** `virtual/bootloader` task to finish, not an existing static workflow or a separate reference-board build.
+
+Before BitBake (source-contract check):
+
+```sh
+python3 .ci/boot/check-v851se-boot.py --json
+python3 -m unittest discover -s .ci/boot -p 'test_*.py' -v
+python3 .ci/check-v851se-config.py
+```
+
+After the real `v851-main` configuration is generated (only on the complete CI build workspace), locate the main build directory's `v851-main/.config` and run:
+
+```sh
+python3 .ci/boot/check-v851se-boot.py --resolved-config /actual/bitbake/build/v851-main/.config --json
+```
+
+Replace the example path with the actual `${B}/v851-main/.config`; **do not pass the source defconfig, nor the FEL/staging variants**. The checker requires that path shape and confirms the *resolved* FIT/hashes and fail-closed flags, board name, SoC, configured NAND parameters, SRAM address and eGON maximum. It refuses a mismatch, but still reports `flashable=false`. Do not treat the code's presence or the pre-BitBake checker as a successful C compile. Keep the exact generated `sunxi-spl.bin`, U-Boot binary, final FIT format/size/linker bounds, complete compiler and patch-application logs in the **non-public** build report until provenance and redistribution are reviewed. A future `sunxi-fw@2e2aaf4` check can inspect approved public eGON/FIT binaries without introducing another format parser.
 
 ## FEL and recovery boundary
 

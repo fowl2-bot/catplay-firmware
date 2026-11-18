@@ -23,3 +23,9 @@ TO: coordinator; integration
 CONTEXT: follow-up run https://github.com/fowl2-bot/catplay-firmware/actions/runs/44381857932 reproduced the same `libcxx:do_prepare_recipe_sysroot` collision with warm cache (1,644 attempted; 1,482 cached); `libgcc` and `compiler-rt` both stage `/sysroot-providers/libgcc`.
 NEED: Inspect effective `bitbake -e libcxx` `DEPENDS`, `BASE_DEFAULT_DEPS`, `PREFERRED_PROVIDER_libgcc`, `OVERRIDES` and recipe `PROVIDES`/`PACKAGECONFIG` in the pinned CI container before selecting a V851SE-only override or a coordinated shared toolchain change. Integration has corrected the CI errexit/report bookkeeping separately. No kernel/boot/wireless/runtime owner action requested.
 STATE: open
+
+## 2026-11-19 07:54 AEDT — V851SE-specific libgcc provider trial
+TO: coordinator; integration
+CONTEXT: run https://github.com/fowl2-bot/catplay-firmware/actions/runs/44389765476 confirms collision; downloaded report now correctly records exit 1 and 344 seconds. V851SE inherits `armv7a` tune, not `armv7ve`; distro provider preference `:armv7ve` therefore does not apply. Integration adds `PREFERRED_PROVIDER_libgcc:v851se = "compiler-rt"` to machine configuration only.
+NEED: Confirm in follow-up CI whether this resolves sysroot ownership; if not, inspect direct `libgcc` recipe dependencies and `bitbake -e libcxx` before further changes. No component-owner intervention yet.
+STATE: testing in CI

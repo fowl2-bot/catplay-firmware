@@ -18,6 +18,7 @@ class ContractTests(unittest.TestCase):
         cls.patch = contract.SPL_PATCH.read_text()
         cls.defconfig = contract.DEFCONFIG.read_text()
         cls.hash_patch = contract.FIT_HASH_PATCH.read_text()
+        cls.reader_patch = contract.NAND_READER_PATCH.read_text()
         cls.recipe = contract.RECIPE.read_text()
 
     def test_repository_contract(self) -> None:
@@ -112,6 +113,51 @@ class ContractTests(unittest.TestCase):
         self.assertNotEqual(mutate, self.recipe)
         with self.assertRaisesRegex(AssertionError, "missing from V851S build recipe"):
             contract.check_hash_guard_patch(self.hash_patch, mutate)
+
+    def test_spinand_reader_source_contract(self) -> None:
+        contract.check_nand_reader(self.reader_patch)
+
+    def test_spinand_ecc_uncorrectable_regression(self) -> None:
+        changed = self.reader_patch.replace(
+            '+\t\t\t\tnand->ecc_uncorrectable ? -EBADMSG : 0;',
+            '+\t\t\t\tnand->ecc_uncorrectable ? 0 : 0;', 1,
+        )
+        self.assertNotEqual(changed, self.reader_patch)
+        with self.assertRaisesRegex(AssertionError, 'NAND ECC uncorrectable'):
+            contract.check_nand_reader(changed)
+
+    def test_spinand_bad_block_exhaustion_regression(self) -> None:
+        changed = self.reader_patch.replace('+\treturn -ENOSPC;', '+\treturn 0;', 1)
+        self.assertNotEqual(changed, self.reader_patch)
+        with self.assertRaisesRegex(AssertionError, 'bad-block skipping'):
+            contract.check_nand_reader(changed)
+
+    def test_spinand_raw_oob_marker_regression(self) -> None:
+        changed = self.reader_patch.replace(
+            'marker[0] != 0xff || marker[1] != 0xff',
+            'marker[0] != 0xff && marker[1] != 0xff', 1,
+        )
+        self.assertNotEqual(changed, self.reader_patch)
+        with self.assertRaisesRegex(AssertionError, 'raw OOB marker'):
+            contract.check_nand_reader(changed)
+
+    def test_spinand_address_bounds_regression(self) -> None:
+        changed = self.reader_patch.replace(
+            'if (offset > capacity || len > capacity - offset)',
+            'if (offset > capacity && len > capacity - offset)', 1,
+        )
+        self.assertNotEqual(changed, self.reader_patch)
+        with self.assertRaisesRegex(AssertionError, 'logical offset'):
+            contract.check_nand_reader(changed)
+
+    def test_spinand_feature_restore_regression(self) -> None:
+        changed = self.reader_patch.replace(
+            '+\t\t\t\t\t\t saved_cfg);',
+            '+\t\t\t\t\t\t 0);', 1,
+        )
+        self.assertNotEqual(changed, self.reader_patch)
+        with self.assertRaisesRegex(AssertionError, 'original feature state'):
+            contract.check_nand_reader(changed)
 
     def test_unreviewed_raw_geometry_regression(self) -> None:
         changed = self.defconfig.replace(

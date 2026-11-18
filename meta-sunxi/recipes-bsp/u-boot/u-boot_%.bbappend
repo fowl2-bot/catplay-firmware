@@ -152,6 +152,16 @@ do_compile:v851s() {
     grep -q '^# CONFIG_SPL_SUNXI_FORCE_BOOT_DEVICE is not set$' "${B}/v851-main/.config"
     grep -q '^CONFIG_SPL_SUNXI_SPI_NAND=y$' "${B}/v851-main/.config"
     grep -q '^CONFIG_EGON_MAX_SIZE=0x1e000$' "${B}/v851-main/.config"
+    # Only Yunlian's standalone eGON SPL contract is FIT-only with mandatory
+    # image hashes. Do not accidentally force the reference V851S3 boot flow.
+    if [ "${MACHINE}" = "v851se-yunlian" ]; then
+        grep -qx 'CONFIG_SPL_LOAD_FIT=y' "${B}/v851-main/.config"
+        grep -qx 'CONFIG_SPL_FIT_HASH_VERIFY=y' "${B}/v851-main/.config"
+        grep -qx 'CONFIG_SPL_FIT_REQUIRE_IMAGE_HASHES=y' "${B}/v851-main/.config"
+        grep -qx '# CONFIG_SPL_RAW_IMAGE_SUPPORT is not set' "${B}/v851-main/.config"
+        grep -qx '# CONFIG_SPL_LEGACY_IMAGE_FORMAT is not set' "${B}/v851-main/.config"
+        grep -qx 'CONFIG_DEFAULT_DEVICE_TREE="sun8i-v851s-yunlian"' "${B}/v851-main/.config"
+    fi
     grep -Fq 'CONFIG_BOOTCOMMAND="bootm 0x41000000"' "${B}/v851-main/.config"
     oe_runmake -C "${S}" O="${B}/v851-main" CROSS_COMPILE="${TARGET_PREFIX}" \
         KCFLAGS=-Oz NPROC=8 LTO_FINAL_LDFLAGS="-fuse-linker-plugin -flto=2 -no-pie" -j"$jobs" u-boot.bin

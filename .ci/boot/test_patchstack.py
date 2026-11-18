@@ -43,6 +43,23 @@ class PatchstackTests(unittest.TestCase):
         with self.assertRaisesRegex(AssertionError, "duplicate patch"):
             module.recipe_patches(altered)
 
+    def test_u_boot_recipe_checks_generated_yunlian_config_only(self) -> None:
+        recipe = self.recipe
+        self.assertIn('if [ "${MACHINE}" = "v851se-yunlian" ]; then', recipe)
+        checks = (
+            'CONFIG_SPL_LOAD_FIT=y',
+            'CONFIG_SPL_FIT_HASH_VERIFY=y',
+            'CONFIG_SPL_FIT_REQUIRE_IMAGE_HASHES=y',
+            '# CONFIG_SPL_RAW_IMAGE_SUPPORT is not set',
+            '# CONFIG_SPL_LEGACY_IMAGE_FORMAT is not set',
+            'CONFIG_DEFAULT_DEVICE_TREE=',
+        )
+        scoped = recipe.split('if [ "${MACHINE}" = "v851se-yunlian" ]; then', 1)[1].split('\n    fi', 1)[0]
+        for line in checks:
+            with self.subTest(line=line):
+                self.assertIn(line, scoped)
+        self.assertIn('"${B}/v851-main/.config"', scoped)
+
     def test_reordered_patch_lists_rejected(self) -> None:
         altered = self.recipe.replace(
             "${C2A_UBOOT_SHARED_FILES} ${C2A_UBOOT_V851_FILES} ${C2A_UBOOT_V821_FILES}",

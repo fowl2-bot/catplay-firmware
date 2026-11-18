@@ -55,7 +55,7 @@ python3 tools/carlinkit-diag/verify-sunxi-boot-copies.py --selftest
 python3 .ci/check-v851se-config.py
 ```
 
-`.ci/boot/check-v851se-boot.py` checks the quilt patch's hunk counts, fail-closed C source patterns, FIT-only flags and geometry/config assumptions. Its machine-readable output explicitly marks all device/recovery gates `false` and `resolved_config_validated=false` until an actual main-build `.config` is supplied. **40 host-only synthetic/source tests** intentionally reintroduce ID bypass, raw fallback, enabled legacy/raw image handlers, disabled FIT hash verification, wrong NAND ID and wrong board/SRAM settings. A passing static test does **not** substitute for an actual patched U-Boot build, emulator, ROM analysis or hardware validation.
+`.ci/boot/check-v851se-boot.py` checks the quilt patch's hunk counts, fail-closed C source patterns, FIT-only flags and geometry/config assumptions. Its machine-readable output explicitly marks all device/recovery gates `false` and `resolved_config_validated=false` until an actual main-build `.config` is supplied. **47 host-only synthetic/source tests** intentionally reintroduce ID bypass, raw fallback, enabled legacy/raw image handlers, disabled FIT hash verification, wrong NAND ID and wrong board/SRAM settings. A passing static test does **not** substitute for an actual patched U-Boot build, emulator, ROM analysis or hardware validation.
 
 ### FIT hash presence is now mandatory on V851SE
 
@@ -68,6 +68,12 @@ python3 .ci/boot/check-v851se-patchstack.py --source /path/to/pinned/u-boot --js
 ```
 
 This uses an automatically removed temporary Git worktree and `patch --fuzz=0` to match the actual quilt patch formats. It is a **patch-application proof**, not Kconfig generation or a C compilation; those must still run inside BitBake.
+
+### NAND ECC and bad-block failure-path contract
+
+The existing `shared/nand/0038-spinand-spl-nodm-poc.patch` has a read-only, bounded callback reader. The source checker now rejects regression mutations that would: turn uncorrectable ECC into success; treat a block as bad only when *both* raw OOB marker bytes are set instead of either; silently return from a bad-block map when physical blocks are exhausted; weaken the logical offset+size overflow bound; or fail to restore the original SPI-NAND ECC feature state. The reader's logic includes early failures on broken feature transfers and `-EBADMSG` for the configured uncorrectable status. These are **source assertions**, not a mock NAND controller or a verified on-die ECC register profile.
+
+Caveats remain decisive: `PAGE_SIZE=4096`, `PAGES_PER_BLOCK=64`, `FIRST_BLOCK=4`, `BLOCK_COUNT=12`, `MFR=D8/DEVID=81` and `ECC_MASK=0x70` are **experimental logical-MTD-derived choices**; the actual raw page/OOB addresses and chip-specific ECC bits are unknown. The public Brandy library contains opaque NAND functions and does not establish these values for Yunlian. Even an entirely correct read-only reader cannot identify or restore the chip without validated physical geometry and a separate writer-side bad-block convention. No writable NAND operations are added.
 
 ### Build-output eGON and 64 MiB memory checks
 

@@ -16,6 +16,7 @@ ROOT = Path(__file__).resolve().parents[2]
 SPL_PATCH = ROOT / "meta-sunxi/recipes-bsp/u-boot/files/v851s3/spl/0039-sunxi-spinand-spl-loader.patch"
 DEFCONFIG = ROOT / "meta-sunxi/recipes-bsp/u-boot/files/v851s3/v851se_yunlian_defconfig"
 FIT_HASH_PATCH = ROOT / "meta-sunxi/recipes-bsp/u-boot/files/v851s3/spl/0061-v851s-spl-require-fit-image-hashes.patch"
+NAND_READER_PATCH = ROOT / "meta-sunxi/recipes-bsp/u-boot/files/shared/nand/0038-spinand-spl-nodm-poc.patch"
 RECIPE = ROOT / "meta-sunxi/recipes-bsp/u-boot/u-boot_%.bbappend"
 
 # Evidence from the stock, ECC-corrected MTD data stream (NOT physical OOB).
@@ -91,6 +92,44 @@ def check_hash_guard_patch(patch: str, recipe: str) -> None:
     ), "missing/ignored FIT hash must abort in SPL"
     assert "config SPL_FIT_REQUIRE_IMAGE_HASHES" in source, "hash policy Kconfig option missing"
     assert "depends on SPL_FIT_HASH_VERIFY" in source, "hash policy needs image verification"
+
+
+def check_nand_reader(patch: str) -> None:
+    """Guard existing ECC/bad-block invariants, not physical chip compatibility."""
+    verify_patch_hunks(patch)
+    source = added_source(patch)
+    # Uncorrectable on-die ECC status must not silently yield data.
+    assert re.search(
+        r"return check_ecc && \(status & nand->ecc_mask\) ==\s*"
+        r"nand->ecc_uncorrectable \? -EBADMSG : 0;",
+        source,
+    ), "NAND ECC uncorrectable read must fail"
+    # Marker reads must bypass ECC, use the first two raw OOB bytes and
+    # restore the original feature configuration on success or failure.
+    assert re.search(
+        r"static int spinand_spl_block_isbad.*?"
+        r"cfg & ~SPINAND_CFG_ECC_ENABLE\).*?"
+        r"spinand_spl_load_page\(nand, block \* nand->pages_per_block, false\);.*?"
+        r"spinand_spl_read_cache\(nand, nand->page_size,\s*marker, sizeof\(marker\)\);.*?"
+        r"if \(ecc_enabled\) \{\s*restore = spinand_spl_set_feature\(nand, SPINAND_CFG_REG, cfg\);.*?"
+        r"return marker\[0\] != 0xff \|\| marker\[1\] != 0xff;",
+        source, flags=re.DOTALL,
+    ), "NAND raw OOB marker/ecc-restore check must fail closed"
+    assert re.search(
+        r"bad = spinand_spl_block_isbad\(nand, block\);\s*"
+        r"if \(bad < 0\)\s*return bad;.*?"
+        r"if \(!bad && !logical\) \{\s*\*physical = block;\s*return 0;\s*\}.*?"
+        r"if \(!bad\)\s*logical--;.*?return -ENOSPC;",
+        source, flags=re.DOTALL,
+    ), "NAND bad-block skipping or exhaustion fail-closed path lost"
+    assert "if (offset > capacity || len > capacity - offset)" in source, (
+        "NAND logical offset/size must be bounded without overflow"
+    )
+    assert re.search(r"restore = spinand_spl_set_feature\(nand, SPINAND_CFG_REG,\s*saved_cfg\);",
+                     source), "NAND ECC original feature state must be restored"
+    assert "SPINAND_PROGRAM_EXEC" not in source and "SPINAND_BLOCK_ERASE" not in source, (
+        "SPL reader must not gain program/erase operations"
+    )
 
 
 def check_resolved_config(resolved: str, source: str) -> None:
@@ -204,6 +243,7 @@ def main() -> None:
     source_config = DEFCONFIG.read_text()
     status = check_contract(SPL_PATCH.read_text(), source_config)
     check_hash_guard_patch(FIT_HASH_PATCH.read_text(), RECIPE.read_text())
+    check_nand_reader(NAND_READER_PATCH.read_text())
     status["resolved_config_validated"] = False
     if args.resolved_config:
         # Do not accidentally certify the source defconfig as a compiled

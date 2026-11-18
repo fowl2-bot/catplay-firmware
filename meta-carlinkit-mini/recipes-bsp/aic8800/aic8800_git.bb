@@ -8,6 +8,7 @@ AIC_SRC = "git://github.com/radxa-pkg/aic8800;protocol=https"
 SRC_URI = " \
     ${AIC_SRC};branch=${SRCBRANCH} \
     file://fix-linux-7.2-sdio-build.patch \
+    file://logger-ring-name-safety.patch \
     file://regulators.patch \
     file://ax1800.patch \
     file://rwnx_send_bcn.patch \

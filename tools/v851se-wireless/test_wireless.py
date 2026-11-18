@@ -11,6 +11,7 @@ from pathlib import Path
 import re
 import subprocess
 import tempfile
+import shutil
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -237,6 +238,35 @@ class PinnedVendorSourceTest(unittest.TestCase):
         makefile = (src.parent / 'Makefile').read_text()
         self.assertIn('CONFIG_SDIO_SUPPORT =y', makefile)
         self.assertIn('CONFIG_SDIO_BT=n', makefile)
+
+    def test_logger_name_security_backport_applies_to_pinned_vendor(self) -> None:
+        # Backport of upstream ronnyf commits abca4eb18256 and d5ac2e268db5;
+        # exercise the actual patch instead of pretending to compile a module.
+        patch = ROOT / "meta-carlinkit-mini/recipes-bsp/aic8800/files/logger-ring-name-safety.patch"
+        recipe = RECIPE.read_text()
+        self.assertIn("file://logger-ring-name-safety.patch", recipe)
+        src = self.root / "src/SDIO/driver_fw/driver/aic8800/aic8800_fdrv/aic_vendor.c"
+        original = src.read_text()
+        self.assertEqual(2, original.count("strcpy(rb.name, nla_data(iter));"))
+        with tempfile.TemporaryDirectory() as td:
+            dest_dir = Path(td) / "aic8800_fdrv"
+            dest_dir.mkdir()
+            dest = dest_dir / "aic_vendor.c"
+            shutil.copy2(src, dest)
+            def apply(*args: str) -> subprocess.CompletedProcess[str]:
+                return subprocess.run(["git", "apply", *args, str(patch)], cwd=td,
+                                      capture_output=True, text=True)
+            check = apply("--check")
+            self.assertEqual(0, check.returncode, check.stderr)
+            result = apply()
+            self.assertEqual(0, result.returncode, result.stderr)
+            secured = dest.read_text()
+            self.assertEqual(2, secured.count("struct wifi_ring_buffer_status rb = {};"))
+            self.assertEqual(2, secured.count("nla_strscpy((char *)rb.name, iter, sizeof(rb.name));"))
+            self.assertNotIn("strcpy(rb.name, nla_data(iter));", secured)
+            # Fail closed when the vendor baseline has drifted: don't silently
+            # treat a now-unapplicable security patch as validated.
+            self.assertNotEqual(0, apply("--check").returncode)
 
     def test_bt_patch_firmware_selection_and_vendor_path(self) -> None:
         base = self.root / "src/SDIO/driver_fw/driver/aic8800/aic8800_bsp"

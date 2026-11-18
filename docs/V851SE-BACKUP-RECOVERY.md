@@ -12,7 +12,7 @@ Target: the user's Allwinner V851SE Yunlian Carlinkit dongle. The stock 4.9.191 
 | mtd3 | sys | 123 MiB | 0x00500000 |
 
 - Total logical MTD capacity: 128 MiB; SPI-NAND on `spi0.0`.
-- Per-page data: 4096 B; OOB: 128 B; erase block: 256 KiB (64 pages/block).
+- **Exposed MTD/UBI geometry:** 4096 B page, 128 B OOB, 256 KiB erase unit. These may be **simulated super-page/super-block dimensions**, not the physical chip geometry; see the BSP audit below.
 - `/dev/mtd0ro`–`/dev/mtd3ro` exist (read-only character interfaces); `/dev/mtdblock0`–`mtdblock3` also exist.
 - Stock OS uses UBI in `sys`, including `rootfs`, `rootfs_data`, `recovery`, `boot`, U-Boot environment volumes. UBI logical offsets from the FDT are **not physical NAND byte offsets**.
 - No standalone `nanddump` under `/usr/sbin`, `/sbin` or `/bin`. BusyBox applet availability is **not established**.
@@ -56,25 +56,39 @@ Confirmed while stock Linux was running:
 
 - **MEMGETINFO** independently reports NAND type 4, 4,096-byte pages, 128-byte OOB areas, 262,144-byte eraseblocks, and all four expected MTD sizes.
 - **ECCGETSTATS** reports zero corrected errors, uncorrectable errors, badblocks and bad-block table blocks.
-- **MEMGETBADBLOCK checked all 512 physical eraseblocks** (4 + 12 + 4 + 492) and reported 0 badblocks with 0 ioctl errors. This strengthens the driver's zero-badblock observation; it does **not** provide a raw physical page/OOB capture or independent recovery test.
-- **MEMREADOOB64 succeeded for the first page of mtd0ro (boot0).** Its 128-byte result was transferred to the private Windows oob-pilot directory and independently checked for length and SHA-256. The bytes are **not** uploaded or documented here.
+- **MEMGETBADBLOCK checked all 512 MTD erase units** (4 + 12 + 4 + 492) and reported 0 badblocks with 0 ioctl errors. This strengthens the driver's zero-badblock observation; it does **not** provide a raw physical page/OOB capture or independent recovery test.
+- **MEMREADOOB64 returned success for the first requested OOB offset of mtd0ro (boot0).** Its 128-byte result was transferred to the private Windows oob-pilot directory and independently checked for length and SHA-256. The bytes are **not** uploaded or documented here.
 - **MEMREADOOB64 on mtd3ro (sys) did not succeed:** the first attempt reported EINVAL (errno 22). A later attempt reported Segmentation fault, then further shell calls timed out. The vendor ADB shell sometimes reports host exit status 0 even when the remote command failed. **Never treat ADB host exit status alone as evidence an OOB read succeeded; require an explicit verified success marker and complete host file.**
 - The Windows Wi-Fi recovery supervisor restored the original network after each cycle. After the OOB errors, a separate **HTTP-only connectivity test** reconnected to the dongle, confirmed its management TCP port 80 reachable, executed **no on-device commands**, and restored normal Wi-Fi successfully.
 - Because of the EINVAL, segmentation fault, and ADB timeouts, **further OOB operations are disabled in the Windows diagnostic workflow pending vendor driver/ABI review**. Do not re-run the previous OOB pilot or interpret the single successful boot0 page as a complete physical NAND backup.
 
 The initial ARM probe artifact's SHA-256 was independently checked against CI before use. The Windows diagnostic workflow now defaults to geometry/badblock-only probing.
 
-**Recovery gate remains closed:** complete ECC-corrected MTD backups and a driver-reported bad-block map exist, but full NAND spare/OOB bytes, the chip ID, verified boot-ROM flash formatting and an independently tested restore method still do not.
+**Recovery gate remains closed:** complete ECC-corrected MTD backups and an MTD-level bad-block scan exist, but full NAND spare/OOB bytes, the chip ID, verified boot-ROM flash formatting and an independently tested restore method still do not.
 
 ## Offline bootloader redundancy verification (2026-11-18)
 
 We examined the **existing ECC-corrected** private Boot0 (MTD0) and U-Boot (MTD1) backups without contacting the dongle. `tools/carlinkit-diag/verify-sunxi-boot-copies.py` independently checked the layout with size/magic guards, full-slot byte comparisons, and Boot0 checksums:
 
-- **Boot0:** exactly eight **identical 128 KiB slots** in the 1 MiB MTD0 partition, beginning at offsets 0, 128, 256, 384, 512, 640, 768 and 896 KiB. Each contains a 45,056-byte `eGON.BT0` boot image with a valid eGON word-sum checksum. Since NAND eraseblocks are 256 KiB, **two slots share each eraseblock**; do not assume they can be rewritten independently.
+- **Boot0:** exactly eight **identical 128 KiB slots** in the 1 MiB MTD0 partition, beginning at offsets 0, 128, 256, 384, 512, 640, 768 and 896 KiB. Each contains a 45,056-byte `eGON.BT0` boot image with a valid eGON word-sum checksum. Given the vendor driver's two-physical-block simulation, these 128 KiB Boot0 slots **may each occupy one physical eraseblock**. Do not assume physical placement or independently writable slots without verifying actual chip geometry and BootROM mapping.
 - **U-Boot:** exactly three **byte-identical 1 MiB regions** in the 3 MiB MTD1 partition at offsets 0, 1 MiB and 2 MiB. Each starts with `sunxi-package`. This validates redundancy and headers but does not yet establish an internal package checksum, signature, or verified flash format.
 - The verification script also includes corruption-detection self-tests run in CI. It prints only structure and validation results; it never uploads, extracts or discloses private firmware or factory data.
 
 This redundancy is useful for reasoning about the stock boot ROM and backup fidelity, **not** an authorization to flash. ECC spare/OOB, exact NAND chip identity, BROM address/remap semantics and an independently tested restoration path remain unresolved.
+
+## Allwinner Linux 4.9.191 source audit and corrected geometry (2026-11-18)
+
+The public [TinyVision vendor kernel source](https://github.com/YuzukiHD/TinyVision/tree/main/kernel/linux-4.9) is **also version 4.9.191**, matching our stock kernel's version number. This does **not** prove identical Carlinkit patches/configuration, but it provides the full MTD ioctl, Allwinner SPI-NAND physical and logical driver sources previously missing.
+
+**Likely virtualised MTD geometry:** `CONFIG_AW_SPINAND_SIMULATE_MULTIPLANE` defaults to enabled in [the vendor Kconfig](https://github.com/YuzukiHD/TinyVision/blob/main/kernel/linux-4.9/drivers/mtd/awnand/spinand/Kconfig). [`physic/id.c`](https://github.com/YuzukiHD/TinyVision/blob/main/kernel/linux-4.9/drivers/mtd/awnand/spinand/physic/id.c) explicitly doubles the *physical* page size and OOB size when the option is enabled; its logical block size likewise uses doubled page size. [`sunxi-core.c`](https://github.com/YuzukiHD/TinyVision/blob/main/kernel/linux-4.9/drivers/mtd/awnand/spinand/sunxi-core.c) assigns those dimensions to `mtd->writesize`, `oobsize`, and `erasesize`. The driver treats the boot areas below `get_sys_part_offset()` as physical-page I/O, whereas `sys` uses simulated super-page reads. Thus our live 4 KiB/128 B/256 KiB MTD values are **consistent with a physical 2 KiB page, 64 B spare, 128 KiB block, 128 MiB NAND chip**. The exact model/ID and the *stock* config option remain unverified.
+
+In particular, the eight exact Boot0 copies found every **128 KiB** are consistent with distinct physical 128 KiB blocks, rather than proving two copies share one eraseblock. The previous 512-check bad-block count refers to the **MTD namespace**, not necessarily 512 individually checked physical eraseblocks; the driver can combine physical blocks and use different indexing below the `sys` offset. The current read-only backups still have value, but **are not direct physical NAND images**.
+
+**Strong OOB ioctl bug candidate:** [`mtdchar.c`](https://github.com/YuzukiHD/TinyVision/blob/main/kernel/linux-4.9/drivers/mtd/mtdchar.c) creates an *uninitialised* `struct mtd_oob_ops ops;` in `mtdchar_readoob()`, sets OOB fields, but does **not** initialise `ops.len`. [`mtdcore.c`](https://github.com/YuzukiHD/TinyVision/blob/main/kernel/linux-4.9/drivers/mtd/mtdcore.c) resets only returned lengths, not the requested data length. The vendor's `aw_spinand_read_oob()` checks `ops->len` and uses it to drive the page-reading loop, making garbage `ops.len` a plausible source of unpredictable `EINVAL` and failures in an OOB-only call. This is also present in the upstream Linux v4.9 `mtdchar.c`; modern upstream initialises the structure. **The installed Carlinkit binary has not been proven to contain that exact code.** Further OOB ioctls remain disabled.
+
+The vendor [`sunxi-debug.c`](https://github.com/YuzukiHD/TinyVision/blob/main/kernel/linux-4.9/drivers/mtd/awnand/spinand/sunxi-debug.c) registers a potentially useful **read-only** sysfs path `/sys/nand_driver0/arch`, showing the driver-selected *model*, `NandID`, physical sector count, pages/block and physical block count; `/sys/nand_driver0/version` reports driver version. Reading these files, **if present on stock**, should precede any lower-level probing. No such read was performed as part of this audit.
+
+**OOB qualification:** the vendor driver exposes `AW_OOB_SIZE_PER_PHY_PAGE=16` bytes of ECC-protected user spare per physical page by default and a configurable, default-disabled raw spare mode. Consequently, receiving **128 bytes** from `MEMREADOOB64` does not establish capture of the **128 raw OOB bytes of one logical page**; the request might span several pages of user spare. Do not treat the earlier 128-byte `boot0` result as recovery-grade OOB.
 
 ## Safe preparation sequence
 

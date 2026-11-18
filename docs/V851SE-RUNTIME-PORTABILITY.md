@@ -60,9 +60,12 @@ With a normal Rust/C++ toolchain and native dependencies from the engine's `Dock
 cargo test --locked -p catplay_iap2_link --lib
 cargo test --locked -p catplay_plist --tests
 cargo test --locked -p catplay_c2a --lib --no-default-features runtime_adapter_tests
+# Smaller portable feature sets, independently checked on DawnHA:
+cargo check --locked -p catplay_iap2_link --no-default-features --features std,lingo
+cargo check --locked -p catplay_plist --no-default-features
 ```
 
-On the DawnHA shell, the first two commands passed **40/40** and **54/54**, respectively, with an isolated Rust 1.100.0 + Zig 0.14.1 toolchain under `/data/workspace/v851se-runtime-tooling`. Full app tests could not run in that minimal local host: missing native `pkg-config`/DBus development files. Engine GitHub Actions `V851SE runtime host tests (no device)` installs native deps to execute the full app gate. Its initial run at `aefa912` passed protocol fixtures but failed on Ubuntu's TurboJPEG 2.1.5; engine commit `53cc05a` reuses the engine `Dockerfile.ci` procedure to build TurboJPEG 3.0.1. The subsequent `376143d` fixes the async Bluetooth handler compile error found in CI. **CI app test should not be considered passing without a completed green run.**
+On the DawnHA shell, the first two commands passed **40/40** and **54/54**, respectively, with an isolated Rust 1.100.0 + Zig 0.14.1 toolchain under `/data/workspace/v851se-runtime-tooling`. Full app tests could not run in that minimal local host: missing native `pkg-config`/DBus development files. Engine GitHub Actions `V851SE runtime host tests (no device)` installs native deps to execute the full app gate. Its initial run at `aefa912` passed protocol fixtures but failed on Ubuntu's TurboJPEG 2.1.5; engine commit `53cc05a` reuses the engine `Dockerfile.ci` procedure to build TurboJPEG 3.0.1. The subsequent `376143d` fixes the async Bluetooth handler compile error found in CI. **CI app test should not be considered passing without a completed green run.** Full `catplay_iap2_link --no-default-features` **without `std`** does not currently compile (i128 clock arithmetic vs `Duration`, and ungated `Legacy` variant). This is an upstream feature-set limitation, **not** required by the Linux/Yocto V851SE binary, which uses `std` and `lingo`.
 
 Integration bundle milestone, run in firmware checkout:
 

@@ -111,6 +111,8 @@ def check() -> None:
             'Peripheral USB controller disabled')
     require('dr_mode = "peripheral"' in node_header(dts, 'usb_otg'),
             'CarPlay USB gadget currently expects peripheral mode')
+    require(machine.splitlines().count('PREFERRED_PROVIDER_libgcc:v851se = "compiler-rt"') == 1,
+            'Keep V851SE-only compiler-rt preference verified by integration CI')
     require('LINUX_VERSION = "7.2.13"' in recipe,
             'Kernel version changed: re-review feature/driver matrix')
     print('V851SE Linux/board source invariants: PASS (static only; no kernel/DT build or hardware validation)')

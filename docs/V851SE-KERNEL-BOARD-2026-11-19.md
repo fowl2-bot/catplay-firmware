@@ -37,3 +37,27 @@
 ## Required Yocto proof (integration-owned CI)
 
 After the integration stream wires a **build-only** branch dispatch, use existing `.ci/build-fw.py` and pinned CatPlay engine bundle with `--machine v851se-yunlian --targets virtual/kernel v851s3-dtb` in the pinned Docker BitBake image. Preserve logs and capture the **resolved** `linux-sunxi` `.config`, `Image`, `System.map`, and resulting `v851se-yunlian.dtb`; run both new checks against that output and review any kernel `olddefconfig` changes. Do not package or publish as flashable. A green source/DT smoke test does not prove a valid kernel build, module ABI, AIC firmware support, boot, NAND restore or CarPlay.
+
+## 08:50 AEDT coordinator checkpoint — integration of machine/toolchain policy
+
+The integration branch at `22d12c5` added **only** `PREFERRED_PROVIDER_libgcc:v851se = "compiler-rt"` to this kernel-owned machine file. It is required because the Cortex-A7 board's `armv7a` tune does not match the existing `:armv7ve` provider override. [Full-image run #44396037924](https://github.com/fowl2-bot/catplay-firmware/actions/runs/44396037924) no longer reproduced the `libgcc` / `compiler-rt` sysroot collision. The **new** first failing task was `libstd-rs_1.94.1:do_compile`: LLVM could not soften an operand and inline `.thumb` failed under `arm-oe-linux-musleabihf`. Kernel branch now preserves the exact **V851SE-specific** provider preference independently; it does not modify the shared distro and does not fix Rust itself. The coordinator retains integration ownership of subsequent toolchain work. Do not overwrite this preference during conflict resolution or merge whole stream branches automatically.
+
+### Post-build proof contract
+
+The repository now includes `.ci/check-v851se-kernel-artifacts.py` in addition to the existing static source and compiled-DTB checks. Once integration has a completed `virtual/kernel` and `v851s3-dtb` run using **the combined reviewed V851SE machine changes**, pass the **actual** kernel outputs, not base defconfig or synthetic placeholders:
+
+```sh
+python3 .ci/check-v851se-kernel-artifacts.py \
+  --config /actual/linux-sunxi/build/.config \
+  --image /actual/arch/arm/boot/Image \
+  --system-map /actual/linux-sunxi/build/System.map \
+  --dtb /actual/v851se-yunlian.dtb
+```
+
+The paths above are placeholders; discover exact BitBake paths from `bitbake -e linux-sunxi` (`B`, `D`, `DEPLOY_DIR_IMAGE`) and the task logs. The script fails on missing/duplicate required resolved symbols, unexpected MUSB/SDIO/configfs/NAND flags, CMA other than 16 MiB, missing/mismatched compiled board DT, malformed `System.map`, and kernel `Image` or linked BSS/`_end` extending into the **provisional** FDT address `0x43000000`. It checks that FDT bytes fit below the end of physical RAM `0x44000000`, hashes outputs and prints exact bounds. This is only an **offline artifact contract**; it cannot prove that FIT/U-Boot/SPL/initrd allocations or Linux runtime memblock/CMA reservations are safe.
+
+Run host fixture checks with `python3 .ci/check-v851se-kernel-artifacts-test.py -v` (9 positive/negative tests). An end-to-end *host-only synthetic* invocation, using a standalone-compiled public DTB plus a deliberately fabricated Image, `.config` and `System.map`, exercised the actual DTB parser. This synthetic test **must not** be reported as a real Linux kernel build or boot success.
+
+### Linux ARM mode versus Rust userspace ISA
+
+The shared V851S defconfig describes `CONFIG_CPU_V7=y`, `CONFIG_ARM_THUMB=y`, `CONFIG_AEABI=y`, `CONFIG_VFP=y`, `CONFIG_VFPv3=y`, `CONFIG_NEON=y`, with `# CONFIG_THUMB2_KERNEL is not set`. The latter is **not** evidence that Cortex-A7 userspace cannot execute Thumb-2: it only determines the *kernel image* instruction mode. Integration's `cortexa7t2hf-neon` / `arm-oe-linux-musleabihf` Rust compiler failure must be examined in the Rust target specification and compiler flags, not by changing `CONFIG_THUMB2_KERNEL` in Linux. See the integration mailbox for exact Rust stderr. No kernel ISA configuration was changed by this stream.

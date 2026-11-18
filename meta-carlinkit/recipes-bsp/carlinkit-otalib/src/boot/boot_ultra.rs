@@ -5,7 +5,7 @@ use crate::{
     boot::{
         boot_params::BootParams,
         boot_persist::{mount_persist_overlays, mount_persist_with_fallback},
-        boot_platform::{BootPlatform, BootTarget},
+        boot_platform::{Boot, BootPlatform, BootTarget},
         boot_radio::BootRadio,
         catplay::{CatPlay, CatplayConfig},
         hostapd::{Hostapd, HostapdConfigParams, P2P_ULTRA, match_hostapd_template},
@@ -24,6 +24,16 @@ use heapless::format;
 pub struct BootUltra(());
 
 impl BootUltra {
+    fn start_recovery_if_configured(boot: &Boot<'_>) -> bool {
+        if let Some((udc, role_switch)) = boot.recovery_io() {
+            RecoveryGadget::start_best_effort(udc, role_switch);
+            true
+        } else {
+            dmesg!("[boot] USB recovery deferred: board UDC/role-switch not verified");
+            false
+        }
+    }
+
     pub fn boot_early() {
         Watchdog::start_best_effort();
 
@@ -55,8 +65,8 @@ impl BootUltra {
 
                 v.params()
             }
-            v @ BootPlatform::V851 => {
-                dmesg!("[boot] Platform: V851S");
+            v @ (BootPlatform::V851 | BootPlatform::V851SeYunlian) => {
+                dmesg!("[boot] Platform: {v:?}");
                 if let Some(_fork_guard) = SystemUtil::fork_guard() {
                     dmesg!("[boot] Modprobing sunxi-mmc");
                     let _ = ModprobeUtil::modprobe("sunxi-mmc");
@@ -188,15 +198,21 @@ impl BootUltra {
 
         let mut recovery_gadget_started = false;
         let g_iphone_params = if target == BootTarget::CatPlay {
-            Some(match boot.main_rs_name {
-                Some(rs_name) => format!(256; "udc_name={} device_name=default rs_name={}", boot.main_udc, rs_name),
-                None => format!(256; "udc_name={} device_name=default", boot.main_udc),
-            }.expect("g_iphone args too long"))
+            boot.carplay_io().map(|(udc, _, _)| {
+                match boot.main_rs_name {
+                    Some(rs_name) => format!(256; "udc_name={} device_name=default rs_name={}", udc, rs_name),
+                    None => format!(256; "udc_name={} device_name=default", udc),
+                }.expect("g_iphone args too long")
+            })
         } else {
             None
         };
 
-        if target == BootTarget::CatPlay {
+        if target == BootTarget::CatPlay && boot.carplay_io().is_none() {
+            dmesg!("[boot] CatPlay disabled: USB UDC or MFi signer bus/address is unverified");
+        }
+
+        if target == BootTarget::CatPlay && boot.carplay_io().is_some() {
             dmesg!("[boot] Loading g_iphone");
             if g_iphone_start_delay == 0 {
                 if let Some(params) = g_iphone_params.as_ref() {
@@ -210,13 +226,14 @@ impl BootUltra {
             }
         } else if target == BootTarget::Recovery {
             dmesg!("[boot] Starting USB recovery gadget");
-            RecoveryGadget::start_best_effort(boot.main_udc, boot.main_role_switch);
-            recovery_gadget_started = true;
+            recovery_gadget_started = Self::start_recovery_if_configured(&boot);
         }
 
         mount_persist_overlays();
 
-        if target == BootTarget::CatPlay {
+        if target == BootTarget::CatPlay
+            && let Some((udc, mfi_bus, mfi_dev_addr)) = boot.carplay_io()
+        {
             if persist_config.log_persist {
                 if SystemUtil::run_shell("cat /proc/kmsg >> /persist/dmesg.log 2>&1 &").is_err() {
                     dmesg!("[boot] Failed to start persistent kernel log capture");
@@ -241,13 +258,13 @@ impl BootUltra {
                 wlan_dev: if boot.p2p_catplay { p2p0 } else { wlan0 },
                 hci_dev: hci0,
                 name,
-                udc: boot.main_udc,
+                udc,
                 udc_extra: boot.extra_udc,
-                mfi_bus: boot.mfi_bus,
-                mfi_dev_addr: boot.mfi_dev_addr,
+                mfi_bus,
+                mfi_dev_addr,
                 // Yunlian's AP must not expose the MFi signer. Loopback allows
                 // any future local RPC consumer without changing other boards.
-                mfi_server_bind: if BootPlatform::is_v851se_yunlian() {
+                mfi_server_bind: if boot.platform == BootPlatform::V851SeYunlian {
                     "127.0.0.1:9000"
                 } else {
                     "0.0.0.0:9000"
@@ -348,7 +365,7 @@ impl BootUltra {
             false => {
                 dmesg!("[boot] Failed radio start; starting USB recovery gadget");
                 if !recovery_gadget_started {
-                    RecoveryGadget::start_best_effort(boot.main_udc, boot.main_role_switch);
+                    Self::start_recovery_if_configured(&boot);
                 }
             }
         }
@@ -365,7 +382,7 @@ impl BootUltra {
             });
             if test.is_err() {
                 dmesg!("[boot] Hostapd has crashed post-start! Starting recovery...");
-                RecoveryGadget::start_best_effort(boot.main_udc, boot.main_role_switch);
+                Self::start_recovery_if_configured(&boot);
             } else {
                 dmesg!("[boot] Hostapd seems stable, no need to start recovery")
             }

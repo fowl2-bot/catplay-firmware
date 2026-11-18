@@ -8,14 +8,16 @@ use heapless::{String, Vec};
 const READAHEAD_PATH_LEN: usize = 512;
 const READAHEAD_PATHS_MAX: usize = 24;
 
+#[derive(Debug, PartialEq, Eq)]
 pub enum BootPlatform {
     Imx,
     Ingenic,
     V821,
     V851,
+    V851SeYunlian,
 }
 
-#[derive(PartialEq, Eq, Debug)]
+#[derive(PartialEq, Eq, Debug, Clone, Copy)]
 pub enum BootTarget {
     Recovery,
     CatPlay,
@@ -23,14 +25,16 @@ pub enum BootTarget {
 
 pub struct Boot<'a> {
     pub target: BootTarget,
-    pub main_udc: &'a str,
+    // A missing device-mode controller is not a reference-board UDC guess.
+    pub main_udc: Option<&'a str>,
     // Optional g_iphone override; None preserves its legacy UDC mapping.
     pub main_rs_name: Option<&'a str>,
-    pub main_role_switch: &'a str,
+    pub main_role_switch: Option<&'a str>,
     pub extra_udc: Option<&'a str>,
     pub readahead: Vec<String<READAHEAD_PATH_LEN>, READAHEAD_PATHS_MAX>,
-    pub mfi_bus: &'a str,
-    pub mfi_dev_addr: &'a str,
+    // V851SE signer bus/address are unverified; absence must block startup.
+    pub mfi_bus: Option<&'a str>,
+    pub mfi_dev_addr: Option<&'a str>,
     pub sysctls: &'a [(&'a str, &'a str)],
     pub platform: BootPlatform,
 
@@ -85,13 +89,13 @@ impl BootPlatform {
     pub fn boot_params_imx() -> Boot<'static> {
         Boot {
             target: read_boot_target_from_cmdline(),
-            main_udc: "ci_hdrc.1",
+            main_udc: Some("ci_hdrc.1"),
             main_rs_name: None,
-            main_role_switch: "ci_hdrc.1",
+            main_role_switch: Some("ci_hdrc.1"),
             extra_udc: Some("ci_hdrc.0"),
             readahead: Vec::new(),
-            mfi_bus: "1",
-            mfi_dev_addr: "0x11",
+            mfi_bus: Some("1"),
+            mfi_dev_addr: Some("0x11"),
             sysctls: &[
                 ("net.ipv4.tcp_rmem", "4096 262144 16777216"),
                 ("net.ipv4.tcp_wmem", "4096 262144 16777216"),
@@ -146,13 +150,13 @@ impl BootPlatform {
 
         Boot {
             target: read_boot_target_from_cmdline(),
-            main_udc: "13500000.usb",
+            main_udc: Some("13500000.usb"),
             main_rs_name: None,
-            main_role_switch: "13500000.usb",
+            main_role_switch: Some("13500000.usb"),
             extra_udc: None,
             readahead,
-            mfi_bus: "0",
-            mfi_dev_addr: "0x10",
+            mfi_bus: Some("0"),
+            mfi_dev_addr: Some("0x10"),
             sysctls: &[
                 ("net.core.netdev_max_backlog", "512"),
                 ("net.ipv4.tcp_moderate_rcvbuf", "1"),
@@ -212,13 +216,13 @@ impl BootPlatform {
 
         Boot {
             target: read_boot_target_from_cmdline(),
-            main_udc: "musb-hdrc.1.auto",
+            main_udc: Some("musb-hdrc.1.auto"),
             main_rs_name: None,
-            main_role_switch: "44100000.usb",
+            main_role_switch: Some("44100000.usb"),
             extra_udc: None,
             readahead,
-            mfi_bus: "1",
-            mfi_dev_addr: "0x11",
+            mfi_bus: Some("1"),
+            mfi_dev_addr: Some("0x11"),
             sysctls: &[
                 ("net.core.netdev_max_backlog", "512"),
                 ("net.ipv4.tcp_moderate_rcvbuf", "1"),
@@ -247,13 +251,13 @@ impl BootPlatform {
     pub fn boot_params_v851() -> Boot<'static> {
         Boot {
             target: read_boot_target_from_cmdline(),
-            main_udc: "musb-hdrc.2.auto",
+            main_udc: Some("musb-hdrc.2.auto"),
             main_rs_name: Some("4100000.usb"),
-            main_role_switch: "4100000.usb",
+            main_role_switch: Some("4100000.usb"),
             extra_udc: None,
             readahead: Vec::new(),
-            mfi_bus: "3",
-            mfi_dev_addr: "0x10",
+            mfi_bus: Some("3"),
+            mfi_dev_addr: Some("0x10"),
             sysctls: &[
                 ("net.core.netdev_max_backlog", "512"),
                 ("net.ipv4.tcp_moderate_rcvbuf", "1"),
@@ -275,6 +279,21 @@ impl BootPlatform {
             p2p_without_hostapd: true,
             p2p_catplay: false,
         }
+    }
+
+    /// The V851S3 reference board has a specific UDC and licensed signer.
+    /// Neither controller name nor signer bus/address has been established
+    /// for Yunlian. Do not start CatPlay/g_iphone or bind recovery USB until
+    /// these contracts have been validated and deliberately filled in.
+    pub fn boot_params_v851se_yunlian() -> Boot<'static> {
+        let mut boot = Self::boot_params_v851();
+        boot.platform = Self::V851SeYunlian;
+        boot.main_udc = None;
+        boot.main_rs_name = None;
+        boot.main_role_switch = None;
+        boot.mfi_bus = None;
+        boot.mfi_dev_addr = None;
+        boot
     }
 
     /// The Yunlian DT identifies this exact board, rather than every V851S3
@@ -328,6 +347,7 @@ impl BootPlatform {
             BootPlatform::Ingenic => Self::boot_params_ultra(),
             BootPlatform::V821 => Self::boot_params_v821(),
             BootPlatform::V851 => Self::boot_params_v851(),
+            BootPlatform::V851SeYunlian => Self::boot_params_v851se_yunlian(),
         }
     }
 
@@ -335,6 +355,9 @@ impl BootPlatform {
         #[cfg(target_arch = "riscv32")]
         return BootPlatform::V821;
 
+        if Self::is_v851se_yunlian() {
+            return BootPlatform::V851SeYunlian;
+        }
         if Self::is_v851() {
             return BootPlatform::V851;
         }
@@ -343,6 +366,16 @@ impl BootPlatform {
             true => BootPlatform::Ingenic,
             false => BootPlatform::Imx,
         }
+    }
+}
+
+impl<'a> Boot<'a> {
+    pub fn carplay_io(&self) -> Option<(&str, &str, &str)> {
+        Some((self.main_udc?, self.mfi_bus?, self.mfi_dev_addr?))
+    }
+
+    pub fn recovery_io(&self) -> Option<(&str, &str)> {
+        Some((self.main_udc?, self.main_role_switch?))
     }
 }
 
@@ -365,5 +398,37 @@ mod yunlian_identification_tests {
         assert!(!dt_has_compatible(b"other-catplay,v851se-yunlian\0", compatible));
         assert!(!dt_has_compatible(b"allwinner,sun8i-v853\0", compatible));
         assert!(!dt_has_compatible(b"", compatible));
+    }
+}
+
+#[cfg(test)]
+mod v851se_profile_tests {
+    use super::*;
+
+    #[test]
+    fn yunlian_profile_refuses_unverified_udc_and_mfi() {
+        let profile = BootPlatform::boot_params_v851se_yunlian();
+        assert_eq!(profile.platform, BootPlatform::V851SeYunlian);
+        assert!(profile.carplay_io().is_none());
+        assert!(profile.recovery_io().is_none());
+        assert_eq!(profile.main_udc, None);
+        assert_eq!(profile.mfi_bus, None);
+        assert_eq!(profile.mfi_dev_addr, None);
+        assert_eq!(profile.main_rs_name, None);
+        assert!(!profile.p2p_allow);
+    }
+
+    #[test]
+    fn reference_v851s3_keeps_original_verified_defaults_unchanged() {
+        let reference = BootPlatform::boot_params_v851();
+        assert_eq!(reference.platform, BootPlatform::V851);
+        assert_eq!(reference.carplay_io(), Some(("musb-hdrc.2.auto", "3", "0x10")));
+        assert_eq!(reference.recovery_io(), Some(("musb-hdrc.2.auto", "4100000.usb")));
+    }
+
+    #[test]
+    fn generic_soc_compatible_must_not_match_exact_yunlian_identity() {
+        assert!(dt_has_compatible(b"allwinner,sun8i-v853\0", b"allwinner,sun8i-v853"));
+        assert!(!dt_has_compatible(b"allwinner,sun8i-v853\0", b"catplay,v851se-yunlian"));
     }
 }

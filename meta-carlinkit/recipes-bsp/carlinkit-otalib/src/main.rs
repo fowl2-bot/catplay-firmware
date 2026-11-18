@@ -379,8 +379,12 @@ pub unsafe extern "C" fn main(_argc: i32, _argv: *const *const u8) -> i32 {
         }
         "gadget" => {
             let boot = BootPlatform::detect().params();
-            RecoveryGadget::start_best_effort(boot.main_udc, boot.main_role_switch);
-            println!("... recovery gadget was started if possible");
+            if let Some((udc, role_switch)) = boot.recovery_io() {
+                RecoveryGadget::start_best_effort(udc, role_switch);
+                println!("... recovery gadget was started if possible");
+            } else {
+                println!("USB recovery unavailable: board UDC/role-switch not verified");
+            }
         }
         "ultraboot" => {
             BootUltra::boot_early();

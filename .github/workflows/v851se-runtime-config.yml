@@ -25,6 +25,18 @@ jobs:
         run: |
           cargo test --locked --manifest-path meta-carlinkit/recipes-bsp/carlinkit-otalib/Cargo.toml \
             --lib boot::catplay::catplay_formatter::
+      - name: Verify Yunlian fail-closed hardware profile and V851S3 compatibility
+        run: |
+          cargo test --locked --manifest-path meta-carlinkit/recipes-bsp/carlinkit-otalib/Cargo.toml \
+            --lib boot::boot_platform::
+      - name: Check DHCP launch failure propagation
+        run: |
+          cargo test --locked --manifest-path meta-carlinkit/recipes-bsp/carlinkit-otalib/Cargo.toml \
+            --lib boot::udhcpd::
+      - name: Compile boot entrypoints (not a target hardware build)
+        run: |
+          cargo check --locked --manifest-path meta-carlinkit/recipes-bsp/carlinkit-otalib/Cargo.toml \
+            --bins
       - name: Verify exact device-tree compatibility match
         run: |
           cargo test --locked --manifest-path meta-carlinkit/recipes-bsp/carlinkit-otalib/Cargo.toml \

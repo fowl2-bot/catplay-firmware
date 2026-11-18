@@ -36,7 +36,7 @@ submodules; or on a suitably provisioned Linux/Docker host:
     git -C catplay-source checkout 54ab42d657330d49eacb13099de6563a2922a240
     bash meta-catplay/scripts/create-src-bundle.sh "$PWD/catplay-source"
     python3 .ci/check-v851se-config.py
-    python3 -m unittest discover -s .ci/tests -p 'test_v851se_image_manifest.py' -v
+    python3 -m unittest discover -s .ci/tests -p 'test_v851se_*.py' -v
     python3 .ci/build-fw.py --firmware-dir "$PWD" --alias v851se-local \
       --machine v851se-yunlian --target c2a-system-bundle \
       --target virtual/bootloader --target virtual/dtb \
@@ -68,9 +68,13 @@ hostapd, BlueZ and kernel modules. SHA-256 and sizes accompany every
 exported file. A failure cannot be relabelled a green build by caching or
 artifact extraction.
 
-The artifacts are GitHub **workflow run artifacts**, never GitHub
-Releases. Each is explicitly marked NOT FLASHABLE. No stock/private
-NAND data, pairing secrets or machine backups are copied to CI.
+The public artifacts are GitHub **workflow run artifacts**, never GitHub
+Releases. Each is explicitly marked NOT FLASHABLE. The full EROFS/UBI
+images are built and hashed inside the runner but NOT uploaded: AIC8800
+opaque radio firmware redistribution rights are unconfirmed, so only the
+board DTB, kernel FIT, experimental U-Boot component and metadata may be
+publicly downloaded. No stock/private NAND data, pairing secrets or
+machine backups are copied to CI.
 
 ## Remaining validation gates
 

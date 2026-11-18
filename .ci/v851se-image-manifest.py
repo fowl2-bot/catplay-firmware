@@ -164,6 +164,7 @@ def generate(args: argparse.Namespace) -> int:
             "Raw SPI-NAND identification, ECC, layout and recovery unverified",
             "Artifact hashes do not imply bit-for-bit reproducibility across independent clean builds",
             "Build artifacts are experimental CI evidence, not installation or release files",
+            "EROFS/UBI/full-image binaries with opaque AIC8800 radio firmware are withheld from public artifacts pending redistribution review",
         ],
     }
     (output / "manifest.json").write_text(json.dumps(result, indent=2, sort_keys=True) + "\n")

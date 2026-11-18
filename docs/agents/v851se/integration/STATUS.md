@@ -6,6 +6,10 @@
 - Added full-image CI workflow: c2a-system-bundle, virtual/bootloader, virtual/dtb; pinned Yocto submodules and CatPlay engine.
 - Added V851SE-only CatPlay application and gadget driver inclusion to immutable initrd image without copying the reference board's NAND/OTA layout.
 - Added failure-preserving build report and fail-closed artifact validator (board DTB/FIT/EROFS/UBI signatures, deployed package manifest, U-Boot, SHA-256, source provenance, warnings, cache mode).
-- Local offline checks: python3 .ci/check-v851se-config.py PASS; 3 Python validator tests PASS; Python syntax PASS.
-- First CI result: pending first pushed run. This is not a claim of build success or device validity.
+- Local offline checks: python3 .ci/check-v851se-config.py PASS; 6 Python integration/publication tests PASS; Python syntax PASS.
+- Initial CI run #44338172844: pre-BitBake Docker builder FAILED on deadsnakes python3.13-venv HTTP 503 (Nov 19); report artifact and exact logs available. No BitBake recipe executed.
+- CI rerun #44339709129: deliberately cancelled before image publication after public-artifact licensing gate review.
+- Dockerfile now adds bounded APT retries; report distinguishes Docker preflight from BitBake recipe failure.
+- Public artifact staging now excludes full CatPlay initrd, UBI and opaque wireless blobs (AIC8800 redistribution rights unverified); image still built/validated/hashed within runner.
+- Next: push hardened publishing gate, observe first actual complete BitBake attempt, triage precise recipe failures. No full-image success yet.
 - Hardware: not accessed. Flash/release gate remains CLOSED.

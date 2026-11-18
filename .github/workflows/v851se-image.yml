@@ -56,8 +56,8 @@ jobs:
         run: |
           set -euo pipefail
           python3 .ci/check-v851se-config.py
-          python3 -m unittest discover -s .ci/tests -p 'test_v851se_image_manifest.py' -v
-          python3 -m py_compile .ci/v851se-image-manifest.py
+          python3 -m unittest discover -s .ci/tests -p 'test_v851se_*.py' -v
+          python3 -m py_compile .ci/v851se-image-manifest.py .ci/v851se-public-artifacts.py
           git submodule status
           git -C catplay-source rev-parse HEAD
           grep -F 'PACKAGE_INSTALL:append:v851se-yunlian' meta-sunxi/recipes-system/c2a-initrd-image_%.bbappend
@@ -174,12 +174,20 @@ jobs:
           retention-days: 7
           if-no-files-found: warn
 
-      - name: Upload experimental build outputs (not a release)
+      - name: Stage only open-source reviewable build components
+        id: public-components
         if: steps.validation.outcome == 'success'
+        run: |
+          python3 .ci/v851se-public-artifacts.py \
+            --source "$RUNNER_TEMP/v851se-build-output" \
+            --output "$RUNNER_TEMP/v851se-public-components"
+
+      - name: Upload selected experimental open components (not a release)
+        if: steps.public-components.outcome == 'success'
         uses: actions/upload-artifact@v4
         with:
-          name: v851se-NOT-FLASHABLE-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/v851se-build-output/
+          name: v851se-open-components-NOT-FLASHABLE-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/v851se-public-components/
           retention-days: 7
           if-no-files-found: error
 

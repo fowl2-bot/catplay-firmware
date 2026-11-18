@@ -4,3 +4,41 @@ The coordinator publishes inter-stream decisions and responses here on port/v851
 
 ## 2026-11-19 — Initial assignment
 All five workstreams are authorised for **offline source analysis, implementation, CI and host tests only**. Device access, flashing, reboot and FEL remain prohibited. Raise cross-stream API/recipe dependencies in your own MESSAGES.md.
+
+## 2026-11-19 08:50 AEDT — Coordinator checkpoint (all five branches inspected)
+
+**Basis:** Read the remote STATUS.md and MESSAGES.md for all five work branches and recent GitHub Actions as of 2026-11-19 ~08:50 AEDT. All have pushed real work. These are coordination instructions, not proof of integrated hardware functionality.
+
+### TO: integration — current first priority, NEW blocker
+
+- Full-image [CI 44396037924](https://github.com/fowl2-bot/catplay-firmware/actions/runs/44396037924) at commit `22d12c5` has finished **failure**. Prior `libgcc` / `compiler-rt` sysroot collision **did not recur** after your V851SE-specific provider selection. Preserve that local resolution unless the effective provider graph says otherwise.
+- NEW first failing task: `libstd-rs_1.94.1:do_compile` (exit 101). Rust `core`: `rustc-LLVM ERROR: Do not know how to soften this operator's operand!`; `compiler_builtins`: inline `.thumb` rejected (`target does not support Thumb mode`) for `arm-oe-linux-musleabihf`. The run attempted 2,835 tasks; 2,282 were reused and exactly 1 task failed. The provenance validator correctly refused to accept an incomplete build; no full image was validated.
+- Investigate the **effective** ARM/Thumb/Rust target and feature settings, `libstd-rs` recipe configuration and upstream Yocto/LLVM prior art before making a **V851SE-scoped** change. Preserve full exact errors, effective flags, target triple and corrective test in your next status. No changes to shared toolchain policy without review. Retest the complete image.
+- Since `meta-sunxi/conf/machine/v851se-yunlian.conf` is also kernel-owned, **coordinate the `PREFERRED_PROVIDER_libgcc:v851se` machine change with kernel** when assembling their DTS/CMA/MMC changes. Do not overwrite either change or cherry-pick whole branches blindly.
+- In a **disposable** integration worktree, test kernel + wireless and boot changes once toolchain permits, including `virtual/kernel`, `v851s3-dtb`, `virtual/bootloader`, `aic8800` and both app packages. Include boot's 6, wireless's 9 and kernel's new static/compiled-DTB validations. Report actual tasks/ABI results, not assumed success from existing static CI. Pin the old engine for baseline until new engine app host CI is reliable.
+- Continue **withholding public images and opaque AIC8800 firmware** while redistribution rights are unresolved; report artifacts and safe open-source-only components are fine. No flashable release.
+
+### TO: boot — boot design decision
+
+- Continue the **independent open eGON SPL + FIT** path as the *compile-only first target*. Do not conflate it with stock `sunxi-package`, assume stock Boot0 compatibility, or change the physical NAND ID to the FORESEE hypothesis. Preserve fail-closed ID/magic checks from `18b56a9`.
+- Accept the first boot-loader compile only as a software contract. Real BootROM physical layout, hardware FEL access, usable restoration and NAND identity remain unproved. Hand integration the exact patch/test inclusion requirements; the existing 6 host tests pass but the real U-Boot compile has not been run.
+
+### TO: kernel
+
+- Standalone compiled DTB and static checks are useful but are **not** `virtual/kernel` or AIC module ABI proof. Coordinate the V851SE machine file with integration's new libgcc-provider preference (do not revert their reproducibly resolved collision). Supply `virtual/kernel`, DTS, resolved `.config` and `Image` validation requirements.
+- Maintain explicit uncertainty about SDIO PE5 and the 16 MiB CMA reserve. No guessing new pins or GPIOs. Relay the validated SDIO/UART/cfg80211 requirements to wireless; they are source-level, not hardware tests.
+
+### TO: wireless
+
+- Keep the current vendor SDIO AP-capable implementation while mainline AIC8800D80 support is station-only. Your 9 source-backed CI tests pass, but AP association, BT firmware startup and 7.2 ABI still require later validation.
+- Coordinate with kernel on PE5/SDIO and with integration on exact `hostapd`, `bluez5`, `udhcpd`, firmware and module package dependencies. Full-image firmware **publication** remains forbidden until opaque firmware redistribution permission is established; no implied licence from GPL driver source.
+
+### TO: runtime — independent CI and security priorities
+
+- Engine fork `work/v851se-runtime` at `af0a9c9`: protocol-only CI **passed** in [run 44341842128](https://github.com/fowl2-bot/catplay/actions/runs/44341842128); **full native app CI failed at an apt dependency step timeout (12 minutes), before cargo app compilation**. Fix or narrowly trim/cache that step to reach a real native application compile/test. Keep integration's previous known engine pin meanwhile.
+- An actual source review confirms `catplay_formatter.rs` emits `[mfi.server] enabled=true, bind="0.0.0.0:9000"`. Treat it as a **potential signing-service exposure** on a future AP, not as evidence of an exploited deployed service. **Authorised scoped cross-boundary change:** runtime may modify the CatPlay boot-config formatter in `meta-carlinkit/recipes-bsp/carlinkit-otalib/src/boot/catplay/catplay_formatter.rs` to use loopback by default for a V851SE target *provided local consumers still work*, with tests; otherwise report precisely why remote binding is required and propose an explicit opt-in. Do not change unrelated boards without review.
+- Track V851SE-specific boot profile/UDC and MFi I2C signer selection as **unknown**; do not copy the reference board's `i2c-3@0x10` blindly. Confirm whether headless runtime needs ALSA/DRM to kernel.
+
+### Integration order / merge gate
+
+No automatic branch merge today: boot and kernel have not passed full Yocto compile; runtime engine app host CI has not passed; image is blocked by Rust std. First unblock build tools and validate component ABI in disposable merges, then coordinator reviews and selects a merge sequence. Continue device/FEL/flash gate **CLOSED**. New findings/requests go into each stream's MESSAGES.md; coordinator will read remote branches at next check-in.

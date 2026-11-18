@@ -136,6 +136,8 @@ class WirelessRecipeTest(unittest.TestCase):
         for target in ("aic8800", "hostapd", "bluez5", "busybox", "carlinkit-mini-nvram"):
             self.assertIn(f"--target {target}", workflow)
         self.assertNotIn("--target catplay", workflow)
+        self.assertIn("--artifacts-pattern 'tmp*/work/**/aic8800/*/image/lib/modules/**/*.ko'", workflow)
+        self.assertIn("tools/v851se-wireless/check_module_abi.py", workflow)
         self.assertIn("v851se-wireless-text-diagnostics", workflow)
         self.assertNotIn("--pack-artifacts", workflow)
 
@@ -238,6 +240,45 @@ class PinnedVendorSourceTest(unittest.TestCase):
         makefile = (src.parent / 'Makefile').read_text()
         self.assertIn('CONFIG_SDIO_SUPPORT =y', makefile)
         self.assertIn('CONFIG_SDIO_BT=n', makefile)
+
+    def test_expected_aic8800_module_outputs_are_declared(self) -> None:
+        # The module recipe's empty PN depends on OE-Core auto-split modules.
+        # Assert what Kbuild actually requests; this is NOT vermagic proof.
+        base = self.root / "src/SDIO/driver_fw/driver/aic8800"
+        makefile = (base / "Makefile").read_text()
+        for option, mod in (
+            ("CONFIG_AIC_WLAN_SUPPORT", "aic8800_bsp"),
+            ("CONFIG_AIC8800_WLAN_SUPPORT", "aic8800_fdrv"),
+            ("CONFIG_AIC8800_BTLPM_SUPPORT", "aic8800_btlpm"),
+        ):
+            self.assertRegex(makefile, rf"(?m)^{re.escape(option)}\s*:=\s*m$")
+            self.assertIn(f"{mod}/", makefile)
+            self.assertIn(f"{mod}/{mod}.ko", makefile)
+        fdrv = (base / "aic8800_fdrv/Makefile").read_text()
+        bsp = (base / "aic8800_bsp/Makefile").read_text()
+        self.assertIn("CONFIG_SDIO_BT=n", fdrv)
+        self.assertIn("CONFIG_SDIO_BT = n", bsp)
+        # AIC BSP provides BT firmware upload over SDIO while hci_uart
+        # handles the separate UART transport; no SDIO BT data module claimed.
+
+    def test_he_radiotap_zero_init_backport_applies(self) -> None:
+        patch = ROOT / "meta-carlinkit-mini/recipes-bsp/aic8800/files/he-radiotap-zero-init.patch"
+        self.assertIn("file://he-radiotap-zero-init.patch", RECIPE.read_text())
+        src = self.root / "src/SDIO/driver_fw/driver/aic8800/aic8800_fdrv/rwnx_rx.c"
+        self.assertIn("struct ieee80211_radiotap_he he;", src.read_text())
+        with tempfile.TemporaryDirectory() as td:
+            dest_dir = Path(td) / "aic8800_fdrv"
+            dest_dir.mkdir()
+            dest = dest_dir / "rwnx_rx.c"
+            shutil.copy2(src, dest)
+            command = ["git", "apply", str(patch)]
+            check = subprocess.run(["git", "apply", "--check", str(patch)], cwd=td,
+                                   capture_output=True, text=True)
+            self.assertEqual(0, check.returncode, check.stderr)
+            result = subprocess.run(command, cwd=td, capture_output=True, text=True)
+            self.assertEqual(0, result.returncode, result.stderr)
+            self.assertIn("struct ieee80211_radiotap_he he = {};", dest.read_text())
+            self.assertNotIn("struct ieee80211_radiotap_he he;", dest.read_text())
 
     def test_logger_name_security_backport_applies_to_pinned_vendor(self) -> None:
         # Backport of upstream ronnyf commits abca4eb18256 and d5ac2e268db5;

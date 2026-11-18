@@ -135,14 +135,25 @@ jobs:
             --target busybox \
             --target carlinkit-mini-nvram \
             --no-keep-container \
+            --artifacts-output "$RUNNER_TEMP/v851se-wireless-private-modules" \
+            --artifacts-pattern 'tmp*/work/**/aic8800/*/image/lib/modules/**/*.ko' \
             2>&1 | tee "$RUNNER_TEMP/v851se-wireless-build.log"
+
+      - name: Verify actual installed module set and vermagic
+        id: module_abi
+        if: steps.compile.outcome == 'success'
+        run: |
+          python3 tools/v851se-wireless/check_module_abi.py \
+            --root "$RUNNER_TEMP/v851se-wireless-private-modules" \
+            --report "$RUNNER_TEMP/wireless-report/aic8800-module-abi.json"
+          # Never upload the private module export, only the JSON metadata.
 
       - name: Publish diagnostic TEXT ONLY, never firmware or modules
         if: always()
         run: |
           mkdir -p "$RUNNER_TEMP/wireless-report"
-          printf 'branch=%s\ncommit=%s\ncompile_result=%s\nnot_flashable=true\n' \
-            "$GITHUB_REF_NAME" "$GITHUB_SHA" "${{ steps.compile.outcome }}" > "$RUNNER_TEMP/wireless-report/build-status.txt"
+          printf 'branch=%s\ncommit=%s\ncompile_result=%s\nabi_check_result=%s\nnot_flashable=true\n' \
+            "$GITHUB_REF_NAME" "$GITHUB_SHA" "${{ steps.compile.outcome }}" "${{ steps.module_abi.outcome }}" > "$RUNNER_TEMP/wireless-report/build-status.txt"
           if [ -f "$RUNNER_TEMP/v851se-wireless-build.log" ]; then
             tail -n 1000 "$RUNNER_TEMP/v851se-wireless-build.log" > "$RUNNER_TEMP/wireless-report/bitbake-tail.log"
           fi

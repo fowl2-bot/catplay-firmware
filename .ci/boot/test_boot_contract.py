@@ -1,0 +1,140 @@
+"""Offline source-contract regression checks; synthetic inputs only."""
+from __future__ import annotations
+
+import importlib.util
+from pathlib import Path
+import unittest
+
+CHECKER = Path(__file__).with_name("check-v851se-boot.py")
+spec = importlib.util.spec_from_file_location("v851se_boot_contract", CHECKER)
+assert spec and spec.loader
+contract = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(contract)
+
+
+class ContractTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.patch = contract.SPL_PATCH.read_text()
+        cls.defconfig = contract.DEFCONFIG.read_text()
+
+    def test_repository_contract(self) -> None:
+        result = contract.check_contract(self.patch, self.defconfig)
+        self.assertEqual(result["source_contract"].split()[0], "PASS")
+        self.assertFalse(result["flashable"])
+        self.assertFalse(result["stock_sunxi_package_supported_by_spl"])
+
+    def test_fail_open_id_regression(self) -> None:
+        bypass = self.patch.replace("+\t\tret = -ENODEV;", "+\t\t/* ret = -ENODEV;", 1).replace(
+            "+\t\tgoto out;\n+\t}\n\n+\tif (IS_ENABLED(CONFIG_SPL_SUNXI_SPI_NAND_QUAD))",
+            "+\t\tgoto out; */\n+\t}\n\n+\tif (IS_ENABLED(CONFIG_SPL_SUNXI_SPI_NAND_QUAD))", 1,
+        )
+        with self.assertRaisesRegex(AssertionError, "chip ID mismatch"):
+            contract.check_contract(bypass, self.defconfig)
+
+    def test_raw_fallback_regression(self) -> None:
+        guard = (
+            "+\t} else if (IS_ENABLED(CONFIG_SPL_LEGACY_IMAGE_FORMAT) &&\n"
+            "+\t\t   image_get_magic(header) == IH_MAGIC) {"
+        )
+        self.assertIn(guard, self.patch)
+        bypass = self.patch.replace(guard, "+\t} else {\n+\t\t/* bypass */", 1)
+        with self.assertRaisesRegex(AssertionError, "unknown payload"):
+            contract.check_contract(bypass, self.defconfig)
+
+    def test_patch_hunk_count_regression(self) -> None:
+        with self.assertRaisesRegex(AssertionError, "bad hunk counts"):
+            contract.verify_patch_hunks(self.patch.replace(
+                "@@ -411,3 +492,271 @@", "@@ -411,3 +492,272 @@", 1
+            ))
+
+    def test_raw_images_disabled_regression(self) -> None:
+        config = self.defconfig.replace(
+            "# CONFIG_SPL_RAW_IMAGE_SUPPORT is not set",
+            "CONFIG_SPL_RAW_IMAGE_SUPPORT=y",
+        )
+        self.assertNotEqual(config, self.defconfig)
+        with self.assertRaisesRegex(AssertionError, "raw-image fallback"):
+            contract.check_contract(self.patch, config)
+
+    def test_legacy_images_disabled_regression(self) -> None:
+        config = self.defconfig.replace(
+            "# CONFIG_SPL_LEGACY_IMAGE_FORMAT is not set",
+            "CONFIG_SPL_LEGACY_IMAGE_FORMAT=y",
+        )
+        self.assertNotEqual(config, self.defconfig)
+        with self.assertRaisesRegex(AssertionError, "FIT-only"):
+            contract.check_contract(self.patch, config)
+
+    def test_loader_legacy_gate_regression(self) -> None:
+        with_gate = "+\t} else if (IS_ENABLED(CONFIG_SPL_LEGACY_IMAGE_FORMAT) &&\n"
+        self.assertIn(with_gate, self.patch)
+        without_gate = self.patch.replace(with_gate, "+\t} else if (\n", 1)
+        with self.assertRaisesRegex(AssertionError, "unknown payload"):
+            contract.check_contract(without_gate, self.defconfig)
+
+    def test_unreviewed_raw_geometry_regression(self) -> None:
+        changed = self.defconfig.replace(
+            "CONFIG_SPL_SUNXI_SPI_NAND_PAGE_SIZE=4096",
+            "CONFIG_SPL_SUNXI_SPI_NAND_PAGE_SIZE=8192",
+        )
+        with self.assertRaisesRegex(AssertionError, "unreviewed NAND geometry"):
+            contract.check_contract(self.patch, changed)
+
+    def test_resolved_config_synthetic(self) -> None:
+        contract.check_resolved_config(self.defconfig, self.defconfig)
+
+    def test_resolved_config_rejects_enabled_raw(self) -> None:
+        corrupted = self.defconfig.replace(
+            "# CONFIG_SPL_RAW_IMAGE_SUPPORT is not set",
+            "CONFIG_SPL_RAW_IMAGE_SUPPORT=y",
+        )
+        with self.assertRaisesRegex(AssertionError, "resolved U-Boot config"):
+            contract.check_resolved_config(corrupted, self.defconfig)
+
+    def test_resolved_config_rejects_fit_hash_disabled(self) -> None:
+        corrupted = self.defconfig.replace(
+            "CONFIG_SPL_FIT_HASH_VERIFY=y",
+            "# CONFIG_SPL_FIT_HASH_VERIFY is not set",
+        )
+        with self.assertRaisesRegex(AssertionError, "resolved U-Boot config"):
+            contract.check_resolved_config(corrupted, self.defconfig)
+
+    def test_resolved_config_rejects_nand_id_drift(self) -> None:
+        corrupted = self.defconfig.replace(
+            "CONFIG_SPL_SUNXI_SPI_NAND_DEVID=0x81",
+            "CONFIG_SPL_SUNXI_SPI_NAND_DEVID=0x71",
+        )
+        with self.assertRaisesRegex(AssertionError, "resolved NAND config differs"):
+            contract.check_resolved_config(corrupted, self.defconfig)
+
+    def test_resolved_config_rejects_spl_sram_drift(self) -> None:
+        corrupted = self.defconfig.replace(
+            "CONFIG_SPL_TEXT_BASE=0x20060",
+            "CONFIG_SPL_TEXT_BASE=0x28060",
+        )
+        with self.assertRaisesRegex(AssertionError, "resolved boot memory config"):
+            contract.check_resolved_config(corrupted, self.defconfig)
+
+    def test_resolved_config_rejects_wrong_board(self) -> None:
+        corrupted = self.defconfig.replace(
+            'CONFIG_DEFAULT_DEVICE_TREE="sun8i-v851s-yunlian"',
+            'CONFIG_DEFAULT_DEVICE_TREE="sun8i-v851s-wooboobox-t2"',
+        )
+        with self.assertRaisesRegex(AssertionError, "resolved U-Boot tree"):
+            contract.check_resolved_config(corrupted, self.defconfig)
+
+    def test_physical_mapping_is_not_virtual_mapping(self) -> None:
+        p = contract.PHYSICAL_HYPOTHESIS
+        v = contract.STOCK_LOGICAL
+        self.assertEqual(p[0] * p[2] * p[3] // p[2], 128 * 1024 * 1024)
+        self.assertEqual(v[0] * v[3], 128 * 1024 * 1024)
+        self.assertEqual(p[0] * p[2] * p[4], 0x100000)
+        self.assertEqual(v[0] * v[2] * v[4], 0x100000)
+        self.assertEqual(p[0] * p[2] * p[5], 0x300000)
+        self.assertEqual(v[0] * v[2] * v[5], 0x300000)
+        self.assertNotEqual(p, v)
+
+
+if __name__ == "__main__":
+    unittest.main()

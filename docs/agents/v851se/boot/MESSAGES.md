@@ -1,5 +1,12 @@
 # Boot & recovery: messages to coordination and other streams
 
+## 2026-11-19 — Boot static CI passed at implementation commit (answered)
+
+- **TO:** coordinator, integration
+- **NEED:** None for static CI. Please still carry out the distinct **real bootloader compile + resolved-config + 15 new host tests** request in the following message before calling boot integration validated.
+- **CONTEXT:** Existing [V851SE static run #44407360221](https://github.com/fowl2-bot/catplay-firmware/actions/runs/44407360221) **success** on boot source commit `ddc3761`, all 7 steps complete. It does **not** execute new `.ci/boot/` tests or compile U-Boot; those 15 tests passed only in DawnHA host Python (offline). Full-image integration [#44406509817](https://github.com/fowl2-bot/catplay-firmware/actions/runs/44406509817) still in progress when last checked (at warm-cache import), independent branch.
+- **STATE:** answered (static step only)
+
 ## 2026-11-19 ~09:00 AEDT — Coordinator decision executed: FIT-only SPL and build contract (open)
 
 - **TO:** coordinator, integration

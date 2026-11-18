@@ -28,6 +28,7 @@
 ## Exact validation
 
 Latest `ddc3761`:
+- GitHub Actions [V851SE static #44407360221](https://github.com/fowl2-bot/catplay-firmware/actions/runs/44407360221) at `ddc37617984b9f2c974bf5cbd8104531057904b9` — **PASS**, all 7 workflow steps completed. This *existing* workflow checked board invariants, parser syntax and private blob patterns, **not** the new 15 host tests, actual resolved `.config`, or a U-Boot compile.
 - `PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s .ci/boot -p 'test_*.py' -v` — **15/15 PASS** (offline synthetic/source tests).
 - `PYTHONDONTWRITEBYTECODE=1 python3 .ci/boot/check-v851se-boot.py --json` — **PASS**, `resolved_config_validated=false`, `flashable=false`.
 - `python3 .ci/check-v851se-config.py` — **PASS**.

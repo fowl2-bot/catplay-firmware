@@ -3,7 +3,7 @@
 **2026-11-19 — host-only research and testing; NOT a device validation or flashable image.**
 
 Engine fork: `fowl2-bot/catplay`, `work/v851se-runtime` at
-[`a2db887124d66e1ff38ce6c0e5bc4e0bc2c1793e`](https://github.com/fowl2-bot/catplay/commit/a2db887124d66e1ff38ce6c0e5bc4e0bc2c1793e),
+[`121702b6d6f92d508a426461cb44cfc10282a5a8`](https://github.com/fowl2-bot/catplay/commit/121702b6d6f92d508a426461cb44cfc10282a5a8),
 which includes the Bluetooth portability implementation
 [`aefa912248e881e9598fd2cf8bc26be09a797c22`](https://github.com/fowl2-bot/catplay/commit/aefa912248e881e9598fd2cf8bc26be09a797c22).
 Upstream engine at `54ab42d657330d49eacb13099de6563a2922a240` remains the pinned baseline in `yocto-baseline.yml` until the image integration owner selects another revision.
@@ -108,3 +108,56 @@ Focused host Rust tests in `carlinkit_otalib` passed (formatter legacy + Yunlian
 Engine commit `9148d0e` adds a real local TCP listener test in `catplay_mfi` using a synthetic signer and the **production `MfiDeviceRemoteClient`** API. It exercises certificate read and challenge-response over `127.0.0.1` with no Apple credentials or hardware, and passed locally (1/1), then in engine CI's protocol job (run `44408401826`). The fake credentials are test-only and not a substitute for real MFi. Engine `a2db887` also corrects the Bluetooth adapter test's expectation for `macaddr`'s canonical uppercase formatting.
 
 Engine `9a329da`'s full native application CI (`44407174032`) reached full compilation and linkage, then ran the adapter tests: 1 passed, 1 failed because `macaddr` displays upper-case hex; this is a **test-only assertion**, fixed in `a2db887` and queued for rerun `44408526895`. The latest engine SHA retains source changes and uses a smaller native apt graph (no SDL2, ALSA, FFmpeg or system libturbojpeg-dev) and a freshly built TurboJPEG 3. Retain the existing image pin until a completed green run.
+
+## Continuation results — host CI green, board profile and startup gates
+
+**Supersedes earlier pending-CI notes above.** Full engine CI
+[44408526895](https://github.com/fowl2-bot/catplay/actions/runs/44408526895)
+and [44410663511](https://github.com/fowl2-bot/catplay/actions/runs/44410663511)
+both passed protocol and native `catplay_c2a` jobs. Latest engine `121702b`
+adds five MFi negative-path tests that reject oversized challenge lengths,
+malformed UTF-8, unexpected response statuses, missing addresses and absent
+TCP listeners; all six MFi tests (including the earlier positive synthetic
+server/client path) pass locally and in the engine protocol CI.
+
+A new **Yunlian-specific `BootPlatform::V851SeYunlian`** detects the exact
+`catplay,v851se-yunlian` compatible before falling back to generic V851S.
+It preserves normal V851S3 defaults only on that reference profile. Yunlian
+UDC, USB role-switch name and MFi I²C signer are represented as unavailable,
+**not guessed from reference hardware**, and block CatPlay/g_iphone and
+configfs USB recovery until verified. A functioning USB recovery path is
+therefore *not available* from this offline candidate, and this is not yet
+device/flash-ready. Coordination requires kernel/boot to supply exact names,
+interfaces and legitimate signer evidence before any change to that gate.
+
+The legacy auto-started `TelnetServer` port 4444 binds `INADDR_ANY` and
+executes `/bin/sh` for unauthenticated connections. Runtime firmware
+`92fa9a6` suppresses **automatic** Telnet on the Yunlian profile only;
+other families' legacy behavior and explicit CLI command are untouched.
+This is a source-observed potential vulnerability, not an incident report.
+
+Firmware `9a83e90` now propagates `wlan0`/`p2p0` link-up failures,
+`udhcpd` process failures and hostapd config write failures. Boot code still
+does not prove actual WPA association, DHCP lease, DBus readiness or multicast
+availability before signalling overall radio startup. Wireless gadget has
+its own waits, but device resets/restarts need later synthetic and target
+tests. Tests: boot platform **4**, DHCP **3**, hostapd **2**,
+configuration formatter **2**, deterministic source-bundle fixture **1**;
+host-compiled the boot binary entry point. Firmware CI
+[44411914029](https://github.com/fowl2-bot/catplay-firmware/actions/runs/44411914029)
+at `9a83e90` PASS. No real Yocto target ABI, device, or release proof.
+
+`create-src-bundle.sh` now uses sorted Git-visible tracked/modified/new
+source manifest, **not recursive checkout tar**; ignored generated files,
+including nested `target/`, and ignored firmware blobs are omitted. This
+preserves dirty development sources while avoiding machine-dependent artifacts.
+A throwaway Git repository test confirms repeatability across mtime changes.
+At latest engine `121702b`, generated real archives reproducibly hash:
+
+- `catplay.tar.gz`: `419fb1fb5270b1bafa1579a02d13ae8944d321696c0ef9f3a33937cca58878b4`
+- `catplay-g-iphone.tar.gz`: `304ff8ed7373d890e260ed265d754dad4c6eaafac0bd0a51eff02e1fdc85e812`
+
+Archives remain local and Git-ignored, and image `yocto-baseline.yml`
+still pins the older baseline engine `54ab42d`, pending a reviewed
+integration-owned change. No source archive, full image, opaque radio blob or
+flashable release was publicly uploaded by this stream.

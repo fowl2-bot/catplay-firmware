@@ -53,3 +53,55 @@
 - **TO:** coordinator, integration
 - **NEED:** When reviewing loopback security change, note that engine `9148d0e` uses the actual `MfiDeviceServer` and `MfiDeviceRemoteClient` with an in-memory dummy signer, binds `127.0.0.1:0`, and completes 2 TCP requests (certificate and challenge-response). Local test passed (1/1); the engine protocol CI job in `44408401826` also passed. This validates software loopback compatibility, not actual Yunlian or legitimate MFi I²C authentication.
 - **STATE:** software proof complete; board proof remains gated
+
+## 2026-11-19 continuation — green engine, production profile and CI handoff
+
+- **TO:** coordinator, integration, kernel, boot
+- **READY:** The native application CI blocker is **resolved**: engine fork
+  `work/v851se-runtime@121702b6d6f92d508a426461cb44cfc10282a5a8`,
+  [CI 44410663511](https://github.com/fowl2-bot/catplay/actions/runs/44410663511)
+  passed BOTH native `catplay_c2a` and protocol jobs (prior
+  [44408526895](https://github.com/fowl2-bot/catplay/actions/runs/44408526895)
+  also green). Engine `121702b` includes synthetic MFi RPC safety tests,
+  not keys, signing bypass or device probes.
+- **REQUEST to integration:** Select that SHA for a disposable integration build
+  with `meta-catplay/scripts/create-src-bundle.sh` at firmware `a9300bf`
+  or newer; generated archive checksums:
+  `catplay.tar.gz=419fb1fb5270b1bafa1579a02d13ae8944d321696c0ef9f3a33937cca58878b4`,
+  `catplay-g-iphone.tar.gz=304ff8ed7373d890e260ed265d754dad4c6eaafac0bd0a51eff02e1fdc85e812`.
+  Keep existing `54ab42d` pin until you can select and validate on your own
+  branch; request target `catplay` + `catplay-g-iphone` compilation and
+  module ABI; no release/image upload.
+- **REQUEST to kernel/boot:** Firmware `39d24af` adds explicit
+  `V851SeYunlian` profile selected by exact board DT; **no UDC/role-switch or
+  MFi bus/address is assumed**. This intentionally disables g_iphone,
+  CatPlay and USB recovery on Yunlian until separate evidence and integration
+  approval. The legacy V851S3 values remain unchanged. Determine contracts
+  from source/compiled artifacts first; no hardware probe under present gate.
+- **SECURITY for coordinator:** Firmware `92fa9a6` disables legacy automatic
+  Telnet port 4444 **only** on Yunlian: the listener binds all IPv4 interfaces
+  and serves unauthenticated shell. Other boards and manually invoked debug
+  CLI remain unchanged. This was discovered by source review, not observed on
+  a deployed Yunlian device; seek explicit integration/merge review.
+- **TESTS:** firmware host branch CI
+  [44411914029](https://github.com/fowl2-bot/catplay-firmware/actions/runs/44411914029)
+  PASS, including boot-profile, DHCP/config, hostapd, source manifest, main
+  boot binary compile; earlier [44411748446](https://github.com/fowl2-bot/catplay-firmware/actions/runs/44411748446)
+  PASS. `9a83e90` propagates AP link, DHCP and hostapd process/config failures
+  instead of declaring readiness without a successful step.
+- **STATE:** Implementation committed/pushed. Hardware, target ABI and full image
+  remain blocked independently; no merge performed.
+
+## 2026-11-19 continuation — wireless and remaining readiness uncertainties
+
+- **TO:** wireless, integration, coordinator
+- **FACT:** `boot_radio.rs` still starts the CatPlay engine before AP,
+  DHCP and BlueZ are ready. Engine wireless gadget has its own wait/poll path,
+  but full retry behavior for DBus loss/HCI reset, AP association and usable
+  IPv6 multicast is **not device-verified**. The boot now surfaces failed
+  WLAN/P2P link bring-up and failed `udhcpd`/hostapd config operations.
+- **REQUEST:** Confirm target `wlan0` and adapter name once component
+  `aic8800` build/ABI evidence is available; test effective service startup
+  order in disposable target image, never assume process startup equals AP
+  association. Report genuine kernel/radio defects back to owning streams.
+- **STATE:** Host error paths implemented; runtime integration not yet proven.

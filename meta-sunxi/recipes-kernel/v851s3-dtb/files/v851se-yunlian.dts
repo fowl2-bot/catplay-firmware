@@ -76,6 +76,14 @@
     };
 };
 
+/* The shared V853 DTSI declares osc24M but leaves its fixed clock rate
+ * unspecified. All sibling V851S3/V553 boards supply 24 MHz explicitly;
+ * without a clock-frequency the Linux fixed-clock provider cannot register.
+ */
+&dcxo {
+    clock-frequency = <24000000>;
+};
+
 &mbus {
     status = "disabled";
 };
@@ -98,7 +106,15 @@
     status = "okay";
 };
 
+/* Shared DTSI omits interrupt provider address-cell metadata. GPIO pins
+ * and GIC IRQs use interrupt specifiers without child bus addresses.
+ */
+&gic {
+    #address-cells = <0>;
+};
+
 &pio {
+    #address-cells = <0>;
     vcc-pc-supply = <&reg_vcc_3v3>;
 
     /* Stock TWI3 uses PA8/PA9 (mux 4), NOT reference PH13/PH14. */

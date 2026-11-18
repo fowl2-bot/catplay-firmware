@@ -42,10 +42,22 @@ REQUIRED = {
     'USB_CONFIGFS': 'y',
     'USB_CONFIGFS_ACM': 'y',
     'USB_CONFIGFS_NCM': 'y',
+    'USB_F_ACM': 'y',
+    'USB_F_NCM': 'y',
+    'USB_ROLE_SWITCH': 'y',
+    'USB_PHY': 'y',
+    'PHY_SUN4I_USB': 'y',
+    'USB_MUSB_DUAL_ROLE': 'y',
+    'CONFIGFS_FS': 'y',
     'DMA_SUN6I': 'y',
     'CMA': 'y',
     'CMA_SIZE_SEL_MBYTES': 'y',
     'CMA_SIZE_MBYTES': '16',
+    'CRYPTO_DEV_SUN8I_CE': 'y',
+    'CRYPTO_DEV_SUN8I_CE_TRNG': 'y',
+    'CRYPTO_AES': 'y',
+    'CRYPTO_CTR': 'y',
+    'CRYPTO_USER_API_SKCIPHER': 'y',
 }
 
 

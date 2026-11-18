@@ -42,7 +42,18 @@ def check(dtb: Path) -> None:
         require(text(props.get('status', b'okay')) == 'okay', f'{path} disabled')
         return props
 
+    # The V853 common .dtsi supplies no clock-frequency for the fixed osc24M.
+    # DTC compiles that omission silently; fixed-clock will not probe without it.
+    dcxo = enabled('/dcxo-clk')
+    require(text(dcxo['compatible']) == 'fixed-clock' and
+            ints(dcxo.get('clock-frequency', b'')) == (24000000,),
+            'Missing/incorrect 24 MHz fixed-clock frequency on V851SE')
+
     root = at('/')
+    require(ints(at('/soc/pinctrl@2000000')['#address-cells']) == (0,),
+            'Pinctrl interrupt provider must not require child address cells')
+    require(ints(at('/soc/interrupt-controller@3021000')['#address-cells']) == (0,),
+            'GIC interrupt provider must not require child address cells')
     require(b'catplay,v851se-yunlian\0' in root.get('compatible', b''),
             'Not the experimental Yunlian DTB')
     require(ints(at('/memory@40000000')['reg']) == (0x40000000, 0x04000000),
@@ -77,6 +88,14 @@ def check(dtb: Path) -> None:
             groups.extend(s.decode('ascii') for s in pin_node['pins'].split(b'\0') if s)
         return tuple(groups)
 
+    pio_id = next(ints(p['phandle'])[0] for p in nodes.values()
+                  if p.get('compatible', b'').startswith(b'allwinner,sun8i-v853-pinctrl\0'))
+    # GPIO_OPEN_DRAIN=6 and GPIO_ACTIVE_HIGH=0 (dt-bindings/gpio/gpio.h).
+    require(ints(gpio['sda-gpios']) == (pio_id, 7, 14, 6),
+            'Software I2C SDA must remain PH14 open-drain')
+    require(ints(gpio['scl-gpios']) == (pio_id, 7, 13, 6),
+            'Software I2C SCL must remain PH13 open-drain')
+
     require(pinctrl('/soc/i2c@2502c00') == ('PA8', 'PA9'), 'TWI3 wrong pins')
     require(pinctrl('/soc/spi@4025000') == tuple(f'PC{i}' for i in range(6)),
             'SPI0 NAND wrong pinctrl')
@@ -84,11 +103,23 @@ def check(dtb: Path) -> None:
             'SDIO1 pinctrl changed; verify observed PE0-PE4 before live testing')
     require(ints(enabled('/soc/mmc@4021000')['bus-width']) == (4,),
             'SDIO1 bus width changed')
-    pio_id = next(ints(p['phandle'])[0] for p in nodes.values()
-                  if p.get('compatible', b'').startswith(b'allwinner,sun8i-v853-pinctrl\0'))
-    require(ints(enabled('/wifi-pwrseq')['reset-gpios'])[:3] == (pio_id, 0, 11),
+    mmc = enabled('/soc/mmc@4021000')
+    require(all(field in mmc for field in ('cap-sdio-irq', 'non-removable', 'no-mmc', 'no-sd')),
+            'SDIO1 must remain a non-removable Wi-Fi-only host with IRQ support')
+    require(ints(mmc['max-frequency']) == (50000000,), 'SDIO1 frequency bound changed')
+    pwrseq = enabled('/wifi-pwrseq')
+    regulator = enabled('/regulator-vcc-wifi')
+    require(ints(mmc['mmc-pwrseq']) == (ints(pwrseq['phandle'])[0],),
+            'SDIO1 missing Wi-Fi reset power sequence phandle')
+    require(ints(mmc['vmmc-supply']) == (ints(regulator['phandle'])[0],),
+            'SDIO1 missing Wi-Fi PE9 regulator phandle')
+    require(ints(regulator['regulator-min-microvolt']) == (3300000,) and
+            ints(regulator['regulator-max-microvolt']) == (3300000,),
+            'Wi-Fi supply changed from provisional fixed 3.3 V')
+    require('enable-active-high' in regulator, 'Wi-Fi PE9 enable polarity changed')
+    require(ints(pwrseq['reset-gpios'])[:3] == (pio_id, 0, 11),
             'Wi-Fi PA11 reset GPIO lost')
-    require(ints(enabled('/regulator-vcc-wifi')['gpio'])[:3] == (pio_id, 4, 9),
+    require(ints(regulator['gpio'])[:3] == (pio_id, 4, 9),
             'Wi-Fi PE9 chip enable GPIO lost')
 
     require(pinctrl('/soc/serial@2500800') ==
@@ -102,6 +133,14 @@ def check(dtb: Path) -> None:
     require(text(usb['dr_mode']) == 'peripheral', 'CarPlay gadget needs peripheral USB')
     require(text(usb['compatible']) == 'allwinner,sun8i-a33-musb',
             'MUSB compatible changed')
+    require('usb-role-switch' in usb, 'USB role-switch DT contract missing')
+    phy = enabled('/soc/phy@4100400')
+    require(text(phy['compatible']) == 'allwinner,sun8i-v853-usb-phy',
+            'Expected V853 USB PHY binding missing')
+    require(ints(usb['phys']) == (ints(phy['phandle'])[0], 0),
+            'MUSB controller is not linked to USB0 PHY')
+    require('clocks' in usb and 'resets' in usb and 'clocks' in phy and 'resets' in phy,
+            'USB controller/PHY clock or reset phandles lost')
     print(f'V851SE compiled DTB invariants: PASS ({dtb.stat().st_size} bytes; no hardware proof)')
 
 

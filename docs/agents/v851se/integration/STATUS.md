@@ -25,3 +25,9 @@
 - Wireless test suite: all 9 passed using pinned public vendor source 6e076049, plus 6 integration tests passed and V851SE static config check passed. No wireless changes merged into the integration stream; awaiting coordinator.
 - Run #44343129040 is the next full BitBake test with corrected unversioned .bbappend; observed active in full build phase at 2026-11-19 03:13 AEDT. Outcome not yet known.
 - Follow-up improvement: build manifest now strips ANSI color codes when counting and listing BitBake warnings/errors, covered by seventh host test.
+
+## 2026-11-19 06:33 AEDT — completed full-image CI failure
+- Run #44343129040 completed **failure** at 2026-11-19 06:16 AEDT after ~3h BitBake; 2,713 tasks attempted, one failed: `libcxx_22.1.3:do_prepare_recipe_sysroot`.
+- Exact diagnostic: `/sysroot-providers/libgcc` installed by **both `libgcc` and `compiler-rt`**. This is a toolchain/sysroot dependency conflict, not a kernel/boot/wireless/runtime compile failure.
+- The report step failed as expected; diagnostic report artifact `v851se-build-report-1` was uploaded. Its printed summary incorrectly shows exit 125, elapsed 0, zero log errors and missing artifacts: failure exit bookkeeping is not surviving this step, so report diagnostics are incomplete.
+- No later integration-branch run exists at this checkpoint. Need determine why both providers enter libcxx's sysroot despite `PREFERRED_PROVIDER_libgcc:armv7ve = "compiler-rt"` in shared distro configuration; do not blindly change shared toolchain policy. Build success and image artifact validation remain unproven.

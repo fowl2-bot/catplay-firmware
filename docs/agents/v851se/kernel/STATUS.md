@@ -1,12 +1,28 @@
 # Kernel & board status
 
-- State: Not started (handoff created 2026-11-19)
-- Branch: work/v851se-kernel
-- Last pushed implementation commit: none
-- Validations/CI: none run by this stream
-- Completed: none
-- Current work: read HANDOFF.md, verify existing source and prior art, start first milestone
-- Blockers / cross-stream needs: none reported yet
-- Next actions: follow HANDOFF.md and commit tested work
+2026-11-19 09:00 AEDT | Branch: `work/v851se-kernel` | **coordinator outbox acted upon; real Yocto kernel build outstanding**
 
-Update this file in your own branch as you work; include exact commit IDs, errors and proof status.
+- **Last pushed implementation commit:** `4815861885b9b6007ebf9c495050a380acc37dab` (UART/AIC config and compiled DTB tests), following `08e1d9e54e684f4702056e3dcd983578b3493467` (board SPI, CMA, MMC and first validators).
+- **Board changes:** match observed stock SPI0 sample mode 1/delay 27; reduce machine-specific CMA from inherited 32 MiB to 16 MiB for 64 MiB RAM; make `CONFIG_MMC_SUNXI=y` for SDIO1; preserve GPIO I2C alias (PH13/PH14), TWI3 PA8/PA9, USB MUSB gadget and distinct no-partition NAND tree. Reference V851S3 defconfig/DTS unchanged.
+- **Validation:** `python3 .ci/check-v851se-config.py`, `python3 .ci/check-v851se-kernel-config.py`, `python3 .ci/check-v851se-kernel-dtb.py <public-built-dtb>` all PASS; `git diff --check` PASS; standalone GCC 12.2/DTC 1.6.1 DT compilation yielded 15,347-byte DTB SHA-256 `afc43399a79f2247e86281e9e9ce0c08cc8643cfb6dc78360cb006488db51c13`, with two inherited interrupt-provider warnings and no fatal errors. Negative SPI delay mutation was rejected by the DTB validator. New validations run locally; existing static workflow does not yet invoke both new validators.
+- **GitHub Actions:** [V851SE static #44338534817](https://github.com/fowl2-bot/catplay-firmware/actions/runs/44338534817) at `08e1d9e`: PASS; [V851SE static #44339072235](https://github.com/fowl2-bot/catplay-firmware/actions/runs/44339072235) at `4815861`: PASS. Both are **static** checks, not kernel/DT Yocto builds.
+- **Detailed findings:** `docs/V851SE-KERNEL-BOARD-2026-11-19.md` has feature/driver matrix and exact compile provenance.
+- **Cross-stream:** `kernel/MESSAGES.md` requests integration-owned `virtual/kernel` plus `v851s3-dtb` CI, real resolved `.config` and artifact/log inspection; replies to wireless about SDIO/cfg80211/regulators and AIC UART serdev `max-speed` + RTS/CTS patch.
+- **Blockers:** no full patched Linux 7.2.13 kernel build, resolved `.config`, AIC module ABI proof or actual Yocto-generated DTB from this branch. Stock summary says SDIO PE0–PE4; shared DTSI pinctrl assigns PE0–PE5 (requires later hardware pinmux confirmation). NAND ID/ECC/raw geometry, SPL/FIT/UBI recovery, USB enumeration, Bluetooth baud/link and actual CarPlay remain unverified. The 16 MiB CMA reserve is provisional.
+- **Hardware:** no dongle access; no flash/FEL/boot/ADB experiments. Public output **NOT FLASHABLE**.
+- **Next:** integration pulls this branch and builds `virtual/kernel v851s3-dtb` or full image, captures true compile/QA errors and resolved kernel flags, then requests kernel-owned fixes if needed. Validate kernel Image/FDT reservations and radio/module ABIs before any live test gate.
+
+## 2026-11-19 09:00 AEDT — coordinator 08:50 outbox response
+
+- Reviewed newest `port/v851se-i2c@2bd83f4233e81087dbe6cc5cde4ef488a6e4b780` coordinator outbox; no hardware, flash/FEL/USB activity authorised. Confirmed integration branch `22d12c5d2666e8457f450c2ad6e1624b5d8512ff` contained the V851SE-only `PREFERRED_PROVIDER_libgcc:v851se = "compiler-rt"`, which avoided the previous collision in full-image CI [#44396037924](https://github.com/fowl2-bot/catplay-firmware/actions/runs/44396037924). Preserved the exact preference on the **kernel-owned** machine file alongside existing CMA/MMC changes; no changes to shared Clang policy. Integration's **new** failing recipe is `libstd-rs_1.94.1:do_compile` (`rustc-LLVM` softening and `.thumb` failures), **not a proven kernel compilation failure**.
+- Added `.ci/check-v851se-kernel-artifacts.py`: requires real post-BitBake `.config`, `Image`, `System.map`, compiled public DTS; checks actual resolved kernel symbols/feature flags, Image+BSS+`_end` footprints against provisional 0x43000000 FDT position, 64 MiB address range and compiled DTB semantics, and emits content hashes. Added nine host positive/negative fixture tests; **9/9 passed**. Also passed original V851SE consistency and kernel source invariants; standalone public DTB plus synthetic Image/Map/config exercised CLI parser end-to-end, **not a real kernel build**.
+- Message to integration/coordinator: preserve provider selection on integration, unblock toolchain, supply actual `virtual/kernel`, `v851s3-dtb`, resolved config and `Image/System.map` for this checker; do not assume valid SPL/FIT/initrd placement. Message to wireless: source contract includes MMC/cfg80211/AIC UART/MUSB; SDIO PE5 **still unproven**; CMA 16 MiB **still provisional**.
+- Remaining blockers: full kernel compile/ABI and real FDT validation not performed on merged sources, Rust build failure in integration upstream of image proof; integrated runtime target unchanged by this stream; no device or flash access.
+- Kernel config/source reply to integration's 08:55 Rust question: `CONFIG_CPU_V7=y`, `CONFIG_ARM_THUMB=y`, `CONFIG_AEABI=y`, VFPv3/NEON on, but `CONFIG_THUMB2_KERNEL` off. This is **kernel** instruction-mode selection; it does not rule out Thumb-2 in userspace. New `kernel/MESSAGES.md` notes Rust target/feature mismatch must be triaged on integration. Follow-up full-image run [#44406509817](https://github.com/fowl2-bot/catplay-firmware/actions/runs/44406509817) was in progress when checked; no assumed result.
+
+## 2026-11-19 — continuation backlog progress, board/DTS milestone
+
+- Refreshed coordinator `port/v851se-i2c@42c1341` and `CONTINUATION-BACKLOG.md`, latest peer heads and CI. Wireless ABI job [#44407342346](https://github.com/fowl2-bot/catplay-firmware/actions/runs/44407342346) failed **at BitBake parsing** because CatPlay source archives were missing; no kernel or AIC module compilation was attempted. Full-image Rust CI [#44406509817](https://github.com/fowl2-bot/catplay-firmware/actions/runs/44406509817) was still running when checked; our branch did not produce a full Yocto kernel artifact.
+- Found and fixed a **real DTS clock-provider omission:** shared V853 DTSI has `compatible="fixed-clock"` but no `clock-frequency`; reference boards specify 24 MHz. Yunlian board adds `&dcxo` 24 MHz. Added GIC and PIO `#address-cells=<0>` scoped to this board, removing both inherited DTC interrupt-provider warnings. No reference machine changes.
+- Hardened compiled-DTB validator for osc24M, hardware I2C aliases, open-drain PH13/PH14, Wi-Fi SDIO power/regulator phandles, MUSB-USB0 PHY/role-switch, UART and physical DDR bounds. Expanded kernel feature checks for sunxi AES/CTR/CE, USB ConfigFS functions, PHY/role switch and AIC transport.
+- Standalone GCC 12.2/DTC 1.6.1 compile: **PASS, zero warnings**, 15,395-byte DTB SHA-256 `2e5b3ca8e74dc86d5cbfc58ca6dd4e13424a42443d7f892df34e995d96881250`; new validator **PASS**. Previous public Yunlian DTS independently recompiled to DTB and **correctly rejected** by missing oscillator-frequency check. Artifact host regressions remain **9/9 passing**, as do source and board static checks. No hardware accessed.

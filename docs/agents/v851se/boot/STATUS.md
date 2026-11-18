@@ -23,6 +23,7 @@
 - `git diff --check` — **PASS**.
 - `git apply --numstat meta-sunxi/recipes-bsp/u-boot/files/v851s3/spl/0039-sunxi-spinand-spl-loader.patch` — **PASS** (unified-diff structure only; not application to pinned U-Boot source).
 - GitHub Actions [`V851SE bring-up static checks` run 44337769150](https://github.com/fowl2-bot/catplay-firmware/actions/runs/44337769150), head `a9eae9fc72fd7fc98dc06b1e9d3a9f32b7091ff4` — **success, 7/7 steps completed**. It ran the preexisting board invariants, parser syntax and private-blob checks, **not the new `.ci/boot/` tests and not a U-Boot compile**.
+- Integration image CI [44338172844](https://github.com/fowl2-bot/catplay-firmware/actions/runs/44338172844) (**different branch/commit**) **FAILED BEFORE BITBAKE**: Python 3.13 venv from deadsnakes Launchpad PPA returned HTTP 503 during container setup (`apt` exit 100). This is not a bootloader compiler failure; its later manifest validator also failed because artifacts were never built. Sent exact blocker to integration Git mailbox.
 - **Not run:** compilation of modified U-Boot, Linux boot, FEL, SPI-NAND or device tests. DawnHA shell container does not provide `make`, `gcc` or `patch`; request integration's actual toolchain build.
 
 ## Blocking questions / cross-stream requests

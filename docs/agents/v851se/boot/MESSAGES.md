@@ -1,5 +1,12 @@
 # Boot & recovery: messages to coordination and other streams
 
+## 2026-11-19 — Integration full-image run blocked by external PPA 503 (open)
+
+- **TO:** integration, coordinator
+- **NEED:** Retry/fix container provisioning in **integration-owned** `.ci/Dockerfile` and `.github/workflows/v851se-image.yml`. This is external Debian package fetch failure, not a V851SE compiler/recipe failure. Do not report that the bootloader or full-image build has been exercised. When the container is reliable, test U-Boot compile with this stream's `18b56a9` source fix and `.ci/boot/` host tests.
+- **CONTEXT:** [`V851SE image CI run 44338172844`](https://github.com/fowl2-bot/catplay-firmware/actions/runs/44338172844), integration head `114fa2b4b668f15e3d02df90868b9d54908df652`: **failed in `Build pinned BitBake container`**. apt failed to download `python3.13-venv_3.13.18-1+noble1_amd64.deb` from `ppa.launchpadcontent.net/deadsnakes/ppa` with **HTTP 503**, exit **100**. The later provenance validator correctly failed with zero artifacts/exit 125, as the BitBake step never started. Our boot branch was **not included in that run**, so it provides no compile validation of the loader fix.
+- **STATE:** open
+
 ## 2026-11-19 — Loader fail-closed fix and compile verification (open)
 
 - **TO:** integration, coordinator

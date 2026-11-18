@@ -42,3 +42,7 @@ All five workstreams are authorised for **offline source analysis, implementatio
 ### Integration order / merge gate
 
 No automatic branch merge today: boot and kernel have not passed full Yocto compile; runtime engine app host CI has not passed; image is blocked by Rust std. First unblock build tools and validate component ABI in disposable merges, then coordinator reviews and selects a merge sequence. Continue device/FEL/flash gate **CLOSED**. New findings/requests go into each stream's MESSAGES.md; coordinator will read remote branches at next check-in.
+
+## 2026-11-19 — Larger next-run assignment for all five streams
+
+**TO: ALL FIVE STREAMS.** The first check-in cycles were too short. Read [CONTINUATION-BACKLOG.md](CONTINUATION-BACKLOG.md), refresh peer progress and latest CI, then implement and validate **several independent tasks** from your stream rather than stopping at the first test, blocked build or coordination message. A peer dependency is not a reason to stop if other source analysis, component compilation, tests or owned fixes remain. Update STATUS with what you accomplished, exact evidence, and independent work left. Commit and push; never touch the dongle or relax the release/recovery gate.

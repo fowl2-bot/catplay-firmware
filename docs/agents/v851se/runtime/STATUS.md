@@ -1,3 +1,88 @@
+# Runtime continuation — 2026-11-19 ~13:00 AEDT
+
+**Coordinator:** Read latest `port/v851se-i2c` outbox dated ~12:40 AEDT.
+No staging PR #1 changes, no base-branch merges/rebases, no device or flash
+access. Engine fork `work/v851se-runtime` current
+`0e6a9b314ba03955455526b2af4a353e63f7d04c`; firmware branch
+`work/v851se-runtime` implementation commits `3a74c05` and `cece7eb`
+(following earlier `db59f92`). Both worktrees remain clean after pushes.
+
+## New implementation and test evidence
+
+1. **BlueZ registration/service loss, engine `530ee02`:** Registration
+   generations now retire on D-Bus resource end, explicit connection drop,
+   profile/agent release and `org.bluez` NameOwnerChanged (including daemon
+   restarts while system D-Bus stays up). Compare-exchange prevents late
+   release invalidating a replacement generation. Wireless receiver tests
+   registration state on every reconcile and tears down the AirPlay server,
+   BlueZ manager and stale reconnect task before its existing retry path.
+   Pairing-overlay agent now resets its lazy registration after loss, with a
+   one-second periodic check. Host-only generation/owner-change tests are
+   included in `catplay_bt`; native app job compiles the recovery path.
+   [CI 44441371628](https://github.com/fowl2-bot/catplay/actions/runs/44441371628)
+   **PASS**, BOTH jobs including BlueZ, wireless and full `catplay_c2a` tests.
+2. **AP/IPv6 readiness and recovery, engine `530ee02` + `0e6a9b3`:**
+   Wireless receiver now requires an interface still UP+RUNNING during
+   advertising, and probes IPv6 multicast readiness every five seconds.
+   Carrier/multicast loss triggers existing error cleanup/restart instead of
+   indefinitely advertising a stale service with unchanged MAC address.
+   `NcmHelper` checks a non-tentative, non-DAD-failed `fe80::/10` address
+   from `/proc/net/if_inet6` before treating multicast as usable. Tests cover
+   link loss, multicast failure/recovery, tentative/DAD failed addresses,
+   absent interface and wrong ifname. Local USB readiness **5/5 PASS**;
+   [engine 44442016764](https://github.com/fowl2-bot/catplay/actions/runs/44442016764)
+   protocol job PASS, native job was **pending** at documentation time.
+3. **USB/iAP2 strict error handling, engine `9b0f824`:**
+   NCM interface name validity checks reject empty, embedded-NUL or
+   over-IFNAMSIZ names before ioctl, avoiding unsafe fixed-size array indexing.
+   Explicit UDC selections missing from sysfs return NotFound rather than
+   silently selecting a different controller. USB enumeration propagates
+   `rusb::devices()` errors instead of panicking. Packet encoder validates
+   the public header length versus the actual payload and rejects over-u16
+   frames *before writing bytes*; tests cover stale headers, overflow and
+   fresh-session decode after corrupt USB frame. Local iAP2 **43/43 PASS**
+   (previously 40), USB **4/4 PASS** at this commit.
+   [CI 44441176292](https://github.com/fowl2-bot/catplay/actions/runs/44441176292)
+   **PASS both protocol and native jobs**.
+4. **Boot startup reliability, firmware `3a74c05`:**
+   `CatPlay::start` now propagates failures to create/remove/write its
+   configuration, avoiding an unreported stale/missing config while launching.
+   Hostapd startup retries use a testable injection seam with success-after-
+   transient-error and exhausted-retries tests. Hostapd formatter and startup
+   **4/4 PASS**, host-compiled `carlinkit_otalib --bins` PASS.
+   [firmware CI 44441816167](https://github.com/fowl2-bot/catplay-firmware/actions/runs/44441816167)
+   **PASS**.
+5. **V851SE-only AP DHCP correction, firmware `cece7eb`:**
+   Wi-Fi and P2P DHCP now advertise `255.255.255.0` to match the configured
+   `192.168.50.2/24` and `192.168.52.2/24` interfaces. Legacy and
+   recovery profiles retain historical `255.255.0.0`. DHCP
+   **4/4 PASS** local including new board-scoped mask fixture.
+   [firmware CI 44442319965](https://github.com/fowl2-bot/catplay-firmware/actions/runs/44442319965)
+   **PASS**.
+
+**Source-bundle reproduction:** The Git-visible, deterministic source bundler
+created the engine `0e6a9b3` archive twice with the same contents:
+`catplay.tar.gz` SHA256
+`09865eaa04dc1a5afae64df273c2a1f13ab7af03cb03be8b52a9dd274bf3dab1`;
+`catplay-g-iphone.tar.gz` SHA256
+`304ff8ed7373d890e260ed265d754dad4c6eaafac0bd0a51eff02e1fdc85e812`.
+Local-only, ignored by Git; no public binary/firmware artifact.
+
+**Still unproven / safe offline follow-up:** Real bluetoothd owner changes,
+D-Bus release races, AP association, DHCP lease acquisition, IPv6 packet
+delivery/mDNS reception, USB enumeration/iAP2 handshake, gadget ABI, correct
+V851SE UDC/role-switch and licensed signer. Synthetic tests and native x86
+application compile do not prove target behavior. Boot Yunlian I/O remains
+fail-closed, MFi RPC loopback-only and unauthenticated Telnet auto-start
+disabled. Need integration owner to stage the new engine SHA only after its
+native CI green and independently compile `catplay`/`catplay-g-iphone` on
+the target. Full image/recovery/licensing gates remain CLOSED. Continue
+non-device work on realistic fake D-Bus service restart/hostapd DHCP
+process-status probes and bounded reconnect backoff once integration permits;
+avoid spuriously claiming daemon spawn equals network readiness.
+
+---
+
 # CarPlay runtime stream status — 2026-11-19
 
 **State:** Substantial offline runtime backlog implemented. **Both native application

@@ -28,6 +28,7 @@ Full instructions: **[USB-FIRST-SESSION.md](docs/USB-FIRST-SESSION.md)**.
 | `windows-wifi-launch.ps1` | Start the Wi-Fi cycle detached from WSL/tmux | Launches cycle so the remote connection may drop safely |
 | `ondevice-readonly.sh` | Optional authenticated device-shell inventory: RAM, MTD, graphics, USB, device tree | Reads `/proc`, `/sys` and device-node filenames; **no writes** |
 | `stock_usb_offline.py` | Exact-stock 4.9.191 boot/IKCONFIG and SquashFS USB capability audit | **Offline**, private images remain local |
+| `usb_gadget_readiness.py` | Fail-closed offline review against future sanitized USB state snapshot | **Offline**, emits blockers only, never executes USB commands |
 | `ondevice-usb-readonly.sh` | Optional *separately authorised* gadget/UDC read-only inventory | Reads `/proc`, `/sys`, names only; **no writes** |
 | `windows-wifi-usb-watch.ps1` | Optional future host TCP/ADB/USB health observer; `-SelfTest` touches no devices | Host read-only; default run connects to existing dongle TCP service |
 | `carlinkit_diag.py` | Offline `.swu` checks, component comparisons, one HTTP GET to `getversion.cgi` | Offline or *one* read-only GET |

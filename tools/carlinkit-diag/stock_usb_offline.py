@@ -210,6 +210,47 @@ def inspect_kernel(blob, expected="4.9.191"):
     }
 
 
+def inspect_rootfs_usb_evidence(root):
+    """Return only allowlisted facts; never expose script or executable contents."""
+    root = Path(root)
+
+    def probe(relative, needles):
+        path = root / relative
+        if path.is_symlink() or not path.is_file() or path.stat().st_size > 2 * 1024 * 1024:
+            return False
+        try:
+            data = path.read_bytes()
+            return all(needle in data for needle in needles)
+        except OSError:
+            return False
+
+    apple = "etc/start_apple_dev.sh"
+    adb_init = "etc/init.d/adbd"
+    executable = "bin/adbd"
+    return {
+        "apple_script_uses_configfs_sunxi": probe(apple, (
+            b"mount -t configfs", b"/sys/kernel/config/usb_gadget/", b"mkdir -p sunxi")),
+        "apple_script_binds_4100000_udc": probe(apple, (
+            b"4100000.udc-controller", b"/sys/kernel/config/usb_gadget/sunxi/UDC")),
+        "apple_script_vendor_ptp_audio_hid_mux_vsc": probe(apple, (
+            b"ptp_sd.usb0", b"audio_sd.usb0", b"hid_sd.usb0", b"mux_sd.usb0", b"vsc_sd.usb0")),
+        "auto_script_uses_same_sunxi_udc": probe("etc/start_auto_dev.sh", (
+            b"4100000.udc-controller", b"/sys/kernel/config/usb_gadget/sunxi/UDC")),
+        "init_adbd_creates_ffs_g1": probe(adb_init, (
+            b"functions/ffs.adb", b"/sys/kernel/config/usb_gadget/g1/", b"-t functionfs adb")),
+        "init_adbd_parent_guard_not_g1_guard": probe(adb_init, (
+            b"[ -d /sys/kernel/config/usb_gadget ] ||", b"mkdir /sys/kernel/config/usb_gadget/g1")),
+        "adbd_binary_has_ffs_endpoint_paths": probe(executable, (
+            b"/dev/usb-ffs/adb/ep0", b"/dev/usb-ffs/adb/ep1", b"/dev/usb-ffs/adb/ep2")),
+        "adbd_binary_contains_udc_bind_path": probe(executable, (
+            b"/sys/class/udc", b"/sys/kernel/config/usb_gadget/g1/UDC")),
+        "apple_cleanup_targets_rockchip_not_sunxi": probe("etc/destory_apple.sh", (
+            b"usb_gadget/rockchip", b"rmdir rockchip")),
+        "adbd_init_boot_symlink_present": (root / "etc/rc.d/S80adbd").is_symlink(),
+        "setusbconfig_binary_present": (root / "bin/setusbconfig").is_file(),
+    }
+
+
 def inspect_rootfs_dir(root):
     root = Path(root)
     scripts, modules, tools = [], [], []
@@ -240,7 +281,8 @@ def inspect_rootfs_dir(root):
             except (OSError, ValueError):
                 pass
     return {"module_files": modules, "tool_files": tools, "script_keyword_hits": scripts,
-            "notes": "File presence does not establish runtime loading, functional gadget or USB daemon mode"}
+            "usb_evidence": inspect_rootfs_usb_evidence(root),
+            "notes": "Exact on-disk evidence only; does not establish startup ordering, UDC binding or transports at runtime"}
 
 
 def inspect_rootfs_blob(blob):
@@ -289,8 +331,11 @@ def main(argv=None):
         if args.rootfs:
             if args.rootfs.is_dir():
                 report["rootfs"] = inspect_rootfs_dir(args.rootfs)
+                report["exact_stock_rootfs_sha256_match"] = None
             else:
-                report["rootfs"] = inspect_rootfs_blob(args.rootfs.read_bytes())
+                rootfs_bytes = args.rootfs.read_bytes()
+                report["exact_stock_rootfs_sha256_match"] = sha256(rootfs_bytes) == STOCK_ROOTFS_SHA256
+                report["rootfs"] = inspect_rootfs_blob(rootfs_bytes)
         elif "rootfs" in package:
             report["rootfs"] = inspect_rootfs_blob(package["rootfs"])
             report["exact_stock_rootfs_sha256_match"] = sha256(package["rootfs"]) == STOCK_ROOTFS_SHA256

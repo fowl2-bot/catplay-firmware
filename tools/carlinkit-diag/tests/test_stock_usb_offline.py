@@ -116,6 +116,34 @@ class StockUSBTests(unittest.TestCase):
             self.assertIn("g_iphone", report["script_keyword_hits"][0]["matched_keywords"])
             self.assertNotIn("SECRET_SENSITIVE_TEST", str(report))
 
+    def test_static_rootfs_evidence_only_allowlists_boolean_results(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / "etc/init.d").mkdir(parents=True)
+            (root / "etc/rc.d").mkdir(parents=True)
+            (root / "bin").mkdir()
+            (root / "etc/init.d/adbd").write_bytes(
+                b"[ -d /sys/kernel/config/usb_gadget ] ||\n"
+                b"mkdir /sys/kernel/config/usb_gadget/g1\n"
+                b"mkdir functions/ffs.adb\n"
+                b"ln -s /sys/kernel/config/usb_gadget/g1/functions/ffs.adb\n"
+                b"mount -t functionfs adb /dev/usb-ffs/adb\n"
+                b"SERIAL=SECRET_NEVER_PRINT\n")
+            (root / "etc/rc.d/S80adbd").symlink_to("../init.d/adbd")
+            (root / "bin/adbd").write_bytes(
+                b"/dev/usb-ffs/adb/ep0\x00/dev/usb-ffs/adb/ep1\x00"
+                b"/dev/usb-ffs/adb/ep2\x00/sys/class/udc\x00"
+                b"/sys/kernel/config/usb_gadget/g1/UDC\x00")
+            evidence = usb.inspect_rootfs_usb_evidence(root)
+            self.assertTrue(evidence["init_adbd_creates_ffs_g1"])
+            self.assertTrue(evidence["init_adbd_parent_guard_not_g1_guard"])
+            self.assertTrue(evidence["adbd_binary_contains_udc_bind_path"])
+            self.assertTrue(evidence["adbd_binary_has_ffs_endpoint_paths"])
+            self.assertTrue(evidence["adbd_init_boot_symlink_present"])
+            self.assertFalse(evidence["apple_script_binds_4100000_udc"])
+            self.assertNotIn("SECRET_NEVER_PRINT", str(evidence))
+            self.assertTrue(all(isinstance(v, bool) for v in evidence.values()))
+
     def test_cli_does_not_leak_input_path_or_firmware_bytes(self):
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp) / "super-private-firmware-with-token.swu"

@@ -16,6 +16,27 @@ printf '%s\n' '== gadget entry names (no config contents) =='
 for p in /sys/kernel/config/usb_gadget /sys/class/android_usb /sys/class/udc; do
  if test -d "$p"; then echo "$p"; ls "$p"; fi
 done
+printf '%s\n' '== specific gadget ownership (UDC names only; no serial strings) =='
+for gadget in sunxi g1; do
+ p=/sys/kernel/config/usb_gadget/$gadget
+ if test -d "$p"; then
+  echo "gadget: $gadget"
+  if test -r "$p/UDC"; then
+   printf '%s ' 'bound UDC:'
+   cat "$p/UDC"
+  else
+   echo 'bound UDC: unknown'
+  fi
+  if test -d "$p/functions"; then
+   echo 'function instance names:'
+   ls "$p/functions"
+  fi
+ else
+  echo "gadget absent: $gadget"
+ fi
+done
+printf '%s\n' '== USB FunctionFS endpoint directory names (NOT contents) =='
+if test -d /dev/usb-ffs/adb; then ls /dev/usb-ffs/adb; else echo 'ADB FunctionFS mountpoint absent'; fi
 printf '%s\n' '== module file names (no binaries) =='
 for p in /lib/modules/"$(uname -r)" /lib/modules /usr/lib/modules; do
  if test -d "$p"; then find "$p" -type f -name '*.ko' -print; fi

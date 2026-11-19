@@ -13,6 +13,7 @@ pub enum RadioError {
     UnknownRadio,
     OfflineRadio,
     UdhcpdStart(&'static str),
+    InterfaceSetup(&'static str),
     UnsupportedRadio,
 }
 
@@ -113,35 +114,39 @@ impl BootRadio {
             dmesg!("[boot] Finished modprobe hci_uart");
         }
 
-        Self::setup_wlan();
+        Self::setup_wlan().map_err(RadioError::InterfaceSetup)?;
         Udhcpd::start(UdhcpdMode::Wlan).map_err(RadioError::UdhcpdStart)?;
 
         Ok(radio)
     }
 
     pub fn boot_radio_p2p() -> Result<(), RadioError> {
-        Self::setup_p2p();
+        Self::setup_p2p().map_err(RadioError::InterfaceSetup)?;
         Udhcpd::start(UdhcpdMode::P2P).map_err(RadioError::UdhcpdStart)?;
         Ok(())
     }
 
-    fn setup_wlan() {
+    fn setup_wlan() -> Result<(), &'static str> {
         let _ = SystemUtil::write_file("/proc/sys/net/ipv6/conf/wlan0/addr_gen_mode", "1");
         let _ = SystemUtil::write_file("/proc/sys/net/ipv6/conf/wlan0/accept_dad", "0");
 
         let _ = SystemUtil::exec("/sbin/ip", &["addr", "add", "192.168.50.2/24", "dev", "wlan0"]);
         let _ = SystemUtil::exec("/sbin/ip", &["-6", "addr", "add", "fe80::1234:5678:9abc:def4/64", "dev", "wlan0"]);
-        let _ = SystemUtil::exec("/sbin/ip", &["link", "set", "wlan0", "up"]);
+        // A missing/not-yet-enumerated interface must not be reported as a
+        // ready AP with a running DHCP daemon.
+        SystemUtil::exec("/sbin/ip", &["link", "set", "wlan0", "up"])
+            .map_err(|_| "failed to bring wlan0 up")
     }
 
-    fn setup_p2p() {
+    fn setup_p2p() -> Result<(), &'static str> {
         // p2p0 is valid only for aic8800
         let _ = SystemUtil::write_file("/proc/sys/net/ipv6/conf/p2p0/addr_gen_mode", "1");
         let _ = SystemUtil::write_file("/proc/sys/net/ipv6/conf/p2p0/accept_dad", "0");
 
         let _ = SystemUtil::exec("/sbin/ip", &["addr", "add", "192.168.52.2/24", "dev", "p2p0"]);
         let _ = SystemUtil::exec("/sbin/ip", &["-6", "addr", "add", "fe80::1234:5678:9abc:def8/64", "dev", "p2p0"]);
-        let _ = SystemUtil::exec("/sbin/ip", &["link", "set", "p2p0", "up"]);
+        SystemUtil::exec("/sbin/ip", &["link", "set", "p2p0", "up"])
+            .map_err(|_| "failed to bring p2p0 up")
     }
 
     pub fn fix_lo_iface() {

@@ -19,6 +19,8 @@ import unittest
 SCRIPTS = Path(__file__).resolve().parent
 COMPILER = runpy.run_path(str(SCRIPTS / 'check-v851se-kernel-dts-compile.py'))
 CHECKER = runpy.run_path(str(SCRIPTS / 'check-v851se-kernel-dtb.py'))
+ARTIFACTS = runpy.run_path(str(SCRIPTS / 'check-v851se-kernel-artifacts.py'))
+FDT_READER = runpy.run_path(str(SCRIPTS.parent / 'tools/carlinkit-diag/dtb-summary.py'))['parse_dtb']
 
 
 class CompiledBoardFixtures(unittest.TestCase):
@@ -49,6 +51,56 @@ class CompiledBoardFixtures(unittest.TestCase):
 
     def test_current_compiled_board(self):
         CHECKER['check'](self.compile('', 'current'))
+
+    def test_real_compiled_reserved_memory_and_unplaced_dynamic_pool(self):
+        dts = '''
+/ {
+    reserved-memory {
+        #address-cells = <1>;
+        #size-cells = <1>;
+        ranges;
+        firmware@42000000 { reg = <0x42000000 0x100000>; no-map; };
+        dynamic-pool { size = <0x400000>; alignment = <0x200000>; reusable; };
+    };
+};
+'''
+        dtb = self.compile(dts, 'reserved-ram-fdt')
+        CHECKER['check'](dtb)
+        regions, dynamic = ARTIFACTS['fdt_reserved_memory_regions'](FDT_READER(dtb.read_bytes()))
+        self.assertEqual((('reserved-memory:firmware@42000000:0',
+                           0x42000000, 0x42100000),), regions)
+        self.assertEqual(1, dynamic)
+        self.assertTrue(ARTIFACTS['check_placement'](
+            0x40009000, 0x40400000, dtb.stat().st_size, regions))
+        # Exercise the full post-BitBake contract with a *synthetic* kernel
+        # Image/.config/System.map and a genuinely recompiled public FDT.
+        config = self.root / 'synthetic.config'
+        raw_image = self.root / 'synthetic.Image'
+        map_path = self.root / 'synthetic.System.map'
+        config.write_text(''.join(f'CONFIG_{k}={v}\n' for k, v in ARTIFACTS['REQUIRED'].items()))
+        raw_image.write_bytes(b'\x01' * 4096)
+        map_path.write_text('c0008000 T _text\nc0300000 B __bss_start\n'
+                            'c0400000 B __bss_stop\n')
+        evidence = ARTIFACTS['check'](config, raw_image, map_path, dtb)
+        self.assertEqual(1, evidence['fdt_reserved_memory_fixed_in_ram_count'])
+        self.assertEqual(1, evidence['fdt_reserved_memory_dynamic_unplaced_count'])
+
+    def test_compiled_reserved_memory_conflict_detected(self):
+        dts = '''
+/ {
+    reserved-memory {
+        #address-cells = <1>;
+        #size-cells = <1>;
+        ranges;
+        firmware@40300000 { reg = <0x40300000 0x100000>; no-map; };
+    };
+};
+'''
+        dtb = self.compile(dts, 'overlap-ram-fdt')
+        regions, _ = ARTIFACTS['fdt_reserved_memory_regions'](FDT_READER(dtb.read_bytes()))
+        with self.assertRaisesRegex(AssertionError, 'overlaps'):
+            ARTIFACTS['check_placement'](0x40009000, 0x40400000,
+                                          dtb.stat().st_size, regions)
 
     def test_mutated_hardware_contracts_rejected(self):
         changes = (

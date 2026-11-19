@@ -79,7 +79,9 @@ def check() -> None:
         require(option(base, key) == inherited, f'Inherited CONFIG_{key} changed unexpectedly')
         require(machine_option(machine, key) == board, f'Board CONFIG_{key} must be {board}')
 
-    for key in ('ARCH_SUNXI', 'MTD_SPI_NAND', 'MTD_UBI', 'SPI_SUN6I',
+    for key in ('ARCH_SUNXI', 'ARM', 'CPU_V7', 'ARM_THUMB', 'AEABI',
+                'VFP', 'VFPv3', 'NEON', 'SYSFS', 'DEVTMPFS', 'DEVTMPFS_MOUNT',
+                'EROFS_FS', 'IPV6', 'MTD_SPI_NAND', 'MTD_UBI', 'SPI_SUN6I',
                 'I2C_MV64XXX', 'I2C_CHARDEV', 'SERIAL_8250_DW',
                 'USB_MUSB_HDRC', 'USB_MUSB_SUNXI', 'MUSB_PIO_ONLY',
                 'USB_GADGET', 'USB_LIBCOMPOSITE', 'USB_CONFIGFS',

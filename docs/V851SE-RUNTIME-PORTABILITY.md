@@ -221,3 +221,27 @@ tests all 7 passed; native wireless readiness tests 3 passed. No live
 Bluetooth, phone, USB or firmware modifications. Re-run complete
 remote CI after access is restored; do not advance integration engine
 pin from the last known green SHA without independent validation.
+
+
+## DawnHA local-only validation cycle, 2026-11-19
+
+Active engine head `eb89880` now goes to `dawnha/work/v851se-runtime`
+(rather than the suspended GitHub account); firmware boot/radio code heads
+`bdf9e42` and `7e35f1a` are in the firmware bare remote. These
+supersede historical pending-push notes earlier in this document.
+
+The AIC/Yunlian AP gets strict, idempotent IPv4/IPv6 setup results before
+starting DHCP. Config writers reject failures and handle partial writes.
+All fork+exec bootstrap paths now pass explicit minimal PATH/HOME.
+BlueZ RFCOMM descriptors are made nonblocking before Tokio registration,
+and failed handoffs do not update last-connected peer. Required HCI EIR/
+class setup failures propagate to receiver restart; only documented
+transient statuses are retried. Tests use local Unix sockets, fake commands
+and native crates; no radio, device or USB interaction. Latest engine
+Git-visible source bundle SHA256:
+`92901825216c64ab9fe8807dcc143747f427adf23e2dcaa2a64dd43569146076`.
+
+Combined targeted native tests passed (engine 60, boot 14; host-only).
+The full target image/real ARM/BlueZ/AP/USB functionality remains unproven.
+Check availability of target `/sbin/ip addr replace` before any integration
+promotion. GitHub Actions and staging were not used.

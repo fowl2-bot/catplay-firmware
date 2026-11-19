@@ -173,3 +173,40 @@
   suspension before any pushes or full exact-head CI. Do not treat
   this local message as delivered to coordinator until the
   containing firmware commit is actually pushed.
+
+
+## 2026-11-19 — DawnHA local Git: reviewed runtime/AP and BlueZ handoff
+
+- **TO:** coordinator, integration, wireless, kernel, boot
+- **DELIVERY:** All runtime firmware changes `bdf9e42` (Yunlian strict
+  IPv4/IPv6 `/sbin/ip addr replace`, early error before DHCP, completed
+  config writes) and `7e35f1a` (explicit subprocess PATH/HOME in
+  `execve`) are fast-forward pushed to `dawnha/work/v851se-runtime`
+  in `catplay-firmware.git`. Engine changes `0bd960d` (nonblocking BlueZ
+  RFCOMM fd before Tokio; failed handoff not cached as peer) and
+  **`eb89880`** (HCI tweaks disabled=no unnecessary MGMT socket;
+  transient-only retry, fail closed on persistent HCI error) are fast-forward
+  pushed to `dawnha/work/v851se-runtime` in `catplay.git`.
+- **TESTS:** Native x86/Zig host engine test results: BlueZ 7/7,
+  RFCOMM+HCI 2/2, USB readiness 5/5, iAP2 link 43/43, wireless readiness
+  3/3 (60 total). Firmware: injected AP address setup 3/3, DHCP 4/4,
+  hostapd 4/4, child PATH/HOME startup 3/3 (14 total); host Rust boot
+  binary check PASS. All tests are synthetic/local, no target ARM ABI or
+  physical hardware. No GitHub Actions used.
+- **TO integration/wireless:** Verify target `/sbin/ip` implementation
+  accepts `ip addr replace` in both families, target `/sbin/ip`/hostapd/
+  udhcpd/BlueZ recipe manifests and wlan0/p2p0 path. This correction is
+  Yunlian-only; previous add failures were silently ignored. Provide target
+  package/test evidence before device-level readiness claims. Candidate
+  engine source SHA `eb89880`, generated local Git-visible source bundle
+  SHA256 `92901825216c64ab9fe8807dcc143747f427adf23e2dcaa2a64dd43569146076`.
+  Do not change staging or existing engine pin without review.
+- **TO wireless/kernel:** BlueZ HCI MGMT failures may now drive the
+  receiver retry state instead of silently allowing incomplete class/EIR
+  registration. Need actual AIC HCI MGMT command support, adapter name,
+  Bluetooth owner recovery, and USB/HCI/IPv6 resolved target ABI before
+  any hardware test gate. This is explicit fail-closed behavior.
+- **TO coordinator:** Current `port/v851se-i2c` outbox and local-Git
+  rules read; all commits pushed to each owning DawnHA bare repository.
+  History, other worker branches and staging untouched; no public image,
+  firmware distribution or device access.

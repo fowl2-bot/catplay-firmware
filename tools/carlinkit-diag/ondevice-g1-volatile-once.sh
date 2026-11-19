@@ -12,7 +12,9 @@ mode=${1:-invalid}
 log() { printf '%s %s\n' "$(date +%H:%M:%S)" "$*" >> "$LOG"; }
 readattr() { cat "$1" 2>/dev/null; }
 preflight() {
- [ "$(id -u)" = 0 ] || return 11
+ # Exact stock rootfs does not provide an `id` applet. Use procfs,
+ # required for Linux, without executing a nonexistent utility.
+ grep -q '^Uid:[[:space:]]*0[[:space:]]' /proc/self/status || return 11
  [ "$(uname -r)" = 4.9.191 ] || return 12
  [ -d "$S" ] && [ -r "$S/UDC" ] || return 13
  [ "$(readattr "$S/UDC")" = "$U" ] || return 14

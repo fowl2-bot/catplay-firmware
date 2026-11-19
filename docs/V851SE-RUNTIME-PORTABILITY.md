@@ -263,3 +263,19 @@ ABI, rootfs/FIT coherence and real iPhone/USB/HCI/AP remain unchecked.
 No stock USB reconfiguration is permitted: stage-1 findings show no `g1`
 configfs gadget / ADB FunctionFS readiness. Local source-archive hashes
 are in runtime `STATUS.md`; no opaque binaries were copied into Git.
+
+
+## 2026-11-20 DawnHA host-only MFi/HCI/early-boot regression cycle
+
+Engine `8acdda1` hardens localhost MFi signer RPC (16-slot concurrency
+cap, 5-second socket IO, checked response lengths/failed writes), and
+engine `490b7a9` bounds HCI Management out-of-order/event-flood loops,
+validated with synthetic local AF_UNIX datagrams. Firmware `e6702b6`
+observes real D-Bus early init-script failures while keeping the boot path
+asynchronous and rejects malformed `SmallFd` paths before `open(2)`.
+Latest tests: engine 75 targeted host PASS; firmware 29 targeted host
+PASS plus host boot bin check PASS; **no target or hardware proof**.
+Engine `490b7a9` deterministic source bundle SHA256 is
+`fdf442cddc6a99711278c3c6f2d116ac035ad1ca7ae96f727f0d784bd360a570`.
+Actual Linux 7.2 UDC/gadget ABI, AIC radio pairing, MFi I2C device and
+production FIT remain unverified. No stock USB or staging changes.

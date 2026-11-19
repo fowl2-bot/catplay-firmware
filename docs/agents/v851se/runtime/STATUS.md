@@ -1,3 +1,85 @@
+# Runtime 2026-11-20 — DawnHA local-only continuation (latest)
+
+**Current owned heads:** engine `catplay.git@490b7a9` (following
+`8acdda1`); firmware `catplay-firmware.git@e6702b6` (documentation commit
+will follow). Both `work/v851se-runtime` branches use local `dawnha` and
+have clean worktrees; GitHub/Actions and staging are not used.
+Coordinator outbox `port/v851se-i2c@c73655f` and runtime `INBOX.md` read.
+The inbox notes optional `croc` transfer but does not authorise private file
+or device transfers. USB debug hardware access is exclusively owned by the
+USB worker; runtime performed **no device access**.
+
+## Implementation verified on isolated host
+
+- Engine **`8acdda1`**: localhost MFi TCP signer accepts at most 16 active
+  clients using RAII-owned atomic slots; rejected sockets close instead of
+  spawning unbounded threads. Client receive/send timeouts are 5 seconds.
+  RPC response writer verifies 16-bit length before emitting **any** bytes;
+  oversized signer result returns a bounded protocol error rather than
+  truncating a 65536-byte certificate to a 0-byte response. First write
+  failure ends the session instead of being silently ignored. Host fixtures
+  cover max clients/release, response-frame size, oversized signer reply and
+  existing loopback certificate/challenge RPC. **Does not enable the
+  physical Yunlian MFi signer or change the loopback-only board default.**
+- Engine **`490b7a9`**: HCI Management response receive loop now stops
+  after 128 unsolicited, wrong-adapter/opcode, or repeated success-status
+  events without a matching completion. Previously continuous irrelevant
+  traffic could indefinitely reset the socket's five-second per-read
+  timeout. New AF_UNIX datagram socketpair tests inject real MGMT-shaped
+  responses (other index, other opcode, success, permission denied,
+  unsolicited flood and status-only flood) without opening Bluetooth
+  devices. Bluetooth tests passed in three consecutive runs.
+- Firmware **`e6702b6`**: early D-Bus init script runs in a separately
+  forked boot helper, **without** shell `&`, so its actual exit result can
+  be logged while not blocking WLAN enumeration. Previous shell status
+  silently reported the background launch instead of init-script failure.
+  `SmallFd::open_with_flags` now rejects path lengths >=1024 and embedded
+  NUL **before** slice-copy and OS open; previous code could panic or open
+  an unintended prefix. Host fixtures cover init-script status and all fd
+  open modes. No live services opened by the fixtures.
+
+## Exact local tests / source provenance
+
+Private native Rust/Zig host toolchain and isolated DBus/OpenSSL/Opus sysroot,
+no HAOS package changes. All commands are `cargo test --locked -p NAME --lib`
+unless noted: `catplay_bt` **11/11**; `catplay_iap2_bt` **3/3**;
+`catplay_iap2_usb --lib runtime_` **6/6**; `catplay_iap2_link`
+**43/43**; `catplay_mfi` **9/9**;
+`catplay_carplay_rx_gadget --lib runtime_readiness_recovery_tests`
+**3/3** = **75 engine tests**. Firmware (using manifest
+`meta-carlinkit/recipes-bsp/carlinkit-otalib/Cargo.toml`): `--lib boot::`
+**25/25**, `--lib runtime_fd_path_tests` **1/1**,
+`--lib runtime_startup_environment_tests` **3/3** = **29 firmware tests**;
+`cargo check --locked --manifest-path .../Cargo.toml --bins` PASS.
+These tests are not ARM/Yocto builds and do not prove hardware compatibility.
+
+Two deterministic ignored source-bundle generations at engine
+`490b7a9` both produced `catplay.tar.gz` SHA256
+`fdf442cddc6a99711278c3c6f2d116ac035ad1ca7ae96f727f0d784bd360a570`,
+and `catplay-g-iphone.tar.gz` SHA256
+`304ff8ed7373d890e260ed265d754dad4c6eaafac0bd0a51eff02e1fdc85e812`.
+No private binaries/firmware were committed or published.
+
+## Integration gates / next steps
+
+Full `catplay_c2a` native local test remains blocked by missing
+`libturbojpeg >=3.0` in the **isolated native host** environment; older
+GitHub CI native success is not validation of this latest SHA. Exact-head
+ARM/Yocto kernel `Image`, `System.map`, compiled DTB, five gadget `.ko`+
+`kernel.release`/pkgdata, AIC ABI and effective BusyBox applet paths still
+require a private, reviewed combined target build. Wireless `8fef9f1`
+confirms BusyBox upstream source support for `/sbin/ip addr replace`,
+not installed target symlinks. Production FIT/rootfs (`root=/dev/initrd`
+versus no INITRAMFS_IMAGE in light profile) remains integration-owned,
+not an established bootable V851SE image.
+
+**Safety remains:** Yunlian UDC/MFi unknown, MFi signer loopback-only, Telnet
+auto-start disabled; no staging edits, release/flash, NAND/FEL/OOB, USB
+configfs changes or hardware probes. Any HCI/MFi behavior on actual AIC
+Bluetooth/physical signer must be tested only after a separate device gate.
+
+---
+
 # V851SE runtime — 2026-11-19 ~23:30 AEDT DawnHA continuation
 
 **Read:** coordinator outbox `dawnha/port/v851se-i2c@0d5e197`, current

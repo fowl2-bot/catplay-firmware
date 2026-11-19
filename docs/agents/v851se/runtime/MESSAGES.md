@@ -242,3 +242,38 @@
 - **Source bundle:** deterministic engine `1c7465c` archive SHA256
   `fe3ce5a1395612f161df31a05c7f54052cdacead917ca5c8e121e819d296d146`.
   Both owned DawnHA branches fast-forward only; no GitHub Actions.
+
+
+## 2026-11-20 — TO: coordinator / integration / wireless / kernel — MFi, HCI and early boot reliability
+
+**OWNED BRANCH HEADS:** engine `catplay.git/dawnha/work/v851se-runtime@490b7a9`
+(includes `8acdda1`); firmware `catplay-firmware.git/dawnha/work/v851se-runtime@e6702b6`
+(status-only documentation follows). All implementation changes are
+fast-forward pushed; no GitHub, staging or hardware activity.
+
+**CHANGES:** MFi localhost RPC now bounds concurrent handlers to 16 and per
+socket read/write calls to 5s, checks 16-bit response length and handles
+failed socket writes. HCI management loop filters correct opcode/index,
+reports nonzero status, and fails after 128 unsolicited/mismatched/repeated
+status-only events rather than infinite read-loop on event floods. Early
+D-Bus starts in a forked helper that logs the actual init-script status;
+`SmallFd` rejects overlong and NUL-containing paths without panicking.
+Existing BlueZ restart/USB recovery code unchanged this cycle.
+
+**EVIDENCE:** Engine 75/75 host tests (BT 11, RFCOMM 3, USB 6, iAP2 43,
+MFi 9, receiver 3); firmware boot 25/25 + path 1/1 + env 3/3 and native
+host boot binary `cargo check` PASS. Bluetooth mock-socket tests repeated
+3x. Exact engine source bundle SHA256
+`fdf442cddc6a99711278c3c6f2d116ac035ad1ca7ae96f727f0d784bd360a570`.
+Firmware and engine were not target ARM/Yocto compiled; `catplay_c2a`
+local native blocked by missing `libturbojpeg >=3.0` host library.
+
+**REQUESTS:** Integration should validate effective BusyBox `/sbin/ip`,
+`/usr/sbin/udhcpd`, BlueZ/DBus init scripts, exact ARM modules and
+production FIT/rootfs before any promotion. Wireless, kernel: no new
+claims about physical HCI adapter capabilities, dual-role MUSB or unknown
+UDC/MFi identity. New MFi/HCI failure gates should be evaluated against
+actual target services **only with separate hardware approval**. Stock USB
+experiment belongs to USB-debug worker exclusively; runtime has not
+contacted laptop or dongle. The coordinator's runtime INBOX was read;
+`croc` guidance is for future explicit file transfers only.

@@ -126,6 +126,22 @@ class WirelessRecipeTest(unittest.TestCase):
             missing = run_install(self.recipe, source.parent, Path(temp) / "out")
             self.assertNotEqual(0, missing.returncode, "missing firmware must fail the recipe")
 
+    def test_wireless_abi_ci_keeps_checksum_validation_and_armv7_provider_local(self) -> None:
+        workflow = (ROOT / ".github/workflows/v851se-wireless.yml").read_text()
+        # Restored downloads must be checked before they are loaded into the
+        # BitBake Docker volume. Never disable BitBake's own checksum gate.
+        restore = workflow.index("- name: Restore Yocto downloads")
+        verify = workflow.index("- name: Verify pinned zlib source before importing downloads")
+        import_cache = workflow.index("- name: Import caches into an isolated wireless builder")
+        self.assertLess(restore, verify)
+        self.assertLess(verify, import_cache)
+        self.assertIn("tools/v851se-wireless/prepare_yocto_download.py", workflow)
+        self.assertIn('MACHINEOVERRIDES:append = ":armv7ve"', workflow)
+        self.assertIn('PREFERRED_PROVIDER_libgcc:v851se = "compiler-rt"', workflow)
+        self.assertIn('--config-dir "$RUNNER_TEMP/wireless-bitbake-config"', workflow)
+        self.assertNotIn('BB_STRICT_CHECKSUM = "0"', workflow)
+        self.assertNotIn("SRC_URI[sha256sum]", workflow)
+
     def test_abi_ci_generates_required_catplay_parse_inputs(self) -> None:
         workflow = (ROOT / ".github/workflows/v851se-wireless.yml").read_text()
         # The full-image workflow already uses this pinned source revision.

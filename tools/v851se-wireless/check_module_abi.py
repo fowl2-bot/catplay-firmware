@@ -79,7 +79,8 @@ def verify_arm_elf(header: str, name: str) -> None:
 
 
 def inspect_modules(root: Path, reader: Callable[[Path], str] = read_modinfo,
-                    header_reader: Callable[[Path], str] = read_elf_header) -> dict:
+                    header_reader: Callable[[Path], str] = read_elf_header,
+                    kernel_release: str | None = None) -> dict:
     """Validate the three Kbuild modules' actual .modinfo kernel ABI contracts."""
     root = root.resolve()
     if not root.is_dir():
@@ -143,6 +144,8 @@ def inspect_modules(root: Path, reader: Callable[[Path], str] = read_modinfo,
         if len(suffix) < 4 or suffix[:2] != ("lib", "modules"):
             raise AbiError(f"not a target /lib/modules or /usr/lib/modules install: {name}")
         installed_kernel = suffix[2]
+        if kernel_release is not None and installed_kernel != kernel_release:
+            raise AbiError(f"{name}: module install release {installed_kernel} differs from actual kernel.release {kernel_release}")
         if not re.match(r"^7\.2\.13(?:[-+._A-Za-z0-9]*)$", installed_kernel):
             raise AbiError(f"unexpected kernel module install version: {installed_kernel}")
 
@@ -189,17 +192,24 @@ def inspect_modules(root: Path, reader: Callable[[Path], str] = read_modinfo,
     # Exact public symbol identifiers from the pinned SDIO BSP. Check names,
     # not checksums or kernel address details. Only a full modprobe on the
     # target can prove that every symbol resolves and that the driver probes.
-    symvers_symbols = {
-        parts[1] for line in symvers_file.read_text().splitlines()
-        if len(parts := line.split()) >= 4
-    }
+    symvers_entries = [line.split() for line in symvers_file.read_text().splitlines()]
+    symvers_symbols = {parts[1] for parts in symvers_entries if len(parts) >= 4}
     essential = {"get_sdio_func", "aicbsp_set_subsys"}
     if not essential.issubset(symvers_symbols):
         raise AbiError(f"AIC Module.symvers missing BSP exports: {sorted(essential - symvers_symbols)}")
+    for parts in symvers_entries:
+        if len(parts) >= 4 and parts[1] in essential:
+            # Kbuild may prefix the external module name with its build path.
+            # A similarly named symbol exported by fdrv or vmlinux does not
+            # satisfy the BSP -> FDRV provider contract.
+            owner = Path(parts[2]).name.removesuffix(".ko")
+            if owner != "aic8800_bsp":
+                raise AbiError(f"AIC Module.symvers: BSP export {parts[1]} owned by {owner}")
 
     return {
         "machine": "v851se-yunlian", "inspection": "built ELF .modinfo only",
         "not_booted": True, "not_flashable": True,
+        "matched_actual_kernel_release": kernel_release is not None,
         "module_count": len(report), "modules": report,
         "module_symvers": {
             "installed": True,
@@ -212,11 +222,20 @@ def inspect_modules(root: Path, reader: Callable[[Path], str] = read_modinfo,
 def main() -> int:
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--root", type=Path, required=True)
+    p.add_argument("--kernel-release-file", type=Path,
+                   help="optional actual target include/config/kernel.release, not a guessed version")
     p.add_argument("--report", type=Path, required=True)
     args = p.parse_args()
     try:
-        report = inspect_modules(args.root)
-    except AbiError as exc:
+        release = None
+        if args.kernel_release_file is not None:
+            if not args.kernel_release_file.is_file():
+                raise AbiError("actual kernel.release file is missing")
+            release = args.kernel_release_file.read_text().strip()
+            if not release or any(character.isspace() for character in release):
+                raise AbiError("actual kernel.release is empty or malformed")
+        report = inspect_modules(args.root, kernel_release=release)
+    except (AbiError, OSError) as exc:
         print(f"AIC8800 ABI inspection FAILED: {exc}", file=sys.stderr)
         return 1
     args.report.parent.mkdir(parents=True, exist_ok=True)

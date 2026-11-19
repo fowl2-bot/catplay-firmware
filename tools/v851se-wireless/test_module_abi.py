@@ -25,9 +25,10 @@ class ModuleAbiTest(unittest.TestCase):
         )
         self.symvers = symvers
 
-    def inspect(self, reader=None, header_reader=None):
+    def inspect(self, reader=None, header_reader=None, kernel_release=None):
         return inspect_modules(self.root, reader=reader or (lambda _: self.meta),
-                               header_reader=header_reader or (lambda _: self.header))
+                               header_reader=header_reader or (lambda _: self.header),
+                               kernel_release=kernel_release)
 
     def test_expected_module_set_and_vermagic(self) -> None:
         report = self.inspect()
@@ -50,6 +51,27 @@ class ModuleAbiTest(unittest.TestCase):
         (self.modules / "aic8800_bsp.ko").unlink()
         with self.assertRaisesRegex(AbiError, "missing AIC modules"):
             self.inspect()
+
+    def test_actual_kernel_release_must_match_full_release(self) -> None:
+        report = self.inspect(kernel_release="7.2.13-sunxi")
+        self.assertTrue(report["matched_actual_kernel_release"])
+        with self.assertRaisesRegex(AbiError, "differs from actual kernel.release"):
+            self.inspect(kernel_release="7.2.13-other")
+
+    def test_bsp_symbol_must_be_exported_by_bsp_not_fdrv(self) -> None:
+        self.symvers.write_text(
+            "0xaaaa\tget_sdio_func\taic8800_fdrv\tEXPORT_SYMBOL\n"
+            "0xbbbb\taicbsp_set_subsys\taic8800_bsp\tEXPORT_SYMBOL_GPL\n"
+        )
+        with self.assertRaisesRegex(AbiError, "BSP export get_sdio_func owned by aic8800_fdrv"):
+            self.inspect()
+
+    def test_path_prefixed_bsp_symvers_owner_is_allowed(self) -> None:
+        self.symvers.write_text(
+            "0xaaaa\tget_sdio_func\t/path/to/aic8800_bsp\tEXPORT_SYMBOL\n"
+            "0xbbbb\taicbsp_set_subsys\t/path/to/aic8800_bsp\tEXPORT_SYMBOL_GPL\n"
+        )
+        self.assertEqual(3, self.inspect()["module_count"])
 
     def test_wrong_module_kernel_version_fails(self) -> None:
         with self.assertRaisesRegex(AbiError, "vermagic/install kernel version mismatch"):

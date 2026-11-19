@@ -36,6 +36,23 @@ class PackageContentsTest(unittest.TestCase):
         self.assertEqual(3, len(report["kernel_modules"]))
         self.assertFalse(report["flashable"])
 
+    def test_usrmerge_package_paths_are_accepted(self):
+        for source in list(self.root.glob("tmp*/work/*/*/*/image/lib")) + list(self.root.glob("tmp*/work/*/*/*/packages-split/*/lib")):
+            target = source.parent / "usr/lib"
+            target.parent.mkdir(exist_ok=True)
+            source.rename(target)
+        report = inspect_packages(self.root)
+        self.assertEqual(6, len(report["firmware"]))
+        self.assertEqual(3, len(report["kernel_modules"]))
+
+    def test_both_usrmerge_and_lib_fails_duplicate(self):
+        source = self.root / "tmp/work/v851se-linux/aic8800/git/image/lib/firmware/aic8800_fw/SDIO/aic8800D80/fmacfw_8800d80_u02.bin"
+        duplicate = source.parent.parent.parent.parent.parent.parent / "usr/lib/firmware/aic8800_fw/SDIO/aic8800D80/fmacfw_8800d80_u02.bin"
+        duplicate.parent.mkdir(parents=True)
+        duplicate.write_bytes(source.read_bytes())
+        with self.assertRaisesRegex(PackageError, "duplicate exported package file"):
+            inspect_packages(self.root)
+
     def test_missing_firmware_fails(self):
         file = self.root / "tmp/work/v851se-linux/aic8800/git/packages-split/aic8800-fw-aic8800d80/lib/firmware/aic8800_fw/SDIO/aic8800D80/fmacfw_8800d80_u02.bin"
         file.unlink()

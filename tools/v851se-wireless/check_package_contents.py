@@ -35,33 +35,37 @@ def index_exports(root: Path) -> dict[tuple[str, str, str, tuple[str, ...]], Pat
     if not root.is_dir():
         raise PackageError(f"missing private module/package export directory: {root}")
     indexed = {}
-    for entry in root.rglob("*"):
-        if not entry.is_file():
-            continue
-        if not entry.resolve().is_relative_to(root.resolve()):
-            raise PackageError(f"exported symlink leaves root: {entry.name}")
-        parts = entry.relative_to(root).parts
-        try:
-            work = parts.index("work")
-        except ValueError:
-            continue
-        # Standard BitBake TMPDIR/work/<tune>/<recipe>/<PV>/<stage>/...
-        if len(parts) < work + 6:
-            continue
-        recipe = parts[work + 2]
-        stage = parts[work + 4]
-        if recipe not in ("aic8800", "carlinkit-mini-nvram") or stage not in ("image", "packages-split"):
-            continue
-        if stage == "image":
-            package = "(install-image)"
-            suffix = parts[work + 5:]
-        else:
-            package = parts[work + 5]
-            suffix = parts[work + 6:]
-        key = (recipe, stage, package, suffix)
-        if key in indexed:
-            raise PackageError(f"duplicate exported package file: {recipe}/{stage}/{package}/{('/'.join(suffix))}")
-        indexed[key] = entry
+    # Limit scanning to two recipe workdirs. Walking all of /cache/build also
+    # traverses populated Yocto downloads/sstate and is much slower and less
+    # predictable on warm runners.
+    for recipe in ("aic8800", "carlinkit-mini-nvram"):
+        for workdir in root.glob(f"tmp*/work/*/{recipe}/*"):
+            for stage in ("image", "packages-split"):
+                stage_dir = workdir / stage
+                if not stage_dir.is_dir():
+                    continue
+                for entry in stage_dir.rglob("*"):
+                    if not entry.is_file():
+                        continue
+                    if not entry.resolve().is_relative_to(root.resolve()):
+                        raise PackageError(f"exported symlink leaves root: {entry.name}")
+                    if stage == "image":
+                        package = "(install-image)"
+                        suffix = entry.relative_to(stage_dir).parts
+                    else:
+                        subparts = entry.relative_to(stage_dir).parts
+                        if len(subparts) < 2:
+                            continue
+                        package, suffix = subparts[0], subparts[1:]
+                    # Standard targets may use /lib or /usr/lib (usrmerge).
+                    # Normalize the latter to allow exact manifest checks,
+                    # while detecting collisions if *both* paths are present.
+                    if suffix[:2] == ("usr", "lib"):
+                        suffix = suffix[1:]
+                    key = (recipe, stage, package, suffix)
+                    if key in indexed:
+                        raise PackageError(f"duplicate exported package file: {recipe}/{stage}/{package}/{('/'.join(suffix))}")
+                    indexed[key] = entry
     return indexed
 
 

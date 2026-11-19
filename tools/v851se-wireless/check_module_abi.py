@@ -44,7 +44,11 @@ def inspect_modules(root: Path, reader: Callable[[Path], str] = read_modinfo) ->
     if not root.is_dir():
         raise AbiError(f"module export root is absent: {root}")
     modules: dict[str, Path] = {}
-    for path in root.rglob("*.ko"):
+    # Do NOT traverse the entire Yocto build root: downloaded sources and
+    # sstate-cache may contain millions of unrelated files. Only inspect the
+    # AIC install image for this machine; nothing outside it is an ABI proof.
+    for image_dir in root.glob("tmp*/work/*/aic8800/*/image"):
+      for path in image_dir.rglob("*.ko"):
         if path.name not in EXPECTED_MODULES:
             continue
         if path.name in modules:
@@ -67,8 +71,12 @@ def inspect_modules(root: Path, reader: Callable[[Path], str] = read_modinfo) ->
         if "aic8800" not in parts[:image_positions[0]]:
             raise AbiError(f"module not from aic8800 target recipe: {name}")
         suffix = parts[image_positions[0] + 1:]
+        # usrmerge distributions can stage nonarch modules under /usr/lib.
+        # Only the two standard module roots are accepted, not arbitrary dirs.
+        if suffix[:1] == ("usr",):
+            suffix = suffix[1:]
         if len(suffix) < 4 or suffix[:2] != ("lib", "modules"):
-            raise AbiError(f"not a target /lib/modules install: {name}")
+            raise AbiError(f"not a target /lib/modules or /usr/lib/modules install: {name}")
         installed_kernel = suffix[2]
         if not re.match(r"^7\.2\.13(?:[-+._A-Za-z0-9]*)$", installed_kernel):
             raise AbiError(f"unexpected kernel module install version: {installed_kernel}")

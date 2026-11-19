@@ -24,6 +24,14 @@ class ModuleAbiTest(unittest.TestCase):
         self.assertTrue(all(row["vermagic"] == "7.2.13-sunxi SMP mod_unload ARMv7" for row in report["modules"]))
         self.assertTrue(report["not_flashable"])
 
+    def test_usrmerge_module_path_is_accepted(self) -> None:
+        libdir = self.modules.parents[2]
+        migrated = self.modules.parents[3] / "usr/lib"
+        migrated.parent.mkdir(parents=True, exist_ok=True)
+        libdir.rename(migrated)
+        report = inspect_modules(self.root, reader=lambda _: self.meta)
+        self.assertEqual(3, report["module_count"])
+
     def test_missing_module_fails(self) -> None:
         (self.modules / "aic8800_bsp.ko").unlink()
         with self.assertRaisesRegex(AbiError, "missing AIC modules"):
@@ -46,13 +54,13 @@ class ModuleAbiTest(unittest.TestCase):
     def test_wrong_origin_fails(self) -> None:
         image_dir = self.modules.parents[3]
         image_dir.rename(image_dir.parent / "not-image")
-        with self.assertRaisesRegex(AbiError, "expected exactly one BitBake image path"):
+        with self.assertRaisesRegex(AbiError, "missing AIC modules"):
             inspect_modules(self.root, reader=lambda _: self.meta)
 
     def test_wrong_recipe_fails(self) -> None:
         recipe_dir = self.modules.parents[5]
         recipe_dir.rename(recipe_dir.parent / "unrelated")
-        with self.assertRaisesRegex(AbiError, "module not from aic8800 target recipe"):
+        with self.assertRaisesRegex(AbiError, "missing AIC modules"):
             inspect_modules(self.root, reader=lambda _: self.meta)
 
     def test_duplicate_export_fails(self) -> None:

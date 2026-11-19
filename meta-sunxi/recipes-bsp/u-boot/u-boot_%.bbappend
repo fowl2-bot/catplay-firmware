@@ -72,6 +72,7 @@ C2A_UBOOT_V851_FILES = " \
     file://spl/0040-v851s-fel-spinand-linux-stage.patch \
     file://spl/0042-v851s-spl-dcache-poc.patch \
     file://spl/0061-v851s-spl-require-fit-image-hashes.patch \
+    file://spl/0062-v851s-conditional-mmc-new-mode.patch \
     file://v851s_defconfig \
     file://v851s3/v851se_yunlian_defconfig \
     file://v851s_defconfig_fel \

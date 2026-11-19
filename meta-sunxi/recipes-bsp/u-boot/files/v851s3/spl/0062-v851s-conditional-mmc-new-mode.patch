@@ -1,0 +1,29 @@
+From: CatPlay V851SE boot validation
+Subject: [PATCH] sunxi: avoid selecting MMC mode when MMC is disabled
+
+The headless V851SE firmware intentionally disables U-Boot MMC. Kconfig
+selecting MMC_SUNXI_HAS_NEW_MODE without MMC_SUNXI creates an unmet
+dependency warning for SUNXI_GEN_NCAT2 and V851S. Keep the same feature
+selected whenever MMC_SUNXI is enabled; do not switch on MMC globally.
+
+---
+--- a/arch/arm/mach-sunxi/Kconfig
++++ b/arch/arm/mach-sunxi/Kconfig
+@@ -312,7 +312,7 @@
+ 
+ config SUNXI_GEN_NCAT2
+ 	bool
+-	select MMC_SUNXI_HAS_NEW_MODE
++	select MMC_SUNXI_HAS_NEW_MODE if MMC_SUNXI
+ 	select SUPPORT_SPL
+ 	help
+ 	  Select this for sunxi SoCs which have D1 like peripherals, clocks
+@@ -513,7 +513,7 @@
+ 	select SPL_ARMV7_SET_CORTEX_SMPEN
+ 	select SUNXI_GEN_NCAT2
+ 	select SUNXI_NEW_PINCTRL
+-	select MMC_SUNXI_HAS_NEW_MODE
++	select MMC_SUNXI_HAS_NEW_MODE if MMC_SUNXI
+ 	select SUPPORT_SPL
+ 	select DRAM_SUN20I_D1
+ 

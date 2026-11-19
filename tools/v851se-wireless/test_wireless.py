@@ -180,7 +180,9 @@ class WirelessRecipeTest(unittest.TestCase):
         self.assertIn("--nvram-reference /nvram-reference", workflow)
         self.assertIn("dst=/nvram-reference,readonly", workflow)
         self.assertIn("--report /report/aic8800-module-abi.json", workflow)
-        self.assertEqual(2, workflow.count("if: steps.compile.outcome == 'success'"))
+        self.assertIn("python3 /verify/check_runtime_pkgdata.py", workflow)
+        self.assertIn("--report /report/aic8800-runtime-pkgdata.json", workflow)
+        self.assertEqual(3, workflow.count("if: steps.compile.outcome == 'success'"))
         self.assertIn("v851se-wireless-text-diagnostics", workflow)
         self.assertNotIn("--pack-artifacts", workflow)
 

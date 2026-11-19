@@ -200,12 +200,24 @@ jobs:
             --root /cache/build --nvram-reference /nvram-reference \
             --report /report/aic8800-package-contents.json
 
+      - name: Verify target package metadata and module dependency edges
+        id: package_dependencies
+        if: steps.compile.outcome == 'success'
+        run: |
+          mkdir -p "$RUNNER_TEMP/wireless-report"
+          docker run --rm --user "$(id -u):$(id -g)" \
+            --mount "type=volume,src=catplay-bitbake-${ALIAS}-cache,dst=/cache,readonly" \
+            --mount "type=bind,src=$GITHUB_WORKSPACE/tools/v851se-wireless,dst=/verify,readonly" \
+            --mount "type=bind,src=$RUNNER_TEMP/wireless-report,dst=/report" \
+            catplay-bitbake:ci python3 /verify/check_runtime_pkgdata.py \
+            --root /cache/build --report /report/aic8800-runtime-pkgdata.json
+
       - name: Publish diagnostic TEXT ONLY, never firmware or modules
         if: always()
         run: |
           mkdir -p "$RUNNER_TEMP/wireless-report"
-          printf 'branch=%s\ncommit=%s\ncompile_result=%s\nabi_check_result=%s\npackage_contents_result=%s\nnot_flashable=true\n' \
-            "$GITHUB_REF_NAME" "$GITHUB_SHA" "${{ steps.compile.outcome }}" "${{ steps.module_abi.outcome }}" "${{ steps.package_contents.outcome }}" > "$RUNNER_TEMP/wireless-report/build-status.txt"
+          printf 'branch=%s\ncommit=%s\ncompile_result=%s\nabi_check_result=%s\npackage_contents_result=%s\npackage_dependencies_result=%s\nnot_flashable=true\n' \
+            "$GITHUB_REF_NAME" "$GITHUB_SHA" "${{ steps.compile.outcome }}" "${{ steps.module_abi.outcome }}" "${{ steps.package_contents.outcome }}" "${{ steps.package_dependencies.outcome }}" > "$RUNNER_TEMP/wireless-report/build-status.txt"
           if [ -f "$RUNNER_TEMP/v851se-wireless-build.log" ]; then
             tail -n 1000 "$RUNNER_TEMP/v851se-wireless-build.log" > "$RUNNER_TEMP/wireless-report/bitbake-tail.log"
           fi

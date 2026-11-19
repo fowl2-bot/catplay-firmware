@@ -1,3 +1,105 @@
+# V851SE runtime — DawnHA local Git continuation (2026-11-19)
+
+## Ownership / state
+
+Read `/data/workspace/git-remotes/README.md`,
+`docs/agents/v851se/LOCAL-GIT-COORDINATION.md`, and the latest
+`dawnha/port/v851se-i2c:docs/agents/v851se/COORDINATOR-OUTBOX.md`.
+Both repos use `dawnha` as `remote.pushDefault`, with active branch
+`work/v851se-runtime` tracking the same local bare-remote branch.
+
+**Firmware last tested/pushed code:** `7e35f1a` (following `bdf9e42`),
+full remote `dawnha/work/v851se-runtime` in
+`/data/workspace/git-remotes/catplay-firmware.git`.
+**Engine last tested/pushed code:** `eb89880` (following `0bd960d`),
+remote `dawnha/work/v851se-runtime` in
+`/data/workspace/git-remotes/catplay.git`.
+Earlier suspended-GitHub work (`03ee948`, `c14665d`, and `e6c4c9d`
+firmware status) was already imported into the DawnHA bare remotes before
+this continuation. All new implementation commits were fast-forward pushes
+only. The historical GitHub suspension/status text below is superseded;
+GitHub and Actions are **not** authoritative for this cycle.
+
+## Independent fixes this cycle
+
+- **Firmware `bdf9e42`** — Yunlian `wlan0` and AIC P2P `p2p0` now use
+  idempotent `ip addr replace` for both IPv4 and IPv6, and fail on either
+  address or link configuration error *before starting DHCP*. Legacy boards
+  retain best-effort `ip addr add` semantics. Test fixtures inject failures
+  at each step and assert the later steps never run. Hostapd, WPA supplicant
+  and DHCP config file writing now propagates config-unlink failures and
+  uses `SystemUtil::write_file`'s loop to handle partial writes rather than
+  accepting a single short write.
+- **Firmware `7e35f1a`** — `SystemUtil::run_shell` and
+  `SystemUtil::exec` now actually pass explicit minimal `PATH` and `HOME`
+  environment variables through `execve` instead of a NULL `envp`.
+  Previously `run_shell` constructed variables but discarded them. No
+  ambient credentials are forwarded. Host subprocess fixtures confirm both
+  environment settings and nonzero child-error propagation.
+- **Engine `0bd960d`** — BlueZ RFCOMM `OwnedFd` is explicitly set to
+  nonblocking before Tokio accepts it. A failed fd conversion no longer
+  contaminates the last-connected-phone cache. A local Unix socketpair
+  test verifies ownership/handoff and `O_NONBLOCK` without opening radio or
+  D-Bus. Includes the exact Cargo.lock dependency update.
+- **Engine `eb89880`** — Do not open an unnecessary raw HCI MGMT socket
+  when tweaks are disabled. If tweaks are enabled for CarPlay, retry only
+  transient `Busy`, `Not powered`, and interrupted failures (up to the
+  existing 40 short attempts). Persistent errors, including `TimedOut`,
+  `WouldBlock`, invalid adapter or permission failures, now propagate to
+  wireless state-machine cleanup/retry instead of being silently reported as
+  success. This avoids 40 consecutive five-second socket timeouts.
+  Tests validate transient/nontransient distinction. This is a source-level
+  contract and is **not yet tested against a physical AIC Bluetooth adapter**.
+
+## Actual tests (isolated native host, no dongle)
+
+Rust toolchain at `/data/workspace/v851se-runtime-tooling/{cargo,rustup}`;
+Zig CC wrapper; DBus/OpenSSL/Opus and pkgconf extracted only in an isolated
+private sysroot (`/data/workspace/v851se-runtime-tooling/dbus-deps/sysroot`).
+
+- Engine: `cargo test --locked -p catplay_bt --lib` **7 pass**;
+  `-p catplay_iap2_bt --lib` **2 pass**;
+  `-p catplay_iap2_usb --lib runtime_` **5 pass**;
+  `-p catplay_iap2_link --lib` **43 pass**;
+  `-p catplay_carplay_rx_gadget --lib runtime_readiness_recovery_tests`
+  **3 pass**. Total **60 pass, zero failing** across these explicit tests.
+- Firmware: `cargo test --locked --manifest-path
+  meta-carlinkit/recipes-bsp/carlinkit-otalib/Cargo.toml --lib
+  runtime_ap_address_tests` **3 pass**; similarly `boot::udhcpd::`
+  **4 pass**, `boot::hostapd::` **4 pass**, and
+  `runtime_startup_environment_tests` **3 pass**. Total **14 pass**.
+  `cargo check --locked --manifest-path .../Cargo.toml --bins` **pass**
+  (host architecture, not ARM/Yocto).
+- Deterministic `meta-catplay/scripts/create-src-bundle.sh` invoked twice
+  for engine `eb89880`, with identical archive digests:
+  engine `catplay.tar.gz` SHA256
+  `92901825216c64ab9fe8807dcc143747f427adf23e2dcaa2a64dd43569146076`;
+  g_iphone source `catplay-g-iphone.tar.gz` SHA256
+  `304ff8ed7373d890e260ed265d754dad4c6eaafac0bd0a51eff02e1fdc85e812`.
+  Bundles are local ignored source artifacts, **not** releases.
+
+## Required peer validation / remaining risks
+
+Integration/wireless: establish that the actual target `/sbin/ip` supplied
+by iproute2 or BusyBox supports `ip address replace` for IPv4 and IPv6,
+that `wlan0` and `p2p0` are correct for AIC8800D80, and that package QA
+retains the required executable/init scripts. Integration may select the
+engine `eb89880` for **isolated** target compilation only after reviewing
+its source/recipe changes; do not silently advance staging's baseline.
+Kernel/boot: provide actual Yunlian USB UDC and role-switch name, physical
+MFi signing bus/address and kernel HCI/IPv6 configuration before enabling
+hardware-dependent boot paths. Do not inherit V851S3 guesses or treat
+`3-0057` as an MFi chip.
+
+**Unproven:** target ARM/native ABI, full BitBake image, actual HCI MGMT
+capabilities, physical RFCOMM/iOS pairing, AP association, DHCP leases,
+IPv6/mDNS reception, USB enumeration/recovery and 64 MiB RAM behavior.
+Yunlian unverified USB/MFi remains disabled, signer RPC loopback-only and
+auto unauthenticated Telnet off. No GitHub Actions, staging merges, device
+access, flash/FEL, published full images or opaque wireless blobs.
+
+---
+
 # 2026-11-19 ~15:35 AEDT: Local continuation — GitHub account suspended
 
 **Publish blocker:** Remote GitHub API and git push reject authenticated

@@ -1,5 +1,5 @@
 # One-shot, opt-in ADB test on user's own V851SE. No firmware writes or persistent changes.
-param([switch]$StartAdb,[switch]$NoPrompt,[switch]$ReadOnlyPilot,[switch]$BackupBoot0,[switch]$BackupSmallPartitions,[switch]$ProbeSecureStorage ,[switch]$BackupSys,[switch]$ProbeNand,[ValidateRange(1,492)][int]$SysMaxNewChunks=492)
+param([switch]$StartAdb,[switch]$NoPrompt,[switch]$UsbOnly,[switch]$ReadOnlyPilot,[switch]$BackupBoot0,[switch]$BackupSmallPartitions,[switch]$ProbeSecureStorage ,[switch]$BackupSys,[switch]$ProbeNand,[ValidateRange(1,492)][int]$SysMaxNewChunks=492)
 $ErrorActionPreference='Stop'
 $ip='192.168.50.100';$device=$ip+':5555'
 $adb=Join-Path $env:TEMP 'carlinkit-platform-tools\platform-tools\adb.exe'
@@ -143,6 +143,7 @@ function Probe-AdbProtocol {
  finally {$client.Close()}
 }
 try{
+ if($UsbOnly -and ($ReadOnlyPilot -or $BackupBoot0 -or $BackupSmallPartitions -or $ProbeSecureStorage -or $BackupSys -or $ProbeNand)){throw 'USB-only Stage 1 cannot read storage or run backup probes'}
  if($StartAdb){
   # Initialise the laptop's ADB server while still online, before changing Wi-Fi.
   # It listens on loopback port 5037; Windows firewall inbound access is unnecessary.
@@ -216,6 +217,23 @@ try{
   sys_bad_blocks='cat /sys/class/mtd/mtd3/bad_blocks';sys_bbt_blocks='cat /sys/class/mtd/mtd3/bbt_blocks'
   sys_ecc_failures='cat /sys/class/mtd/mtd3/ecc_failures';sys_corrected_bits='cat /sys/class/mtd/mtd3/corrected_bits'
   ubi_info='ls -l /sys/class/ubi';ubi_erase='cat /sys/class/ubi/ubi0/eraseblock_size'
+ }
+ if($UsbOnly){
+  # A short, read-only USB/daemon snapshot. The existing cleanup below stops
+  # the temporary adbd when this tool started it. No storage reads or gadget writes.
+  $cmds=[ordered]@{
+   kernel='uname -r'
+   udc='ls /sys/class/udc'
+   mounts='cat /proc/mounts'
+   gadget_names='ls /sys/kernel/config/usb_gadget'
+   sunxi_udc='cat /sys/kernel/config/usb_gadget/sunxi/UDC'
+   g1_udc='cat /sys/kernel/config/usb_gadget/g1/UDC'
+   ffs_ready='cat /sys/kernel/config/usb_gadget/g1/functions/ffs.adb/ready'
+   ffs_endpoint_names='ls /dev/usb-ffs/adb'
+   g1_adb_link='ls -l /sys/kernel/config/usb_gadget/g1/configs/c.1/ffs.adb'
+   adbd_pid='pidof adbd'
+   adbd_ffs_fd='ls -l /proc/$(pidof adbd)/fd | grep usb-ffs'
+  }
  }
  foreach($name in $cmds.Keys){
   $report.adb[$name]=Adb "-s $device shell $($cmds[$name])" 6000

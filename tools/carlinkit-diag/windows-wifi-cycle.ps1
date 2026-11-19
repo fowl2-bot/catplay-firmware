@@ -3,6 +3,8 @@
 param(
  [switch]$Execute,
  [switch]$HttpOnly,
+ [switch]$ProbeExistingAdb,
+ [switch]$UsbStage1,
  [switch]$Watchdog,
  [switch]$ReadOnlyPilot,
  [switch]$BackupBoot0,
@@ -56,6 +58,9 @@ function Wait-Wlan([string]$profile,[string]$ipPrefix,[int]$seconds) {
  return $false
 }
 
+if($ProbeExistingAdb -and -not $HttpOnly){throw 'ProbeExistingAdb requires HttpOnly; never activate ADB during Stage 1'}
+if($UsbStage1 -and ($HttpOnly -or $ProbeExistingAdb -or $ReadOnlyPilot -or $BackupBoot0 -or $BackupSmallPartitions -or $ProbeSecureStorage -or $BackupSys -or $ProbeNand)){throw 'UsbStage1 is a separate, bounded temporary-adbd check; cannot combine with other diagnostic flags'}
+
 if($Watchdog) {
  if(-not $RunId -or -not $HomeProfile){throw 'Watchdog requires run ID and original Wi-Fi profile'}
  $log=Join-Path $root ("wifi-cycle-$RunId-watchdog.log")
@@ -76,7 +81,7 @@ if($Watchdog) {
 if(-not $RunId){$RunId=[DateTime]::UtcNow.ToString('yyyyMMddTHHmmssZ')}
 $log=Join-Path $root ("wifi-cycle-$RunId.log")
 $marker=Join-Path $root ("wifi-cycle-$RunId-restored.marker")
-$diag=Join-Path $env:TEMP 'carlinkit-wifi-adb-test.ps1'
+$diag=Join-Path $env:TEMP $(if($UsbStage1){'carlinkit-wifi-adb-stage1.ps1'}else{'carlinkit-wifi-adb-test.ps1'})
 $diagOutput=Join-Path $root ("wifi-cycle-$RunId-diagnostic.log")
 $start=[DateTime]::UtcNow
 Write-Log "Beginning wifi cycle: mode=$(if($Execute){'execute'}else{'dry-run'})."
@@ -109,10 +114,35 @@ try {
    $client.EndConnect($pending)
    $diagExit=0
    Write-Log 'HTTP-only health check: port 80 reachable, no device commands executed.'
+   if($ProbeExistingAdb){
+    # Probe ONLY the pre-existing TCP daemon. No CGI, adb connect, or server startup.
+    $tcpAdb=[System.Net.Sockets.TcpClient]::new()
+    $adbPort='closed-or-timeout'
+    try {
+     $pending=$tcpAdb.BeginConnect('192.168.50.100',5555,$null,$null)
+     if($pending.AsyncWaitHandle.WaitOne(1200)){
+      try{$tcpAdb.EndConnect($pending);$adbPort='open'}catch{$adbPort='closed-or-error'}
+     }
+    }catch{$adbPort='error'}finally{$tcpAdb.Dispose()}
+    Write-Log "Read-only existing TCP ADB port 5555: $adbPort."
+    $existing='no-existing-host-transport'
+    try {
+     $listeners=@(Get-NetTCPConnection -LocalAddress 127.0.0.1 -LocalPort 5037 -State Listen -ErrorAction SilentlyContinue)
+     if($listeners.Count -gt 0){
+      $process=Get-Process -Id $listeners[0].OwningProcess -ErrorAction Stop
+      if($process.ProcessName -eq 'adb' -and $process.Path -and (Test-Path -LiteralPath $process.Path)){
+       $lines=@(& $process.Path devices 2>&1)
+       if(@($lines | Where-Object {$_ -match '^192\.168\.50\.100:5555\s+device(?:\s|$)'}).Count -gt 0){$existing='connected'}
+      }
+     }
+    }catch{$existing='unavailable'}
+    Write-Log "Read-only existing host ADB transport: $existing."
+   }
   }finally{$client.Dispose()}
  }else{
   Write-Log 'Connected to dongle Wi-Fi; running diagnostic script in local Windows PowerShell.'
  $diagArgs=@('-NoLogo','-NoProfile','-File',$diag,'-StartAdb','-NoPrompt')
+ if($UsbStage1){$diagArgs+='-UsbOnly'}
  if($ReadOnlyPilot){$diagArgs+='-ReadOnlyPilot'}
  if($BackupBoot0){$diagArgs+='-BackupBoot0'}
  if($BackupSmallPartitions){$diagArgs+='-BackupSmallPartitions'}

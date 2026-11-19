@@ -1,0 +1,67 @@
+Subject: [PATCH] spl: opt in to requiring non-ignored FIT image hashes
+
+Upstream-Status: Inappropriate [V851SE build-only safety gate]
+
+SPL_FIT_HASH_VERIFY checks hashes when present but accepts zero hashes.
+Require a non-ignored hash on every loaded FIT image for V851SE only.
+This is an integrity check, not image authentication without signatures.
+
+---
+diff --git a/boot/Kconfig b/boot/Kconfig
+index e8e692cc..a0ea154c 100644
+--- a/boot/Kconfig
++++ b/boot/Kconfig
+@@ -246,6 +246,15 @@ config SPL_FIT_HASH_VERIFY
+ 	  the behavior of images without hash nodes. Enable the hash algorithm
+ 	  used by the FIT, for example SPL_CRC32 for crc32.
+ 
++config SPL_FIT_REQUIRE_IMAGE_HASHES
++	bool "Require at least one non-ignored image hash in FIT SPL loader"
++	depends on SPL_FIT_HASH_VERIFY
++	help
++	  Fail closed when a loaded FIT image has no hash nodes, or when any
++	  hash node uses the ignore property. The underlying FIT hash verifier
++	  must still verify all present hashes. This checks corruption only:
++	  without a trusted signature it does not authenticate the image.
++
+ config SPL_FIT_SIGNATURE
+ 	bool "Enable signature verification of FIT firmware within SPL"
+ 	depends on SPL_DM
+diff --git a/common/spl/spl_fit.c b/common/spl/spl_fit.c
+index 9c894ebb..27f9f5f3 100644
+--- a/common/spl/spl_fit.c
++++ b/common/spl/spl_fit.c
+@@ -417,6 +417,33 @@ static int load_simple_fit(struct spl_load_info *info, ulong fit_offset,
+ 		src = (void *)data;	/* cast away const */
+ 	}
+ 
++	/*
++	 * The generic hash verifier succeeds when an image omits hash nodes.
++	 * Require a present, non-ignored image hash for V851SE boot images.
++	 * Keep this optional so other SPL users retain their existing format.
++	 */
++	if (IS_ENABLED(CONFIG_SPL_FIT_REQUIRE_IMAGE_HASHES)) {
++		int subnode;
++		bool found_hash = false;
++
++		fdt_for_each_subnode(subnode, fit, node) {
++			const char *name = fit_get_name(fit, subnode, NULL);
++
++			if (!name || strncmp(name, FIT_HASH_NODENAME,
++					     strlen(FIT_HASH_NODENAME)))
++				continue;
++			if (fdt_getprop(fit, subnode, "ignore", NULL)) {
++				puts("FIT image hash is marked ignored\n");
++				return -EPERM;
++			}
++			found_hash = true;
++		}
++		if (!found_hash) {
++			puts("FIT image missing required hash\n");
++			return -EPERM;
++		}
++	}
++
+ 	if (CONFIG_IS_ENABLED(FIT_SIGNATURE) ||
+ 	    IS_ENABLED(CONFIG_SPL_FIT_HASH_VERIFY)) {
+ 		printf("## Checking hash(es) for Image %s ... ",

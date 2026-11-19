@@ -1,0 +1,51 @@
+name: V851SE runtime boot config host tests
+
+on:
+  push:
+    branches: [work/v851se-runtime]
+    paths:
+      - 'meta-carlinkit/recipes-bsp/carlinkit-otalib/**'
+      - 'meta-catplay/scripts/create-src-bundle.sh'
+      - '.ci/runtime/**'
+      - '.github/workflows/v851se-runtime-config.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  signing-configuration:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify deterministic source-bundle manifest
+        run: python3 -m unittest discover -s .ci/runtime -p 'test_*.py' -v
+      - name: Check compiler
+        run: rustc --version && cargo --version
+      - name: Check legacy and Yunlian signing RPC policy
+        run: |
+          cargo test --locked --manifest-path meta-carlinkit/recipes-bsp/carlinkit-otalib/Cargo.toml \
+            --lib boot::catplay::catplay_formatter::
+      - name: Verify Yunlian fail-closed hardware profile and V851S3 compatibility
+        run: |
+          cargo test --locked --manifest-path meta-carlinkit/recipes-bsp/carlinkit-otalib/Cargo.toml \
+            --lib boot::boot_platform::
+      - name: Check DHCP launch failure propagation
+        run: |
+          cargo test --locked --manifest-path meta-carlinkit/recipes-bsp/carlinkit-otalib/Cargo.toml \
+            --lib boot::udhcpd::
+      - name: Check AP hostapd configuration fixtures
+        run: |
+          cargo test --locked --manifest-path meta-carlinkit/recipes-bsp/carlinkit-otalib/Cargo.toml \
+            --lib boot::hostapd::
+      - name: Compile boot entrypoints (not a target hardware build)
+        run: |
+          cargo check --locked --manifest-path meta-carlinkit/recipes-bsp/carlinkit-otalib/Cargo.toml \
+            --bins
+      - name: Verify exact device-tree compatibility match
+        run: |
+          cargo test --locked --manifest-path meta-carlinkit/recipes-bsp/carlinkit-otalib/Cargo.toml \
+            --lib boot::boot_platform::yunlian_identification_tests::

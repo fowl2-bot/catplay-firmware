@@ -4,7 +4,7 @@ RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y \
     software-properties-common gnupg2 curl && \
     add-apt-repository ppa:deadsnakes/ppa -y && \
     apt-get update && \
-    DEBIAN_FRONTEND=noninteractive apt-get install -y \
+    DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=8 install -y \
     locales python3.13 python3.13-venv python3-pip git git-lfs gawk wget \
     diffstat unzip texinfo gcc build-essential chrpath socat cpio \
     python3-pexpect xz-utils debianutils iputils-ping python3-git \

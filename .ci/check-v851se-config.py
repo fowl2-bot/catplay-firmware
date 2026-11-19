@@ -111,10 +111,17 @@ def check() -> None:
         require("flash@0" in dts and "spi-nand" in dts, f"NAND not defined in {path}")
         require("partition@" not in dts, f"Unreviewed partition table in {path}")
 
+    require('require conf/system/include/c2a/machine-boot/fit-erofs-light.conf' in machine.splitlines(),
+            "V851SE bundle must build FIT+standalone EROFS, not an absent cpio.gz")
+    require('require conf/system/include/c2a/persist/ubifs.conf' in machine.splitlines(),
+            "V851SE persistence must select UBI for image validation")
+    require(not any('include/v851s3/flash-nand.conf' in line or 'include/v851s3/bundle/main.conf' in line
+                    for line in machine.splitlines()),
+            "Must not import reference PCB NAND flash/bundle offsets")
     require('C2A_V851_UBOOT_DEFCONFIG = "v851se_yunlian_defconfig"' in machine,
             "Machine not selecting experimental U-Boot config")
-    require('MACHINEOVERRIDES = "v851:v851s:allwinner:v851se:${MACHINE}"' in machine.splitlines(),
-            "Machine must exclude the unrelated V851S3 Wooboobox PCB override")
+    require('MACHINEOVERRIDES = "v851:v851s:allwinner:armv7ve:v851se:${MACHINE}"' in machine.splitlines(),
+            "Machine must retain Cortex-A7 armv7ve for Rust while excluding V851S3 PCB overrides")
     require('C2A_KERNEL_EXTRA_CONFIG[CONFIG_I2C_GPIO] = "y"' in machine,
             "V851SE must enable software I2C separately from hardware TWI3")
     require('gpio_i2c0: i2c-gpio' in LINUX_DTS.read_text(),

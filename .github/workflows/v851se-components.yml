@@ -1,0 +1,143 @@
+name: V851SE targeted Yocto components (build only)
+
+on:
+  push:
+    branches: [work/v851se-integration, staging/v851se-*]
+    paths: ['.github/workflows/v851se-components.yml']
+  workflow_dispatch:
+    inputs:
+      group:
+        description: 'Independent recipe group (no full image or Rust standard library)'
+        required: true
+        type: choice
+        options: [kernel-dtb, bootloader, wireless, apps]
+      cache_mode:
+        description: 'Reuse incremental BitBake caches'
+        type: choice
+        options: [warm, cold]
+        default: warm
+
+permissions:
+  contents: read
+
+concurrency:
+  group: v851se-components-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  components:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    env:
+      MACHINE: v851se-yunlian
+      ALIAS: gha-v851se-components
+      CACHE_MODE: ${{ inputs.cache_mode || 'warm' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: fowl2-bot/catplay
+          ref: 121702b6d6f92d508a426461cb44cfc10282a5a8
+          path: catplay-source
+          persist-credentials: false
+      - name: Check build-only inputs
+        run: |
+          python3 .ci/check-v851se-config.py
+          python3 .ci/check-v851se-rust-tune.py --require-source
+          python3 -m unittest discover -s .ci/tests -p 'test_v851se_*.py' -v
+          bash meta-catplay/scripts/create-src-bundle.sh "$GITHUB_WORKSPACE/catplay-source"
+      - uses: ./.github/actions/cleanup
+        with:
+          remove-browsers: true
+      - name: Restore downloads
+        if: env.CACHE_MODE == 'warm'
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/yocto-cache/downloads
+          key: yocto-dl-v1-${{ runner.os }}-${{ github.run_id }}
+          restore-keys: |
+            yocto-dl-v1-${{ runner.os }}-
+      - name: Restore sstate
+        if: env.CACHE_MODE == 'warm'
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/yocto-cache/sstate-cache
+          key: yocto-sstate-${{ env.MACHINE }}-v1-${{ runner.os }}-${{ github.run_id }}
+          restore-keys: |
+            yocto-sstate-${{ env.MACHINE }}-v1-${{ runner.os }}-
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: .ci/Dockerfile
+          load: true
+          tags: catplay-bitbake:ci
+          cache-from: type=gha,scope=catplay-bitbake
+          cache-to: type=gha,scope=catplay-bitbake,mode=max
+      - name: Import caches
+        if: env.CACHE_MODE == 'warm'
+        run: bash .ci/gha-volume-cache.sh restore "$RUNNER_TEMP/yocto-cache" "$ALIAS"
+      - name: Compile selected component recipes
+        shell: bash
+        run: |
+          set +e
+          set -uo pipefail
+          case '${{ inputs.group || 'kernel-dtb' }}' in
+            kernel-dtb) targets=(virtual/kernel v851s3-dtb) ;;
+            bootloader) targets=(virtual/bootloader) ;;
+            wireless) targets=(aic8800 hostapd bluez5 busybox carlinkit-mini-nvram) ;;
+            apps) targets=(catplay catplay-g-iphone) ;;
+            *) echo 'Unknown group' >&2; exit 2 ;;
+          esac
+          args=()
+          for target in "${targets[@]}"; do args+=(--target "$target"); done
+          echo "group=${{ inputs.group || 'kernel-dtb' }} targets=${targets[*]} NOT FLASHABLE"
+          start=$(date +%s)
+          python3 .ci/build-fw.py \
+            --firmware-dir "$GITHUB_WORKSPACE" \
+            --alias "$ALIAS" \
+            --cached-image catplay-bitbake:ci \
+            --machine "$MACHINE" \
+            "${args[@]}" \
+            --no-keep-container \
+            2>&1 | tee "$RUNNER_TEMP/component-build.log"
+          rc=${PIPESTATUS[0]}
+          echo "exit=$rc elapsed=$(($(date +%s)-start))s" | tee "$RUNNER_TEMP/component-result.txt"
+          exit "$rc"
+      - name: Preserve text-only diagnostics
+        if: always()
+        run: |
+          mkdir -p "$RUNNER_TEMP/component-report"
+          if test -f "$RUNNER_TEMP/component-build.log"; then
+            tail -n 4000 "$RUNNER_TEMP/component-build.log" > "$RUNNER_TEMP/component-report/bitbake-tail.log"
+          fi
+          if test -f "$RUNNER_TEMP/component-result.txt"; then
+            cp "$RUNNER_TEMP/component-result.txt" "$RUNNER_TEMP/component-report/result.txt"
+          fi
+          printf 'group=%s\nhead=%s\nNOT FLASHABLE; no device or recovery proof\n' '${{ inputs.group || 'kernel-dtb' }}' "$GITHUB_SHA" > "$RUNNER_TEMP/component-report/provenance.txt"
+          df -h > "$RUNNER_TEMP/component-report/disk.txt"
+      - name: Upload text report only (never firmware or module binaries)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: v851se-${{ inputs.group || 'kernel-dtb' }}-text-report-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/component-report/
+          retention-days: 7
+      - name: Export warm cache
+        if: always() && env.CACHE_MODE == 'warm'
+        run: bash .ci/gha-volume-cache.sh save "$RUNNER_TEMP/yocto-cache" "$ALIAS"
+      - name: Save incremental downloads
+        if: always() && env.CACHE_MODE == 'warm'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/yocto-cache/downloads
+          key: yocto-dl-v1-${{ runner.os }}-${{ github.run_id }}
+      - name: Save incremental sstate
+        if: always() && env.CACHE_MODE == 'warm'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/yocto-cache/sstate-cache
+          key: yocto-sstate-${{ env.MACHINE }}-v1-${{ runner.os }}-${{ github.run_id }}

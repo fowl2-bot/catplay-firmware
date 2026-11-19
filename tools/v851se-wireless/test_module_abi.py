@@ -1,0 +1,67 @@
+"""Synthetic CLI library tests; CI's manual job inspects the real .ko files."""
+from pathlib import Path
+import tempfile
+import unittest
+
+from check_module_abi import AbiError, EXPECTED_MODULES, inspect_modules
+
+
+class ModuleAbiTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.modules = self.root / "tmp/work/armv7a/aic8800/git/image/lib/modules/7.2.13-sunxi/extra"
+        self.modules.mkdir(parents=True)
+        for name in EXPECTED_MODULES:
+            (self.modules / name).write_bytes(name.encode())
+        self.meta = "String dump of section '.modinfo':\n  [ 0] vermagic=7.2.13-sunxi SMP mod_unload ARMv7\n  [32] depends=cfg80211,aic8800_bsp\n"
+
+    def test_expected_module_set_and_vermagic(self) -> None:
+        report = inspect_modules(self.root, reader=lambda _: self.meta)
+        self.assertEqual(3, report["module_count"])
+        self.assertEqual(EXPECTED_MODULES, {row["module"] for row in report["modules"]})
+        self.assertTrue(all(row["vermagic"] == "7.2.13-sunxi SMP mod_unload ARMv7" for row in report["modules"]))
+        self.assertTrue(report["not_flashable"])
+
+    def test_missing_module_fails(self) -> None:
+        (self.modules / "aic8800_bsp.ko").unlink()
+        with self.assertRaisesRegex(AbiError, "missing AIC modules"):
+            inspect_modules(self.root, reader=lambda _: self.meta)
+
+    def test_wrong_module_kernel_version_fails(self) -> None:
+        with self.assertRaisesRegex(AbiError, "vermagic/install kernel version mismatch"):
+            inspect_modules(self.root, reader=lambda _: self.meta.replace("7.2.13-sunxi SMP", "7.2.12-sunxi SMP"))
+
+    def test_absent_modinfo_fails(self) -> None:
+        with self.assertRaisesRegex(AbiError, "missing ELF .modinfo vermagic"):
+            inspect_modules(self.root, reader=lambda _: "String dump of section '.modinfo':\n [ 0] license=GPL\n")
+
+    def test_inconsistent_vermagic_fails(self) -> None:
+        def reader(path: Path) -> str:
+            return self.meta.replace("SMP mod_unload", "PREEMPT mod_unload") if path.name == "aic8800_fdrv.ko" else self.meta
+        with self.assertRaisesRegex(AbiError, "vermagic differs"):
+            inspect_modules(self.root, reader=reader)
+
+    def test_wrong_origin_fails(self) -> None:
+        image_dir = self.modules.parents[3]
+        image_dir.rename(image_dir.parent / "not-image")
+        with self.assertRaisesRegex(AbiError, "expected exactly one BitBake image path"):
+            inspect_modules(self.root, reader=lambda _: self.meta)
+
+    def test_wrong_recipe_fails(self) -> None:
+        recipe_dir = self.modules.parents[5]
+        recipe_dir.rename(recipe_dir.parent / "unrelated")
+        with self.assertRaisesRegex(AbiError, "module not from aic8800 target recipe"):
+            inspect_modules(self.root, reader=lambda _: self.meta)
+
+    def test_duplicate_export_fails(self) -> None:
+        duplicated = self.root / "tmp-c2a/work/arm/aic8800/git/image/lib/modules/7.2.13-sunxi/extra"
+        duplicated.mkdir(parents=True)
+        (duplicated / "aic8800_bsp.ko").write_bytes(b"duplicate")
+        with self.assertRaisesRegex(AbiError, "duplicate module export"):
+            inspect_modules(self.root, reader=lambda _: self.meta)
+
+
+if __name__ == "__main__":
+    unittest.main()

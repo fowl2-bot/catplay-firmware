@@ -154,6 +154,11 @@ class WirelessRecipeTest(unittest.TestCase):
         self.assertNotIn("--target catplay", workflow)
         self.assertIn("--artifacts-pattern 'tmp*/work/**/aic8800/*/image/lib/modules/**/*.ko'", workflow)
         self.assertIn("tools/v851se-wireless/check_module_abi.py", workflow)
+        self.assertIn("tools/v851se-wireless/check_package_contents.py", workflow)
+        self.assertIn("packages-split/aic8800-fw-aic8800d80", workflow)
+        self.assertIn("packages-split/carlinkit-mini-nvram", workflow)
+        self.assertIn("packages-split/kernel-module-aic8800-", workflow)
+        self.assertIn("if: always() && steps.compile.outcome == 'success'", workflow)
         self.assertIn("v851se-wireless-text-diagnostics", workflow)
         self.assertNotIn("--pack-artifacts", workflow)
 

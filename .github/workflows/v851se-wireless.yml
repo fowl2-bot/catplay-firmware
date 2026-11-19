@@ -164,6 +164,11 @@ jobs:
             --no-keep-container \
             --artifacts-output "$RUNNER_TEMP/v851se-wireless-private-modules" \
             --artifacts-pattern 'tmp*/work/**/aic8800/*/image/lib/modules/**/*.ko' \
+            --artifacts-pattern 'tmp*/work/**/aic8800/*/packages-split/kernel-module-aic8800-*/lib/modules/**/*.ko' \
+            --artifacts-pattern 'tmp*/work/**/aic8800/*/image/lib/firmware/aic8800_fw/SDIO/aic8800D80/*' \
+            --artifacts-pattern 'tmp*/work/**/aic8800/*/packages-split/aic8800-fw-aic8800d80/lib/firmware/aic8800_fw/SDIO/aic8800D80/*' \
+            --artifacts-pattern 'tmp*/work/**/carlinkit-mini-nvram/*/image/lib/firmware/aic8800_fw/SDIO/aic8800D80/*' \
+            --artifacts-pattern 'tmp*/work/**/carlinkit-mini-nvram/*/packages-split/carlinkit-mini-nvram/lib/firmware/aic8800_fw/SDIO/aic8800D80/*' \
             2>&1 | tee "$RUNNER_TEMP/v851se-wireless-build.log"
 
       - name: Verify actual installed module set and vermagic
@@ -175,12 +180,21 @@ jobs:
             --report "$RUNNER_TEMP/wireless-report/aic8800-module-abi.json"
           # Never upload the private module export, only the JSON metadata.
 
+      - name: Verify exact package-split module, D80 firmware and NVRAM payloads
+        id: package_contents
+        if: always() && steps.compile.outcome == 'success'
+        run: |
+          python3 tools/v851se-wireless/check_package_contents.py \
+            --root "$RUNNER_TEMP/v851se-wireless-private-modules" \
+            --report "$RUNNER_TEMP/wireless-report/aic8800-package-contents.json"
+          # All binary source and package files remain in runner temp only.
+
       - name: Publish diagnostic TEXT ONLY, never firmware or modules
         if: always()
         run: |
           mkdir -p "$RUNNER_TEMP/wireless-report"
-          printf 'branch=%s\ncommit=%s\ncompile_result=%s\nabi_check_result=%s\nnot_flashable=true\n' \
-            "$GITHUB_REF_NAME" "$GITHUB_SHA" "${{ steps.compile.outcome }}" "${{ steps.module_abi.outcome }}" > "$RUNNER_TEMP/wireless-report/build-status.txt"
+          printf 'branch=%s\ncommit=%s\ncompile_result=%s\nabi_check_result=%s\npackage_contents_result=%s\nnot_flashable=true\n' \
+            "$GITHUB_REF_NAME" "$GITHUB_SHA" "${{ steps.compile.outcome }}" "${{ steps.module_abi.outcome }}" "${{ steps.package_contents.outcome }}" > "$RUNNER_TEMP/wireless-report/build-status.txt"
           if [ -f "$RUNNER_TEMP/v851se-wireless-build.log" ]; then
             tail -n 1000 "$RUNNER_TEMP/v851se-wireless-build.log" > "$RUNNER_TEMP/wireless-report/bitbake-tail.log"
           fi

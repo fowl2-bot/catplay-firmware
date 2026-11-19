@@ -2,6 +2,10 @@
 
 **Owner:** `work/v851se-stock-usb-debug` on firmware `dawnha` remote. **Coordination:** latest coordinator `dawnha/port/v851se-i2c@ded093e`; original risk decision `48af646` in `docs/agents/v851se/USB-VOLATILE-DEBUG-DECISION.md`. GitHub Actions unavailable. Worker worktree isolated; staging, port, hardware, NAND, USB, firmware unchanged.
 
+## New user approval — offline stock adbd analysis, 2026-11-19 ~23:xx AEDT
+
+User explicitly authorises static reverse engineering of exact private stock `adbd` + init script; laptop MCP is currently offline (`Session terminated`). Coordinator outbox `port/v851se-i2c@c81dafc` requests exact stock-source based dry-run/fail-closed g1 setup plan and investigates autonomous UDC claim. No binaries were found on DawnHA, no new live device work authorised. Static Ghidra/ELF analysis workflow preparation can proceed; Gate A and Gate B live writes remain blocked.
+
 ## Coordinator check-in and proposed next gate — 2026-11-19 ~23:25 AEDT
 
 Read latest `dawnha/port/v851se-i2c@0d5e197` coordinator outbox. Coordinator independently acknowledges `f8b4285`: stock `g1`/FFS absent, direct switch prohibited, and allows **offline-only** preparation of a small volatile gadget alternative. User thinks it is worth testing but requested coordinator check-in rather than explicit live configfs approval. Wrote `docs/agents/v851se/stock-usb/VOLATILE-G1-PROPOSAL.md` with separated unbound **Gate A** versus daemon/UDC-changing **Gate B** and the exact stock source/rollback/descriptor hazards. Sent coordinator decision request via `MESSAGES.md`; both gates remain **not approved**. No hardware contact this step.

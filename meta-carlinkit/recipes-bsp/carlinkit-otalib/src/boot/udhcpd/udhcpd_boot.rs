@@ -6,7 +6,6 @@ use crate::{
         boot_platform::BootPlatform,
         udhcpd::{UdhcpdConfigParams, format_udhcpd_config},
     },
-    nostd::SmallFd,
 };
 
 pub enum UdhcpdMode<'a> {
@@ -54,9 +53,10 @@ impl Udhcpd {
 
         let path = format!(256; "/tmp/udhcpd.{}.conf", params.instance).map_err(|_| "failed to create udhcpd path")?;
         SystemUtil::unlink_if_exists(&path).map_err(|_| "failed to remove previous udhcpd config")?;
-        let file = SmallFd::create(&path)?;
-        file.write(cfg.as_bytes())?;
-        drop(file);
+        // Handle short writes and fail before launching DHCP with a partial
+        // lease/network configuration.
+        SystemUtil::write_file(&path, cfg.as_str())
+            .map_err(|_| "failed to write udhcpd config")?;
 
         // Do not advertise AP/recovery readiness when DHCP failed to launch.
         launch_udhcpd(&path, SystemUtil::exec)

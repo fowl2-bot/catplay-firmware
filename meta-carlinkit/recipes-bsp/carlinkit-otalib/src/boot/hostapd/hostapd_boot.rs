@@ -1,18 +1,19 @@
 use core::time::Duration;
 
-use crate::{SystemUtil, boot::hostapd::HostapdConfigParams, dmesg, nostd::SmallFd};
+use crate::{SystemUtil, boot::hostapd::HostapdConfigParams, dmesg};
 
 pub struct Hostapd(());
 
 impl Hostapd {
     pub fn start(template: &str, params: &HostapdConfigParams<'_>) -> Result<(), &'static str> {
-        let _ = SystemUtil::unlink_if_exists("/etc/hostapd.conf");
+        SystemUtil::unlink_if_exists("/etc/hostapd.conf")
+            .map_err(|_| "failed to remove old hostapd config")?;
 
         let cfg = params.format(template).map_err(|_| "failed to format hostapd config")?;
-        {
-            let fd = SmallFd::create("/etc/hostapd.conf").map_err(|_| "failed to create file")?;
-            fd.write(cfg.as_bytes()).map_err(|_| "failed to write hostapd config")?;
-        }
+        // SystemUtil::write_file handles partial writes; SmallFd::write
+        // previously accepted short writes as a complete configuration.
+        SystemUtil::write_file("/etc/hostapd.conf", cfg.as_str())
+            .map_err(|_| "failed to write hostapd config")?;
 
         retry_hostapd_launch(
             5,
@@ -29,7 +30,8 @@ impl Hostapd {
 
     pub fn start_p2p(template: &str, params: &HostapdConfigParams) -> Result<(), &'static str> {
         // only valid for aic8800 (p2p0)
-        let _ = SystemUtil::unlink_if_exists("/etc/wpa_supplicant.conf");
+        SystemUtil::unlink_if_exists("/etc/wpa_supplicant.conf")
+            .map_err(|_| "failed to remove old wpa_supplicant config")?;
         let cfg = params.format(template).map_err(|_| "failed to format wpa_supplicant config")?;
 
         SystemUtil::write_file("/etc/wpa_supplicant.conf", cfg.as_str())

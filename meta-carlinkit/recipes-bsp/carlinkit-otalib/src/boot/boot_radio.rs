@@ -2,7 +2,7 @@ use core::time::Duration;
 
 use crate::{
     ModprobeError, Radio, SystemUtil,
-    boot::udhcpd::{Udhcpd, UdhcpdMode},
+    boot::{boot_platform::BootPlatform, udhcpd::{Udhcpd, UdhcpdMode}},
     dmesg,
     modprobe_util::ModprobeUtil,
 };
@@ -129,24 +129,16 @@ impl BootRadio {
     fn setup_wlan() -> Result<(), &'static str> {
         let _ = SystemUtil::write_file("/proc/sys/net/ipv6/conf/wlan0/addr_gen_mode", "1");
         let _ = SystemUtil::write_file("/proc/sys/net/ipv6/conf/wlan0/accept_dad", "0");
-
-        let _ = SystemUtil::exec("/sbin/ip", &["addr", "add", "192.168.50.2/24", "dev", "wlan0"]);
-        let _ = SystemUtil::exec("/sbin/ip", &["-6", "addr", "add", "fe80::1234:5678:9abc:def4/64", "dev", "wlan0"]);
-        // A missing/not-yet-enumerated interface must not be reported as a
-        // ready AP with a running DHCP daemon.
-        SystemUtil::exec("/sbin/ip", &["link", "set", "wlan0", "up"])
-            .map_err(|_| "failed to bring wlan0 up")
+        setup_ap_addresses("wlan0", "192.168.50.2/24", "fe80::1234:5678:9abc:def4/64",
+            BootPlatform::is_v851se_yunlian(), SystemUtil::exec)
     }
 
     fn setup_p2p() -> Result<(), &'static str> {
         // p2p0 is valid only for aic8800
         let _ = SystemUtil::write_file("/proc/sys/net/ipv6/conf/p2p0/addr_gen_mode", "1");
         let _ = SystemUtil::write_file("/proc/sys/net/ipv6/conf/p2p0/accept_dad", "0");
-
-        let _ = SystemUtil::exec("/sbin/ip", &["addr", "add", "192.168.52.2/24", "dev", "p2p0"]);
-        let _ = SystemUtil::exec("/sbin/ip", &["-6", "addr", "add", "fe80::1234:5678:9abc:def8/64", "dev", "p2p0"]);
-        SystemUtil::exec("/sbin/ip", &["link", "set", "p2p0", "up"])
-            .map_err(|_| "failed to bring p2p0 up")
+        setup_ap_addresses("p2p0", "192.168.52.2/24", "fe80::1234:5678:9abc:def8/64",
+            BootPlatform::is_v851se_yunlian(), SystemUtil::exec)
     }
 
     pub fn fix_lo_iface() {
@@ -159,5 +151,79 @@ impl BootRadio {
         let _ = SystemUtil::unlink_if_exists("/etc/bluetooth/main.conf");
         let cfg = "[General]\nFastConnectable = true\nJustWorksRepairing = always\n";
         let _ = SystemUtil::write_file("/etc/bluetooth/main.conf", cfg);
+    }
+}
+
+/// The Yunlian AP advertises a fixed IPv4/IPv6 address; an `ip addr add`
+/// failure was previously ignored, causing DHCP to start on an unaddressed
+/// AP. Use idempotent `replace` on this board and propagate failures. Keep
+/// reference boards' historical best-effort `add` contract unchanged.
+fn setup_ap_addresses(
+    iface: &str,
+    ipv4: &str,
+    ipv6: &str,
+    strict: bool,
+    mut exec: impl FnMut(&str, &[&str]) -> Result<(), &'static str>,
+) -> Result<(), &'static str> {
+    let verb = if strict { "replace" } else { "add" };
+    let ipv4_result = exec("/sbin/ip", &["addr", verb, ipv4, "dev", iface]);
+    if strict {
+        ipv4_result.map_err(|_| "failed to configure AP IPv4 address")?;
+    }
+    let ipv6_result = exec("/sbin/ip", &["-6", "addr", verb, ipv6, "dev", iface]);
+    if strict {
+        ipv6_result.map_err(|_| "failed to configure AP IPv6 address")?;
+    }
+    exec("/sbin/ip", &["link", "set", iface, "up"])
+        .map_err(|_| "failed to bring AP interface up")
+}
+
+#[cfg(test)]
+mod runtime_ap_address_tests {
+    use super::setup_ap_addresses;
+
+    #[test]
+    fn yunlian_requires_idempotent_v4_v6_and_link_setup_before_dhcp() {
+        let mut calls = 0;
+        let ret = setup_ap_addresses("wlan0", "192.168.50.2/24", "fe80::1/64", true, |binary, args| {
+            calls += 1;
+            assert_eq!(binary, "/sbin/ip");
+            match calls {
+                1 => assert_eq!(args, &["addr", "replace", "192.168.50.2/24", "dev", "wlan0"]),
+                2 => assert_eq!(args, &["-6", "addr", "replace", "fe80::1/64", "dev", "wlan0"]),
+                3 => assert_eq!(args, &["link", "set", "wlan0", "up"]),
+                _ => panic!("unexpected extra ip command"),
+            }
+            Ok(())
+        });
+        assert_eq!(ret, Ok(()));
+        assert_eq!(calls, 3);
+    }
+
+    #[test]
+    fn yunlian_fails_closed_when_either_address_is_missing() {
+        for fail_at in [1, 2, 3] {
+            let mut calls = 0;
+            let result = setup_ap_addresses("p2p0", "192.168.52.2/24", "fe80::1/64", true, |_, _| {
+                calls += 1;
+                if calls == fail_at { Err("ip failed") } else { Ok(()) }
+            });
+            assert!(result.is_err(), "missing setup must fail at command {fail_at}");
+            assert_eq!(calls, fail_at, "do not start next operation after error");
+        }
+    }
+
+    #[test]
+    fn legacy_board_retains_best_effort_add_for_addresses() {
+        let mut calls = 0;
+        let result = setup_ap_addresses("wlan0", "192.168.50.2/24", "fe80::1/64", false, |_, args| {
+            calls += 1;
+            if calls < 3 {
+                assert!(args.contains(&"add"));
+                Err("already exists")
+            } else { Ok(()) }
+        });
+        assert_eq!(result, Ok(()));
+        assert_eq!(calls, 3);
     }
 }

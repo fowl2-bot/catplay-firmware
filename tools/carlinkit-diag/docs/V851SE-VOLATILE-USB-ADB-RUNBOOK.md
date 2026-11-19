@@ -6,6 +6,64 @@
 
 **Coordinator approval basis:** `dawnha/port/v851se-i2c@48af646`, `docs/agents/v851se/USB-VOLATILE-DEBUG-DECISION.md` (2026-11-19 AEDT). **Status:** Stage 1 approved and partly observed at Windows-host level; target ADB/UDC/FFS still inaccessible. Stage 2 prohibited and NO-GO. Target stock Yunlian Linux **4.9.191 only**, not new CatPlay Linux 7.2. No firmware/flash/NAND/bootloader/FEL work. The goal is **USB ADB with Wi-Fi ADB preserved**. A manual power cycle is an acceptable *operational* fallback; it is not guaranteed to restore USB, and is not bootloader recovery. **Do not introduce a recovery-grade watchdog as a mandatory prerequisite.**
 
+## 2026-11-19 Stage 1 interpretation, independently audited
+
+Temporary TCP ADB was **successfully started and connected** (the target answered
+`CNXN` and the host reported `device`) during the 22:35–22:36 AEDT cycle. The
+HTTP CGI start request itself timed out; that is **not** an HTTP success, but
+the subsequent ADB handshake is separate evidence that a daemon was serving
+TCP/5555. An `adbd` PID was reported at that time. ADB stop and disconnect
+commands later returned status zero; TCP/5555 subsequently timed out, which is
+consistent with shutdown but **does not prove** the process terminated. No USB
+ADB enumeration or handshake occurred.
+
+The exact saved private Windows report
+`v851se-adb-20261119T113600Z.json` (SHA-256
+`ee8f47d3b44410dbf696d5a6d0fd35690aba62ab820a92ed1e1db01de284a012`)
+was processed **offline** using
+`python3 tools/carlinkit-diag/usb_stage1_report.py <private-report.json>`.
+The parser reports only allowlisted facts, never private raw data. **Vendor
+`adb shell` can give an exit code of zero despite a failed `cat` or `ls`:**
+those missing-path messages appear in its `stdout`, not `stderr`.
+Interpret **the actual text**, not the exit code or the wrapper's "0" log.
+ANSI colouring on `ls /sys/class/udc` and double blank lines in
+`/proc/mounts` require normalisation; preserve malformed nonblank records as
+unknown rather than inferring absence.
+
+Verified **at that point in time**: Linux `4.9.191`; `4100000.udc-controller`
+as the only listed UDC; `sunxi/UDC` bound to it; configfs mounted; only
+`sunxi` listed under `/sys/kernel/config/usb_gadget`; `g1/UDC`,
+`g1/functions/ffs.adb/ready`, `g1/configs/c.1/ffs.adb` and
+`/dev/usb-ffs/adb` all responded "No such file or directory"; no FunctionFS
+mount appeared in the complete `/proc/mounts` snapshot. The empty output
+from `ls /proc/$(pidof adbd)/fd | grep usb-ffs` is **not** a definitive
+FD-count measurement, particularly with this vendor's shell status behaviour.
+Therefore the *simple* pre-created-`g1` switch cannot proceed. These
+observations **do not disprove FunctionFS support compiled into the kernel**:
+our separate offline stock image analysis suggests it exists, and the stock
+`/etc/init.d/adbd` has a defective `g1` creation guard when the parent
+configfs mount already exists. Verify the exact running daemon's UDC-binding
+behaviour before considering an alternative.
+
+After the cycle, the device remained attached to WSL and a fresh read of
+`/sys/bus/usb/devices/1-1/descriptors` compared **byte-for-byte equal** to
+the private 385-byte stock baseline (SHA-256
+`fa93fc7eae44a864341b60927565204844a9489fab1d59e205cf29b1ed1319db`).
+For sysfs pseudo-files, compare **actual read bytes**, not `cmp -s` when its
+stat-based size shortcut disagrees: the descriptor file reports `st_size=65553`
+while only 385 bytes are returned. Descriptor equality is not a functional
+CarPlay test or a guarantee that all USB state is restored.
+
+**Next permission gate:** Keep Stage 2 as **NO-GO**. A separate explicit
+approval and revised proposal would be required to *create/configure* a
+volatile `g1` gadget and FunctionFS mount; those are live writes even if
+`sunxi/UDC` remains bound, and starting the stock USB-capable `adbd` may
+itself attempt to seize the sole UDC. Do not reuse the simple `UDC` swap
+review template or run `S80adbd` verbatim. First review exact stock setup,
+which gadget functions are built in, same-daemon TCP+USB feasibility and
+rollback to the four-configuration baseline. Never assume the existing
+temporary Wi-Fi ADB start also prepared USB ADB.
+
 ## 1. Live, read-only stage — approved at `ded093e` only
 
 The dongle is **user-reported attached**, not independently observed. After the laptop has an independent Internet uplink and a separately approved connection to the dongle Wi-Fi AP, under the existing Stage 1 authorisation:

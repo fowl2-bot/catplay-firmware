@@ -39,6 +39,20 @@ def machine_option(source: str, name: str) -> str:
     return values[0]
 
 
+def check_machine_overrides(source: str) -> None:
+    """Protect Cortex-A7 Rust target matching without importing reference PCB."""
+    assignments = re.findall(r'^MACHINEOVERRIDES\s*=\s*"([^"]+)"\s*$', source, re.M)
+    require(assignments == ['v851:v851s:allwinner:armv7ve:v851se:${MACHINE}'],
+            'V851SE must keep armv7ve for Rust ARMv7/Thumb target mapping '
+            'without selecting reference PCB overrides')
+    require(source.splitlines().count('PREFERRED_PROVIDER_libgcc:v851se = "compiler-rt"') == 1,
+            'Keep V851SE-only compiler-rt preference verified by integration CI')
+    for name, expected in (('I2C_GPIO', 'y'), ('MMC_SUNXI', 'y'),
+                           ('CMA_SIZE_MBYTES', '16')):
+        require(machine_option(source, name) == expected,
+                f'Verify machine CONFIG_{name}={expected} override')
+
+
 def node_header(source: str, name: str, first_child: str | None = None) -> str:
     """Read direct properties until the first child; enough for these invariants."""
     match = re.search(rf'&{re.escape(name)}\s*\{{(.*?)\n\}};', source, re.S)
@@ -51,6 +65,7 @@ def check() -> None:
     machine, base, dts, dtsi, recipe = (
         p.read_text() for p in (MACHINE, DEFCONFIG, DTS, DTSI, KERNEL)
     )
+    check_machine_overrides(machine)
     # The shared V851S3 config is reference hardware, never patch its global
     # defconfig to force a change on one unrelated Yunlian PCB.
     for key, inherited, board in (
@@ -121,8 +136,6 @@ def check() -> None:
             'Peripheral USB controller disabled')
     require('dr_mode = "peripheral"' in node_header(dts, 'usb_otg'),
             'CarPlay USB gadget currently expects peripheral mode')
-    require(machine.splitlines().count('PREFERRED_PROVIDER_libgcc:v851se = "compiler-rt"') == 1,
-            'Keep V851SE-only compiler-rt preference verified by integration CI')
     require('LINUX_VERSION = "7.2.13"' in recipe,
             'Kernel version changed: re-review feature/driver matrix')
     print('V851SE Linux/board source invariants: PASS (static only; no kernel/DT build or hardware validation)')

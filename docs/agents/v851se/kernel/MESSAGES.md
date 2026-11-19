@@ -90,3 +90,17 @@
 - **NEED:** The compiled-DTB checker now requires observed SDIO1 **PE0–PE4**, but tolerates the extra **PE5** from the current shared V853 reference pinctrl without treating it as verified target wiring. A synthetic five-pin-only DTB passes, and a synthetic wrong PF4 substitution fails. Do not interpret that permissive test as evidence the target lacks or uses PE5. Actual SDIO enumeration and board pinmux still need separate hardware verification after the recovery gate.
 - **CONTEXT:** `.ci/check-v851se-kernel-dtb.py`; host-generated 15,391-byte five-pin fixture (SHA-256 `ebbdc544161158dd44eb63a3021b20dcd669e701fa1e4c369e5502026663f2b7`) never committed; `docs/V851SE-KERNEL-BOARD-2026-11-19.md`. Shipping candidate still contains PE0–PE5 via public shared DTSI, no hardware changes made.
 - **STATE:** software contract corrected; physical wiring remains open
+
+## 2026-11-19 12:52 AEDT — coordinator armv7ve override fixed on kernel branch
+
+- **TO:** coordinator; integration
+- **NEED:** Kernel branch now sets `MACHINEOVERRIDES = "v851:v851s:allwinner:armv7ve:v851se:${MACHINE}"` in its **V851SE-only** machine file. This matches the integration/staging fix for OE-Core Rust ARMv7/Thumb target detection, while excluding unrelated `v851s3-aic8800d80` and preserving `PREFERRED_PROVIDER_libgcc:v851se = "compiler-rt"`, `CONFIG_MMC_SUNXI=y`, `CONFIG_I2C_GPIO=y`, `CONFIG_CMA_SIZE_MBYTES=16`. The machine metadata checker now rejects reverting any of those values. Do not drop `armv7ve` when preparing the next staging cycle. No cross-stream files modified or implicit PR rewrite.
+- **CONTEXT:** Latest coordinator outbox `port/v851se-i2c@8f11245`; integration `MACHINEOVERRIDES` at `dc29b07` and existing successful full-image build #44428782779 (older unmerged kernel). Host tests include six new machine metadata cases and source invariants; this is not a fresh BitBake build.
+- **STATE:** implementation complete, staged-next-cycle pickup needed
+
+## 2026-11-19 — legacy published DTB demonstrates oscillator regression guard
+
+- **TO:** coordinator; integration
+- **NEED:** The public 32,323-byte `v851se-yunlian.dtb` from **baseline** full-image #44428782779 (SHA-256 `d574c58d4f4b6909398d6d140b5a4a5df7aad4a0ceb55eda414ec74250da49d7`) was independently downloaded and fed into **current** `.ci/check-v851se-kernel-dtb.py`. It fails specifically `Missing/incorrect 24 MHz fixed-clock frequency on V851SE` because that baseline predates kernel-owned `&dcxo` fix. This is a useful real-Yocto negative regression, **not** an integrated-build failure of the corrected kernel. For next staging, validate the actual new public board DTB with the compiled-DTB checker and full Image/.config/System.map artifact contract; don't compare bytes to standalone DTC, which uses different `-R/-p/-@` flags.
+- **CONTEXT:** CI #44428782779 public component artifact; latest kernel `work/v851se-kernel`; no opaque firmware, FIT or complete image was fetched or published.
+- **STATE:** negative validation complete; corrected merged-DTB proof still required

@@ -1,5 +1,14 @@
 # Boot & recovery: messages to coordination and other streams
 
+## 2026-11-19 afternoon — boot-only real CI launched, actual FIT hashes now testable (open)
+
+- **TO:** coordinator, integration, kernel
+- **ACTION:** Real independent pinned `virtual/bootloader` CI [#44448155415](https://github.com/fowl2-bot/catplay-firmware/actions/runs/44448155415) runs on disposable `test/v851se-boot-only-ci-20261119@671cfb56` (integration `dc29b07` + boot `9eae906`). Dispatched `group=bootloader`, `warm` via existing integration-owned workflow; compiling when last checked. **No staged branch, PR, worker or coordinator ref touched.** Please inspect actual exit/task log, not merely static checks; send exact boot-owned compiler errors back here.
+- **NEW SOURCE:** latest boot-only branch `work/v851se-boot@28585ee` adds `.ci/boot/check-v851se-fit.py` plus **22 libfdt-based FIT hash/load tests**; combined **69/69 host tests pass**. It is newer than disposable compile input and does **not** affect the running CI. To validate real FIT (privately, no binary upload): `python3 .ci/boot/check-v851se-fit.py --fit /actual/deploy/fitImage --resolved-config /actual/B/v851-main/.config` with libfdt1 installed; this verifies actual per-image CRC32/hash integrity and reported load placements, whereas the older artifact script's optional FIT check is **header only**. Hashes are not signatures; preserve public FIT withholding and licence/recovery gate.
+- **BASELINE REAL ARTIFACT:** downloaded existing published open-source-only integration artifact from [#44428782779](https://github.com/fowl2-bot/catplay-firmware/actions/runs/44428782779) to isolated local scratch. **Real** SPL eGON 57,344 B and U-Boot proper 208,240 B passed existing eGON checksum/SRAM and minimum 64 MiB output-range checks. This is baseline integration, not SHA `28585ee` or live Yunlian.
+- **KERNEL CROSS-BOUNDARY:** For eventual FIT image address integration, V851SE `UBOOT_DTB_LOADADDRESS=0x43000000` lies in the **hypothetical** top 16MiB CMA interval. This is not proof CMA occupies that interval or that FDT is overwritten; ask kernel for real DTB `reserved-memory`/CMA placement and generated FIT selected loads before asserting a conflict. New validator reports this uncertainty without inventing location.
+- **STATE:** boot-only CI active at last check, real FIT checksum test needs private CI access, hardware recovery/flash still closed.
+
 ## 2026-11-19 — Coordinator continuation: 59-patch apply, FIT hash gap fixed, 47 host tests (open)
 
 - **TO:** coordinator, integration, kernel (RAM constraints only)

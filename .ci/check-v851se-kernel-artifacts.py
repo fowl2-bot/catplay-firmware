@@ -139,6 +139,10 @@ def check_image(image: Path, map_text: str) -> tuple[int, int, int]:
     require(mapped_end - image_text < SIZE,
             'Kernel linked image plus BSS exceeds physical 64 MiB DRAM')
     image_end = ENTRY + image.stat().st_size
+    mapped_bss_start = ENTRY + (bss_start - image_text)
+    require(image_end <= mapped_bss_start,
+            f'Uncompressed Image payload ends {image_end:#x} after System.map BSS start '
+            f'{mapped_bss_start:#x}; verify Image/System.map are from the same kernel build')
     mapped_bss_end = ENTRY + (bss_stop - image_text)
     mapped_kernel_end = ENTRY + (mapped_end - image_text)
     footprint_end = max(image_end, mapped_bss_end, mapped_kernel_end)
@@ -198,7 +202,8 @@ def check_placement(image_end: int, footprint_end: int, dtb_size: int,
     # conflict, but do NOT claim a real allocator overlap or a boot failure.
     candidate_start = END - CMA_SIZE
     candidate_overlap = FDT_LOAD < END and FDT_LOAD + dtb_size > candidate_start
-    budget = SIZE - (footprint_end - ENTRY) - dtb_size - CMA_SIZE
+    known_fixed = sum(end - begin for _, begin, end in regions)
+    budget = SIZE - known_fixed - CMA_SIZE
     return {
         'physical_ram_bytes': SIZE,
         'nominal_cma_bytes': CMA_SIZE,
@@ -206,6 +211,7 @@ def check_placement(image_end: int, footprint_end: int, dtb_size: int,
         'cma_top_candidate_fdt_overlap_possible': candidate_overlap,
         'longest_unreserved_contiguous_ddr_bytes': longest_gap,
         'optimistic_16m_cma_contiguous_gap_exists': longest_gap >= CMA_SIZE,
+        'known_fixed_region_bytes': known_fixed,
         'illustrative_budget_excluding_unmodelled_allocations': budget,
         'supplied_extra_region_count': len(extra_regions),
     }

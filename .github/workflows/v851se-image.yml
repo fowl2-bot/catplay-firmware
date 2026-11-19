@@ -95,6 +95,18 @@ jobs:
           restore-keys: |
             yocto-sstate-${{ env.MACHINE }}-v1-${{ runner.os }}-
 
+      # The CatPlay distro inherits rm_work, deleting build/.config/Image/map
+      # before an after-the-fact validator could inspect them. Keep only two
+      # private recipe workdirs in this isolated runner configuration.
+      - name: Preserve compiled kernel and U-Boot workdirs for offline validation
+        run: |
+          python3 .ci/v851se-prepare-verification-config.py \
+            --source .ci/config \
+            --destination "$RUNNER_TEMP/v851se-ci-config"
+
+      - name: Verify pinned zlib source before cache import
+        run: bash .ci/v851se-seed-zlib.sh "$RUNNER_TEMP/yocto-cache/downloads"
+
       - name: Setup Buildx
         uses: docker/setup-buildx-action@v3
 
@@ -128,9 +140,12 @@ jobs:
           echo "MACHINE=$MACHINE cache=$CACHE_MODE; NOT FLASHABLE / NO VERIFIED RECOVERY"
           /usr/bin/time -v python3 .ci/build-fw.py \
             --firmware-dir "$GITHUB_WORKSPACE" \
+            --config-dir "$RUNNER_TEMP/v851se-ci-config" \
             --alias "$ALIAS" \
             --cached-image catplay-bitbake:ci \
             --machine "$MACHINE" \
+            --unglitch-recipe linux-sunxi \
+            --unglitch-recipe u-boot \
             --target c2a-system-bundle \
             --target virtual/bootloader \
             --target virtual/dtb \

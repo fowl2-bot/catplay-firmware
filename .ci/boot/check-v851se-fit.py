@@ -13,6 +13,7 @@ from ctypes import c_char_p, c_int, c_size_t, c_void_p, POINTER
 from ctypes.util import find_library
 import hashlib
 import json
+import re
 from pathlib import Path
 import struct
 import zlib
@@ -25,6 +26,9 @@ FIT_STAGING_START, FIT_STAGING_END = 0x41000000, 0x42000000
 # with a build-dependent extent, so an exact stack-region proof is unavailable.
 SPL_BSS_START, SPL_BSS_END = 0x43e00000, 0x43e80000
 SPL_STACK_POINTER = 0x43c00000
+SPL_MALLOC_SIMPLE_BYTES = 0x100000  # v851-main/.config: 1 MiB after DDR stack relocation
+SPL_MALLOC_START = SPL_STACK_POINTER - SPL_MALLOC_SIMPLE_BYTES
+SPL_FALLBACK_FIT_BUFFER = 0x42000000  # weak spl_get_load_buffer() -> CONFIG_TEXT_BASE
 CMA_TOP16_HYPOTHESIS = (0x43000000, DRAM_END)
 FDT_NOTFOUND = -1
 
@@ -132,11 +136,14 @@ def image_bytes(tree: Fdt, node: int) -> bytes:
     return tree.data[absolute:absolute + size]
 
 
-def fit_default_configuration(tree: Fdt, images: list[int]) -> dict[str, int]:
-    """Verify default FIT configuration references actual image nodes.
+def fit_configurations(tree: Fdt, images: list[int],
+                       config: str) -> dict[str, object]:
+    """Validate every config SPL could select, not just its default.
 
-    This proves names/relations, not a specific board's SPL match algorithm;
-    the selected configuration can differ at runtime with board compatibles.
+    Pinned U-Boot boot/common_fit.c:fit_find_config_node() checks the
+    description of every /configurations child and may select a non-default
+    config based on board_fit_config_name_match(). Even an unused bad config
+    can abort lookup. Validate references before trusting any FIT image hashes.
     """
     image_names = {tree.name(node) for node in images}
     configs = tree.path('/configurations')
@@ -146,47 +153,142 @@ def fit_default_configuration(tree: Fdt, images: list[int]) -> dict[str, int]:
     default = textprop(tree.prop(configs, 'default'), 'FIT default configuration')
     if default not in options:
         raise ValueError('FIT default configuration does not exist')
-    selected = options[default]
-    seen: set[str] = set()
-    for field in ('kernel', 'firmware', 'fdt', 'ramdisk', 'fpga', 'loadables'):
-        raw = tree.prop(selected, field)
-        if raw is None:
-            continue
-        if not raw.endswith(b'\x00') or raw.startswith(b'\x00'):
-            raise ValueError(f'invalid FIT configuration {field} reference')
-        try:
-            paths = [value.decode('ascii') for value in raw[:-1].split(b'\x00')]
-        except UnicodeDecodeError as exc:
-            raise ValueError(f'invalid FIT configuration {field} reference') from exc
-        for name in paths:
-            if not name or name not in image_names:
-                raise ValueError('FIT configuration references missing image')
-            seen.add(name)
-    if not any(tree.prop(selected, name) is not None
-               for name in ('firmware', 'kernel', 'loadables')):
-        raise ValueError('FIT configuration has no bootable firmware/kernel')
-    return {'default_configuration_refs_checked': len(seen),
-            'default_configuration_is_only_runtime_candidate': True}
+    all_refs = 0
+    default_refs = 0
+    for option, selected in options.items():
+        desc = textprop(tree.prop(selected, 'description'),
+                        'FIT configuration description')
+        if not desc:
+            raise ValueError('FIT configuration description must be nonempty')
+        seen: set[str] = set()
+        fields: set[str] = set()
+        for field in ('kernel', 'firmware', 'fdt', 'ramdisk', 'fpga', 'loadables'):
+            raw = tree.prop(selected, field)
+            if raw is None:
+                continue
+            if not raw.endswith(b'\x00') or raw.startswith(b'\x00'):
+                raise ValueError(f'invalid FIT configuration {field} reference')
+            try:
+                paths = [value.decode('ascii') for value in raw[:-1].split(b'\x00')]
+            except UnicodeDecodeError as exc:
+                raise ValueError(f'invalid FIT configuration {field} reference') from exc
+            for name in paths:
+                if not name or name not in image_names:
+                    raise ValueError('FIT configuration references missing image')
+                seen.add(name)
+            fields.add(field)
+        if not ({'firmware', 'loadables'} & fields or
+                ('kernel' in fields and 'CONFIG_SPL_OS_BOOT=y' in config.splitlines())):
+            raise ValueError('FIT configuration has no bootable firmware/kernel for selected SPL policy')
+        all_refs += len(seen)
+        if option == default:
+            default_refs = len(seen)
+    return {'configurations_checked': len(options),
+            'all_configuration_refs_checked': all_refs,
+            'default_configuration_refs_checked': default_refs,
+            'default_configuration_is_only_runtime_candidate': len(options) == 1,
+            'runtime_selected_configuration_verified': False}
 
 
-def memory_ranges(tree: Fdt, image_nodes: list[tuple[int, bytes]]) -> dict[str, object]:
+def loaded_payload_size(tree: Fdt, node: int, payload: bytes,
+                        config: str) -> tuple[int, bool]:
+    """Conservatively bound each image's *post-decompression* footprint.
+
+    SPL's gzip loader uses CONFIG_SYS_BOOTM_LEN as the destination ceiling.
+    Never count just the compressed FIT size as its DRAM load extent. Use
+    zlib's bounded incremental inflater to cap output before allocating more
+    than that window; this is still a host model, not emulated U-Boot gunzip.
+    """
+    raw = tree.prop(node, 'compression')
+    mode = 'none' if raw is None else textprop(raw, 'image compression')
+    if mode == 'none':
+        return len(payload), False
+    if mode != 'gzip':
+        raise ValueError('unsupported FIT image compression in V851SE SPL')
+    if 'CONFIG_SPL_GZIP=y' not in config.splitlines():
+        raise ValueError('gzip FIT image but SPL gzip is disabled')
+    ceiling_match = re.search(r'^CONFIG_SYS_BOOTM_LEN=(0x[0-9a-fA-F]+|[0-9]+)$',
+                              config, flags=re.MULTILINE)
+    if not ceiling_match:
+        raise ValueError('missing SPL gunzip output ceiling')
+    ceiling = int(ceiling_match[1], 0)
+    if not 0 < ceiling <= 0x1000000:
+        raise ValueError('SPL gunzip output ceiling outside reviewed 16 MiB model')
+    inflater = zlib.decompressobj(16 + zlib.MAX_WBITS)
+    try:
+        output = inflater.decompress(payload, ceiling + 1)
+        if len(output) > ceiling:
+            raise ValueError('decompressed FIT image exceeds SPL bootm ceiling')
+        output += inflater.flush(ceiling + 1 - len(output))
+    except zlib.error as exc:
+        raise ValueError('invalid compressed FIT payload') from exc
+    if len(output) > ceiling:
+        raise ValueError('decompressed FIT image exceeds SPL bootm ceiling')
+    if not inflater.eof or inflater.unused_data or inflater.unconsumed_tail:
+        raise ValueError('incomplete or trailing gzip FIT payload')
+    if not output:
+        raise ValueError('empty decompressed FIT image')
+    return len(output), True
+
+
+def memory_ranges(tree: Fdt, image_nodes: list[tuple[int, bytes]],
+                  config: str) -> dict[str, object]:
     # FIT payload load addresses are a *build-time requirement*, not a proof
     # that the running SPL U-Boot/kernel will use/retain these ranges.
+    # U-Boot SPL load_simple_fit() stages compressed *input* at the
+    # aligned CONFIG_SYS_LOAD_ADDR, known from the generated V851SE main
+    # config as 0x42000000. A compressed image cannot safely overlap its
+    # own decompressed destination. Other-image temporal overlap needs a
+    # runtime load-order model, which this offline checker does not claim.
+    gzip_scratch = 0x42000000
+    scratch_match = re.search(r'^CONFIG_SYS_LOAD_ADDR=(0x[0-9a-fA-F]+|[0-9]+)$',
+                              config, re.MULTILINE)
+    if scratch_match and int(scratch_match[1], 0) != gzip_scratch:
+        raise ValueError('unreviewed gzip scratch placement in resolved SPL config')
+    # The weak FIT header allocator tries malloc_cache_aligned(), then
+    # spl_get_load_buffer(0, size) at CONFIG_TEXT_BASE. With 1 MiB malloc
+    # this fallback is mandatory for >1 MiB header/FDT. It is not proven
+    # that any smaller allocation succeeds, and the fallback may overlap
+    # loaded images. These are source/link model checks, not a live heap trace.
+    for key, expected in (('SPL_STACK_R_MALLOC_SIMPLE_LEN', SPL_MALLOC_SIMPLE_BYTES),
+                          ('TEXT_BASE', SPL_FALLBACK_FIT_BUFFER)):
+        match = re.search(rf'^CONFIG_{key}=(0x[0-9a-fA-F]+|[0-9]+)$',
+                          config, re.MULTILINE)
+        if match and int(match[1], 0) != expected:
+            raise ValueError(f'unreviewed V851SE malloc/FIT fallback address for CONFIG_{key}')
+    if '# CONFIG_SPL_SYS_MALLOC_SIMPLE is not set' in config.splitlines():
+        raise ValueError('SPL malloc model changed from simple allocator')
+    fallback_required_by_size = tree.total > SPL_MALLOC_SIMPLE_BYTES
     observed: list[tuple[int, int]] = []
     entries = 0
     potential_cma_top_overlap = 0
+    gzip_images = 0
+    expanded_total = 0
     for node, payload in image_nodes:
+        size, compressed = loaded_payload_size(tree, node, payload, config)
+        if compressed:
+            gzip_images += 1
+            expanded_total += size
         raw_load = tree.prop(node, 'load')
         if raw_load is None:
             continue  # auto-placed FDTs need linker/runtime evidence elsewhere
         if len(raw_load) not in (4, 8):
             raise ValueError('FIT load address must be one or two FDT cells')
         start = int.from_bytes(raw_load, 'big')
-        size = len(payload)
+        if compressed and max(start, gzip_scratch) < min(
+            start + size, gzip_scratch + len(payload)
+        ):
+            raise ValueError('gzip scratch input overlaps its decompressed destination')
         if not DRAM_START <= start < DRAM_END or size > DRAM_END - start:
             raise ValueError('FIT load range exceeds minimum 64 MiB DRAM')
         if max(start, FIT_STAGING_START) < min(start + size, FIT_STAGING_END):
             raise ValueError('FIT loaded payload overlaps staged FIT / decompression window')
+        if max(start, SPL_MALLOC_START) < min(start + size, SPL_STACK_POINTER):
+            raise ValueError('FIT payload overlaps active 1 MiB SPL malloc arena')
+        if (fallback_required_by_size and
+                max(start, SPL_FALLBACK_FIT_BUFFER) < min(
+                    start + size, SPL_FALLBACK_FIT_BUFFER + tree.total)):
+            raise ValueError('FIT header fallback buffer overlaps image load range')
         if max(start, SPL_BSS_START) < min(start + size, SPL_BSS_END):
             raise ValueError('FIT payload overwrites active SPL BSS')
         if start <= SPL_STACK_POINTER < start + size:
@@ -205,7 +307,15 @@ def memory_ranges(tree: Fdt, image_nodes: list[tuple[int, bytes]]) -> dict[str, 
                 raise ValueError('FIT entry outside image load range')
             entries += 1
         observed.append((start, start + size))
-    return {'explicit_load_ranges_checked': len(observed),
+    return {'fit_header_bytes': tree.total,
+            'fit_header_exceeds_spl_malloc_simple_budget': fallback_required_by_size,
+            'spl_malloc_simple_budget_bytes': SPL_MALLOC_SIMPLE_BYTES,
+            'spl_malloc_arena_start': hex(SPL_MALLOC_START),
+            'spl_malloc_arena_end_exclusive': hex(SPL_STACK_POINTER),
+            'fit_header_runtime_allocation_verified': False,
+            'gzip_images_decompressed_and_bounded': gzip_images,
+            'validated_gzip_expanded_bytes': expanded_total,
+            'explicit_load_ranges_checked': len(observed),
             'entry_points_checked': entries,
             'auto_placed_images_not_proven': len(observed) != len(image_nodes),
             'overlap_with_hypothetical_top_16m_cma': potential_cma_top_overlap,
@@ -255,8 +365,8 @@ def verify_fit(data: bytes, config: str, library: str | None = None) -> dict[str
         checked.append((node, payload))
     # This is the default configuration, not a guarantee that the runtime
     # board/SPL compatible selector chooses it.
-    references = fit_default_configuration(tree, image_nodes)
-    memory = memory_ranges(tree, checked)
+    references = fit_configurations(tree, image_nodes, config)
+    memory = memory_ranges(tree, checked, config)
     return {'fit_contract': 'PASS (libfdt and all payload hashes)',
             'fit_bytes': len(data), 'fdt_bytes': tree.total,
             'image_count': len(checked), 'hash_count': hashes,

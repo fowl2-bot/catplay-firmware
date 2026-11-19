@@ -17,12 +17,13 @@ class PatchstackTests(unittest.TestCase):
     def setUpClass(cls) -> None:
         cls.recipe = module.RECIPE.read_text()
 
-    def test_manifest_59_unique_paths(self) -> None:
+    def test_manifest_60_unique_paths(self) -> None:
         patches = module.recipe_patches(self.recipe)
-        self.assertEqual(len(patches), 59)
+        self.assertEqual(len(patches), 60)
         self.assertEqual(len(set(patches)), len(patches))
-        self.assertEqual(patches[-14].name, "0061-v851s-spl-require-fit-image-hashes.patch")
+        self.assertEqual(patches[-15].name, "0061-v851s-spl-require-fit-image-hashes.patch")
         self.assertEqual(patches[0].name, "0043-spl-fit-verify-image-hashes.patch")
+        self.assertEqual(patches[-14].name, "0062-v851s-conditional-mmc-new-mode.patch")
 
     def test_changed_pin_rejected(self) -> None:
         altered = self.recipe.replace(module.PIN, "0000000000000000000000000000000000000000")
@@ -42,6 +43,25 @@ class PatchstackTests(unittest.TestCase):
         altered = self.recipe.replace(needle, needle + " " + needle, 1)
         with self.assertRaisesRegex(AssertionError, "duplicate patch"):
             module.recipe_patches(altered)
+
+    def test_mmc_dependency_conditional_required(self) -> None:
+        # Source-independent pure regression: actual patchstack check additionally
+        # reads the pinned patched source and validates both symbols.
+        fragment = ("config SUNXI_GEN_NCAT2\n\tbool\n"
+                    "\tselect MMC_SUNXI_HAS_NEW_MODE if MMC_SUNXI\n"
+                    "config MACH_SUN8I_V851S\n\tbool\n"
+                    "\tselect MMC_SUNXI_HAS_NEW_MODE if MMC_SUNXI\n")
+        module.check_mmc_selection(fragment)
+        for index in (0, 1):
+            with self.subTest(symbol=index):
+                if index == 0:
+                    broken = fragment.replace("if MMC_SUNXI", "", 1)
+                else:
+                    marker = 'config MACH_SUN8I_V851S'
+                    i = fragment.index(marker)
+                    broken = fragment[:i] + fragment[i:].replace('if MMC_SUNXI', '', 1)
+                with self.assertRaisesRegex(AssertionError, 'disabled MMC'):
+                    module.check_mmc_selection(broken)
 
     def test_u_boot_recipe_checks_generated_yunlian_config_only(self) -> None:
         recipe = self.recipe

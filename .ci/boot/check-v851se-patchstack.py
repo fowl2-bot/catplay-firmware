@@ -43,11 +43,27 @@ def recipe_patches(recipe: str, directory: Path = RECIPE_DIR) -> list[Path]:
                            if (folder / item).is_file()), None)
             assert target, f"missing patch {item}"
             patches.append(target)
-    assert len(patches) == 59, f"unexpected V851S patch stack length {len(patches)}"
-    assert patches[-14].name == "0061-v851s-spl-require-fit-image-hashes.patch", (
+    assert len(patches) == 60, f"unexpected V851S patch stack length {len(patches)}"
+    assert patches[-15].name == "0061-v851s-spl-require-fit-image-hashes.patch", (
         "V851S optional FIT hash guard not ordered after base SPL loader"
     )
+    assert patches[-14].name == "0062-v851s-conditional-mmc-new-mode.patch", (
+        "V851S conditional MMC mode patch must follow SoC/board selections"
+    )
     return patches
+
+
+def check_mmc_selection(kconfig: str) -> None:
+    """NCAT2 and V851S must not force a disabled MMC driver dependency."""
+    for symbol in ("SUNXI_GEN_NCAT2", "MACH_SUN8I_V851S"):
+        stanza = re.search(rf"(?ms)^config {symbol}\n(?P<body>.*?)(?=^config |\Z)",
+                           kconfig)
+        assert stanza, f"missing Kconfig symbol {symbol}"
+        selects = re.findall(r"^\s*select MMC_SUNXI_HAS_NEW_MODE(?: if [^\n]+)?$",
+                             stanza['body'], flags=re.MULTILINE)
+        assert selects == ["\tselect MMC_SUNXI_HAS_NEW_MODE if MMC_SUNXI"], (
+            f"disabled MMC must not select unsupported new mode in {symbol}"
+        )
 
 
 def run(args: list[str], cwd: Path | None = None) -> str:
@@ -80,6 +96,7 @@ def verify(source: Path, patch_tool: Path) -> dict[str, object]:
             assert "ret = -ENODEV;" in loader
             assert "CONFIG_SPL_FIT_REQUIRE_IMAGE_HASHES" in fit
             assert "FIT image missing required hash" in fit
+            check_mmc_selection((checkout / "arch/arm/mach-sunxi/Kconfig").read_text())
         finally:
             run(["git", "-C", str(source), "worktree", "remove", "--force", str(checkout)])
     return {"upstream_rev": PIN, "patches_applied": len(patches),

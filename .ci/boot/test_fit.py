@@ -6,6 +6,7 @@ creates minimal fixtures; verification uses upstream libfdt (not this encoder).
 from __future__ import annotations
 
 import importlib.util
+import gzip
 import os
 from pathlib import Path
 import struct
@@ -29,8 +30,13 @@ def fixture(*, hash_algo='crc32', hash_value=None, hash_ignored=False,
             external_offset=0, default_name='conf-1', reference='kernel-1',
             include_kernel_ref=True, memory_start=None,
             memory_size=0x04000000, memory_reg=None,
-            board_compatible='catplay,v851se-yunlian', reserved=False) -> bytes:
+            board_compatible='catplay,v851se-yunlian', reserved=False,
+            image_payload: bytes | None = None, compression=None,
+            conf_description='Synthetic V851SE FIT config',
+            extra_config_reference=None, extra_config_description='Alternative FIT config',
+            firmware_ref=None) -> bytes:
     """Produce a small FDT fixture with real libfdt-compatible structure."""
+    payload = PAYLOAD if image_payload is None else image_payload
     strings = bytearray()
     names: dict[str, int] = {}
     structure = bytearray()
@@ -80,12 +86,14 @@ def fixture(*, hash_algo='crc32', hash_value=None, hash_ignored=False,
             end()
     start('images')
     start('kernel-1')
+    if compression is not None:
+        prop('compression', compression.encode() + b'\x00')
     if external:
         prop('data-position' if data_position else 'data-offset',
              struct.pack('>I', 0 if not data_position else 0xffffff00))
-        prop('data-size', struct.pack('>I', len(PAYLOAD)))
+        prop('data-size', struct.pack('>I', len(payload)))
     else:
-        prop('data', PAYLOAD)
+        prop('data', payload)
     prop('load', struct.pack('>I', load))
     prop('entry', struct.pack('>I', entry))
     if include_hash:
@@ -93,7 +101,7 @@ def fixture(*, hash_algo='crc32', hash_value=None, hash_ignored=False,
         prop('algo', hash_algo.encode() + b'\x00')
         if hash_ignored:
             prop('ignore', b'')
-        value = (struct.pack('>I', zlib.crc32(PAYLOAD)) if hash_value is None else hash_value)
+        value = (struct.pack('>I', zlib.crc32(payload)) if hash_value is None else hash_value)
         prop('value', value)
         end()
     end()
@@ -101,9 +109,19 @@ def fixture(*, hash_algo='crc32', hash_value=None, hash_ignored=False,
     start('configurations')
     prop('default', default_name.encode() + b'\x00')
     start('conf-1')
+    if conf_description is not None:
+        prop('description', conf_description.encode() + b'\x00')
     if include_kernel_ref:
         prop('kernel', reference.encode() + b'\x00')
+    if firmware_ref is not None:
+        prop('firmware', firmware_ref.encode() + b'\x00')
     end()
+    if extra_config_reference is not None:
+        start('conf-2')
+        if extra_config_description is not None:
+            prop('description', extra_config_description.encode() + b'\x00')
+        prop('kernel', extra_config_reference.encode() + b'\x00')
+        end()
     end()
     end()
     emit(9)
@@ -116,7 +134,7 @@ def fixture(*, hash_algo='crc32', hash_value=None, hash_ignored=False,
                          len(strings), len(structure))
     image = header + rsv + structure + strings
     if external:
-        image += b'\x00' * (-len(image) % 4) + (b'\x00' * external_offset) + PAYLOAD
+        image += b'\x00' * (-len(image) % 4) + (b'\x00' * external_offset) + payload
         if data_position:
             # Patch test fixture's placeholder data-position in FDT header.
             # This is fixture assembly, not part of the parser under test.
@@ -185,6 +203,86 @@ class FitTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'not an FDT/FIT header'):
             self.verify(bytes(bad))
 
+    def test_valid_gzip_expanded_size_is_checked(self):
+        expanded = b'kernel' * 400
+        result = self.verify(fixture(image_payload=gzip.compress(expanded),
+                                     compression='gzip'))
+        self.assertEqual(result['memory']['gzip_images_decompressed_and_bounded'], 1)
+        self.assertEqual(result['memory']['validated_gzip_expanded_bytes'], len(expanded))
+
+    def test_gzip_expansion_crosses_stage_even_when_compressed_fits(self):
+        compressed = gzip.compress(b'X' * 16000)
+        self.assertLess(len(compressed), 0x1000)
+        with self.assertRaisesRegex(ValueError, 'staged FIT'):
+            self.verify(fixture(image_payload=compressed, compression='gzip',
+                                load=0x40fff000, entry=0x40fff000))
+
+    def test_gzip_expansion_exceeds_64mb_even_when_compressed_fits(self):
+        compressed = gzip.compress(b'X' * 4096)
+        with self.assertRaisesRegex(ValueError, '64 MiB'):
+            self.verify(fixture(image_payload=compressed, compression='gzip',
+                                load=0x43ffff00, entry=0x43ffff00))
+
+    def test_gzip_expansion_over_bootm_limit_is_bounded(self):
+        compressed = gzip.compress(b'X' * (0x1000000 + 1), compresslevel=9)
+        self.assertLess(len(compressed), 0x100000)
+        with self.assertRaisesRegex(ValueError, 'decompressed FIT image exceeds'):
+            self.verify(fixture(image_payload=compressed, compression='gzip'))
+
+    def test_gzip_source_destination_overlap_rejected(self):
+        compressed = gzip.compress(b'X' * 8192)
+        with self.assertRaisesRegex(ValueError, 'gzip scratch input overlaps'):
+            self.verify(fixture(image_payload=compressed, compression='gzip',
+                                load=0x42000000, entry=0x42000000))
+
+    def test_malloc_arena_overlap_rejected(self):
+        with self.assertRaisesRegex(ValueError, 'SPL malloc arena'):
+            self.verify(fixture(load=0x43afff00, entry=0x43afff00,
+                                image_payload=b'X' * 4096))
+
+    def test_large_embedded_fit_header_requires_fallback_model(self):
+        result = self.verify(fixture(image_payload=b'X' * (0x100000 + 128)))
+        self.assertTrue(result['memory']['fit_header_exceeds_spl_malloc_simple_budget'])
+        self.assertFalse(result['memory']['fit_header_runtime_allocation_verified'])
+        self.assertEqual(result['memory']['spl_malloc_arena_start'], '0x43b00000')
+
+    def test_large_embedded_fit_header_fallback_alias_rejected(self):
+        with self.assertRaisesRegex(ValueError, 'FIT header fallback buffer overlaps'):
+            self.verify(fixture(image_payload=b'X' * (0x100000 + 128),
+                                load=0x42000000, entry=0x42000000))
+
+    def test_changed_malloc_arena_config_is_unreviewed(self):
+        different = CONFIG + '\nCONFIG_SPL_STACK_R_MALLOC_SIMPLE_LEN=0x200000\n'
+        with self.assertRaisesRegex(ValueError, 'unreviewed V851SE malloc'):
+            mod.verify_fit(fixture(), different, self.libfdt)
+
+    def test_gzip_unreviewed_scratch_location_config_rejected(self):
+        compressed = gzip.compress(b'X' * 8192)
+        unreviewed = CONFIG + '\nCONFIG_SYS_LOAD_ADDR=0x43000000\n'
+        with self.assertRaisesRegex(ValueError, 'unreviewed gzip scratch placement'):
+            mod.verify_fit(fixture(image_payload=compressed, compression='gzip'),
+                           unreviewed, self.libfdt)
+
+    def test_gzip_without_spl_support_rejected(self):
+        compressed = gzip.compress(b'X' * 256)
+        disabled = CONFIG.replace('CONFIG_SPL_GZIP=y', '# CONFIG_SPL_GZIP is not set')
+        with self.assertRaisesRegex(ValueError, 'gzip is disabled'):
+            mod.verify_fit(fixture(image_payload=compressed, compression='gzip'),
+                           disabled, self.libfdt)
+
+    def test_corrupt_gzip_with_matching_fit_hash_rejected(self):
+        compressed = gzip.compress(b'X' * 256)[:-2]
+        with self.assertRaisesRegex(ValueError, 'incomplete or trailing gzip'):
+            self.verify(fixture(image_payload=compressed, compression='gzip'))
+
+    def test_unknown_compression_rejected(self):
+        with self.assertRaisesRegex(ValueError, 'unsupported FIT image compression'):
+            self.verify(fixture(compression='lzma'))
+
+    def test_explicit_none_compression_accepted(self):
+        result = self.verify(fixture(compression='none'))
+        self.assertEqual(result['memory']['gzip_images_decompressed_and_bounded'], 0)
+
     def test_sha256_supported_with_explicit_config(self):
         import hashlib
         value = hashlib.sha256(PAYLOAD).digest()
@@ -244,6 +342,34 @@ class FitTests(unittest.TestCase):
     def test_unresolved_default_image_ref_rejected(self):
         with self.assertRaisesRegex(ValueError, 'references missing image'):
             self.verify(fixture(reference='not-in-images'))
+
+    def test_missing_default_description_rejected(self):
+        with self.assertRaisesRegex(ValueError, 'FIT configuration description'):
+            self.verify(fixture(conf_description=None))
+
+    def test_missing_alternate_description_rejected(self):
+        with self.assertRaisesRegex(ValueError, 'FIT configuration description'):
+            self.verify(fixture(extra_config_reference='kernel-1',
+                                extra_config_description=None))
+
+    def test_alternate_invalid_image_reference_rejected(self):
+        with self.assertRaisesRegex(ValueError, 'references missing image'):
+            self.verify(fixture(extra_config_reference='ghost-image'))
+
+    def test_valid_alternate_checked_even_when_not_default(self):
+        result = self.verify(fixture(extra_config_reference='kernel-1'))
+        self.assertEqual(result['configuration']['configurations_checked'], 2)
+        self.assertEqual(result['configuration']['all_configuration_refs_checked'], 2)
+        self.assertFalse(result['configuration']['default_configuration_is_only_runtime_candidate'])
+        self.assertFalse(result['configuration']['runtime_selected_configuration_verified'])
+
+    def test_kernel_only_config_requires_spl_os_boot(self):
+        disabled = CONFIG.replace('CONFIG_SPL_OS_BOOT=y',
+                                  '# CONFIG_SPL_OS_BOOT is not set')
+        with self.assertRaisesRegex(ValueError, 'no bootable firmware/kernel'):
+            mod.verify_fit(fixture(), disabled, self.libfdt)
+        firmware = fixture(include_kernel_ref=False, firmware_ref='kernel-1')
+        self.assertEqual(mod.verify_fit(firmware, disabled, self.libfdt)['hash_count'], 1)
 
     def test_no_bootable_image_ref_rejected(self):
         with self.assertRaisesRegex(ValueError, 'no bootable firmware/kernel'):

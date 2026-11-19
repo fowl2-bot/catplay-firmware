@@ -48,8 +48,19 @@ class ContractTests(unittest.TestCase):
     def test_patch_hunk_count_regression(self) -> None:
         with self.assertRaisesRegex(AssertionError, "bad hunk counts"):
             contract.verify_patch_hunks(self.patch.replace(
-                "@@ -411,3 +492,271 @@", "@@ -411,3 +492,272 @@", 1
+                "@@ -411,3 +492,273 @@", "@@ -411,3 +492,274 @@", 1
             ))
+
+    def test_disabled_benchmark_has_no_early_timer_read(self) -> None:
+        contract.check_optional_benchmark_timer(self.patch)
+        no_guard = self.patch.replace(
+            '+#ifdef CONFIG_SPL_SUNXI_SPI_NAND_BENCH_RTC\n'
+            '+\tulong start_ms = get_timer(0);\n',
+            '+#if 1\n+\tulong start_ms = get_timer(0);\n', 1,
+        )
+        self.assertNotEqual(no_guard, self.patch)
+        with self.assertRaisesRegex(AssertionError, 'timer must be conditional'):
+            contract.check_optional_benchmark_timer(no_guard)
 
     def test_raw_images_disabled_regression(self) -> None:
         config = self.defconfig.replace(

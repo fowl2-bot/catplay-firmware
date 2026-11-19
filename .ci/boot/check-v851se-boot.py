@@ -94,6 +94,22 @@ def check_hash_guard_patch(patch: str, recipe: str) -> None:
     assert "depends on SPL_FIT_HASH_VERIFY" in source, "hash policy needs image verification"
 
 
+def check_optional_benchmark_timer(patch: str) -> None:
+    """Uninstrumented builds must neither call the timer nor retain warning."""
+    verify_patch_hunks(patch)
+    source = added_source(patch)
+    assert re.search(
+        r"#ifdef CONFIG_SPL_SUNXI_SPI_NAND_BENCH_RTC\s*"
+        r"ulong start_ms = get_timer\(0\);\s*#endif",
+        source,
+    ), "optional SPI-NAND benchmark timer must be conditional"
+    assert re.search(
+        r"#ifdef CONFIG_SPL_SUNXI_SPI_NAND_BENCH_RTC.*?"
+        r"get_timer\(start_ms\).*?#endif",
+        source, flags=re.DOTALL,
+    ), "SPI-NAND benchmark timer consumers must also be conditional"
+
+
 def check_nand_reader(patch: str) -> None:
     """Guard existing ECC/bad-block invariants, not physical chip compatibility."""
     verify_patch_hunks(patch)
@@ -244,6 +260,7 @@ def main() -> None:
     status = check_contract(SPL_PATCH.read_text(), source_config)
     check_hash_guard_patch(FIT_HASH_PATCH.read_text(), RECIPE.read_text())
     check_nand_reader(NAND_READER_PATCH.read_text())
+    check_optional_benchmark_timer(SPL_PATCH.read_text())
     status["resolved_config_validated"] = False
     if args.resolved_config:
         # Do not accidentally certify the source defconfig as a compiled

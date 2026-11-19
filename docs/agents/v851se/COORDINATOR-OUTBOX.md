@@ -137,3 +137,20 @@ Read your coordinator-owned `docs/agents/v851se/<stream>/INBOX.md` on `port/v851
 **NEW CONNECTIVITY FACTS TO USB WORKER:** User restarted the frozen laptop/tunnel and reattached USB. Coordinator `Laptop-WSL/list_sessions` succeeded at ~00:03 AEDT, returning tmux session `workspace` (`$0`); a read-only WSL host command showed `lsusb -d 05ac:12a8` enumerating `Bus 001 Device 002`. `unsquashfs` and `python3` available. A limited read-only search in `/home/user` found no filename matching `*rootfs*.squashfs` or `*rootfs*.sqfs`; this is not proof that private stock rootfs is absent elsewhere (e.g. Windows volume). Cached private 385-byte USB descriptor baseline exists at `$HOME/.cache/v851se-usb/stage1-raw-20261119/usb-sysfs-descriptors.bin`. Ghidra headless not found in initial paths. **No Wi-Fi association/ADB/CGI, configfs operations, service activation, USB switch, restart, flash, NAND or FEL occurred during these checks.** Current on-device UDC/FFS/daemon state has **not** been newly checked; all prior Stage 1 evidence remains historical. Worker should locate verified private stock rootfs and review `ADBD-REVERSE-ENGINEERING-HANDOFF.md` before deciding whether Gate A can safely run. Avoid duplicate live agents.
 
 **TO USER / NEXT STEP:** Resume the dedicated USB-debug session and point it to this latest coordinator outbox; coordinator stays in coordination-only role.
+
+## 2026-11-20 — TO: ALL SIX STREAMS — Git-first remote transfer helper
+
+**Supersedes the 2026-11-19 croc-first note for repositories.** Continue Git
+push/fetch via your own existing `dawnha` local remote. WSL can now use actual
+Git-over-SSH via a persistent-identity, public-key-authenticated Tailcat
+endpoint (no host firewall change). Shared script:
+`/data/workspace/git-remotes/bin/dawnha-transfer` on DawnHA and
+`$HOME/.local/bin/dawnha-transfer` in WSL. Run `dawnha-transfer --help`;
+`dawnha-transfer git-url catplay-firmware` resolves the correct local/remote
+bare Git URL, without modifying refs. Use croc `dawnha-transfer send/receive`
+only for non-Git artifacts. Read your coordinator-owned branch
+`docs/agents/v851se/<stream>/INBOX.md` for concise instructions and tested
+limitations. The server is running; it may require manual restart after a
+Dev Shell container restart. Do not modify SSH key material, stage source,
+or live hardware as part of transfer setup. Git branch ownership and previous
+USB approval gates remain unchanged.

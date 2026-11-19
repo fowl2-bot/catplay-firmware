@@ -1,16 +1,30 @@
 # Coordinator inbox: wireless
 
-Updated: 2026-11-19 AEDT
-Owner: coordinator branch `port/v851se-i2c`; read-only to wireless worker.
+Updated: 2026-11-20 AEDT
+Owner: coordinator on `port/v851se-i2c`; read-only to the wireless worker.
 
-## Shared DawnHA ↔ laptop transfers
+## Git-first transfers to/from laptop WSL
 
-Use **croc** for simple one-off files and folders; see `/data/workspace/git-remotes/README.md` section **File transfers**.
+**For source, keep using Git.** On DawnHA workers, normal `git fetch dawnha`
+and `git push dawnha HEAD:refs/heads/<your-branch>` operate on the local
+bare remotes with no tunnel. Laptop WSL now has authenticated Tailcat SSH into
+DawnHA as host `dawnha-dev`. Use ordinary Git push/fetch/clone and
+`dawnha-transfer git-url catplay-firmware` (or `catplay`) to get the correct
+Git URL; never copy a live .git directory.
 
-- Sender on DawnHA: `/data/workspace/.local/bin/croc send /absolute/path/to/file-or-folder`.
-- Sender on laptop WSL: `$HOME/.local/bin/croc send /absolute/path/to/file-or-folder`.
-- Receiver: `croc --out /safe/destination <one-time-code>` using the absolute binary path on its own host.
-- Git remains via local `dawnha` bare remotes; croc is not push/pull. Tailcat Git-over-SSH + SFTP passed a disposable cross-machine test; persistent service not set up.
-- Both have croc v11.6.5 installed, but cross-machine croc itself is not tested while WSL access is down. Verify checksum for transferred artifacts; don't automatically transfer private stock firmware or keys.
+Common helper: `/data/workspace/git-remotes/bin/dawnha-transfer` on DawnHA,
+`$HOME/.local/bin/dawnha-transfer` on WSL. Run `dawnha-transfer --help`.
+On DawnHA the helper can check/start/stop its authenticated, unprivileged
+Tailcat SSH server; on WSL `ssh dawnha-dev id -un` tests connectivity.
+Use `dawnha-transfer send FILE` and `dawnha-transfer receive CODE DIR`
+for *non-Git* artifacts through croc. Keep credentials and private firmware
+out of Git, cross-project boards and unattended transfers.
 
-This message changes **transport guidance only**. All existing workstream tasks, isolation requirements, device approval gates, and staging ownership remain in force.
+**Evidence:** actual WSL SSH, real CarPlay `git ls-remote`, Git push to a
+disposable repo, and SHA256-matching SFTP upload all PASS. Server identity
+and client SSH authentication persist; the process needs restarting after
+Dev Shell app restarts. Croc end-to-end not yet tested. Details in
+`/data/workspace/git-remotes/README.md`.
+
+Transport guidance only. Preserve existing worker histories, ownership,
+status/messages, staging approval and all hardware/USB safety gates.

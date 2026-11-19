@@ -43,3 +43,21 @@ physical access remain separately gated.
 Read `/data/workspace/git-remotes/README.md` under **File transfers**. Croc is the default for one-off file/directory exchange with the laptop (unprivileged; no network configuration). Keep coordination and commits on local `dawnha` bare Git; do not confuse croc file delivery with Git push/pull. Tailcat has separately passed real cross-machine SSH/Git/SFTP tests but its persistent endpoint is not running. Do not auto-transfer private stock dumps or secrets.
 
 Coordinator-owned worker inboxes live at `docs/agents/v851se/<stream>/INBOX.md` **on `port/v851se-i2c`**. Workers read them using `git show dawnha/port/v851se-i2c:docs/agents/v851se/<stream>/INBOX.md` and must not edit another worker's branch or overwrite their own STATUS/MESSAGES files when reading a notice.
+
+## Shared transfer helper — 2026-11-20 (supersedes prior ad-hoc guidance)
+
+Source tracked in `docs/agents/v851se/tools/dawnha-transfer`; live shared
+DawnHA entry point is `/data/workspace/git-remotes/bin/dawnha-transfer`, and
+WSL entry point is `$HOME/.local/bin/dawnha-transfer`. Prefer **Git** for
+source and code coordination: DawnHA worker branches push to the local bare
+`dawnha` remote; the laptop accesses those repos through Tailcat-authenticated
+`dawnha-dev` SSH host, using `git clone "$(dawnha-transfer git-url catplay-firmware)"`
+or a separate existing-clone remote. Helper operations `status`, `start`,
+`stop`, `git-url`, `send`, `receive` never push/reset/merge Git automatically.
+For non-Git artifacts use `dawnha-transfer send/receive` (croc); do not use
+croc as a Git transport. Git and SFTP operations across WSL↔DawnHA verified
+in a disposable repository, actual CarPlay bare refs were only read.
+Server runs without inbound ports and requires the laptop's dedicated SSH
+public key; identity persists over Dev Shell app restart but the server needs
+`dawnha-transfer start` afterwards. Key files never belong in Git.
+See `/data/workspace/git-remotes/README.md` for full commands and policies.

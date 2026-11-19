@@ -320,7 +320,7 @@ index 4de81ae5..f2af5533 100644
  static void sunxi_spi0_read_data(u8 *buf, u32 addr, u32 bufsize,
  				 ulong spi_ctl_reg,
  				 ulong spi_ctl_xch_bitmask,
-@@ -411,3 +492,271 @@ static int spl_spi_load_image(struct spl_image_info *spl_image,
+@@ -411,3 +492,273 @@ static int spl_spi_load_image(struct spl_image_info *spl_image,
  }
  /* Use priorty 0 to override the default if it happens to be linked in */
  SPL_LOAD_IMAGE_METHOD("sunxi SPI", 0, BOOT_DEVICE_SPI, spl_spi_load_image);
@@ -509,7 +509,9 @@ index 4de81ae5..f2af5533 100644
 +#endif
 +	};
 +	struct spl_load_info load;
++#ifdef CONFIG_SPL_SUNXI_SPI_NAND_BENCH_RTC
 +	ulong start_ms = get_timer(0);
++#endif
 +	int ret;
 +
 +	if (!CONFIG_SPL_SUNXI_SPI_NAND_MFR ||

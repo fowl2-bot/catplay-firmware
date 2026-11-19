@@ -55,7 +55,7 @@ python3 tools/carlinkit-diag/verify-sunxi-boot-copies.py --selftest
 python3 .ci/check-v851se-config.py
 ```
 
-`.ci/boot/check-v851se-boot.py` checks the quilt patch's hunk counts, fail-closed C source patterns, FIT-only flags and geometry/config assumptions. Its machine-readable output explicitly marks all device/recovery gates `false` and `resolved_config_validated=false` until an actual main-build `.config` is supplied. **97 host-only synthetic/source and libfdt tests** intentionally reintroduce ID bypass, raw fallback, enabled legacy/raw image handlers, disabled FIT hash verification, wrong NAND ID and wrong board/SRAM settings. A passing static test does **not** substitute for an actual patched U-Boot build, emulator, ROM analysis or hardware validation.
+`.ci/boot/check-v851se-boot.py` checks the quilt patch's hunk counts, fail-closed C source patterns, FIT-only flags and geometry/config assumptions. Its machine-readable output explicitly marks all device/recovery gates `false` and `resolved_config_validated=false` until an actual main-build `.config` is supplied. **119 host-side synthetic/source/libfdt/mkimage/ELF tests** intentionally reintroduce ID bypass, raw fallback, enabled legacy/raw image handlers, disabled FIT hash verification, wrong NAND ID and wrong board/SRAM settings. A passing static test alone does **not** substitute for an actual patched U-Boot build, emulator, ROM analysis or hardware validation. See the separate **local GCC build** evidence below; that build is still not an on-device test or Yocto BitBake compile.
 
 ### FIT hash presence is now mandatory on V851SE
 
@@ -141,6 +141,41 @@ python3 .ci/boot/check-v851se-provenance.py \
 ```
 
 Using **actual** GitHub Actions baseline #44428782779 artifacts downloaded only to an isolated directory: the three public outputs matched every reported size and SHA256. The real main eGON image is **57,344 bytes against a 122,880-byte SRAM cap**, leaving exactly **65,536 bytes (64 KiB) headroom** in the configured eGON budget. The report records a separate `fitImage` of **3,733,855 bytes**, safely below the build-time **16 MiB staging ceiling**, and both the deploy FIT and `tmp-c2a` FIT copies have matching reported size/hash. The validator rejects FITs over budget or mismatched reported copies; these are report-side consistency checks **not** inspection of the withheld FIT. Those FIT bytes were **not obtained** and embedded CRC32/image hashes were **not reverified**. The private BitBake job should call `check-v851se-fit.py` against its own generated image and publish only text results, with no FIT or radio firmware attachments.
+
+### DawnHA local pinned ARM cross-compile — completed 2026-11-19, build-only
+
+With GitHub Actions unavailable, a standalone **GNU GCC 12.2.0 ARM hard-float cross compiler** and standard host build utilities were obtained from Debian Bookworm packages into `/data/workspace/v851se-boot-local-toolchain/` **outside the repository**; none were installed into HAOS, written to another stream or checked into Git. The public U-Boot source was checked out separately at pinned `u-boot/u-boot@3cb2cbbc75aa7fe2391f662607d6b2f46c1292a7`, **all 59 `u-boot_%.bbappend` patch files applied successfully in recipe order with fuzz=0**, and the existing recipe's copied Yunlian defconfig/board DTS and FEL/staging overlays were used. `make` generated actual Kconfig, and the main config passed `check-v851se-boot.py --resolved-config` with `resolved_config_validated=true`.
+
+The exact **main** compile targets `u-boot.bin` (`KCFLAGS=-Oz`) and `spl/sunxi-spl.bin` (`KCFLAGS=-O3`) each completed with **exit 0**, with `LTO_FINAL_LDFLAGS="-fuse-linker-plugin -flto=2 -no-pie"`. The recipe-specific **FEL** and **staging** SPL variants likewise compiled with `-O3`, and **staging-proper U-Boot** with `-Oz`: **five real outputs from four isolated Kconfig variants**. These are actual ELF/ARM GCC C compilation and links, **not** mock source checks and **not** the pinned Yocto BitBake toolchain/environment. A real Yocto build of these newest commits remains an independent integration requirement.
+
+| Private local output | Bytes | Entry in linked ELF | eGON/SRAM ceiling |
+| --- | ---: | --- | --- |
+| Main SPL (`v851-main/spl/sunxi-spl.bin`) | 57,344 | `0x20060` | 122,880 bytes, **64 KiB headroom** |
+| FEL SPL (`v851-fel/spl/sunxi-spl.bin`) | 57,344 | `0x28060` | 98,304 bytes, **40 KiB headroom** |
+| Staging SPL (`v851-staging/spl/sunxi-spl.bin`) | 57,344 | `0x28060` | 98,304 bytes, **40 KiB headroom** |
+| Main proper U-Boot (`v851-main/u-boot.bin`) | 212,192 | `0x42000000` | 64 MiB modeled DRAM |
+| Staging proper (`v851-staging-proper/u-boot.bin`) | 212,232 | `0x42000000` | 64 MiB modeled DRAM |
+
+The newly implemented `.ci/boot/check-v851se-elf.py` runs **external GNU `readelf -hW/-lW`** rather than parsing ELF itself; with a *matching generated* `.config`, it checks ARM ELF32 little-endian entry/physical LOAD addresses, SPL SRAM and BSS size, U-Boot PT_LOAD placement, 64 MiB bounds, entry mismatches, segment overlaps and the FIT staging window. All **five linked ELFs passed**. Both proper U-Boot ELFs load from `0x42000000`; main proper's highest linked LOAD address is `0x42044ca0`. The three SPLs have **36,864 bytes of linked DDR BSS** at `0x43e00000..0x43e09000`, inside the configured 16 MiB-CMA-unknown 64 MiB address model; actual runtime relocation/CMA overlap remains untested.
+
+```sh
+python3 .ci/boot/check-v851se-elf.py --kind spl --variant main \
+  --elf /private/build/v851-main/spl/u-boot-spl \
+  --resolved-config /private/build/v851-main/.config \
+  --readelf /path/to/arm-linux-gnueabihf-readelf
+python3 .ci/boot/check-v851se-elf.py --kind u-boot --variant staging-proper \
+  --elf /private/build/v851-staging-proper/u-boot \
+  --resolved-config /private/build/v851-staging-proper/.config \
+  --readelf /path/to/arm-linux-gnueabihf-readelf
+```
+
+**Mandatory FIT hash codegen checked:** actual SPL preprocessing shows `CONFIG_SPL_FIT_REQUIRE_IMAGE_HASHES` compiles as `if (1)` and the underlying image verifier as `if (0 || 1)`. With only that guard disabled in a throwaway alternate Kconfig/rebuild, the linked `load_simple_fit.constprop.0` shrank from **`0x690` bytes to `0x5f6` bytes** and the linked `.text` from `0xa4e2` to `0xa438`; this establishes that the guard does affect the final LTO-linked SPL. Logging strings were optimised away and are **not** a reliable code-presence test. This is not a proof of correct runtime rejection without executing SPL.
+
+**Actual compiler cleanup:** the SPI-NAND loader previously read `get_timer(0)` unconditionally into `start_ms`, although its sole use is behind `CONFIG_SPL_SUNXI_SPI_NAND_BENCH_RTC`. Guarding the declaration/timer start within that same compile-time option removes the confirmed `-Wunused-variable` warning and unnecessary normal-path timer read. Main/FEL/staging SPLs were rebuilt and revalidated after this narrow fix; no other boot IDs or NAND parameters changed. The unresolved `MMC_SUNXI_HAS_NEW_MODE` Kconfig select/dependency warning is upstream/SoC-config related, and the build still passes; it is not an observed MMC driver failure.
+
+**FIT producer-versus-verifier interoperability:** the actual freshly compiled `mkimage 2027.01-rc2-g3cb2cbbc75aa-dirty` generated two **synthetic, deliberately non-bootable** `crc32` FITs (embedded and `-E` external payload), both verified via `check-v851se-fit.py` plus upstream libfdt. Corrupting either FIT's synthetic payload fails CRC32 verification. The opt-in `test_mkimage_fit.py` repeats these cases when `V851SE_MKIMAGE` points to an executable, `dtc` is on `PATH` and `V851SE_LIBFDT` can be loaded. With all tools present, the entire `.ci/boot/` suite ran **119/119 PASS** including the 18 synthetic linked-ELF tests. Without mkimage/libfdt, optional tests skip; do not report skips as execution. **No production FIT was accessed or exported**, so its real image hashes and final payload memory placements remain unresolved and should be checked privately by integration.
+
+**Recovery caveat:** successfully compiling a target named *FEL* or *staging* does **not** demonstrate independent BootROM FEL entry, an accessible board USB recovery mechanism, raw NAND chip ID/geometry or recoverability after Boot0 corruption. All five outputs remain `NOT FLASHABLE`, and no target/device access was performed.
 
 ### Integration's exact compile-only handoff
 

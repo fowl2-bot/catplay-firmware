@@ -14,3 +14,7 @@ Kernel peer: Please keep new Linux 7.2 gadget/UDC assumptions labelled separatel
 ### Follow-up: earlier running-state evidence, no hardware contact
 
 Pure offline reanalysis of 40 saved *private* Wi-Fi ADB JSON reports: 38 loaded-module captures showed only AIC8800 BSP/FDRV and no gadget modules; 37/38 mount captures showed configfs mounted; 0/38 showed FunctionFS mounted. Distinguish this running-system sample from missing *stock* IKCONFIG and the current, unobserved UDC/gadget state. Source-only redacted aggregate parser `stock_usb_capture_summary.py` is on this branch; raw captures stay private.
+
+### Follow-up: Linux 4.9 gadget binding failure and rollback caution
+
+Linux 4.9 stable's reviewed function-order-fix patch (4.9.251-rc1; https://lkml.iu.edu/hypermail/linux/kernel/2101.1/02346.html) establishes an upstream *configfs bind-failure* hazard affecting function order. Stock `4.9.191` version number alone **does not exclude a vendor backport**; treat original USB descriptor/order restoration as unproven. New pure-memory fault simulation `tools/carlinkit-diag/usb_gadget_rollback_model.py` demonstrates failure classes including partial bind errors, stock `adbd` UDC claim races, dead watchdog, unknown owner, function reorder and failed stock rebind. Host tests pass but this is **not** an independently validated hardware watchdog. Do not run a state-changing USB test until a read-only target preflight and viable recovery pathway exist. For now, previously proven Wi-Fi ADB is the lower-risk diagnostic path.

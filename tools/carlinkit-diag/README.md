@@ -30,6 +30,7 @@ Full instructions: **[USB-FIRST-SESSION.md](docs/USB-FIRST-SESSION.md)**.
 | `stock_usb_offline.py` | Exact-stock 4.9.191 boot/IKCONFIG and SquashFS USB capability audit | **Offline**, private images remain local |
 | `stock_usb_capture_summary.py` | Redacted USB/FunctionFS/module summary of previously captured private Wi-Fi ADB reports | **Offline**, reads private JSON only; no devices or network |
 | `usb_gadget_readiness.py` | Fail-closed offline review against future sanitized USB state snapshot | **Offline**, emits blockers only, never executes USB commands |
+| `usb_gadget_rollback_model.py` | Pure-memory fault-model of USB ADB switching, timing and rollback failures | **Offline**, simulation only, not an executable on-device watchdog |
 | `ondevice-usb-readonly.sh` | Optional *separately authorised* gadget/UDC read-only inventory | Reads `/proc`, `/sys`, names only; **no writes** |
 | `windows-wifi-usb-watch.ps1` | Optional future host TCP/ADB/USB health observer; `-SelfTest` touches no devices | Host read-only; default run connects to existing dongle TCP service |
 | `carlinkit_diag.py` | Offline `.swu` checks, component comparisons, one HTTP GET to `getversion.cgi` | Offline or *one* read-only GET |

@@ -31,12 +31,26 @@ for gadget in sunxi g1; do
    echo 'function instance names:'
    ls "$p/functions"
   fi
+  if test -r "$p/functions/ffs.adb/ready"; then
+   echo 'FunctionFS adb readiness value (not USB handshake proof):'
+   cat "$p/functions/ffs.adb/ready"
+  fi
  else
   echo "gadget absent: $gadget"
  fi
 done
 printf '%s\n' '== USB FunctionFS endpoint directory names (NOT contents) =='
 if test -d /dev/usb-ffs/adb; then ls /dev/usb-ffs/adb; else echo 'ADB FunctionFS mountpoint absent'; fi
+printf '%s\n' '== current daemon presence (process names only, no args) =='
+adbd_count=0
+for comm in /proc/[0-9]*/comm; do
+ if test -r "$comm"; then
+  name=
+  IFS= read -r name < "$comm" || :
+  if test "${name:-}" = adbd; then adbd_count=$((adbd_count + 1)); fi
+ fi
+done
+printf 'adbd process count: %s\n' "$adbd_count"
 printf '%s\n' '== module file names (no binaries) =='
 for p in /lib/modules/"$(uname -r)" /lib/modules /usr/lib/modules; do
  if test -d "$p"; then find "$p" -type f -name '*.ko' -print; fi

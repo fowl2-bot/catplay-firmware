@@ -41,7 +41,15 @@ class RadioStartupContract(unittest.TestCase):
         radio = self.radio.split("    pub fn boot_radio()", 1)[1].split("    pub fn boot_radio_p2p()", 1)[0]
         self.assertLess(radio.index('Self::setup_wlan()'), radio.index('Udhcpd::start(UdhcpdMode::Wlan)'))
         setup = self.radio.split("    fn setup_wlan()", 1)[1].split("    fn setup_p2p()", 1)[0]
-        self.assertIn('"wlan0", "up"', setup)
+        # Runtime now centralises IPv4/IPv6 setup and the final link-up in
+        # setup_ap_addresses(), so verify the call chain, not a stale inline
+        # SystemUtil::exec expression. The helper must fail closed for Yunlian.
+        self.assertIn('setup_ap_addresses("wlan0",', setup)
+        helper = self.radio.split('fn setup_ap_addresses(', 1)[1].split('#[cfg(test)]', 1)[0]
+        self.assertIn('exec("/sbin/ip", &["link", "set", iface, "up"])', helper)
+        self.assertIn('"failed to bring AP interface up"', helper)
+        self.assertLess(helper.index('ipv4_result.map_err'), helper.index('ipv6_result.map_err'))
+        self.assertLess(helper.index('ipv6_result.map_err'), helper.index('"link", "set", iface, "up"'))
         ultra = self.ultra.split('match BootRadio::boot_radio()', 1)[1]
         self.assertIn('if radio_started', ultra)
         self.assertLess(ultra.index('match BootRadio::boot_radio_p2p()'), ultra.index('Hostapd::start('))

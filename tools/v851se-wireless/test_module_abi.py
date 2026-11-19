@@ -17,6 +17,13 @@ class ModuleAbiTest(unittest.TestCase):
             (self.modules / name).write_bytes(name.encode())
         self.meta = "String dump of section '.modinfo':\n  [ 0] vermagic=7.2.13-sunxi SMP mod_unload ARMv7\n  [32] depends=cfg80211,aic8800_bsp\n"
         self.header = "ELF Header:\n  Class: ELF32\n  Data: 2's complement, little endian\n  Type: REL (Relocatable file)\n  Machine: ARM\n"
+        symvers = self.modules.parents[3] / "usr/include/aic8800/Module.symvers"
+        symvers.parent.mkdir(parents=True)
+        symvers.write_text(
+            "0xaaaa\tget_sdio_func\taic8800_bsp\tEXPORT_SYMBOL\n"
+            "0xbbbb\taicbsp_set_subsys\taic8800_bsp\tEXPORT_SYMBOL_GPL\n"
+        )
+        self.symvers = symvers
 
     def inspect(self, reader=None, header_reader=None):
         return inspect_modules(self.root, reader=reader or (lambda _: self.meta),
@@ -28,6 +35,8 @@ class ModuleAbiTest(unittest.TestCase):
         self.assertEqual(EXPECTED_MODULES, {row["module"] for row in report["modules"]})
         self.assertTrue(all(row["vermagic"] == "7.2.13-sunxi SMP mod_unload ARMv7" for row in report["modules"]))
         self.assertTrue(report["not_flashable"])
+        self.assertTrue(report["module_symvers"]["installed"])
+        self.assertEqual(2, report["module_symvers"]["exported_symbol_count"])
 
     def test_usrmerge_module_path_is_accepted(self) -> None:
         libdir = self.modules.parents[2]
@@ -77,6 +86,34 @@ class ModuleAbiTest(unittest.TestCase):
         recipe_dir = self.modules.parents[5]
         recipe_dir.rename(recipe_dir.parent / "unrelated")
         with self.assertRaisesRegex(AbiError, "missing AIC modules"):
+            self.inspect()
+
+    def test_fdrv_requires_bsp_module_dependency(self) -> None:
+        broken = self.meta.replace("depends=cfg80211,aic8800_bsp", "depends=cfg80211")
+        with self.assertRaisesRegex(AbiError, "fdrv must declare.*aic8800_bsp"):
+            self.inspect(reader=lambda _: broken)
+
+    def test_bsp_must_not_require_fdrv_module(self) -> None:
+        def metadata(path):
+            if path.name == "aic8800_bsp.ko":
+                return self.meta.replace("depends=cfg80211,aic8800_bsp", "depends=aic8800_fdrv")
+            return self.meta
+        with self.assertRaisesRegex(AbiError, "BSP must not depend"):
+            self.inspect(reader=metadata)
+
+    def test_missing_module_symvers_is_diagnosed(self) -> None:
+        self.symvers.unlink()
+        with self.assertRaisesRegex(AbiError, "Module.symvers missing"):
+            self.inspect()
+
+    def test_missing_export_from_module_symvers_fails(self) -> None:
+        self.symvers.write_text("0xaaaa\tget_sdio_func\taic8800_bsp\tEXPORT_SYMBOL\n")
+        with self.assertRaisesRegex(AbiError, "missing BSP exports"):
+            self.inspect()
+
+    def test_empty_module_symvers_fails(self) -> None:
+        self.symvers.write_text("")
+        with self.assertRaisesRegex(AbiError, "Module.symvers is empty"):
             self.inspect()
 
     def test_missing_rm_work_directory_has_actionable_diagnostic(self) -> None:

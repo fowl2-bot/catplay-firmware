@@ -58,6 +58,13 @@ class PackageContentsTest(unittest.TestCase):
         with self.assertRaisesRegex(PackageError, "duplicate exported package file"):
             inspect_packages(self.root)
 
+    def test_sstate_only_nvram_without_install_workdir_is_diagnosed(self):
+        import shutil
+        nvram = self.root / "tmp/work/v851se-linux/carlinkit-mini-nvram"
+        shutil.rmtree(nvram)
+        with self.assertRaisesRegex(PackageError, "sstate-only task reuse"):
+            inspect_packages(self.root)
+
     def test_missing_firmware_fails(self):
         file = self.root / "tmp/work/v851se-linux/aic8800/git/packages-split/aic8800-fw-aic8800d80/lib/firmware/aic8800_fw/SDIO/aic8800D80/fmacfw_8800d80_u02.bin"
         file.unlink()

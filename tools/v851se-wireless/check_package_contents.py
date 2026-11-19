@@ -110,6 +110,17 @@ def inspect_packages(root: Path) -> dict:
     if not index:
         raise PackageError("no retained AIC/NVRAM package images; check RM_WORK_EXCLUDE for rm_work")
     firmwares = verify_pair(index, "aic8800", "aic8800-fw-aic8800d80", D80_PATH, D80_FIRMWARE)
+    # A successful BitBake recipe target does not imply its ${D} survives a
+    # warm sstate-only hit. RM_WORK_EXCLUDE preserves existing workdirs, but
+    # cannot reconstruct one skipped by do_install. Diagnose that specific
+    # failure before reporting a misleading NVRAM packaging defect.
+    nvram_workdirs = sorted(root.glob("tmp*/work/*/carlinkit-mini-nvram/*"))
+    if not nvram_workdirs:
+        raise PackageError(
+            "NVRAM workdir absent after successful BitBake: sstate-only task reuse "
+            "or rm_work; force --unglitch-recipe carlinkit-mini-nvram and "
+            "retain it with RM_WORK_EXCLUDE"
+        )
     configs = verify_pair(index, "carlinkit-mini-nvram", "carlinkit-mini-nvram", D80_PATH, D80_CONFIG)
 
     # Vendor driver recipe inherits OE-Core module.bbclass, which auto-splits

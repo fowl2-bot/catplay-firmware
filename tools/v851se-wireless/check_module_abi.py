@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Fail-closed metadata validation of *real* built AIC8800 kernel modules.
 
-Input: private, local BitBake `image/lib/modules/.../*.ko` exports.
+Input: private, local BitBake AIC install images retained through rm_work.
 Output: text/JSON metadata only. Never serialise or publish module bytes.
-This checks module identity/vermagic, not symbol resolution, probe or radio RF.
+Checks ELF architecture, vermagic, modinfo dependencies, and generated
+Module.symvers exports. Not a modprobe/symbol resolution or RF test.
 """
 
 from __future__ import annotations
@@ -136,10 +137,48 @@ def inspect_modules(root: Path, reader: Callable[[Path], str] = read_modinfo,
         })
     if len(all_versions) != 1:
         raise AbiError(f"AIC module vermagic differs across modules: {sorted(all_versions)}")
+
+    by_module = {entry["module"]: entry for entry in report}
+    depends = {
+        name: {dep for dep in entry["depends"].split(",") if dep}
+        for name, entry in by_module.items()
+    }
+    if "aic8800_bsp" not in depends["aic8800_fdrv.ko"]:
+        raise AbiError("AIC WLAN fdrv must declare its aic8800_bsp modinfo dependency")
+    if "aic8800_fdrv" in depends["aic8800_bsp.ko"]:
+        raise AbiError("AIC BSP must not depend on its downstream WLAN fdrv module")
+
+    # OE-Core's pinned module.bbclass installs Module.symvers from ${B} to
+    # ${D}${includedir}/${BPN} (normally /usr/include/aic8800). This must
+    # exist for downstream module build symbol/version compatibility.
+    symvers_paths = list(root.glob("tmp*/work/*/aic8800/*/image/usr/include/aic8800/Module.symvers"))
+    if len(symvers_paths) != 1:
+        raise AbiError("AIC Module.symvers missing from installed include tree: check B=${S} and Kbuild M=${S}")
+    symvers_file = symvers_paths[0]
+    if not symvers_file.resolve().is_relative_to(root):
+        raise AbiError("AIC Module.symvers resolves outside the private build root")
+    if symvers_file.stat().st_size == 0:
+        raise AbiError("AIC Module.symvers is empty")
+    # Exact public symbol identifiers from the pinned SDIO BSP. Check names,
+    # not checksums or kernel address details. Only a full modprobe on the
+    # target can prove that every symbol resolves and that the driver probes.
+    symvers_symbols = {
+        parts[1] for line in symvers_file.read_text().splitlines()
+        if len(parts := line.split()) >= 4
+    }
+    essential = {"get_sdio_func", "aicbsp_set_subsys"}
+    if not essential.issubset(symvers_symbols):
+        raise AbiError(f"AIC Module.symvers missing BSP exports: {sorted(essential - symvers_symbols)}")
+
     return {
         "machine": "v851se-yunlian", "inspection": "built ELF .modinfo only",
         "not_booted": True, "not_flashable": True,
         "module_count": len(report), "modules": report,
+        "module_symvers": {
+            "installed": True,
+            "exported_symbol_count": len(symvers_symbols),
+            "required_bsp_exports": sorted(essential),
+        },
     }
 
 

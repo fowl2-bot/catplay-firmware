@@ -83,6 +83,52 @@ def fit_board_dtb_agreement(fit_bytes: bytes, dtb_bytes: bytes,
             'default_fit_fdt_integrity_verified': True}
 
 
+def bootargs_rootfs_contract(fit_bytes: bytes, dtb_bytes: bytes,
+                             libfdt: str | None) -> dict[str, object]:
+    """Reject a demonstrably contradictory DTB root argument and FIT layout.
+
+    The kernel could receive overridden arguments from its loader, so an
+    absent chosen/bootargs is *unknown*, not a verified bootable rootfs. The
+    FIT config may also be selected by a board-specific callback at runtime.
+    No guessed /dev/mtdblockX mapping, NAND partition or UBI volume is used.
+    """
+    fitmod = module('check-v851se-fit.py')
+    fdt = fitmod.Fdt(dtb_bytes, libfdt)
+    try:
+        chosen = fdt.path('/chosen')
+    except ValueError:
+        chosen = None
+    raw = fdt.prop(chosen, 'bootargs') if chosen is not None else None
+    bootargs = fitmod.textprop(raw, 'FDT chosen bootargs') if raw is not None else None
+    root_tokens = ([token[5:] for token in bootargs.split() if token.startswith('root=')]
+                   if bootargs is not None else [])
+    if len(root_tokens) > 1:
+        raise ValueError('multiple root= arguments in generated DTB')
+    fit = fitmod.Fdt(fit_bytes, libfdt)
+    confs = fit.path('/configurations')
+    default = fitmod.textprop(fit.prop(confs, 'default'), 'default FIT config')
+    options = {fit.name(n): n for n in fit.children(confs)}
+    if default not in options:
+        raise ValueError('default FIT configuration absent')
+    ramdisk_ref = fit.prop(options[default], 'ramdisk')
+    has_ramdisk = ramdisk_ref is not None
+    if has_ramdisk:
+        fitmod.textprop(ramdisk_ref, 'default FIT ramdisk reference')
+    target = root_tokens[0] if root_tokens else None
+    # This is a structural contradiction, not a claim that a bare kernel
+    # without these chosen args cannot boot with another valid boot policy.
+    if target == '/dev/initrd' and not has_ramdisk:
+        raise ValueError('DTB root=/dev/initrd but default FIT has no ramdisk')
+    kind = ('initrd' if target == '/dev/initrd' else
+            'other-explicit' if target else 'not-declared-in-dtb')
+    return {'compiled_dtb_bootargs_present': bootargs is not None,
+            'compiled_dtb_root_device_class': kind,
+            'default_fit_ramdisk_declared': has_ramdisk,
+            'rootfs_bootability_verified': False,
+            'runtime_bootargs_override_excluded': False,
+            'rootfs_storage_location_verified': False}
+
+
 def validate(build_root: Path, fit_path: Path, dtb_path: Path,
              readelf: str, libfdt: str | None) -> dict[str, object]:
     # Fail closed if the private deploy result or any build variant is absent.
@@ -127,6 +173,7 @@ def validate(build_root: Path, fit_path: Path, dtb_path: Path,
         raise ValueError('generated FIT default configuration lacks a board FDT')
     if not relation['default_fit_fdt_identical_to_deploy_dtb']:
         raise ValueError('generated FIT default FDT differs from the built board DTB')
+    rootfs = bootargs_rootfs_contract(fit_bytes, dtb_bytes, libfdt)
     return {
         'generated_component_contract': 'PASS (offline artifacts; not hardware tested)',
         'resolved_main_kconfig_verified': True,
@@ -135,6 +182,7 @@ def validate(build_root: Path, fit_path: Path, dtb_path: Path,
             'bytes': fdt_result['dtb_bytes'],
             'declared_dram_bytes': fdt_result['declared_dram_bytes'],
             'actual_cma_placement_verified': False},
+        'rootfs_bootargs': rootfs,
         'fit': {'bytes': fit_result['fit_bytes'], 'image_count': fit_result['image_count'],
                 'hash_count': fit_result['hash_count'], 'algorithms': fit_result['algorithms'],
                 'memory': fit_result['memory'], 'configuration': fit_result['configuration'],

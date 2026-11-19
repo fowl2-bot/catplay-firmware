@@ -46,6 +46,9 @@ class GeneratedComponentIntegrationTests(unittest.TestCase):
         self.assertTrue(result['fit']['default_fit_fdt_identical_to_deploy_dtb'])
         self.assertFalse(result['fit_input_generation_provenance_attested'])
         self.assertFalse(result['hardware_boot_verified'])
+        self.assertEqual(result['rootfs_bootargs']['compiled_dtb_root_device_class'],
+                         'not-declared-in-dtb')
+        self.assertFalse(result['rootfs_bootargs']['rootfs_bootability_verified'])
         self.assertFalse(result['flashable'])
 
     def test_real_gzip_fit_fdt_matches_after_expansion(self):
@@ -57,6 +60,22 @@ class GeneratedComponentIntegrationTests(unittest.TestCase):
         self.assertEqual(result['fit']['default_fit_fdt_compression'], 'gzip')
         self.assertEqual(result['fit']['default_fit_fdt_expanded_bytes'],
                          len(self.dtb.read_bytes()))
+
+    def test_real_legacy_dtb_with_no_fit_ramdisk_rejected(self):
+        path = os.environ.get('V851SE_LEGACY_NO_RAMDISK_FIT')
+        dtb = os.environ.get('V851SE_LEGACY_YOCTO_DTB')
+        if not path or not dtb:
+            self.skipTest('genuine previous Yocto DTB and test FIT not supplied')
+        fit = Path(path)
+        prior = Path(dtb)
+        # Critically, payload/hashes/loads pass standalone and only the
+        # chosen rootfs-vs-FIT configuration check rejects this FIT.
+        verifier = check.module('check-v851se-fit.py')
+        content = fit.read_bytes()
+        result = verifier.verify_fit(content, self.main_config, self.libfdt)
+        self.assertEqual(result['hash_count'], 2)
+        with self.assertRaisesRegex(ValueError, 'root=/dev/initrd but default FIT has no ramdisk'):
+            self.run_checker(fit=fit, dtb=prior)
 
     def test_real_external_fit_header_remains_small(self):
         path = os.environ.get('V851SE_COMPONENT_FIT_EXTERNAL')

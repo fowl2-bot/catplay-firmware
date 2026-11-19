@@ -260,6 +260,10 @@ def memory_ranges(tree: Fdt, image_nodes: list[tuple[int, bytes]],
         raise ValueError('SPL malloc model changed from simple allocator')
     fallback_required_by_size = tree.total > SPL_MALLOC_SIMPLE_BYTES
     observed: list[tuple[int, int]] = []
+    # Text-only source-derived memory evidence for the kernel's separate
+    # Image/System.map/CMA validator; never include FIT node names, payload
+    # bytes, SHA digests or opaque vendor firmware in this report.
+    placements: list[dict[str, object]] = []
     entries = 0
     potential_cma_top_overlap = 0
     gzip_images = 0
@@ -307,7 +311,19 @@ def memory_ranges(tree: Fdt, image_nodes: list[tuple[int, bytes]],
                 raise ValueError('FIT entry outside image load range')
             entries += 1
         observed.append((start, start + size))
-    return {'fit_header_bytes': tree.total,
+        type_bytes = tree.prop(node, 'type')
+        try:
+            kind = textprop(type_bytes, 'FIT image type') if type_bytes else None
+        except ValueError:
+            kind = None
+        # Only role categories, never arbitrary image names/metadata.
+        role = kind if kind in ('kernel', 'flat_dt', 'ramdisk', 'firmware') else 'other'
+        placements.append({'role': role,
+                           'start': hex(start), 'end_exclusive': hex(start + size),
+                           'load_bytes': size, 'stored_bytes': len(payload),
+                           'compression': 'gzip' if compressed else 'none'})
+    return {'explicit_load_placements': placements,
+            'fit_header_bytes': tree.total,
             'fit_header_exceeds_spl_malloc_simple_budget': fallback_required_by_size,
             'spl_malloc_simple_budget_bytes': SPL_MALLOC_SIMPLE_BYTES,
             'spl_malloc_arena_start': hex(SPL_MALLOC_START),

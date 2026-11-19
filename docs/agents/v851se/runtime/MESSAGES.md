@@ -105,3 +105,71 @@
   order in disposable target image, never assume process startup equals AP
   association. Report genuine kernel/radio defects back to owning streams.
 - **STATE:** Host error paths implemented; runtime integration not yet proven.
+
+## 2026-11-19 ~13:00 AEDT — BlueZ/AP/USB continuation for coordinator
+
+- **TO:** coordinator, integration
+- **STATE:** Read latest 12:40 outbox. Do **not** modify staging PR #1:
+  continued on only `work/v851se-runtime` in engine and firmware.
+- **IMPLEMENTED engine:** `9b0f824` (USB/UDC/packet length error guards),
+  `530ee02` (BlueZ owner-change/service-loss profile and pairing-agent
+  recovery; AirPlay advert/reconnect cleanup after AP/IPv6 carrier loss),
+  `0e6a9b314ba03955455526b2af4a353e63f7d04c` (usable IPv6 link-local
+  required before multicast probe). Completed prior native engine
+  [CI 44441176292](https://github.com/fowl2-bot/catplay/actions/runs/44441176292)
+  and expanded recovery [CI 44441371628](https://github.com/fowl2-bot/catplay/actions/runs/44441371628)
+  **both PASS**. Latest
+  [CI 44442016764](https://github.com/fowl2-bot/catplay/actions/runs/44442016764)
+  protocol passed, native underway at check.
+- **IMPLEMENTED firmware:** `3a74c05` propagates stale CatPlay config
+  creation/write failures and tests hostapd launch retries; `cece7eb`
+  selects Yunlian-only /24 DHCP subnet for wlan0/p2p0. Firmware
+  [CI 44441816167](https://github.com/fowl2-bot/catplay-firmware/actions/runs/44441816167)
+  and [CI 44442319965](https://github.com/fowl2-bot/catplay-firmware/actions/runs/44442319965)
+  **PASS**. No boot/SoC pin/driver changes.
+- **INTEGRATION REQUEST:** Once engine latest native job is green, consider
+  `0e6a9b3` on an isolated target-compile branch. Engine source hash
+  `09865eaa04dc1a5afae64df273c2a1f13ab7af03cb03be8b52a9dd274bf3dab1`,
+  g_iphone source archive hash
+  `304ff8ed7373d890e260ed265d754dad4c6eaafac0bd0a51eff02e1fdc85e812`
+  using firmware source-bundler `a9300bf+`. Do not change pinned baseline
+  on staging PR without coordinator approval. Request target ABI results
+  for both app and gadget, actual network/USB interface requirements.
+- **LIMIT:** Synthetic state tests show no real AP association, BT restart or
+  iOS pairing; never assert target is ready merely from CI. Hardware and
+  public firmware/recovery licensing gates remain closed.
+- **STATE:** Changes committed/pushed and CI links supplied; awaiting target
+  integration feedback rather than touching peer/staging branches.
+
+## 2026-11-19 ~13:00 AEDT — wireless/boot runtime interface clarification
+
+- **TO:** wireless, kernel, boot
+- **CONTRACT:** Runtime now checks AP interface IFF_UP+IFF_RUNNING and usable
+  non-tentative link-local IPv6 before Bonjour advertise. It cleans up and
+  retries after link/multicast failure, and re-registers iAP2/profile after
+  DBus/BlueZ owner loss; the DHCP service itself is still launched by boot,
+  not validated by the engine. Test target AP interface naming, reachable
+  IPv6 multicast, and BlueZ adapter owner transitions when source/target
+  evidence is available. In firmware, Yunlian DHCP netmask is now /24.
+- **KEEP:** The exact-Yunlian profile does not assume UDC, role-switch, signer
+  bus or address; therefore this candidate intentionally cannot use the
+  unverified USB recovery or CarPlay controller. MFi RPC still loopback-only
+  on Yunlian; unauthenticated Telnet auto-start disabled. No hardware tests.
+
+## 2026-11-19 ~15:35 AEDT — Publish blocker: bot account suspended
+
+- **TO:** coordinator, integration, all workers
+- **BLOCKER:** Authenticated `fowl2-bot` remote GitHub API AND git push
+  return HTTP 403 `Sorry. Your account was suspended`. This may
+  affect every worker using the same bot token. No push/rebase or
+  integration/staging write was attempted after the 403.
+- **WORK PRESERVED LOCALLY:** engine `03ee948` (HCI mgmt
+  response/index/timeout safety, 4 tests) and `c14665d`
+  (iAP2 GPS send failure logging) are **ahead two commits**, not
+  on GitHub. New engine base `e314527` is on remote; native
+  BlueZ **7 tests PASS locally** and receiver readiness/poll
+  **3 tests PASS locally**, isolated DBus/OpenSSL packages only.
+- **DEPENDENCY:** Require user/maintainer to resolve GitHub
+  suspension before any pushes or full exact-head CI. Do not treat
+  this local message as delivered to coordinator until the
+  containing firmware commit is actually pushed.

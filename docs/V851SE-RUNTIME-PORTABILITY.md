@@ -161,3 +161,63 @@ Archives remain local and Git-ignored, and image `yocto-baseline.yml`
 still pins the older baseline engine `54ab42d`, pending a reviewed
 integration-owned change. No source archive, full image, opaque radio blob or
 flashable release was publicly uploaded by this stream.
+
+## 12:40 coordinator continuation — BlueZ/AP/USB recovery gates
+
+The owner-controlled engine fork `work/v851se-runtime` now points to
+`0e6a9b314ba03955455526b2af4a353e63f7d04c` (superseding the older
+engine commit/hashes quoted above). No integration/staging branch was modified.
+
+- Engine `530ee02`: D-Bus resource closure and BlueZ NameOwnerChanged
+  invalidates only matching profile/agent registration generations;
+  zero/stale values cause the wireless receiver and overlay to re-register
+  after their normal retry delays. AirPlay advertising and reconnect paging
+  are stopped after WLAN carrier loss or lost multicast. Tests are host-only
+  fixtures, not live bluetoothd service restarts.
+- Engine `0e6a9b3`: Checks `IFF_UP|IFF_RUNNING` *and* non-tentative,
+  DAD-successful link-local IPv6 in `/proc/net/if_inet6` before mDNS probe.
+  Rechecks during advertising, rather than merely requiring an unchanged
+  interface MAC. IPv6 readiness test exercises missing/other-interface,
+  tentative and DAD-failed synthetic rows.
+- Engine `9b0f824`: Rejects invalid or overlong interface names before
+  fixed C ioctl buffers, forbids silently selecting a different UDC when
+  an explicit controller name is missing, propagates USB enumeration errors
+  and validates iAP2 outgoing frame length before writing to the codec
+  buffer. Host packet fixtures cover corruption and new-session recovery.
+- Firmware `3a74c05`, `cece7eb`: Fail reported CatPlay config writes,
+  test service-launch retries, and match the Yunlian /24 AP DHCP subnet
+  without changing older boards.
+
+Reproduction: `cargo test --locked -p catplay_iap2_link --lib` **43 pass**;
+`cargo test --locked -p catplay_iap2_usb --lib runtime_` **5 pass**;
+the actual x86 native app/BlueZ and wireless source/test jobs passed at
+[44441371628](https://github.com/fowl2-bot/catplay/actions/runs/44441371628).
+Firmware host/test jobs passed at
+[44441816167](https://github.com/fowl2-bot/catplay-firmware/actions/runs/44441816167)
+and [44442319965](https://github.com/fowl2-bot/catplay-firmware/actions/runs/44442319965).
+For latest engine `0e6a9b3`, source archive SHA256 is
+`09865eaa04dc1a5afae64df273c2a1f13ab7af03cb03be8b52a9dd274bf3dab1`,
+g_iphone archive SHA256
+`304ff8ed7373d890e260ed265d754dad4c6eaafac0bd0a51eff02e1fdc85e812`.
+The latest
+[CI 44442016764](https://github.com/fowl2-bot/catplay/actions/runs/44442016764)
+was still running its native job at time of documentation (protocol passed).
+
+Residual uncertainty: no actual BlueZ daemon restart/connection, AP
+association/DHCP lease, IPv6 mDNS receiver, USB iAP2 roundtrip, Yunlian
+UDC/role-switch or signer identity. No hardware access or flashable release.
+Target image pin remains integration-owned, with no staging cherry-pick.
+
+## 15:35 AEDT continuation (not remotely published)
+
+Engine `e314527` has been pushed and adds bounded 500ms BlueZ waits /
+250ms AP carrier waits versus the former 50ms outage loop; synthetic
+readiness/poll tests passed locally (3/3). Two further engine commits
+`03ee948` and `c14665d` remain **only in local Git** because
+GitHub reports the authenticated `fowl2-bot` account suspended (403).
+These harden HCI mgmt IO/adapter reply matching and record GPS iAP2
+send errors. Local isolated native DBus toolchain `catplay_bt --lib`
+tests all 7 passed; native wireless readiness tests 3 passed. No live
+Bluetooth, phone, USB or firmware modifications. Re-run complete
+remote CI after access is restored; do not advance integration engine
+pin from the last known green SHA without independent validation.

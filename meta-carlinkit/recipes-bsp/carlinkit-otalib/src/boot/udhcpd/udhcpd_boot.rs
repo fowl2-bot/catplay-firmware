@@ -2,7 +2,10 @@ use heapless::format;
 
 use crate::{
     SystemUtil,
-    boot::udhcpd::{UdhcpdConfigParams, format_udhcpd_config},
+    boot::{
+        boot_platform::BootPlatform,
+        udhcpd::{UdhcpdConfigParams, format_udhcpd_config},
+    },
     nostd::SmallFd,
 };
 
@@ -14,14 +17,22 @@ pub enum UdhcpdMode<'a> {
 
 pub struct Udhcpd(());
 
+/// The Yunlian AP assigns wlan0/p2p0 a /24, unlike legacy firmware's
+/// historical /16 DHCP subnet. Avoid advertising an inconsistent netmask
+/// while preserving the older profiles' behavior until separately reviewed.
+fn ap_subnet(is_yunlian: bool) -> &'static str {
+    if is_yunlian { "255.255.255.0" } else { "255.255.0.0" }
+}
+
 impl Udhcpd {
     pub fn start(mode: UdhcpdMode<'_>) -> Result<(), &'static str> {
+        let ap_subnet = ap_subnet(BootPlatform::is_v851se_yunlian());
         let params = match mode {
             UdhcpdMode::Wlan => UdhcpdConfigParams {
                 interface: "wlan0",
                 start: "192.168.50.100",
                 end: "192.168.50.200",
-                subnet: "255.255.0.0",
+                subnet: ap_subnet,
                 instance: "wifi",
             },
             UdhcpdMode::Recovery(iface) => UdhcpdConfigParams {
@@ -35,7 +46,7 @@ impl Udhcpd {
                 interface: "p2p0",
                 start: "192.168.52.100",
                 end: "192.168.52.200",
-                subnet: "255.255.0.0",
+                subnet: ap_subnet,
                 instance: "p2p",
             },
         };
@@ -63,7 +74,13 @@ fn launch_udhcpd(
 
 #[cfg(test)]
 mod tests {
-    use super::launch_udhcpd;
+    use super::{ap_subnet, launch_udhcpd};
+
+    #[test]
+    fn yunlian_ap_mask_matches_assigned_prefix_without_changing_legacy_boards() {
+        assert_eq!(ap_subnet(true), "255.255.255.0");
+        assert_eq!(ap_subnet(false), "255.255.0.0");
+    }
 
     #[test]
     fn propagates_dhcp_process_start_failure() {

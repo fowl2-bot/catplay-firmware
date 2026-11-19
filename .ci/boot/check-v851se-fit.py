@@ -13,6 +13,7 @@ from ctypes import c_char_p, c_int, c_size_t, c_void_p, POINTER
 from ctypes.util import find_library
 import hashlib
 import json
+import re
 from pathlib import Path
 import struct
 import zlib
@@ -169,20 +170,81 @@ def fit_default_configuration(tree: Fdt, images: list[int]) -> dict[str, int]:
             'default_configuration_is_only_runtime_candidate': True}
 
 
-def memory_ranges(tree: Fdt, image_nodes: list[tuple[int, bytes]]) -> dict[str, object]:
+def loaded_payload_size(tree: Fdt, node: int, payload: bytes,
+                        config: str) -> tuple[int, bool]:
+    """Conservatively bound each image's *post-decompression* footprint.
+
+    SPL's gzip loader uses CONFIG_SYS_BOOTM_LEN as the destination ceiling.
+    Never count just the compressed FIT size as its DRAM load extent. Use
+    zlib's bounded incremental inflater to cap output before allocating more
+    than that window; this is still a host model, not emulated U-Boot gunzip.
+    """
+    raw = tree.prop(node, 'compression')
+    mode = 'none' if raw is None else textprop(raw, 'image compression')
+    if mode == 'none':
+        return len(payload), False
+    if mode != 'gzip':
+        raise ValueError('unsupported FIT image compression in V851SE SPL')
+    if 'CONFIG_SPL_GZIP=y' not in config.splitlines():
+        raise ValueError('gzip FIT image but SPL gzip is disabled')
+    ceiling_match = re.search(r'^CONFIG_SYS_BOOTM_LEN=(0x[0-9a-fA-F]+|[0-9]+)$',
+                              config, flags=re.MULTILINE)
+    if not ceiling_match:
+        raise ValueError('missing SPL gunzip output ceiling')
+    ceiling = int(ceiling_match[1], 0)
+    if not 0 < ceiling <= 0x1000000:
+        raise ValueError('SPL gunzip output ceiling outside reviewed 16 MiB model')
+    inflater = zlib.decompressobj(16 + zlib.MAX_WBITS)
+    try:
+        output = inflater.decompress(payload, ceiling + 1)
+        if len(output) > ceiling:
+            raise ValueError('decompressed FIT image exceeds SPL bootm ceiling')
+        output += inflater.flush(ceiling + 1 - len(output))
+    except zlib.error as exc:
+        raise ValueError('invalid compressed FIT payload') from exc
+    if len(output) > ceiling:
+        raise ValueError('decompressed FIT image exceeds SPL bootm ceiling')
+    if not inflater.eof or inflater.unused_data or inflater.unconsumed_tail:
+        raise ValueError('incomplete or trailing gzip FIT payload')
+    if not output:
+        raise ValueError('empty decompressed FIT image')
+    return len(output), True
+
+
+def memory_ranges(tree: Fdt, image_nodes: list[tuple[int, bytes]],
+                  config: str) -> dict[str, object]:
     # FIT payload load addresses are a *build-time requirement*, not a proof
     # that the running SPL U-Boot/kernel will use/retain these ranges.
+    # U-Boot SPL load_simple_fit() stages compressed *input* at the
+    # aligned CONFIG_SYS_LOAD_ADDR, known from the generated V851SE main
+    # config as 0x42000000. A compressed image cannot safely overlap its
+    # own decompressed destination. Other-image temporal overlap needs a
+    # runtime load-order model, which this offline checker does not claim.
+    gzip_scratch = 0x42000000
+    scratch_match = re.search(r'^CONFIG_SYS_LOAD_ADDR=(0x[0-9a-fA-F]+|[0-9]+)$',
+                              config, re.MULTILINE)
+    if scratch_match and int(scratch_match[1], 0) != gzip_scratch:
+        raise ValueError('unreviewed gzip scratch placement in resolved SPL config')
     observed: list[tuple[int, int]] = []
     entries = 0
     potential_cma_top_overlap = 0
+    gzip_images = 0
+    expanded_total = 0
     for node, payload in image_nodes:
+        size, compressed = loaded_payload_size(tree, node, payload, config)
+        if compressed:
+            gzip_images += 1
+            expanded_total += size
         raw_load = tree.prop(node, 'load')
         if raw_load is None:
             continue  # auto-placed FDTs need linker/runtime evidence elsewhere
         if len(raw_load) not in (4, 8):
             raise ValueError('FIT load address must be one or two FDT cells')
         start = int.from_bytes(raw_load, 'big')
-        size = len(payload)
+        if compressed and max(start, gzip_scratch) < min(
+            start + size, gzip_scratch + len(payload)
+        ):
+            raise ValueError('gzip scratch input overlaps its decompressed destination')
         if not DRAM_START <= start < DRAM_END or size > DRAM_END - start:
             raise ValueError('FIT load range exceeds minimum 64 MiB DRAM')
         if max(start, FIT_STAGING_START) < min(start + size, FIT_STAGING_END):
@@ -205,7 +267,9 @@ def memory_ranges(tree: Fdt, image_nodes: list[tuple[int, bytes]]) -> dict[str, 
                 raise ValueError('FIT entry outside image load range')
             entries += 1
         observed.append((start, start + size))
-    return {'explicit_load_ranges_checked': len(observed),
+    return {'gzip_images_decompressed_and_bounded': gzip_images,
+            'validated_gzip_expanded_bytes': expanded_total,
+            'explicit_load_ranges_checked': len(observed),
             'entry_points_checked': entries,
             'auto_placed_images_not_proven': len(observed) != len(image_nodes),
             'overlap_with_hypothetical_top_16m_cma': potential_cma_top_overlap,
@@ -256,7 +320,7 @@ def verify_fit(data: bytes, config: str, library: str | None = None) -> dict[str
     # This is the default configuration, not a guarantee that the runtime
     # board/SPL compatible selector chooses it.
     references = fit_default_configuration(tree, image_nodes)
-    memory = memory_ranges(tree, checked)
+    memory = memory_ranges(tree, checked, config)
     return {'fit_contract': 'PASS (libfdt and all payload hashes)',
             'fit_bytes': len(data), 'fdt_bytes': tree.total,
             'image_count': len(checked), 'hash_count': hashes,

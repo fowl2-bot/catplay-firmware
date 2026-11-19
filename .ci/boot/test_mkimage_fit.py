@@ -6,6 +6,7 @@ and dtc on PATH.  No device, proprietary bytes or firmware are involved.
 from __future__ import annotations
 
 import importlib.util
+import gzip
 import os
 from pathlib import Path
 import shutil
@@ -31,10 +32,11 @@ class MkimageFitTests(unittest.TestCase):
         if not cls.mkimage or not cls.libfdt or not shutil.which('dtc'):
             raise unittest.SkipTest('real mkimage/dtc/libfdt not installed; optional offline integration')
 
-    def generate(self, external: bool) -> bytes:
+    def generate(self, external: bool, compression: str = 'none') -> bytes:
         with tempfile.TemporaryDirectory(prefix='v851se-mkimage-host-fixture-') as name:
             folder = Path(name)
-            (folder / 'payload.bin').write_bytes(PAYLOAD)
+            payload = gzip.compress(PAYLOAD) if compression == 'gzip' else PAYLOAD
+            (folder / 'payload.bin').write_bytes(payload)
             (folder / 'fixture.its').write_text('''/dts-v1/;
 / {
   description = "Synthetic non-bootable FIT CRC32 host test";
@@ -45,7 +47,7 @@ class MkimageFitTests(unittest.TestCase):
       type = "kernel";
       arch = "arm";
       os = "linux";
-      compression = "none";
+      compression = "COMPRESSION";
       load = <0x40008000>;
       entry = <0x40008000>;
       hash-1 { algo = "crc32"; };
@@ -56,7 +58,7 @@ class MkimageFitTests(unittest.TestCase):
     conf-1 { kernel = "kernel-1"; };
   };
 };
-''')
+'''.replace('COMPRESSION', compression))
             cmd = [self.mkimage]
             if external:
                 cmd.append('-E')
@@ -78,6 +80,15 @@ class MkimageFitTests(unittest.TestCase):
         result = check.verify_fit(content, CONFIG, self.libfdt)
         self.assertEqual(result['hash_count'], 1)
         self.assertEqual(result['image_count'], 1)
+
+    def test_real_mkimage_gzip_expansion_bounded(self) -> None:
+        for external in (False, True):
+            with self.subTest(external=external):
+                content = self.generate(external=external, compression='gzip')
+                result = check.verify_fit(content, CONFIG, self.libfdt)
+                self.assertEqual(result['hash_count'], 1)
+                self.assertEqual(result['memory']['gzip_images_decompressed_and_bounded'], 1)
+                self.assertEqual(result['memory']['validated_gzip_expanded_bytes'], len(PAYLOAD))
 
     def test_corrupted_real_mkimage_payload_rejected(self) -> None:
         for external in (False, True):

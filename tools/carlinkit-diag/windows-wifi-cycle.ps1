@@ -4,6 +4,7 @@ param(
  [switch]$Execute,
  [switch]$HttpOnly,
  [switch]$ProbeExistingAdb,
+ [switch]$UsbStage1,
  [switch]$Watchdog,
  [switch]$ReadOnlyPilot,
  [switch]$BackupBoot0,
@@ -58,6 +59,7 @@ function Wait-Wlan([string]$profile,[string]$ipPrefix,[int]$seconds) {
 }
 
 if($ProbeExistingAdb -and -not $HttpOnly){throw 'ProbeExistingAdb requires HttpOnly; never activate ADB during Stage 1'}
+if($UsbStage1 -and ($HttpOnly -or $ProbeExistingAdb -or $ReadOnlyPilot -or $BackupBoot0 -or $BackupSmallPartitions -or $ProbeSecureStorage -or $BackupSys -or $ProbeNand)){throw 'UsbStage1 is a separate, bounded temporary-adbd check; cannot combine with other diagnostic flags'}
 
 if($Watchdog) {
  if(-not $RunId -or -not $HomeProfile){throw 'Watchdog requires run ID and original Wi-Fi profile'}
@@ -79,7 +81,7 @@ if($Watchdog) {
 if(-not $RunId){$RunId=[DateTime]::UtcNow.ToString('yyyyMMddTHHmmssZ')}
 $log=Join-Path $root ("wifi-cycle-$RunId.log")
 $marker=Join-Path $root ("wifi-cycle-$RunId-restored.marker")
-$diag=Join-Path $env:TEMP 'carlinkit-wifi-adb-test.ps1'
+$diag=Join-Path $env:TEMP $(if($UsbStage1){'carlinkit-wifi-adb-stage1.ps1'}else{'carlinkit-wifi-adb-test.ps1'})
 $diagOutput=Join-Path $root ("wifi-cycle-$RunId-diagnostic.log")
 $start=[DateTime]::UtcNow
 Write-Log "Beginning wifi cycle: mode=$(if($Execute){'execute'}else{'dry-run'})."
@@ -140,6 +142,7 @@ try {
  }else{
   Write-Log 'Connected to dongle Wi-Fi; running diagnostic script in local Windows PowerShell.'
  $diagArgs=@('-NoLogo','-NoProfile','-File',$diag,'-StartAdb','-NoPrompt')
+ if($UsbStage1){$diagArgs+='-UsbOnly'}
  if($ReadOnlyPilot){$diagArgs+='-ReadOnlyPilot'}
  if($BackupBoot0){$diagArgs+='-BackupBoot0'}
  if($BackupSmallPartitions){$diagArgs+='-BackupSmallPartitions'}

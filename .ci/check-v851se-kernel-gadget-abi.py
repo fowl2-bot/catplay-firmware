@@ -62,6 +62,7 @@ def inspect(root: Path, reader: Callable[[Path], str] = read_modinfo,
     if not root.is_dir():
         raise ModuleAbiError(f'BitBake output root missing: {root}')
     found: dict[str, tuple[Path, str]] = {}
+    sources: set[Path] = set()
     workdirs = list(root.glob('tmp*/work/*/catplay-g-iphone/*/image'))
     for image_dir in workdirs:
         for path in image_dir.rglob('*.ko'):
@@ -71,6 +72,7 @@ def inspect(root: Path, reader: Callable[[Path], str] = read_modinfo,
                 raise ModuleAbiError(f'Unexpected CatPlay USB gadget module: {path.name}')
             if path.name in found:
                 raise ModuleAbiError(f'Duplicate gadget module install: {path.name}')
+            sources.add(image_dir.resolve())
             relative = path.relative_to(image_dir).parts
             if relative[:1] == ('usr',):
                 relative = relative[1:]
@@ -83,6 +85,10 @@ def inspect(root: Path, reader: Callable[[Path], str] = read_modinfo,
                 raise ModuleAbiError(f'{path.name}: installed kernel {release} differs from '
                                      f'kernel.release {expected_kernel}')
             found[path.name] = (path, release)
+    # Mixed workdirs (for example partial old and new builds) cannot prove a
+    # single coherent kernel/recipe ABI, even if their vermagic happens to match.
+    if len(sources) > 1:
+        raise ModuleAbiError('Gadget modules originate from multiple BitBake install images')
     if set(found) != EXPECTED:
         hint = ('No catplay-g-iphone install image: check RM_WORK_EXCLUDE for '
                 'rm_work and sstate-only task completion' if not workdirs else
@@ -93,7 +99,10 @@ def inspect(root: Path, reader: Callable[[Path], str] = read_modinfo,
     vermagic_values = set()
     for name, (path, release) in sorted(found.items()):
         elf32_arm_relocatable(path)
-        fields = dict(MODINFO_LINE.findall(reader(path)))
+        entries = MODINFO_LINE.findall(reader(path))
+        if sum(key == 'vermagic' for key, _ in entries) != 1:
+            raise ModuleAbiError(f'{name}: .modinfo must have exactly one vermagic entry')
+        fields = dict(entries)
         vermagic = fields.get('vermagic', '').strip()
         if not vermagic or vermagic.split()[0] != release:
             raise ModuleAbiError(f'{name}: .modinfo vermagic {vermagic!r} differs from {release}')

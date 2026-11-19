@@ -62,6 +62,25 @@ class GadgetAbiTests(unittest.TestCase):
                     self.inspect()
                 path.write_bytes(self.header)
 
+    def test_mixed_old_and_new_install_images_rejected(self):
+        original = self.destination / 'iap2_scan.ko'
+        other = self.root / 'tmp2/work/another-tune/catplay-g-iphone/old-r0/image/lib/modules/7.2.13-c2a/extra'
+        other.mkdir(parents=True)
+        original.rename(other / original.name)
+        with self.assertRaisesRegex(abi.ModuleAbiError, 'multiple BitBake install images'):
+            self.inspect()
+
+    def test_duplicated_vermagic_rejected(self):
+        with self.assertRaisesRegex(abi.ModuleAbiError, 'exactly one vermagic'):
+            self.inspect(reader=lambda _: self.meta + ' [80] vermagic=7.2.13-c2a SMP mod_unload ARMv7\n')
+
+    def test_usrmerge_module_install_path_allowed(self):
+        module = self.destination / 'g_iphone.ko'
+        usr = self.destination.parents[3] / 'usr/lib/modules/7.2.13-c2a/extra'
+        usr.mkdir(parents=True)
+        module.rename(usr / module.name)
+        self.assertEqual(5, self.inspect()['module_count'])
+
     def test_wrong_kernel_release_rejected(self):
         with self.assertRaisesRegex(abi.ModuleAbiError, 'kernel.release'):
             self.inspect(expected_kernel='7.2.13-other')

@@ -155,3 +155,21 @@
   bus or address; therefore this candidate intentionally cannot use the
   unverified USB recovery or CarPlay controller. MFi RPC still loopback-only
   on Yunlian; unauthenticated Telnet auto-start disabled. No hardware tests.
+
+## 2026-11-19 ~15:35 AEDT — Publish blocker: bot account suspended
+
+- **TO:** coordinator, integration, all workers
+- **BLOCKER:** Authenticated `fowl2-bot` remote GitHub API AND git push
+  return HTTP 403 `Sorry. Your account was suspended`. This may
+  affect every worker using the same bot token. No push/rebase or
+  integration/staging write was attempted after the 403.
+- **WORK PRESERVED LOCALLY:** engine `03ee948` (HCI mgmt
+  response/index/timeout safety, 4 tests) and `c14665d`
+  (iAP2 GPS send failure logging) are **ahead two commits**, not
+  on GitHub. New engine base `e314527` is on remote; native
+  BlueZ **7 tests PASS locally** and receiver readiness/poll
+  **3 tests PASS locally**, isolated DBus/OpenSSL packages only.
+- **DEPENDENCY:** Require user/maintainer to resolve GitHub
+  suspension before any pushes or full exact-head CI. Do not treat
+  this local message as delivered to coordinator until the
+  containing firmware commit is actually pushed.

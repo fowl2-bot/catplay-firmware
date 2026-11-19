@@ -1,3 +1,58 @@
+# 2026-11-19 ~15:35 AEDT: Local continuation — GitHub account suspended
+
+**Publish blocker:** Remote GitHub API and git push reject authenticated
+`fowl2-bot` with HTTP 403 **"Sorry. Your account was suspended"**.
+`gh api user`, repo view and CI list fail with the same message; no further
+push/CI verification is possible with these credentials. This is NOT a
+successful remote push. No force-push, alternate-identity bypass or staging
+modifications were attempted. User must resolve through GitHub support.
+
+**Still published:** engine `e3145272ff4052accc8e97f01da400e5fb77f5a7`
+(ref `work/v851se-runtime` on remote before suspension); previous known
+engine CI `44442016764` at `0e6a9b3` completed **success** in both
+native and protocol jobs. Firmware last remotely pushed `b9b8638`.
+The CI status of newer `e314527` could not be read after suspension.
+
+**Committed locally but NOT pushed:**
+
+- Engine `03ee948`: HCI mgmt raw socket 5-second send/receive
+  timeouts, reject short writes, match command responses on adapter
+  index AND opcode, never misinterpret socket EOF as errno and reject
+  malformed multibyte UUID without panic. Adds 4 focused tests and
+  changes native CI to run the complete `catplay_bt --lib` suite.
+- Engine `c14665d6f3669bdda8632b73d9f5cef105be695f`:
+  report GPS iAP2 notification send failures instead of discarding
+  the send Result.
+- The earlier published `e314527` switches wireless readiness
+  polling from 50ms when BlueZ/AP is absent to 500ms, and waiting
+  for network to 250ms, while keeping fast 50ms local transitions;
+  prevents ~20 DBus connection attempts per second while BlueZ is
+  unavailable.
+
+**Native local evidence:** Installed Debian packages privately into
+`/data/workspace/v851se-runtime-tooling/dbus-deps/sysroot` (DBus,
+pkgconf, OpenSSL, Opus, no system/HAOS changes) and used existing
+isolated Rust/Zig toolchain. `cargo test --locked -p catplay_bt --lib`
+**7/7 PASS** (registration-loss and new HCI tests). `cargo test
+--locked -p catplay_carplay_rx_gadget --lib
+runtime_readiness_recovery_tests` **3/3 PASS**, including the new
+poll-delay fixture and GPS-send compile. No device access.
+The deterministic local engine source `catplay.tar.gz` for
+`c14665d` SHA256 is
+`0308f3fcf44b01556e5fdc30cddef2c278d00479074914936c6f684de883fd75`;
+unchanged `catplay-g-iphone.tar.gz`
+`304ff8ed7373d890e260ed265d754dad4c6eaafac0bd0a51eff02e1fdc85e812`.
+These are untracked/ignored local source archives, not releases.
+
+**Next action:** Once `fowl2-bot` account access is restored, push
+the engine branch **without force**, verify exact-head CI including
+native test jobs, then push this firmware documentation commit and
+deliver the exact SHA to integration/coordinator. If the account remains
+suspended, preserve the two local commits and do not claim CI or
+integration readiness. The Yunlian USB/MFi hard gates remain closed.
+
+---
+
 # Runtime continuation — 2026-11-19 ~13:00 AEDT
 
 **Coordinator:** Read latest `port/v851se-i2c` outbox dated ~12:40 AEDT.

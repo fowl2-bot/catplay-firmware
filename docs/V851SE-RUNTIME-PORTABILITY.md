@@ -207,3 +207,17 @@ Residual uncertainty: no actual BlueZ daemon restart/connection, AP
 association/DHCP lease, IPv6 mDNS receiver, USB iAP2 roundtrip, Yunlian
 UDC/role-switch or signer identity. No hardware access or flashable release.
 Target image pin remains integration-owned, with no staging cherry-pick.
+
+## 15:35 AEDT continuation (not remotely published)
+
+Engine `e314527` has been pushed and adds bounded 500ms BlueZ waits /
+250ms AP carrier waits versus the former 50ms outage loop; synthetic
+readiness/poll tests passed locally (3/3). Two further engine commits
+`03ee948` and `c14665d` remain **only in local Git** because
+GitHub reports the authenticated `fowl2-bot` account suspended (403).
+These harden HCI mgmt IO/adapter reply matching and record GPS iAP2
+send errors. Local isolated native DBus toolchain `catplay_bt --lib`
+tests all 7 passed; native wireless readiness tests 3 passed. No live
+Bluetooth, phone, USB or firmware modifications. Re-run complete
+remote CI after access is restored; do not advance integration engine
+pin from the last known green SHA without independent validation.

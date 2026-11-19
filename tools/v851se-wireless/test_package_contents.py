@@ -97,6 +97,33 @@ class PackageContentsTest(unittest.TestCase):
         with self.assertRaisesRegex(PackageError, "installed .* split"):
             inspect_packages(self.root)
 
+    def test_firmware_copied_into_main_package_fails_ownership(self):
+        duplicate = self.root / "tmp/work/v851se-linux/aic8800/git/packages-split/aic8800/lib/firmware/aic8800_fw/SDIO/aic8800D80/fmacfw_8800d80_u02.bin"
+        duplicate.parent.mkdir(parents=True)
+        duplicate.write_bytes(b"synthetic-duplicate-private-firmware")
+        with self.assertRaisesRegex(PackageError, "D80 firmware/config in wrong split package aic8800"):
+            inspect_packages(self.root)
+
+    def test_nvram_copied_into_unexpected_package_fails_ownership(self):
+        duplicate = self.root / "tmp/work/v851se-linux/carlinkit-mini-nvram/git/packages-split/carlinkit-mini-nvram-extra/lib/firmware/aic8800_fw/SDIO/aic8800D80/aic_rf_calib.bin"
+        duplicate.parent.mkdir(parents=True)
+        duplicate.write_bytes(b"synthetic-duplicate-private-calibration")
+        with self.assertRaisesRegex(PackageError, "D80 firmware/config in wrong split package"):
+            inspect_packages(self.root)
+
+    def test_extra_d80_payload_in_other_split_package_fails(self):
+        extra = self.root / "tmp/work/v851se-linux/aic8800/git/packages-split/aic8800-dbg/lib/firmware/aic8800_fw/SDIO/aic8800D80/extra-unlisted.bin"
+        extra.parent.mkdir(parents=True)
+        extra.write_bytes(b"synthetic-unexpected-opaque-payload")
+        with self.assertRaisesRegex(PackageError, "wrong split package"):
+            inspect_packages(self.root)
+
+    def test_extra_d80_payload_in_expected_split_fails(self):
+        extra = self.root / "tmp/work/v851se-linux/aic8800/git/packages-split/aic8800-fw-aic8800d80/lib/firmware/aic8800_fw/SDIO/aic8800D80/extra-unlisted.bin"
+        extra.write_bytes(b"synthetic-unexpected-opaque-payload")
+        with self.assertRaisesRegex(PackageError, "unexpected D80 payload"):
+            inspect_packages(self.root)
+
     def test_mutated_packaged_calibration_fails(self):
         file = self.root / "tmp/work/v851se-linux/carlinkit-mini-nvram/git/packages-split/carlinkit-mini-nvram/lib/firmware/aic8800_fw/SDIO/aic8800D80/aic_rf_calib.bin"
         file.write_bytes(b"tampered synthetic bytes")

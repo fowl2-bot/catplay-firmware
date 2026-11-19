@@ -128,6 +128,25 @@ def verify_pair(index: dict, recipe: str, package: str, prefix: tuple[str, ...],
     return result
 
 
+def verify_exclusive_firmware_owner(index: dict, recipe: str, owner: str,
+                                    expected: frozenset[str]) -> None:
+    """No duplicate, unaccounted-for D80 blobs in a different split package.
+
+    Existing verify_pair checks only the *correct* package; without this
+    cross-package check a recipe could silently ship extra private blobs in
+    its main/debug/other packages despite an exact expected fw split.
+    """
+    for (r, stage, package, suffix), _ in index.items():
+        if r != recipe or stage != "packages-split":
+            continue
+        if suffix[:len(D80_PATH)] != D80_PATH:
+            continue
+        if package != owner:
+            raise PackageError(f"{recipe}: D80 firmware/config in wrong split package {package}")
+        if len(suffix) != len(D80_PATH) + 1 or suffix[-1] not in expected:
+            raise PackageError(f"{recipe}: unexpected D80 payload in {owner}")
+
+
 def inspect_packages(
     root: Path,
     nvram_reference: Path | None = None,
@@ -136,6 +155,7 @@ def inspect_packages(
     index = index_exports(root)
     if not index:
         raise PackageError("no retained AIC/NVRAM package images; check RM_WORK_EXCLUDE for rm_work")
+    verify_exclusive_firmware_owner(index, "aic8800", "aic8800-fw-aic8800d80", D80_FIRMWARE)
     firmwares = verify_pair(index, "aic8800", "aic8800-fw-aic8800d80", D80_PATH, D80_FIRMWARE)
     # A successful BitBake recipe target does not imply its ${D} survives a
     # warm sstate-only hit. RM_WORK_EXCLUDE preserves existing workdirs, but
@@ -148,6 +168,7 @@ def inspect_packages(
             "or rm_work; force --unglitch-recipe carlinkit-mini-nvram and "
             "retain it with RM_WORK_EXCLUDE"
         )
+    verify_exclusive_firmware_owner(index, "carlinkit-mini-nvram", "carlinkit-mini-nvram", D80_CONFIG)
     configs = verify_pair(index, "carlinkit-mini-nvram", "carlinkit-mini-nvram", D80_PATH, D80_CONFIG)
     if nvram_reference is not None:
         if not nvram_reference.is_dir():

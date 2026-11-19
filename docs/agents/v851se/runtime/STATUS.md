@@ -1,3 +1,27 @@
+# 2026-11-20 ~00:40 AEDT — native host C2A dependency blocker resolved
+
+**Prior "missing libturbojpeg >=3.0" native-host blocker is resolved**, not
+an unavailability of libjpeg-turbo. Downloaded/extracted official
+libjpeg-turbo 3.1.3 x86-64 Debian package **only into the private tooling
+workspace**, not host/HAOS `/usr`; used upstream release because Debian
+unstable's 3.1.3 build requires GLIBC 2.38 while host is Debian 12
+GLIBC 2.36. Also extracted compatible Debian 12 x264, libclang/LLVM 14,
+headers, libyuv and pixman into the isolated sysroot, no system changes.
+
+**Repro command** (current engine `dawnha/work/v851se-runtime@490b7a9`):
+`source /data/workspace/v851se-runtime-tooling/native-host-env.sh &&
+cargo test --locked -p catplay_c2a --lib --no-default-features runtime_`.
+**Result: 2/2 C2A runtime adapter unit tests PASS**, full native
+`catplay_c2a` library test target compiled and linked successfully. This
+is not a test of actual USB/HCI/graphics hardware and not an ARM/Yocto
+component build; *only* the named `runtime_` tests were executed.
+Private build logs in
+`/data/workspace/v851se-runtime-tooling/logs/c2a-native-official.log`.
+No GitHub Actions, staging or device contact. Prior entries below that
+say libturbojpeg is a pending host blocker are historical and superseded.
+
+---
+
 # Runtime 2026-11-20 — DawnHA local-only continuation (latest)
 
 **Current owned heads:** engine `catplay.git@490b7a9` (following

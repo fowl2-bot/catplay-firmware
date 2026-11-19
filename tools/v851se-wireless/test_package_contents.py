@@ -182,6 +182,22 @@ class PackageContentsTest(unittest.TestCase):
         with self.assertRaisesRegex(PackageError, "wrong split module package"):
             inspect_packages(self.root)
 
+    def test_mixed_aic_workdirs_rejected_even_with_matching_payloads(self):
+        source = self.root / "tmp/work/v851se-linux/aic8800/git/image/lib/modules/7.2.13/extra/aic8800_fdrv.ko"
+        second = self.root / "tmp-alt/work/v851se-linux/aic8800/other/image/lib/modules/7.2.13/extra/aic8800_fdrv.ko"
+        second.parent.mkdir(parents=True)
+        source.rename(second)
+        with self.assertRaisesRegex(PackageError, "mixed aic8800 BitBake workdirs"):
+            inspect_packages(self.root)
+
+    def test_mixed_nvram_install_and_split_workdirs_rejected(self):
+        source = self.root / "tmp/work/v851se-linux/carlinkit-mini-nvram/git/image/lib/firmware/aic8800_fw/SDIO/aic8800D80/aic_rf_calib.bin"
+        second = self.root / "tmp-alt/work/v851se-linux/carlinkit-mini-nvram/other/image/lib/firmware/aic8800_fw/SDIO/aic8800D80/aic_rf_calib.bin"
+        second.parent.mkdir(parents=True)
+        source.rename(second)
+        with self.assertRaisesRegex(PackageError, "mixed carlinkit-mini-nvram BitBake workdirs"):
+            inspect_packages(self.root)
+
     def test_duplicate_install_files_fail(self):
         src = self.root / "tmp/work/v851se-linux/aic8800/git/image/lib/firmware/aic8800_fw/SDIO/aic8800D80/fmacfw_8800d80_u02.bin"
         duplicate = self.root / "tmp-copy/work/v851se-linux/aic8800/git/image/lib/firmware/aic8800_fw/SDIO/aic8800D80/fmacfw_8800d80_u02.bin"

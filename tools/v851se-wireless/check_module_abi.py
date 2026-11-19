@@ -96,6 +96,21 @@ def inspect_modules(root: Path, reader: Callable[[Path], str] = read_modinfo,
             f"found: {sorted(modules)}; {hint}"
         )
 
+    # A matching kernel release/vermagic is not enough if the BSP, FDRV and
+    # BTLPM files were collected from different recipe revisions. Require a
+    # single retained BitBake AIC recipe workdir for the complete module set,
+    # and bind Module.symvers to that *same* build, never an unrelated cache.
+    recipe_workdirs = set()
+    for path in modules.values():
+        relative = path.relative_to(root).parts
+        if relative.count("image") != 1:
+            raise AbiError(f"expected exactly one install image marker: {path.name}")
+        idx = relative.index("image")
+        recipe_workdirs.add(root.joinpath(*relative[:idx]))
+    if len(recipe_workdirs) != 1:
+        raise AbiError("mixed AIC BitBake workdirs: modules do not come from one coherent recipe build")
+    recipe_workdir = next(iter(recipe_workdirs))
+
     report = []
     all_versions = set()
     for name, path in sorted(modules.items()):
@@ -151,10 +166,9 @@ def inspect_modules(root: Path, reader: Callable[[Path], str] = read_modinfo,
     # OE-Core's pinned module.bbclass installs Module.symvers from ${B} to
     # ${D}${includedir}/${BPN} (normally /usr/include/aic8800). This must
     # exist for downstream module build symbol/version compatibility.
-    symvers_paths = list(root.glob("tmp*/work/*/aic8800/*/image/usr/include/aic8800/Module.symvers"))
-    if len(symvers_paths) != 1:
-        raise AbiError("AIC Module.symvers missing from installed include tree: check B=${S} and Kbuild M=${S}")
-    symvers_file = symvers_paths[0]
+    symvers_file = recipe_workdir / "image/usr/include/aic8800/Module.symvers"
+    if not symvers_file.is_file() or symvers_file.is_symlink():
+        raise AbiError("AIC Module.symvers missing from the same module build: check B=${S} and Kbuild M=${S}")
     if not symvers_file.resolve().is_relative_to(root):
         raise AbiError("AIC Module.symvers resolves outside the private build root")
     if symvers_file.stat().st_size == 0:

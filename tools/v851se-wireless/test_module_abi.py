@@ -122,6 +122,21 @@ class ModuleAbiTest(unittest.TestCase):
         with self.assertRaisesRegex(AbiError, "RM_WORK_EXCLUDE"):
             self.inspect()
 
+    def test_mixed_aic_recipe_workdirs_rejected_despite_equal_vermagic(self) -> None:
+        moved = self.modules / "aic8800_fdrv.ko"
+        second = self.root / "tmp-other/work/armv7a/aic8800/other/image/lib/modules/7.2.13-sunxi/extra/aic8800_fdrv.ko"
+        second.parent.mkdir(parents=True)
+        moved.rename(second)
+        with self.assertRaisesRegex(AbiError, "mixed AIC BitBake workdirs"):
+            self.inspect()
+
+    def test_symvers_from_other_workdir_cannot_validate_module_build(self) -> None:
+        another = self.root / "tmp-other/work/armv7a/aic8800/other/image/usr/include/aic8800/Module.symvers"
+        another.parent.mkdir(parents=True)
+        self.symvers.rename(another)
+        with self.assertRaisesRegex(AbiError, "same module build"):
+            self.inspect()
+
     def test_duplicate_export_fails(self) -> None:
         duplicated = self.root / "tmp-c2a/work/arm/aic8800/git/image/lib/modules/7.2.13-sunxi/extra"
         duplicated.mkdir(parents=True)

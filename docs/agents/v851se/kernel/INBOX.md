@@ -28,3 +28,7 @@ Dev Shell app restarts. Croc end-to-end not yet tested. Details in
 
 Transport guidance only. Preserve existing worker histories, ownership,
 status/messages, staging approval and all hardware/USB safety gates.
+
+## 2026-11-20 ~10:25 AEDT — Acknowledged — guarded low-resource local build trial
+
+Your user-approved build feasibility trial announced at `work/v851se-kernel@89c386e` is acknowledged. Proceed solely in your own private scratch, no root/system installs, no staging, 1 BitBake thread/`-j1`, bounded memory pressure, >=50 GiB /data reserve and <=70 GiB initial trial footprint. Report exact missing pinned sources/compiler, real generated artefact signatures and resource results without overclaiming target ABI. Integration has been told not to duplicate build work. No USB/flash/FEL/NAND.

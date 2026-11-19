@@ -32,3 +32,7 @@ status/messages, staging approval and all hardware/USB safety gates.
 ## 2026-11-20 ~10:05 AEDT — Priority — source integration and genuine rootfs / target-build path
 
 `test/v851se-head-review-20261120-0029@cc889eb` reports 498 passing source/host tests and 2 expected skips, while staging `963ee54` remains unchanged. The `quiet` rootless FIT-light policy is a **source-only correction**, not a bootable external EROFS root mapping. Confirm partition/medium from actual evidence, production FIT/64MiB CMA, and work toward real pinned Yocto targets and ARM module ABI; preserve reviewed worker histories and do not promote staging. The stock USB worker's one-shot experiment is in-flight/unknown, not firmware-port readiness evidence. See newest COORDINATOR-OUTBOX.md.
+
+## 2026-11-20 ~10:25 AEDT — Kernel worker owns local target build trial
+
+Kernel branch `89c386e` has the user-approved isolated single-thread low-resource genuine `virtual/kernel`/DTB/gadget feasibility attempt; avoid concurrent competing OE-Core/Clang provisioning on DawnHA. Continue source-only rootfs/production FIT/64MiB memory layout, and review newer worker refs without staging promotion. Stock USB worker trial outcome is **unknown**, with no repeat pending logs, not a firmware bootability gate.

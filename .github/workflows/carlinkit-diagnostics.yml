@@ -33,7 +33,7 @@ jobs:
         run: python -m unittest discover -s tests -v
       - name: Compile Python sources
         working-directory: tools/carlinkit-diag
-        run: python -m compileall -q carlinkit_diag.py firmware_evidence.py usb_probe.py assemble-sys.py verify-ubi-headers.py inspect-ubi-volumes.py verify-sunxi-boot-copies.py scripts tests
+        run: python -m compileall -q carlinkit_diag.py firmware_evidence.py stock_usb_offline.py stock_usb_capture_summary.py usb_gadget_readiness.py usb_gadget_rollback_model.py usb_probe.py assemble-sys.py verify-ubi-headers.py inspect-ubi-volumes.py verify-sunxi-boot-copies.py scripts tests
       - name: Offline MTD assembly and UBI header verification self-tests
         working-directory: tools/carlinkit-diag
         run: |
@@ -46,7 +46,7 @@ jobs:
       - name: POSIX shell syntax
         if: runner.os == 'Linux'
         working-directory: tools/carlinkit-diag
-        run: sh -n ondevice-readonly.sh
+        run: sh -n ondevice-readonly.sh ondevice-usb-readonly.sh
       - name: PowerShell syntax (does not execute device probes)
         if: runner.os == 'Windows'
         shell: pwsh
@@ -72,6 +72,12 @@ jobs:
               throw "PowerShell syntax error: $($file.Name)"
             }
           }
+
+      - name: Host-only Wi-Fi/USB observer self-test (no network or ADB)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        working-directory: tools/carlinkit-diag
+        run: pwsh -NoProfile -File ./windows-wifi-usb-watch.ps1 -SelfTest
 
       - name: Read-only NAND backup offline self-tests
         if: runner.os == 'Windows'

@@ -33,10 +33,10 @@ class PackageError(ValueError):
 
 def module_elf_metadata(path: Path) -> tuple[str, str]:
     """Preserve loadable ELF ABI identity when Yocto strips debug symbols."""
-    from check_module_abi import AbiError, MODINFO_LINE, read_elf_header, read_modinfo, verify_arm_elf
+    from check_module_abi import AbiError, parse_modinfo, read_elf_header, read_modinfo, verify_arm_elf
     try:
         verify_arm_elf(read_elf_header(path), path.name)
-        info = dict(MODINFO_LINE.findall(read_modinfo(path)))
+        info = parse_modinfo(read_modinfo(path), path.name)
     except AbiError as exc:
         raise PackageError(f"{path.name}: invalid packaged ELF module: {exc}") from exc
     vermagic = info.get("vermagic", "").strip()
@@ -50,6 +50,7 @@ def index_exports(root: Path) -> dict[tuple[str, str, str, tuple[str, ...]], Pat
     if not root.is_dir():
         raise PackageError(f"missing private module/package export directory: {root}")
     indexed = {}
+    recipe_workdirs: dict[str, set[Path]] = {}
     # Limit scanning to two recipe workdirs. Walking all of /cache/build also
     # traverses populated Yocto downloads/sstate and is much slower and less
     # predictable on warm runners.
@@ -62,6 +63,7 @@ def index_exports(root: Path) -> dict[tuple[str, str, str, tuple[str, ...]], Pat
                 for entry in stage_dir.rglob("*"):
                     if not entry.is_file():
                         continue
+                    recipe_workdirs.setdefault(recipe, set()).add(workdir)
                     if not entry.resolve().is_relative_to(root.resolve()):
                         raise PackageError(f"exported symlink leaves root: {entry.name}")
                     if stage == "image":
@@ -81,6 +83,12 @@ def index_exports(root: Path) -> dict[tuple[str, str, str, tuple[str, ...]], Pat
                     if key in indexed:
                         raise PackageError(f"duplicate exported package file: {recipe}/{stage}/{package}/{('/'.join(suffix))}")
                     indexed[key] = entry
+    # Never combine image files from one recipe build with packages-split
+    # files from a different build (same PN and filenames but different PV,
+    # tune or source revision). Exact hashes alone do not establish origin.
+    for recipe, workdirs in recipe_workdirs.items():
+        if len(workdirs) != 1:
+            raise PackageError(f"mixed {recipe} BitBake workdirs across image/packages-split")
     return indexed
 
 

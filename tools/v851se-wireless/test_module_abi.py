@@ -25,9 +25,10 @@ class ModuleAbiTest(unittest.TestCase):
         )
         self.symvers = symvers
 
-    def inspect(self, reader=None, header_reader=None):
+    def inspect(self, reader=None, header_reader=None, kernel_release=None):
         return inspect_modules(self.root, reader=reader or (lambda _: self.meta),
-                               header_reader=header_reader or (lambda _: self.header))
+                               header_reader=header_reader or (lambda _: self.header),
+                               kernel_release=kernel_release)
 
     def test_expected_module_set_and_vermagic(self) -> None:
         report = self.inspect()
@@ -51,9 +52,44 @@ class ModuleAbiTest(unittest.TestCase):
         with self.assertRaisesRegex(AbiError, "missing AIC modules"):
             self.inspect()
 
+    def test_actual_kernel_release_must_match_full_release(self) -> None:
+        report = self.inspect(kernel_release="7.2.13-sunxi")
+        self.assertTrue(report["matched_actual_kernel_release"])
+        with self.assertRaisesRegex(AbiError, "differs from actual kernel.release"):
+            self.inspect(kernel_release="7.2.13-other")
+
+    def test_bsp_symbol_must_be_exported_by_bsp_not_fdrv(self) -> None:
+        self.symvers.write_text(
+            "0xaaaa\tget_sdio_func\taic8800_fdrv\tEXPORT_SYMBOL\n"
+            "0xbbbb\taicbsp_set_subsys\taic8800_bsp\tEXPORT_SYMBOL_GPL\n"
+        )
+        with self.assertRaisesRegex(AbiError, "BSP export get_sdio_func owned by aic8800_fdrv"):
+            self.inspect()
+
+    def test_path_prefixed_bsp_symvers_owner_is_allowed(self) -> None:
+        self.symvers.write_text(
+            "0xaaaa\tget_sdio_func\t/path/to/aic8800_bsp\tEXPORT_SYMBOL\n"
+            "0xbbbb\taicbsp_set_subsys\t/path/to/aic8800_bsp\tEXPORT_SYMBOL_GPL\n"
+        )
+        self.assertEqual(3, self.inspect()["module_count"])
+
     def test_wrong_module_kernel_version_fails(self) -> None:
         with self.assertRaisesRegex(AbiError, "vermagic/install kernel version mismatch"):
             self.inspect(reader=lambda _: self.meta.replace("7.2.13-sunxi SMP", "7.2.12-sunxi SMP"))
+
+    def test_duplicate_vermagic_must_fail_even_when_values_match(self) -> None:
+        doubled = self.meta + "  [ ff] vermagic=7.2.13-sunxi SMP mod_unload ARMv7\n"
+        with self.assertRaisesRegex(AbiError, "duplicate vermagic"):
+            self.inspect(reader=lambda _: doubled)
+
+    def test_duplicate_dependencies_must_fail_even_when_values_match(self) -> None:
+        doubled = self.meta + "  [ ff] depends=cfg80211,aic8800_bsp\n"
+        with self.assertRaisesRegex(AbiError, "duplicate depends"):
+            self.inspect(reader=lambda _: doubled)
+
+    def test_repeated_noncritical_alias_is_allowed(self) -> None:
+        aliased = self.meta + "  [ ff] alias=sdio:c00v1234d5678*\n  [ fa] alias=sdio:c00v1234d9999*\n"
+        self.assertEqual(3, self.inspect(reader=lambda _: aliased)["module_count"])
 
     def test_absent_modinfo_fails(self) -> None:
         with self.assertRaisesRegex(AbiError, "missing ELF .modinfo vermagic"):
@@ -120,6 +156,21 @@ class ModuleAbiTest(unittest.TestCase):
         image_dir = self.modules.parents[3]
         image_dir.rename(image_dir.parent / "removed-by-rm_work")
         with self.assertRaisesRegex(AbiError, "RM_WORK_EXCLUDE"):
+            self.inspect()
+
+    def test_mixed_aic_recipe_workdirs_rejected_despite_equal_vermagic(self) -> None:
+        moved = self.modules / "aic8800_fdrv.ko"
+        second = self.root / "tmp-other/work/armv7a/aic8800/other/image/lib/modules/7.2.13-sunxi/extra/aic8800_fdrv.ko"
+        second.parent.mkdir(parents=True)
+        moved.rename(second)
+        with self.assertRaisesRegex(AbiError, "mixed AIC BitBake workdirs"):
+            self.inspect()
+
+    def test_symvers_from_other_workdir_cannot_validate_module_build(self) -> None:
+        another = self.root / "tmp-other/work/armv7a/aic8800/other/image/usr/include/aic8800/Module.symvers"
+        another.parent.mkdir(parents=True)
+        self.symvers.rename(another)
+        with self.assertRaisesRegex(AbiError, "same module build"):
             self.inspect()
 
     def test_duplicate_export_fails(self) -> None:

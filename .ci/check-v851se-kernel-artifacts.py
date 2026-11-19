@@ -168,6 +168,13 @@ def check_placement(image_end: int, footprint_end: int, dtb_size: int,
     unique = []
     for region in regions:
         name, begin, end = region
+        # A bootloader may put the *loaded DTB itself* in the FDT header's
+        # /memreserve/ map. It is already counted as the named FDT region;
+        # an exact duplicate does not consume another set of physical bytes.
+        # Only the exact loaded FDT location can be coalesced, never a
+        # partial overlap or a different /reserved-memory firmware carveout.
+        if name.startswith('fdt-reserve-') and (begin, end) == (FDT_LOAD, FDT_LOAD + dtb_size):
+            continue
         if name.startswith(('fdt-reserve-', 'reserved-memory:')):
             if (begin, end) in explicit:
                 continue

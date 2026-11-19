@@ -56,6 +56,36 @@ def read_modinfo(path: Path) -> str:
     return proc.stdout
 
 
+# These three tokens are set directly from CONFIG_SMP,
+# CONFIG_MODULE_UNLOAD and CONFIG_MODVERSIONS by Linux vermagic.h. Other
+# tokens (preempt/architecture/toolchain) require separate pinned-source or
+# actual Kbuild validation, so never infer them from this minimal comparison.
+VERMAGIC_CONFIG_FEATURES = {
+    'SMP': 'SMP',
+    'MODULE_UNLOAD': 'mod_unload',
+    'MODVERSIONS': 'modversions',
+}
+
+
+def verify_kernel_config_vermagic(config: str, vermagic: str, module: str) -> dict[str, bool]:
+    enabled: dict[str, bool] = {}
+    for config_name, token in VERMAGIC_CONFIG_FEATURES.items():
+        symbol = 'CONFIG_' + config_name
+        values = re.findall(rf'^{re.escape(symbol)}=(.+)$', config, flags=re.M)
+        disabled = re.findall(rf'^# {re.escape(symbol)} is not set$', config, flags=re.M)
+        if len(values) + len(disabled) != 1:
+            raise ModuleAbiError(f'Resolved kernel .config missing/duplicate {symbol}')
+        if values and values[0] not in ('y', 'n'):
+            raise ModuleAbiError(f'Resolved kernel .config invalid {symbol}={values[0]!r}')
+        expected = values == ['y']
+        actual = vermagic.split()[1:].count(token)
+        if actual != int(expected):
+            raise ModuleAbiError(f'{module}: vermagic token {token!r} '
+                                 f'disagrees with resolved {symbol}={"y" if expected else "n"}')
+        enabled[symbol] = expected
+    return enabled
+
+
 def packaged_modules(workdir: Path, root: Path, installed: dict[str, tuple[Path, str]],
                      reader: Callable[[Path], str]) -> dict[str, dict]:
     """Validate real runtime kernel-module-* split packages of one recipe build.
@@ -117,7 +147,8 @@ def packaged_modules(workdir: Path, root: Path, installed: dict[str, tuple[Path,
 
 def inspect(root: Path, reader: Callable[[Path], str] = read_modinfo,
             expected_kernel: str | None = None,
-            validate_packages: bool = False) -> dict:
+            validate_packages: bool = False,
+            kernel_config: str | None = None) -> dict:
     root = root.resolve()
     if not root.is_dir():
         raise ModuleAbiError(f'BitBake output root missing: {root}')
@@ -175,6 +206,13 @@ def inspect(root: Path, reader: Callable[[Path], str] = read_modinfo,
             'bytes': path.stat().st_size,
             'sha256': hashlib.sha256(path.read_bytes()).hexdigest(),
         })
+    config_features = None
+    if kernel_config is not None:
+        # Check every module independently; consistency between modules is
+        # not sufficient if they were *all* compiled for a different config.
+        for row in rows:
+            config_features = verify_kernel_config_vermagic(
+                kernel_config, row['vermagic'], row['module'])
     if len(vermagic_values) != 1:
         raise ModuleAbiError(f'CatPlay gadget modules built against inconsistent ABIs: '
                              f'{sorted(vermagic_values)}')
@@ -194,6 +232,8 @@ def inspect(root: Path, reader: Callable[[Path], str] = read_modinfo,
         'provenance': 'real installed kernel ELF .modinfo and ELF32 header only',
         'module_count': len(rows),
         'package_split_validated': validate_packages,
+        'resolved_kernel_config_features_validated': config_features is not None,
+        'resolved_kernel_config_features': config_features,
         'modules': rows,
     }
 
@@ -204,6 +244,8 @@ def main() -> int:
                         help='private BitBake build root containing tmp*/work, not public artifacts')
     parser.add_argument('--kernel-release-file', type=Path,
                         help='build-generated include/config/kernel.release, when available')
+    parser.add_argument('--kernel-config-file', type=Path,
+                        help='actual resolved kernel .config to cross-check SMP, module unloading and modversions against every .ko')
     parser.add_argument('--validate-package-split', action='store_true',
                         help='also inspect five actual kernel-module-* package-split ELF payloads')
     parser.add_argument('--report', type=Path, required=True,
@@ -213,8 +255,10 @@ def main() -> int:
         release = args.kernel_release_file.read_text().strip() if args.kernel_release_file else None
         if release is not None and not release:
             raise ModuleAbiError('Empty build-generated kernel.release')
+        config = args.kernel_config_file.read_text() if args.kernel_config_file else None
         report = inspect(args.root, expected_kernel=release,
-                         validate_packages=args.validate_package_split)
+                         validate_packages=args.validate_package_split,
+                         kernel_config=config)
     except (OSError, ModuleAbiError) as exc:
         print(f'Gadget module ABI validation FAILED: {exc}', file=sys.stderr)
         return 1

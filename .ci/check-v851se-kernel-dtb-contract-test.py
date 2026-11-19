@@ -193,6 +193,8 @@ class CompiledBoardFixtures(unittest.TestCase):
              'MUSB role-switch generic-ehci host child compatible missing'),
             ('usb-host-ohci-missing-clocks', '&ohci0 { /delete-property/ clocks; };',
              'MUSB role-switch generic-ohci host clocks/resets/IRQ missing'),
+            ('usb-host-ohci-disabled', '&ohci0 { status = "disabled"; };',
+             '/soc/usb@4100000/usb@4101400 disabled'),
             ('usb-host-ehci-wrong-phy', '&ehci0 { phys = <&usbphy 1>; };',
              'MUSB role-switch generic-ehci child is not linked to PHY0'),
         )

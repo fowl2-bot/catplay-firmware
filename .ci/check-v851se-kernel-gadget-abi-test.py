@@ -30,10 +30,12 @@ class GadgetAbiTests(unittest.TestCase):
             (self.destination / name).write_bytes(self.header + b'kernel-module-fixture')
         self.meta = "String dump of section '.modinfo':\n  [ 0] vermagic=7.2.13-c2a SMP mod_unload ARMv7\n [45] depends=\n"
 
-    def inspect(self, reader=None, expected_kernel=None, validate_packages=False):
+    def inspect(self, reader=None, expected_kernel=None, validate_packages=False,
+                kernel_config=None):
         return abi.inspect(self.root, reader=reader or (lambda _: self.meta),
                            expected_kernel=expected_kernel,
-                           validate_packages=validate_packages)
+                           validate_packages=validate_packages,
+                           kernel_config=kernel_config)
 
     def package(self, name: str, *, owner: str | None = None, debug: bool = False):
         pkg = owner or ('kernel-module-' + name.removesuffix('.ko').replace('_', '-') + '-7.2.13')
@@ -96,6 +98,50 @@ class GadgetAbiTests(unittest.TestCase):
             return self.meta
         with self.assertRaisesRegex(abi.ModuleAbiError, 'packaged ELF ABI differs'):
             self.inspect(reader=reader, validate_packages=True)
+
+    def test_kernel_config_vermagic_feature_equality(self):
+        matching = 'CONFIG_SMP=y\nCONFIG_MODULE_UNLOAD=y\n# CONFIG_MODVERSIONS is not set\n'
+        report = self.inspect(kernel_config=matching)
+        self.assertTrue(report['resolved_kernel_config_features_validated'])
+        self.assertEqual({'CONFIG_SMP': True, 'CONFIG_MODULE_UNLOAD': True,
+                          'CONFIG_MODVERSIONS': False},
+                         report['resolved_kernel_config_features'])
+
+    def test_inherited_uniprocessor_config_requires_no_smp_or_unload(self):
+        # Real inherited tracked defconfig, not a resolved BitBake .config.
+        inherited = MODULE.parents[1] / 'meta-sunxi/recipes-kernel/linux-sunxi/files/v851s_defconfig'
+        original = self.meta
+        self.meta = original.replace(' SMP mod_unload ARMv7', ' ARMv7')
+        try:
+            report = self.inspect(kernel_config=inherited.read_text())
+            self.assertTrue(report['resolved_kernel_config_features_validated'])
+        finally:
+            self.meta = original
+
+    def test_modules_may_agree_but_disagree_with_actual_config(self):
+        actual = '# CONFIG_SMP is not set\n# CONFIG_MODULE_UNLOAD is not set\n# CONFIG_MODVERSIONS is not set\n'
+        with self.assertRaisesRegex(abi.ModuleAbiError, 'CONFIG_SMP=n'):
+            self.inspect(kernel_config=actual)
+
+    def test_kernel_config_module_unload_and_modversions_mismatches(self):
+        for changed, message in (
+            ('# CONFIG_MODULE_UNLOAD is not set', 'CONFIG_MODULE_UNLOAD=n'),
+            ('CONFIG_MODVERSIONS=y', 'CONFIG_MODVERSIONS=y'),
+        ):
+            config = 'CONFIG_SMP=y\n' + changed + '\n'
+            if not changed.startswith('CONFIG_MODVERSIONS'):
+                config += '# CONFIG_MODVERSIONS is not set\n'
+            else:
+                config += 'CONFIG_MODULE_UNLOAD=y\n'
+            with self.subTest(config=changed), self.assertRaisesRegex(abi.ModuleAbiError, message):
+                self.inspect(kernel_config=config)
+
+    def test_missing_or_duplicate_resolved_config_symbol_rejected(self):
+        for bad in ('CONFIG_SMP=y\nCONFIG_MODULE_UNLOAD=y\n',
+                    'CONFIG_SMP=y\nCONFIG_SMP=y\nCONFIG_MODULE_UNLOAD=y\n'
+                    '# CONFIG_MODVERSIONS is not set\n'):
+            with self.assertRaisesRegex(abi.ModuleAbiError, 'missing/duplicate'):
+                self.inspect(kernel_config=bad)
 
     def test_missing_gadget_module_rejected(self):
         (self.destination / 'g_iphone.ko').unlink()

@@ -11,3 +11,7 @@ Branch: `work/v851se-stock-usb-debug` (no changes to port, staging or worker bra
 Kernel stream: keep USB 7.2 config work separate; optional source comparison may locate stock UDC driver variants. Runtime stream: stock's single UDC and proprietary Apple gadget ownership matter for coexistence; avoid assuming CatPlay can add debug interfaces without detaching it. Integration: this is research/tooling only, no change to board recipe/CI images.
 
 Further gate: `tools/carlinkit-diag/usb_gadget_readiness.py` implements an offline, fail-closed checklist for separately approved read-only snapshots. It is not a USB switch script and does not touch the device.
+
+## Coordinator 2026-11-19 decision supersedes earlier recovery-grade USB preconditions
+
+Read `dawnha/port/v851se-i2c@48af646:docs/agents/v851se/USB-VOLATILE-DEBUG-DECISION.md` and the stream-owned concise `tools/carlinkit-diag/docs/V851SE-VOLATILE-USB-ADB-RUNBOOK.md`. A short, exclusively **volatile configfs** USB ADB experiment may use **manual power-cycle** fallback after two distinct user approvals; the earlier recovery-grade watchdog mandate is superseded **for USB only**. Neither firmware/NAND recovery nor USB re-enumeration after power cycle is proven. Existing TCP adbd may not initialise USB if FunctionFS was absent at daemon startup (AOSP 7.1 prior art, not stock code proof). New read-only probe checks adbd FunctionFS ep0 FD; absent same-daemon USB readiness => no simple switch. No device attached, no live access or USB writes authorised.

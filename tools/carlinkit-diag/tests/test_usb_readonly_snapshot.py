@@ -25,6 +25,7 @@ def fixture(udc="4100000.udc-controller", g1="", ffs="0"):
         "FunctionFS adb readiness value (not USB handshake proof):", ffs,
         "== USB FunctionFS endpoint directory names (NOT contents) ==", "ep0", "ep1", "ep2",
         "== current daemon presence (process names only, no args) ==", "adbd process count: 1",
+        "adbd open FunctionFS ep0 fd count: 1",
         "== module file names (no binaries) ==", "secret=SERIAL_PRIVATE_NEVER_PRINT",
     ])
 
@@ -36,6 +37,7 @@ class OfflineProbeParserTests(unittest.TestCase):
         self.assertTrue(r["stock_gadget_ownership_verified"])
         self.assertEqual(r["g1_bound_udc"], "")
         self.assertEqual(r["adbd_process_count"], 1)
+        self.assertEqual(r["adbd_functionfs_ep0_fd_count"], 1)
         self.assertEqual(r["ffs_adb_ready_attribute"], "0")
         self.assertFalse(r["usb_change_approved"])
         self.assertFalse(r["network_reachability_proven"])
@@ -52,6 +54,17 @@ class OfflineProbeParserTests(unittest.TestCase):
         result = mod.parse_report(report)
         self.assertIsNone(result["g1_bound_udc"])
         self.assertFalse(result["stock_gadget_ownership_verified"])
+
+    def test_daemon_fd_absent_indicates_no_proof_of_usb_init(self):
+        r = mod.parse_report(fixture().replace("adbd open FunctionFS ep0 fd count: 1",
+                                                "adbd open FunctionFS ep0 fd count: 0"))
+        self.assertEqual(r["adbd_functionfs_ep0_fd_count"], 0)
+        self.assertEqual(r["adbd_process_count"], 1)
+
+    def test_unobservable_fd_does_not_claim_usb_init(self):
+        r = mod.parse_report(fixture().replace("adbd open FunctionFS ep0 fd count: 1",
+                                                "adbd open FunctionFS ep0 fd count: unknown"))
+        self.assertIsNone(r["adbd_functionfs_ep0_fd_count"])
 
     def test_wrong_binding_never_success(self):
         r = mod.parse_report(fixture(g1="4100000.udc-controller"))

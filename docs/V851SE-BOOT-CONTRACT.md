@@ -55,7 +55,7 @@ python3 tools/carlinkit-diag/verify-sunxi-boot-copies.py --selftest
 python3 .ci/check-v851se-config.py
 ```
 
-`.ci/boot/check-v851se-boot.py` checks the quilt patch's hunk counts, fail-closed C source patterns, FIT-only flags and geometry/config assumptions. Its machine-readable output explicitly marks all device/recovery gates `false` and `resolved_config_validated=false` until an actual main-build `.config` is supplied. **85 host-only synthetic/source and libfdt tests** intentionally reintroduce ID bypass, raw fallback, enabled legacy/raw image handlers, disabled FIT hash verification, wrong NAND ID and wrong board/SRAM settings. A passing static test does **not** substitute for an actual patched U-Boot build, emulator, ROM analysis or hardware validation.
+`.ci/boot/check-v851se-boot.py` checks the quilt patch's hunk counts, fail-closed C source patterns, FIT-only flags and geometry/config assumptions. Its machine-readable output explicitly marks all device/recovery gates `false` and `resolved_config_validated=false` until an actual main-build `.config` is supplied. **94 host-only synthetic/source and libfdt tests** intentionally reintroduce ID bypass, raw fallback, enabled legacy/raw image handlers, disabled FIT hash verification, wrong NAND ID and wrong board/SRAM settings. A passing static test does **not** substitute for an actual patched U-Boot build, emulator, ROM analysis or hardware validation.
 
 ### FIT hash presence is now mandatory on V851SE
 
@@ -126,6 +126,21 @@ python3 .ci/boot/check-v851se-artifacts.py --variant fel \
 ```
 
 **Actual build evidence:** downloaded the already-public, open-source-only baseline output of integration CI #44428782779 (not the latest boot branch) and validated the real main `sunxi-spl` eGON at 57,344 bytes, U-Boot proper at 208,240 bytes, and Yunlian DTB at 32,323 bytes. The DTB's real `/memory@40000000` node specifies `reg = <0x40000000 0x4000000>` and has no fixed CMA reservation. The kernel's dynamic CMA position is not proven by this absence. The real main eGON structural check passed; the FEL/staging images also have correct 57,344-byte eGON headers and checksums, but need their own resolved `.config` before **variant-specific SRAM** certification. Neither this DTB nor the older baseline proves boot on the dongle.
+
+### Cross-check real published components against source/build provenance
+
+The additional `.ci/boot/check-v851se-provenance.py` can validate **already-approved open-source public components only** against the **text-only** `v851se-build-report-1/manifest.json`. It requires a successful build report (`exit=0`, `problems=[]`, machine `v851se-yunlian`), an exact 40-character firmware Git SHA, and an unambiguous path/byte count/SHA256 for each supplied main SPL, U-Boot proper and nested Yunlian DTB. It refuses stock dumps, proprietary radio firmware and FIT bytes as inputs. This demonstrates internal report/artifact consistency; **neither the report nor these checks constitute cryptographic attestation, reproducibility, a complete-image integrity check or boot proof**.
+
+```sh
+python3 .ci/boot/check-v851se-provenance.py \
+  --manifest /downloaded/text-report/manifest.json \
+  --spl /downloaded/public/v851se-yunlian-u-boot-spl.egon.bin \
+  --u-boot /downloaded/public/v851se-yunlian-u-boot-proper.bin \
+  --dtb /downloaded/public/v851se-yunlian.dtb \
+  --expected-head f8ff8b1e63f5183dc579c4d0b8b5bdb6487e9f3e
+```
+
+Using **actual** GitHub Actions baseline #44428782779 artifacts downloaded only to an isolated directory: the three public outputs matched every reported size and SHA256. The report records a separate `fitImage` of **3,733,855 bytes** and an archive SHA256, but those withheld FIT bytes were **not obtained** and its embedded CRC32/FIT image hashes were **not verified**. The private BitBake job should call `check-v851se-fit.py` against its own generated image and publish only text results, with no FIT or radio firmware attachments.
 
 ### Integration's exact compile-only handoff
 

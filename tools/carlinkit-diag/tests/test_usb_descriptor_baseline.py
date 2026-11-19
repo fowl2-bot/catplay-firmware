@@ -33,6 +33,11 @@ def descriptor(order=(0, 1), packet=64):
 
 
 class DescriptorComparisonTests(unittest.TestCase):
+    def test_nested_class_specific_field_is_not_duplicate_endpoint_attribute(self):
+        raw = descriptor().replace('  bInterval 0', '  bInterval 0\n    bmAttributes 0x01', 1)
+        parsed = mod.parse_lsusb(raw)
+        self.assertEqual(parsed[3]["fields"]["bmAttributes"], 2)
+
     def test_same_structure_and_different_private_serial(self):
         a = descriptor()
         b = a.replace("SECRET_SN_FROM_DONGLE", "DIFFERENT_PRIVATE_SN")

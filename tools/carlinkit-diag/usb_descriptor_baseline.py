@@ -27,8 +27,8 @@ FIELDS = {
     "Endpoint Descriptor": ("bEndpointAddress", "bmAttributes",
                             "wMaxPacketSize", "bInterval"),
 }
-HEADER = re.compile(r"^\s*(Device Descriptor|Configuration Descriptor|Interface Descriptor|Endpoint Descriptor):\s*$")
-FIELD = re.compile(r"^\s*([A-Za-z][A-Za-z0-9]*)\s+(0x[0-9a-fA-F]+|[0-9]+\.[0-9]+|[0-9]+)(?:\s|$)")
+HEADER = re.compile(r"^(\s*)(Device Descriptor|Configuration Descriptor|Interface Descriptor|Endpoint Descriptor):\s*$")
+FIELD = re.compile(r"^(\s*)([A-Za-z][A-Za-z0-9]*)\s+(0x[0-9a-fA-F]+|[0-9]+\.[0-9]+|[0-9]+)(?:\s|$)")
 
 
 class IncompleteCapture(ValueError):
@@ -43,12 +43,16 @@ def parse_lsusb(text):
     for line in text.splitlines():
         h = HEADER.match(line)
         if h:
-            current = {"section": h.group(1), "fields": {}}
+            current = {"section": h.group(2), "fields": {}, "indent": len(h.group(1))}
             sections.append(current)
             continue
         m = FIELD.match(line)
         if m and current:
-            key, val = m.groups()
+            indent, key, val = m.groups()
+            # usbutils nests class-specific details inside endpoint/interface
+            # descriptors. Match only direct fields, never nested duplicates.
+            if len(indent) != current["indent"] + 2:
+                continue
             if key not in FIELDS[current["section"]]:
                 continue
             if key in current["fields"]:

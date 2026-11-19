@@ -84,7 +84,16 @@ def inspect_modules(root: Path, reader: Callable[[Path], str] = read_modinfo,
             raise AbiError(f"module is absent or leaves export root: {path.name}")
         modules[path.name] = path
     if set(modules) != EXPECTED_MODULES:
-        raise AbiError(f"missing AIC modules: {sorted(EXPECTED_MODULES - set(modules))}; found: {sorted(modules)}")
+        candidates = sorted(root.glob("tmp*/work/*/aic8800/*/image"))
+        hint = (
+            "no AIC install-image workdir retained; check RM_WORK_EXCLUDE for rm_work"
+            if not candidates else
+            "retained AIC install-image dirs: " + ", ".join(str(p.relative_to(root)) for p in candidates[:3])
+        )
+        raise AbiError(
+            f"missing AIC modules: {sorted(EXPECTED_MODULES - set(modules))}; "
+            f"found: {sorted(modules)}; {hint}"
+        )
 
     report = []
     all_versions = set()

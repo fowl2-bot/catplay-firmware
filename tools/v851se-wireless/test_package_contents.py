@@ -29,6 +29,11 @@ class PackageContentsTest(unittest.TestCase):
                 file.write_bytes(b"synthetic-" + name.encode())
                 file.chmod(0o644)
 
+    def test_all_recipe_workdirs_removed_by_rm_work_is_diagnosed(self):
+        with tempfile.TemporaryDirectory() as directory:
+            with self.assertRaisesRegex(PackageError, "RM_WORK_EXCLUDE"):
+                inspect_packages(Path(directory))
+
     def test_exact_split_and_install_images(self):
         report = inspect_packages(self.root)
         self.assertEqual(6, len(report["firmware"]))

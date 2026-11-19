@@ -79,6 +79,12 @@ class ModuleAbiTest(unittest.TestCase):
         with self.assertRaisesRegex(AbiError, "missing AIC modules"):
             self.inspect()
 
+    def test_missing_rm_work_directory_has_actionable_diagnostic(self) -> None:
+        image_dir = self.modules.parents[3]
+        image_dir.rename(image_dir.parent / "removed-by-rm_work")
+        with self.assertRaisesRegex(AbiError, "RM_WORK_EXCLUDE"):
+            self.inspect()
+
     def test_duplicate_export_fails(self) -> None:
         duplicated = self.root / "tmp-c2a/work/arm/aic8800/git/image/lib/modules/7.2.13-sunxi/extra"
         duplicated.mkdir(parents=True)

@@ -107,6 +107,8 @@ def verify_pair(index: dict, recipe: str, package: str, prefix: tuple[str, ...],
 
 def inspect_packages(root: Path) -> dict:
     index = index_exports(root)
+    if not index:
+        raise PackageError("no retained AIC/NVRAM package images; check RM_WORK_EXCLUDE for rm_work")
     firmwares = verify_pair(index, "aic8800", "aic8800-fw-aic8800d80", D80_PATH, D80_FIRMWARE)
     configs = verify_pair(index, "carlinkit-mini-nvram", "carlinkit-mini-nvram", D80_PATH, D80_CONFIG)
 

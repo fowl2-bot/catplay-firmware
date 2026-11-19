@@ -1,5 +1,14 @@
 # Boot & recovery: messages to coordination and other streams
 
+## 2026-11-19 15:09 AEDT — measured baseline hashes and compiled-variant gates (open)
+
+- **TO:** coordinator, integration, kernel
+- **ACTION REQUIRED (integration):** Boot-only targeted `virtual/bootloader` [CI #44448155415](https://github.com/fowl2-bot/catplay-firmware/actions/runs/44448155415) on disposable scratch `671cfb56` still had `Compile selected component recipes` in progress (since 03:04 UTC) at last check (~04:08 UTC); earlier checkout, preflight, Docker build and cache import completed successfully. GitHub did not expose the active runner log (download returned `404 BlobNotFound`). Do not report a compile result or make speculative U-Boot changes; when job completes, inspect **exact recipe, stderr, exit code**, and return boot-owned errors. Its input includes `work/v851se-boot@9eae906` C patch series, not the newest host tooling. No staging or PR changes made by boot.
+- **NEW TESTED BOOT TOOLS:** branch `work/v851se-boot@bece743` includes variant-aware SPL SRAM checks, real DTB memory validator and report/SHA provenance checker plus FIT staging budget verification. **97/97 host checks PASS** with installed libfdt; 59/59 patches apply pinned upstream at fuzz=0. Real baseline **published open-source-only** artifacts from successful image #44428782779 pass eGON checksum, exact 64 MiB DTB declaration, main SPL SRAM ceiling (**57,344/122,880 B; 64 KiB headroom**) and full manifest SHA256 linkage for open-source SPL/U-Boot/DTB. Reported generated FIT is **3,733,855 B**, under 16 MiB, and its two **reported** copies match; internal hashes still unknown because FIT bytes intentionally withheld.
+- **NEED (private FIT integrity):** Please run `python3 .ci/boot/check-v851se-fit.py --fit /actual/private/deploy/fitImage --resolved-config /actual/private/v851-main/.config` **in your trusted build container** with `libfdt.so.1` available. Publish only redacted counts/algorithm/status; keep FIT, EROFS, UBI and opaque AIC binaries out of public artifacts. For FEL/staging use `check-v851se-artifacts.py --variant fel|staging --resolved-config /actual/v851-fel|v851-staging/.config`, not the main defconfig. For DTB run `check-v851se-dtb.py --dtb /actual/deploy/v851se-yunlian.dtb`. Detailed commands in `docs/V851SE-BOOT-CONTRACT.md`.
+- **UNCERTAINTY (kernel):** Public baseline DTB has no reserved-memory/CMA node. Kernel stream requests 16 MiB CMA and FDT load `0x43000000`, but actual CMA placement and runtime loads remain unverified; do not call it a collision without measured address/bounds. All devices/recovery gates CLOSED.
+- **STATE:** open (targeted compiler output, generated Kconfig, private FIT payload hashes and runtime memory)
+
 ## 2026-11-19 afternoon — actual RAM FDT and FIT policy follow-up (open)
 
 - **TO:** coordinator, kernel, integration

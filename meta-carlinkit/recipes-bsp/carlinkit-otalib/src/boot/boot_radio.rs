@@ -43,12 +43,20 @@ impl BootRadio {
     }
 
     pub fn fork_bluez() {
-        // Note: BlueZ depends on /persist so it's expected to be mounted at this stage
-
-        dmesg!("[boot] BlueZ forking now");
-
-        SystemUtil::wait_file("/run/dbus/system_bus_socket", 2);
-        let _ = SystemUtil::run_shell("(/etc/init.d/bluetooth start) &");
+        // BlueZ depends on /persist and the system D-Bus, both expected to
+        // become ready during radio startup. Keep that wait off the boot
+        // thread so AP/DHCP setup is not blocked by a slow D-Bus service.
+        if let Some(_fork_guard) = SystemUtil::fork_guard() {
+            dmesg!("[boot] Waiting for D-Bus before starting BlueZ");
+            if let Err(err) = start_bluez_when_bus_ready(
+                10,
+                || SystemUtil::path_exists("/run/dbus/system_bus_socket"),
+                || SystemUtil::run_shell("/etc/init.d/bluetooth start"),
+                || SystemUtil::sleep(Duration::from_secs(1)),
+            ) {
+                dmesg!("[boot] BlueZ startup failed after bounded retries: {err}");
+            }
+        }
     }
 
     pub fn boot_radio() -> Result<Radio, RadioError> {
@@ -225,5 +233,75 @@ mod runtime_ap_address_tests {
         });
         assert_eq!(result, Ok(()));
         assert_eq!(calls, 3);
+    }
+}
+
+/// Bounded startup races: do not launch bluetoothd before D-Bus exists or
+/// claim success when init scripts exit nonzero. Running in a forked boot
+/// helper keeps Wi-Fi AP setup independent of delayed D-Bus startup.
+fn start_bluez_when_bus_ready(
+    attempts: usize,
+    mut bus_present: impl FnMut() -> Result<bool, &'static str>,
+    mut start: impl FnMut() -> Result<(), &'static str>,
+    mut delay: impl FnMut(),
+) -> Result<(), &'static str> {
+    for attempt in 0..attempts {
+        let ready = bus_present().map_err(|_| "could not check D-Bus socket")?;
+        if ready && start().is_ok() {
+            // A successful SysV script start does not guarantee that BlueZ
+            // remains running; the receiver independently checks D-Bus.
+            return Ok(());
+        }
+        if attempt + 1 < attempts {
+            delay();
+        }
+    }
+    Err("D-Bus/BlueZ did not start")
+}
+
+#[cfg(test)]
+mod runtime_bluez_boot_tests {
+    use super::start_bluez_when_bus_ready;
+    use core::cell::Cell;
+
+    #[test]
+    fn waits_for_dbus_before_any_bluetooth_start() {
+        let probes = Cell::new(0);
+        let starts = Cell::new(0);
+        let waits = Cell::new(0);
+        let result = start_bluez_when_bus_ready(5, || {
+            probes.set(probes.get() + 1);
+            Ok(probes.get() >= 3)
+        }, || {
+            starts.set(starts.get() + 1);
+            Ok(())
+        }, || waits.set(waits.get() + 1));
+        assert_eq!(result, Ok(()));
+        assert_eq!((probes.get(), starts.get(), waits.get()), (3, 1, 2));
+    }
+
+    #[test]
+    fn retries_failed_service_starts_and_reports_exhaustion() {
+        let starts = Cell::new(0);
+        let waits = Cell::new(0);
+        let result = start_bluez_when_bus_ready(3, || Ok(true), || {
+            starts.set(starts.get() + 1);
+            Err("bluetooth script failed")
+        }, || waits.set(waits.get() + 1));
+        assert_eq!(result, Err("D-Bus/BlueZ did not start"));
+        assert_eq!((starts.get(), waits.get()), (3, 2));
+    }
+
+    #[test]
+    fn bus_failure_does_not_attempt_bluez_and_does_not_sleep_after_last_try() {
+        let starts = Cell::new(0);
+        let delays = Cell::new(0);
+        assert_eq!(start_bluez_when_bus_ready(2, || Ok(false), || {
+            starts.set(starts.get() + 1);
+            Ok(())
+        }, || delays.set(delays.get() + 1)), Err("D-Bus/BlueZ did not start"));
+        assert_eq!((starts.get(), delays.get()), (0, 1));
+        assert_eq!(start_bluez_when_bus_ready(1, || Err("stat failed"), || Ok(()), || {}),
+            Err("could not check D-Bus socket"));
     }
 }

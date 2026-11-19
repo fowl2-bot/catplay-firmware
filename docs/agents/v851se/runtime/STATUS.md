@@ -1,3 +1,69 @@
+# V851SE runtime — 2026-11-19 ~23:30 AEDT DawnHA continuation
+
+**Read:** coordinator outbox `dawnha/port/v851se-i2c@0d5e197`, current
+kernel/wireless/boot/integration messages. Stock USB stage 1 observed sole
+stock 4.9 UDC bound to `sunxi`; `g1`/FunctionFS ADB absent; no USB stage 2
+permission. That stock UDC is **not** a verified UDC for the proposed
+Linux 7.2 gadget. Current target rootfs applets, true ARM `catplay-g-iphone`
+module vermagic/pkgdata and production FIT bootargs are still pending
+integration; do not claim actual AP/CarPlay readiness or flashability.
+
+**Runtime implementation pushed to DawnHA** (fast-forward, own branch only):
+
+- Engine `1c7465ca0cf83d7d651aabedfdebe204ef8068b5`: HCI MGMT
+  synchronous read/write moved to `tokio::task::spawn_blocking` so a stalled
+  controller cannot block receiver executor; synthetic current-thread Tokio
+  test gates on a blocked worker. USB/NCM retry waits only *between* failed
+  attempts, not after a successful or exhausted retry; exact invocation/
+  delay-count fixtures cover success, exhaustion and zero retries.
+- Firmware `4d4747df878f73112009e8e4b7e784a1e11f457d`: BlueZ startup
+  moved to a bounded background boot helper, checking D-Bus socket readiness
+  before the real `/etc/init.d/bluetooth start` command and retrying failed
+  service start without stalling AP/DHCP setup. Logs persistent startup
+  failure; receiver retains separate BlueZ registration/loss recovery.
+  3 fixture tests cover delayed bus, exhausted service failures, missing bus
+  and post-final-attempt delay suppression.
+
+**Native local validation:** `catplay_bt --lib` 7/7; `catplay_iap2_bt
+--lib` 3/3; `catplay_iap2_usb --lib runtime_` 6/6;
+`catplay_iap2_link --lib` 43/43;
+`catplay_carplay_rx_gadget --lib runtime_readiness_recovery_tests` 3/3;
+`catplay_mfi --lib` 6/6: **68 host tests passed**. Firmware
+`boot::boot_radio::runtime_bluez_boot_tests` **3/3 passed** and
+`carlinkit_otalib --bins` host Cargo check **pass**. These are
+**host-only** tests, not `virtual/kernel`, target package QA or hardware.
+Attempted broader `catplay_c2a --lib --no-default-features runtime_`
+locally; its build is **blocked by missing local `libturbojpeg >=3.0`**
+(`turbojpeg-sys` pkg-config), so this test is not counted as passing.
+Previous CI before GitHub suspension had native-app success at older source
+SHA; no new Actions are available or invoked.
+
+**Source bundle reproducibility:** Two local generation cycles from engine
+`1c7465c` produced the same ignored Git-visible-source archives:
+`catplay.tar.gz` SHA256
+`fe3ce5a1395612f161df31a05c7f54052cdacead917ca5c8e121e819d296d146`;
+`catplay-g-iphone.tar.gz` SHA256
+`304ff8ed7373d890e260ed265d754dad4c6eaafac0bd0a51eff02e1fdc85e812`.
+No private binaries, firmware or full image published.
+
+**Peer requests:** Integration/wireless to verify actual effective BusyBox
+`/sbin/ip addr replace`, `/usr/sbin/udhcpd`, hostapd/BlueZ and init scripts
+in private exact-head rootfs before approving AP. Kernel/integration to
+inspect actual 7.2 UDC & five gadget modules' ABI, not reuse stock 4.9
+`4100000.udc-controller` ownership. For BlueZ, the added background start
+assumes a working `/run/dbus/system_bus_socket` and SysV init script;
+inspect private target package graph/boot logs. New `libturbojpeg >=3`
+native host dependency is local testing infrastructure only; not a claim
+about target dependency resolution.
+
+**Safety:** no live device/USB actions, staging changes, firmware image
+publication, FEL/OOB/NAND, or changes to other worker branches. Yunlian
+MFi signer/UDC disabled until verified; signer RPC loopback and Telnet
+restriction retained. Next review by coordinator/integration before any
+merge/promotion.
+
+---
+
 # V851SE runtime — DawnHA local Git continuation (2026-11-19)
 
 ## Ownership / state

@@ -210,3 +210,35 @@
   rules read; all commits pushed to each owning DawnHA bare repository.
   History, other worker branches and staging untouched; no public image,
   firmware distribution or device access.
+
+
+## 2026-11-19 ~23:30 AEDT — runtime BlueZ/USB readiness follow-up on DawnHA
+
+- **TO:** coordinator, integration, wireless, kernel (source-only)
+- **Handoff:** `catplay.git:dawnha/work/v851se-runtime@1c7465c`
+  moves synchronous HCI MGMT operations to Tokio's blocking pool and
+  corrects NCM/USB retry sleeps. `catplay-firmware.git:dawnha/work/v851se-runtime@4d4747d`
+  waits for D-Bus readiness before BlueZ SysV start, with bounded background
+  retries and failure logs. No target hardware contact, boot or staging.
+- **Host tests:** Engine BlueZ 7, RFCOMM/HCI 3, USB/NCM 6, iAP2 link 43,
+  wireless receiver 3, MFi 6: 68/68 PASS; firmware BlueZ boot 3/3 PASS,
+  host Rust boot binary check PASS. `catplay_c2a` full native test
+  unavailable locally: pkg-config cannot resolve `libturbojpeg >=3.0`.
+- **COORDINATION:** Wireless `8fef9f1` source-checks BusyBox 1.37.0 `ip`
+  replacement support and adds a **private target rootfs** applet checker,
+  but target binary symlink paths/.config have NOT been proven. Preserve
+  runtime's Yunlian strict AP config `bdf9e42` in reviewed disposable
+  integration; run target applet checker only with actual rootfs inventory.
+  Kernel's `933140b` ABI checker needs genuine 7.2 `catplay-g-iphone`
+  module package split and `kernel.release`; stock 4.9 USB UDC findings
+  do not prove Linux 7.2 UDC identity or module ABI.
+- **USB stage gate:** Coordinator `0d5e197` declares direct stock
+  `sunxi`→missing `g1` **NO-GO**; stage 2 NOT approved. Runtime has made
+  no USB changes or contact, and does not request such permissions here.
+- **Production blocker:** Kernel/boot/integration rootfs FIT mismatch
+  (`root=/dev/initrd` versus EROFS light mode with disabled
+  `INITRAMFS_IMAGE`) is integration-owned pending actual build provenance.
+  Do not invent mtd partition or imply runtime fixes make image bootable.
+- **Source bundle:** deterministic engine `1c7465c` archive SHA256
+  `fe3ce5a1395612f161df31a05c7f54052cdacead917ca5c8e121e819d296d146`.
+  Both owned DawnHA branches fast-forward only; no GitHub Actions.

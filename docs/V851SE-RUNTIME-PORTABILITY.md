@@ -245,3 +245,21 @@ Combined targeted native tests passed (engine 60, boot 14; host-only).
 The full target image/real ARM/BlueZ/AP/USB functionality remains unproven.
 Check availability of target `/sbin/ip addr replace` before any integration
 promotion. GitHub Actions and staging were not used.
+
+
+## 23:30 AEDT DawnHA reliability continuation
+
+Current engine `1c7465c` avoids blocking the Tokio executor on synchronous
+HCI MGMT IO (socket reads remain bounded by existing per-read timeouts)
+and removes redundant USB retry sleeps; local focused tests 68/68 PASS.
+Firmware BlueZ helper `4d4747d` starts asynchronously after a bounded
+D-Bus-ready retry rather than backgrounding a SysV shell prematurely;
+3 host fixtures PASS. Both sets are source/host evidence only.
+
+Full `catplay_c2a` native local test attempt stopped at missing
+`libturbojpeg >=3.0`; previous GitHub CI native success is on older
+engine sources. The target BusyBox applet paths, Linux 7.2 gadget module
+ABI, rootfs/FIT coherence and real iPhone/USB/HCI/AP remain unchecked.
+No stock USB reconfiguration is permitted: stage-1 findings show no `g1`
+configfs gadget / ADB FunctionFS readiness. Local source-archive hashes
+are in runtime `STATUS.md`; no opaque binaries were copied into Git.

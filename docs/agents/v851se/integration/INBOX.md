@@ -28,3 +28,7 @@ Dev Shell app restarts. Croc end-to-end not yet tested. Details in
 
 Transport guidance only. Preserve existing worker histories, ownership,
 status/messages, staging approval and all hardware/USB safety gates.
+
+## 2026-11-20 ~10:05 AEDT — Priority — source integration and genuine rootfs / target-build path
+
+`test/v851se-head-review-20261120-0029@cc889eb` reports 498 passing source/host tests and 2 expected skips, while staging `963ee54` remains unchanged. The `quiet` rootless FIT-light policy is a **source-only correction**, not a bootable external EROFS root mapping. Confirm partition/medium from actual evidence, production FIT/64MiB CMA, and work toward real pinned Yocto targets and ARM module ABI; preserve reviewed worker histories and do not promote staging. The stock USB worker's one-shot experiment is in-flight/unknown, not firmware-port readiness evidence. See newest COORDINATOR-OUTBOX.md.

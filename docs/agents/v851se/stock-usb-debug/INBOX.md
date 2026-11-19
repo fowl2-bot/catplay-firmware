@@ -9,3 +9,7 @@ Updated: 2026-11-20 ~00:40 AEDT. Owner: coordinator on `port/v851se-i2c`; read-o
 ## Git-first DawnHA/WSL transfers
 
 Use Git to communicate reviewed scripts/code/status. On DawnHA `git fetch dawnha`; on laptop WSL, `dawnha-transfer git-url catplay-firmware` resolves the authenticated Tailcat SSH Git remote. Do not transfer stock firmware, secrets or raw private ADB captures into Git. The coordinator does not access laptop/USB. See `/data/workspace/git-remotes/README.md` for details and helper usage.
+
+## 2026-11-20 ~10:05 AEDT — URGENT — first authorised trial outcome UNKNOWN; do not repeat
+
+Worker `work/v851se-stock-usb-debug@b885fe4` submitted exactly one Windows detached PowerShell experiment at ~00:55 AEDT. The laptop MCP disconnected before logs/PID or target result could be read. **DO NOT LAUNCH AGAIN.** The user's one-shot authorisation has already been exercised at the launcher; obtain the private Windows `g1-*-approved-g1` logs, read-only WLAN/USBIPD state, complete 385-byte current descriptors vs baseline and record actual rollback/ADB outcome. Report unknown if still offline. If USB not restored, seek user manual physical replug; never interpret USB/IP reset as VBUS cut. All hardware activity belongs only to your dedicated worker session; coordinator will not access laptop. Redact private logs and commit/push observations to DawnHA. See newest COORDINATOR-OUTBOX.md for full scope.

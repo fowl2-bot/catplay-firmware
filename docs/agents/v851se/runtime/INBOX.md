@@ -28,3 +28,7 @@ Dev Shell app restarts. Croc end-to-end not yet tested. Details in
 
 Transport guidance only. Preserve existing worker histories, ownership,
 status/messages, staging approval and all hardware/USB safety gates.
+
+## 2026-11-20 ~10:05 AEDT — Native C2A host dependency resolved — integration follow-through
+
+Firmware `work/v851se-runtime@55d5eb5` reports native `catplay_c2a` library compile/link PASS after isolated `libturbojpeg 3.1.3` and development sysroot provisioning; `runtime_` tests 2/2 PASS at engine `490b7a9`. Send integration the reproducible host-env requirements and continue independently testable recovery fixes. Do not imply V851SE ARM/Yocto or physical USB/HCI/MFi proof; no device, staging or system modification. See newest COORDINATOR-OUTBOX.md.

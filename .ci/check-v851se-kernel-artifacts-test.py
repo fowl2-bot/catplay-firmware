@@ -140,6 +140,20 @@ class KernelArtifactTests(unittest.TestCase):
         self.assertEqual(one['illustrative_budget_excluding_unmodelled_allocations'],
                          both['illustrative_budget_excluding_unmodelled_allocations'])
 
+    def test_exact_fdt_memreserve_self_reference_is_not_double_counted(self):
+        baseline = contract.check_placement(0x40009000, 0x40400000, 32768)
+        self_reference = contract.check_placement(0x40009000, 0x40400000, 32768,
+            (('fdt-reserve-0', contract.FDT_LOAD, contract.FDT_LOAD + 32768),))
+        self.assertEqual(baseline['known_fixed_region_bytes'],
+                         self_reference['known_fixed_region_bytes'])
+        self.assertEqual(baseline['illustrative_budget_excluding_unmodelled_allocations'],
+                         self_reference['illustrative_budget_excluding_unmodelled_allocations'])
+
+    def test_partially_overlapping_fdt_reserve_still_fails(self):
+        with self.assertRaisesRegex(AssertionError, 'overlaps fdt'):
+            contract.check_placement(0x40009000, 0x40400000, 32768,
+                (('fdt-reserve-0', contract.FDT_LOAD - 4096, contract.FDT_LOAD + 4096),))
+
     def test_extra_fit_region_inside_free_ram(self):
         result = contract.check(self.config, self.image, self.sysmap, self.dtb,
                                 dtb_validator=lambda path: None,

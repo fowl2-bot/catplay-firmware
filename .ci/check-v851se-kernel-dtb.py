@@ -168,7 +168,7 @@ def check(dtb: Path) -> None:
         ('/soc/usb@4100000/usb@4101000', 'generic-ehci', (0x4101000, 0x100)),
         ('/soc/usb@4100000/usb@4101400', 'generic-ohci', (0x4101400, 0x100)),
     ):
-        child = at(child_path)
+        child = enabled(child_path)
         require(text(child.get('compatible', b'')) == compatible,
                 f'MUSB role-switch {compatible} host child compatible missing')
         require(ints(child.get('reg', b'')) == reg,

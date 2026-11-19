@@ -159,6 +159,24 @@ def check(dtb: Path) -> None:
             'MUSB controller is not linked to USB0 PHY')
     require('clocks' in usb and 'resets' in usb and 'clocks' in phy and 'resets' in phy,
             'USB controller/PHY clock or reset phandles lost')
+    # Our pinned sunxi MUSB role-switch implementation switches host mode to
+    # *two separately instantiated* generic EHCI/OHCI children. These are
+    # part of the compiled V853 DTSI, despite the parent being peripheral at
+    # boot. A valid MUSB peripheral cannot prove host switching will work;
+    # missing host children would make PHY handoff fail with -ENODEV.
+    for child_path, compatible, reg in (
+        ('/soc/usb@4100000/usb@4101000', 'generic-ehci', (0x4101000, 0x100)),
+        ('/soc/usb@4100000/usb@4101400', 'generic-ohci', (0x4101400, 0x100)),
+    ):
+        child = at(child_path)
+        require(text(child.get('compatible', b'')) == compatible,
+                f'MUSB role-switch {compatible} host child compatible missing')
+        require(ints(child.get('reg', b'')) == reg,
+                f'MUSB role-switch {compatible} host register address changed')
+        require('clocks' in child and 'resets' in child and 'interrupts' in child,
+                f'MUSB role-switch {compatible} host clocks/resets/IRQ missing')
+        require(ints(child.get('phys', b'')) == (ints(phy['phandle'])[0], 0),
+                f'MUSB role-switch {compatible} child is not linked to PHY0')
     print(f'V851SE compiled DTB invariants: PASS ({dtb.stat().st_size} bytes; no hardware proof)')
 
 

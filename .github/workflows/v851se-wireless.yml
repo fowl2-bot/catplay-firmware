@@ -150,12 +150,18 @@ jobs:
           # Source tarballs are needed to parse unrelated CatPlay recipes;
           # no CatPlay app target is selected. This stays independent of the
           # Rust libstd-rs image failure.
+          # RM_WORK_EXCLUDE preserves output only if do_install actually runs.
+          # Warm sstate reuse can skip that task and leave no ${D} or split
+          # packages to inspect. Clean only the two small owned recipes and
+          # rebuild them; preserve the toolchain, kernel and all other cache.
           python3 .ci/build-fw.py \
             --firmware-dir "$GITHUB_WORKSPACE" \
             --alias "$ALIAS" \
             --cached-image catplay-bitbake:ci \
             --config-dir "$RUNNER_TEMP/wireless-bitbake-config" \
             --machine "$MACHINE" \
+            --unglitch-recipe aic8800 \
+            --unglitch-recipe carlinkit-mini-nvram \
             --target aic8800 \
             --target hostapd \
             --target bluez5 \

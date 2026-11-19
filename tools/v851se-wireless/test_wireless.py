@@ -146,6 +146,13 @@ class WirelessRecipeTest(unittest.TestCase):
         self.assertIn('PREFERRED_PROVIDER_libgcc:v851se = "compiler-rt"', workflow)
         self.assertIn('--config-dir "$RUNNER_TEMP/wireless-bitbake-config"', workflow)
         self.assertIn('RM_WORK_EXCLUDE:append = " aic8800 carlinkit-mini-nvram"', workflow)
+        # Retention alone is insufficient when sstate restored a package from
+        # a previous build with no install image left. Force these two only.
+        self.assertIn('--unglitch-recipe aic8800', workflow)
+        self.assertIn('--unglitch-recipe carlinkit-mini-nvram', workflow)
+        self.assertEqual(2, workflow.count('--unglitch-recipe '))
+        orchestrator = (ROOT / '.ci/main.py').read_text()
+        self.assertIn('"-f", "-c", "cleansstate", recipe', orchestrator)
         self.assertNotIn('INHERIT:remove = "rm_work"', workflow)
         self.assertIn('INHERIT += "rm_work',
                       (ROOT / "meta-carplay/conf/local/include/c2a/common.conf").read_text())

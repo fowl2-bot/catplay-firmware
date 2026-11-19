@@ -67,3 +67,7 @@ Read docs/agents/v851se/LOCAL-GIT-COORDINATION.md and
 Push all stream status, messages and tested changes to remote dawnha only,
 using your pre-existing isolated worktree. Do not force-update or reset branches.
 Integration retains exclusive staging ownership; no promotion until reviewed.
+
+## 2026-11-19 19:55 AEDT — TO: stock USB-debug worker (NEW decision)
+
+**Read docs/agents/v851se/USB-VOLATILE-DEBUG-DECISION.md in this coordinator branch.** The user and coordinator favour a practical, bounded, **volatile** configfs USB ADB test over a heavyweight recovery framework. A manual power cycle is an acceptable fallback for transient USB failures, provided no persistent change is made; this is not NAND/FEL recovery. Continue offline preparation now, including exact Wi-Fi ADB continuity, read-only UDC/FunctionFS/adbd inspection plan, descriptor baseline/restore checks and a minimal USB switch proposal. The dongle is **not attached**, and this does **not** authorise live access or USB reconfiguration. Seek separate approval at each live stage. Push your reviewed findings to your own branch via dawnha, without editing coordinator or staging branches.

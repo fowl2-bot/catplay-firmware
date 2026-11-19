@@ -166,7 +166,7 @@ try{
  VerifyUsbIpd
  # Remote script is launched by nohup into /tmp with its own independent
  # 38-second watchdog; host remains responsible for observing recovery.
- $launchArgs=('-s {0} shell "nohup sh {1} start >/tmp/catplay-g1-launch.log 2>{2} < /dev/null &' -f $device,$remote,'/tmp/catplay-g1-launch.err') + '"'
+ $launchArgs=('-s {0} shell "setsid sh {1} start >/tmp/catplay-g1-launch.log 2>{2} < /dev/null &' -f $device,$remote,'/tmp/catplay-g1-launch.err') + '"'
  $launch=RunAdb $launchArgs 3000
  $launched=$true
  Log "Single target volatile trial launch attempted, adb-status=$($launch.code). This is not proof of execution"

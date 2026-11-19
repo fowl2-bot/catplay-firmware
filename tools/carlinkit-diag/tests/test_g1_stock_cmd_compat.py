@@ -1,0 +1,42 @@
+"""Static stock V851SE BusyBox compatibility and one-run safety regression."""
+from pathlib import Path
+import unittest
+
+ROOT=Path(__file__).resolve().parents[1]
+
+
+class StockCommandCompatibility(unittest.TestCase):
+    def test_target_requires_exact_stock_applets_not_unavailable_tools(self):
+        s=(ROOT/'ondevice-g1-volatile-once.sh').read_text()
+        self.assertNotIn('id -u',s)
+        self.assertNotIn('command -v nohup',s)
+        self.assertNotIn('nohup ',s)
+        self.assertIn("grep -q '^Uid:[[:space:]]*0[[:space:]]' /proc/self/status",s)
+        self.assertIn('command -v setsid',s)
+        self.assertIn('setsid sh "$0" restore',s)
+        self.assertIn('setsid /bin/adbd -D',s)
+
+    def test_single_run_has_independent_target_restore(self):
+        s=(ROOT/'ondevice-g1-volatile-once.sh').read_text()
+        self.assertIn('sleep 38',s)
+        self.assertIn('kill -0 "$wpid"',s)
+        self.assertIn('restore || log WATCHDOG_RESTORE_FAILED',s)
+        self.assertIn('sleep 25',s)
+        self.assertIn('SUNXI_UNBOUND',s)
+        self.assertIn('STOCK_BOUND_OK',s)
+        self.assertNotIn('rm -rf',s)
+        self.assertNotIn('/dev/mtd',s)
+        self.assertNotIn('nandwrite',s)
+
+    def test_windows_driver_has_detached_guard_and_compatible_launcher(self):
+        s=(ROOT/'windows-g1-volatile-once.ps1').read_text()
+        self.assertIn('shell "setsid sh {1} start',s)
+        self.assertNotIn('nohup sh',s)
+        self.assertIn('-WifiGuard',s)
+        self.assertIn('GuardDelaySeconds=165',s)
+        self.assertIn('RestoreHome $original',s)
+        self.assertIn("if(-not $Execute){Log 'Dry-run completed",s)
+
+
+if __name__ == '__main__':
+    unittest.main()

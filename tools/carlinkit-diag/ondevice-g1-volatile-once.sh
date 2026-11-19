@@ -32,7 +32,7 @@ preflight() {
  grep -q ' /tmp tmpfs ' /proc/mounts || return 21
  set -- $(pidof adbd 2>/dev/null)
  [ "$#" -eq 1 ] || return 22
- command -v nohup >/dev/null 2>&1 || return 23
+ command -v setsid >/dev/null 2>&1 || return 23
  command -v killall >/dev/null 2>&1 || return 24
  [ -x /bin/adbd ] || return 25
  [ ! -e "$T" ] || return 26
@@ -116,7 +116,7 @@ case "$mode" in
   [ "$(readattr "$G/UDC")" = '' ] || exit 64
   log PREPARED_UNBOUND
   # Arm separate target-process recovery before changing sole UDC ownership.
-  nohup sh "$0" restore > "$T/watchdog.log" 2>&1 < /dev/null &
+  setsid sh "$0" restore > "$T/watchdog.log" 2>&1 < /dev/null &
   wpid=$!
   kill -0 "$wpid" 2>/dev/null || { log WATCHDOG_NOT_RUNNING; exit 65; }
   log WATCHDOG_ARMED
@@ -127,7 +127,7 @@ case "$mode" in
   log SUNXI_UNBOUND
   killall adbd >> "$LOG" 2>&1 || :
   log ADBD_STOPPED_ATTEMPTED
-  ADB_TRANSPORT_PORT=5555 nohup /bin/adbd -D > "$T/new-adbd.log" 2>&1 < /dev/null &
+  ADB_TRANSPORT_PORT=5555 setsid /bin/adbd -D > "$T/new-adbd.log" 2>&1 < /dev/null &
   log ADBD_STARTED_ATTEMPTED
   sleep 25
   log TRIAL_WINDOW_ENDED

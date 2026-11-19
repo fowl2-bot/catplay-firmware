@@ -33,10 +33,10 @@ class PackageError(ValueError):
 
 def module_elf_metadata(path: Path) -> tuple[str, str]:
     """Preserve loadable ELF ABI identity when Yocto strips debug symbols."""
-    from check_module_abi import AbiError, MODINFO_LINE, read_elf_header, read_modinfo, verify_arm_elf
+    from check_module_abi import AbiError, parse_modinfo, read_elf_header, read_modinfo, verify_arm_elf
     try:
         verify_arm_elf(read_elf_header(path), path.name)
-        info = dict(MODINFO_LINE.findall(read_modinfo(path)))
+        info = parse_modinfo(read_modinfo(path), path.name)
     except AbiError as exc:
         raise PackageError(f"{path.name}: invalid packaged ELF module: {exc}") from exc
     vermagic = info.get("vermagic", "").strip()

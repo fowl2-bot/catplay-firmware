@@ -26,6 +26,19 @@ class AbiError(ValueError):
     pass
 
 
+def parse_modinfo(text: str, name: str) -> dict[str, str]:
+    """Decode readelf .modinfo, rejecting ambiguous ABI-critical metadata.
+
+    Multiple alias=/firmware= records are legitimate; multiple vermagic or
+    depends strings are ambiguous and must never be last-write-wins.
+    """
+    fields = MODINFO_LINE.findall(text)
+    for tag in ("vermagic", "depends"):
+        if sum(key == tag for key, _ in fields) > 1:
+            raise AbiError(f"{name}: duplicate {tag} entries in ELF .modinfo")
+    return dict(fields)
+
+
 def read_modinfo(path: Path) -> str:
     try:
         result = subprocess.run(
@@ -135,7 +148,7 @@ def inspect_modules(root: Path, reader: Callable[[Path], str] = read_modinfo,
 
         verify_arm_elf(header_reader(path), name)
         raw = reader(path)
-        info = dict(MODINFO_LINE.findall(raw))
+        info = parse_modinfo(raw, name)
         vermagic = info.get("vermagic", "").strip()
         if not vermagic:
             raise AbiError(f"missing ELF .modinfo vermagic: {name}")

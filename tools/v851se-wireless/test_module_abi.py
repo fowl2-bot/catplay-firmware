@@ -55,6 +55,20 @@ class ModuleAbiTest(unittest.TestCase):
         with self.assertRaisesRegex(AbiError, "vermagic/install kernel version mismatch"):
             self.inspect(reader=lambda _: self.meta.replace("7.2.13-sunxi SMP", "7.2.12-sunxi SMP"))
 
+    def test_duplicate_vermagic_must_fail_even_when_values_match(self) -> None:
+        doubled = self.meta + "  [ ff] vermagic=7.2.13-sunxi SMP mod_unload ARMv7\n"
+        with self.assertRaisesRegex(AbiError, "duplicate vermagic"):
+            self.inspect(reader=lambda _: doubled)
+
+    def test_duplicate_dependencies_must_fail_even_when_values_match(self) -> None:
+        doubled = self.meta + "  [ ff] depends=cfg80211,aic8800_bsp\n"
+        with self.assertRaisesRegex(AbiError, "duplicate depends"):
+            self.inspect(reader=lambda _: doubled)
+
+    def test_repeated_noncritical_alias_is_allowed(self) -> None:
+        aliased = self.meta + "  [ ff] alias=sdio:c00v1234d5678*\n  [ fa] alias=sdio:c00v1234d9999*\n"
+        self.assertEqual(3, self.inspect(reader=lambda _: aliased)["module_count"])
+
     def test_absent_modinfo_fails(self) -> None:
         with self.assertRaisesRegex(AbiError, "missing ELF .modinfo vermagic"):
             self.inspect(reader=lambda _: "String dump of section '.modinfo':\n [ 0] license=GPL\n")

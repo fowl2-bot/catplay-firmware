@@ -26,7 +26,8 @@ CONFIG = (Path(__file__).resolve().parents[2] /
 def fixture(*, hash_algo='crc32', hash_value=None, hash_ignored=False,
             include_hash=True, external=False, load=0x40008000,
             entry=0x40008000, malformed=False, data_position=False,
-            external_offset=0) -> bytes:
+            external_offset=0, default_name='conf-1', reference='kernel-1',
+            include_kernel_ref=True) -> bytes:
     """Produce a small FDT fixture with real libfdt-compatible structure."""
     strings = bytearray()
     names: dict[str, int] = {}
@@ -77,9 +78,10 @@ def fixture(*, hash_algo='crc32', hash_value=None, hash_ignored=False,
     end()
     end()
     start('configurations')
-    prop('default', b'conf-1\x00')
+    prop('default', default_name.encode() + b'\x00')
     start('conf-1')
-    prop('kernel', b'kernel-1\x00')
+    if include_kernel_ref:
+        prop('kernel', reference.encode() + b'\x00')
     end()
     end()
     end()
@@ -208,6 +210,23 @@ class FitTests(unittest.TestCase):
         self.assertEqual(result['memory']['overlap_with_hypothetical_top_16m_cma'], 1)
         self.assertFalse(result['memory']['actual_cma_placement_verified'])
         self.assertFalse(result['memory']['spl_stack_extent_verified'])
+
+    def test_default_configuration_refs_checked(self):
+        result = self.verify(fixture())
+        self.assertEqual(result['configuration']['default_configuration_refs_checked'], 1)
+        self.assertTrue(result['configuration']['default_configuration_is_only_runtime_candidate'])
+
+    def test_missing_default_configuration_rejected(self):
+        with self.assertRaisesRegex(ValueError, 'default configuration does not exist'):
+            self.verify(fixture(default_name='conf-bad'))
+
+    def test_unresolved_default_image_ref_rejected(self):
+        with self.assertRaisesRegex(ValueError, 'references missing image'):
+            self.verify(fixture(reference='not-in-images'))
+
+    def test_no_bootable_image_ref_rejected(self):
+        with self.assertRaisesRegex(ValueError, 'no bootable firmware/kernel'):
+            self.verify(fixture(include_kernel_ref=False))
 
     def test_bad_entry_rejected(self):
         with self.assertRaisesRegex(ValueError, 'entry outside'):

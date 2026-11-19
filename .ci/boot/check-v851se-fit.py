@@ -132,6 +132,43 @@ def image_bytes(tree: Fdt, node: int) -> bytes:
     return tree.data[absolute:absolute + size]
 
 
+def fit_default_configuration(tree: Fdt, images: list[int]) -> dict[str, int]:
+    """Verify default FIT configuration references actual image nodes.
+
+    This proves names/relations, not a specific board's SPL match algorithm;
+    the selected configuration can differ at runtime with board compatibles.
+    """
+    image_names = {tree.name(node) for node in images}
+    configs = tree.path('/configurations')
+    options = {tree.name(node): node for node in tree.children(configs)}
+    if not options:
+        raise ValueError('FIT has no configurations')
+    default = textprop(tree.prop(configs, 'default'), 'FIT default configuration')
+    if default not in options:
+        raise ValueError('FIT default configuration does not exist')
+    selected = options[default]
+    seen: set[str] = set()
+    for field in ('kernel', 'firmware', 'fdt', 'ramdisk', 'fpga', 'loadables'):
+        raw = tree.prop(selected, field)
+        if raw is None:
+            continue
+        if not raw.endswith(b'\x00') or raw.startswith(b'\x00'):
+            raise ValueError(f'invalid FIT configuration {field} reference')
+        try:
+            paths = [value.decode('ascii') for value in raw[:-1].split(b'\x00')]
+        except UnicodeDecodeError as exc:
+            raise ValueError(f'invalid FIT configuration {field} reference') from exc
+        for name in paths:
+            if not name or name not in image_names:
+                raise ValueError('FIT configuration references missing image')
+            seen.add(name)
+    if not any(tree.prop(selected, name) is not None
+               for name in ('firmware', 'kernel', 'loadables')):
+        raise ValueError('FIT configuration has no bootable firmware/kernel')
+    return {'default_configuration_refs_checked': len(seen),
+            'default_configuration_is_only_runtime_candidate': True}
+
+
 def memory_ranges(tree: Fdt, image_nodes: list[tuple[int, bytes]]) -> dict[str, object]:
     # FIT payload load addresses are a *build-time requirement*, not a proof
     # that the running SPL U-Boot/kernel will use/retain these ranges.
@@ -216,16 +253,15 @@ def verify_fit(data: bytes, config: str, library: str | None = None) -> dict[str
             algorithms.add(algo)
             hashes += 1
         checked.append((node, payload))
-    # Configuration existence matters: no firmware/OS selection can proceed
-    # without /configurations. Do not make promises about SPL's selected image.
-    configs = tree.path('/configurations')
-    if not list(tree.children(configs)):
-        raise ValueError('FIT has no configurations')
+    # This is the default configuration, not a guarantee that the runtime
+    # board/SPL compatible selector chooses it.
+    references = fit_default_configuration(tree, image_nodes)
     memory = memory_ranges(tree, checked)
     return {'fit_contract': 'PASS (libfdt and all payload hashes)',
             'fit_bytes': len(data), 'fdt_bytes': tree.total,
             'image_count': len(checked), 'hash_count': hashes,
             'algorithms': sorted(algorithms), 'memory': memory,
+            'configuration': references,
             'signed_or_authenticated': False,
             'bootrom_or_spl_execution_verified': False, 'flashable': False}
 

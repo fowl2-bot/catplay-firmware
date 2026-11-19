@@ -55,7 +55,7 @@ class MkimageFitTests(unittest.TestCase):
   };
   configurations {
     default = "conf-1";
-    conf-1 { kernel = "kernel-1"; };
+    conf-1 { description = "Synthetic host-only config"; kernel = "kernel-1"; };
   };
 };
 '''.replace('COMPRESSION', compression))

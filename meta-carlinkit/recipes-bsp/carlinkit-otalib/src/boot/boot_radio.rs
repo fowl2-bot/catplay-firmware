@@ -29,8 +29,15 @@ impl BootRadio {
     pub fn boot_radio_early() {
         dmesg!("[boot] Starting early radio load");
 
-        // A seperate process that pre-starts parts of `boot_radio` that don't depend on /persist
-        let _ = SystemUtil::run_shell("/etc/init.d/dbus-1 start &");
+        // Start D-Bus independently of radio enumeration, but wait for the
+        // *real* init-script exit in this helper so failures reach the log.
+        // A backgrounded shell (`... start &`) reports only that the shell
+        // managed to fork, not whether dbus-1 actually started.
+        if let Some(_fork_guard) = SystemUtil::fork_guard() {
+            if let Err(err) = start_early_dbus(SystemUtil::run_shell) {
+                dmesg!("[boot] Early D-Bus start failed: {err}");
+            }
+        }
 
         match Radio::detect_or_timeout(Duration::from_secs(5)) {
             Radio::AIC8800D80 => {
@@ -236,6 +243,15 @@ mod runtime_ap_address_tests {
     }
 }
 
+/// Keep the actual early D-Bus service command visible and report its exit
+/// status. The caller runs it in an isolated boot helper, not on the boot
+/// thread, so a slow init script cannot prevent WLAN enumeration.
+fn start_early_dbus(
+    launch: impl FnOnce(&str) -> Result<(), &'static str>,
+) -> Result<(), &'static str> {
+    launch("/etc/init.d/dbus-1 start")
+}
+
 /// Bounded startup races: do not launch bluetoothd before D-Bus exists or
 /// claim success when init scripts exit nonzero. Running in a forked boot
 /// helper keeps Wi-Fi AP setup independent of delayed D-Bus startup.
@@ -261,7 +277,20 @@ fn start_bluez_when_bus_ready(
 
 #[cfg(test)]
 mod runtime_bluez_boot_tests {
-    use super::start_bluez_when_bus_ready;
+    use super::{start_bluez_when_bus_ready, start_early_dbus};
+
+    #[test]
+    fn early_dbus_waits_for_real_init_script_status_not_background_shell() {
+        assert_eq!(start_early_dbus(|cmd| {
+            assert_eq!(cmd, "/etc/init.d/dbus-1 start");
+            Err("init script failed")
+        }), Err("init script failed"));
+        assert_eq!(start_early_dbus(|cmd| {
+            assert_eq!(cmd, "/etc/init.d/dbus-1 start");
+            Ok(())
+        }), Ok(()));
+    }
+
     use core::cell::Cell;
 
     #[test]

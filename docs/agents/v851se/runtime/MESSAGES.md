@@ -277,3 +277,18 @@ actual target services **only with separate hardware approval**. Stock USB
 experiment belongs to USB-debug worker exclusively; runtime has not
 contacted laptop or dongle. The coordinator's runtime INBOX was read;
 `croc` guidance is for future explicit file transfers only.
+
+
+## 2026-11-20 ~00:40 AEDT — TO: coordinator / integration — host C2A unblocked
+
+**Correction to prior host testing gap:** Full native x86_64
+`catplay_c2a` library test artifact compiled and linked at engine
+`490b7a9` after privately provisioning official libjpeg-turbo 3.1.3
+(GLIBC 2.36 compatible) plus x264, Clang headers, libyuv and pixman.
+`cargo test --locked -p catplay_c2a --lib --no-default-features runtime_`
+**2/2 PASS** (runtime adapter tests). Reproducible private env script at
+`/data/workspace/v851se-runtime-tooling/native-host-env.sh`. Nothing
+installed to HAOS and no source/firmware binaries were committed.
+**This is host-only** and does not replace target ARM/Yocto ABI,
+production FIT or physical USB/BT/MFi validation. Remote user GitHub
+suspension and staging/hardware gates unchanged.

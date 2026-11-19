@@ -1,0 +1,209 @@
+# One bounded, user-approved stock V851SE volatile USB/ADB trial.
+# Runs independently on Windows PowerShell 7 (not through WSL during Wi-Fi switch).
+# Host Wi-Fi guard is a separate Windows process. On-target watchdog is separate.
+param(
+ [switch]$Execute,
+ [switch]$WifiGuard,
+ [string]$RunId,
+ [string]$HomeProfile,
+ [string]$TargetScript,
+ [string]$TargetProfile='VehiConn_5CCD',
+ [string]$WifiInterface='WiFi',
+ [int]$GuardDelaySeconds=165
+)
+$ErrorActionPreference='Stop'
+$ip='192.168.50.100';$device="$ip`:5555";$remote='/tmp/catplay-g1-volatile-once.sh'
+$root=Join-Path $env:TEMP 'carlinkit-diag-reports'
+$null=New-Item -ItemType Directory -Force -Path $root
+if(-not $RunId){$RunId=[DateTime]::UtcNow.ToString('yyyyMMddTHHmmssZ')+'-g1-once'}
+$log=Join-Path $root "g1-$RunId.log"
+$marker=Join-Path $root "g1-$RunId-wifi-restored.marker"
+$adb=Join-Path $env:TEMP 'carlinkit-platform-tools\platform-tools\adb.exe'
+function Log([string]$message){
+ $line='[{0}] {1}' -f [DateTime]::Now.ToString('yyyy-MM-dd HH:mm:ss'),$message
+ Add-Content -LiteralPath $log -Value $line -Encoding UTF8
+ Write-Host $line
+}
+function WlanProfile {
+ $text=netsh wlan show interfaces | Out-String
+ if($LASTEXITCODE -ne 0){throw 'Windows WLAN inspection failed'}
+ $m=[regex]::Match($text,'(?m)^[ \t]*Profile[ \t]*:[ \t]*(.+?)[ \t]*$')
+ if(-not $m.Success){return ''}
+ return $m.Groups[1].Value.Trim()
+}
+function ConnectWlan([string]$profile){
+ $null=netsh wlan connect name="$profile" interface="$WifiInterface"
+ return ($LASTEXITCODE -eq 0)
+}
+function WaitWlan([string]$profile,[bool]$RequireDongle,[int]$seconds){
+ $deadline=[DateTime]::UtcNow.AddSeconds($seconds)
+ do {
+  if((WlanProfile) -eq $profile){
+   if(-not $RequireDongle){return $true}
+   $ips=@(Get-NetIPAddress -InterfaceAlias $WifiInterface -AddressFamily IPv4 -ErrorAction SilentlyContinue | ForEach-Object IPAddress)
+   if(@($ips | Where-Object {$_ -like '192.168.50.*'}).Count -gt 0){return $true}
+  }
+  Start-Sleep -Seconds 2
+ }while([DateTime]::UtcNow -lt $deadline)
+ return $false
+}
+function Port([int]$port){
+ $c=[System.Net.Sockets.TcpClient]::new()
+ try{
+  $a=$c.BeginConnect($ip,$port,$null,$null)
+  if(-not $a.AsyncWaitHandle.WaitOne(1000)){return $false}
+  $c.EndConnect($a);return $true
+ }catch{return $false}finally{$c.Dispose()}
+}
+function RunAdb([string]$arguments,[int]$timeoutMs=7000){
+ $p=[System.Diagnostics.Process]::new()
+ $p.StartInfo.FileName=$adb;$p.StartInfo.Arguments=$arguments
+ $p.StartInfo.UseShellExecute=$false;$p.StartInfo.CreateNoWindow=$true
+ $p.StartInfo.RedirectStandardOutput=$true;$p.StartInfo.RedirectStandardError=$true
+ try{
+  $null=$p.Start()
+  if(-not $p.WaitForExit($timeoutMs)){
+   try{$p.Kill($true)}catch{}
+   return @{code=-1;output='timeout'}
+  }
+  $output=$p.StandardOutput.ReadToEnd()
+  $errorOutput=$p.StandardError.ReadToEnd()
+  return @{code=$p.ExitCode;output=($output+$errorOutput)}
+ }catch{return @{code=-2;output='execution-error'}}finally{$p.Dispose()}
+}
+function CgiStartAdbd {
+ $uri="http://$ip/cgi-bin/submition.cgi?filename=a;adbd&"
+ $req=[System.Net.HttpWebRequest][System.Net.WebRequest]::Create($uri)
+ $req.Method='POST';$req.Proxy=$null;$req.AllowAutoRedirect=$false
+ $req.ContentType='application/x-www-form-urlencoded';$req.Timeout=3500;$req.ReadWriteTimeout=3500;$req.ContentLength=1
+ try{
+  $s=$req.GetRequestStream();try{$s.Write([byte[]](120),0,1)}finally{$s.Dispose()}
+  $res=$req.GetResponse();try{return 'http-response'}finally{$res.Dispose()}
+ }catch{return 'http-failed-or-timeout'}
+}
+function CgiStopTemporaryAdbd {
+ $uri=('http://{0}/cgi-bin/submition.cgi?filename=a;killall'+'$'+'{{IFS}}adbd&') -f $ip
+ $req=[System.Net.HttpWebRequest][System.Net.WebRequest]::Create($uri)
+ $req.Method='POST';$req.Proxy=$null;$req.AllowAutoRedirect=$false
+ $req.Timeout=3000;$req.ReadWriteTimeout=3000;$req.ContentLength=1
+ try{
+  $stream=$req.GetRequestStream();try{$stream.Write([byte[]](120),0,1)}finally{$stream.Dispose()}
+  $res=$req.GetResponse();try{return 'http-response'}finally{$res.Dispose()}
+ }catch{return 'http-failed-or-timeout'}
+}
+function VerifyUsbIpd {
+ $text=(usbipd.exe list | Out-String)
+ if($LASTEXITCODE -ne 0){throw 'usbipd unavailable'}
+ if($text -notmatch '(?m)^1-2\s+05ac:12a8\s+.*\bAttached\b'){
+  throw 'Exact physical USBIPD baseline missing: 1-2 05ac:12a8 Attached'
+ }
+}
+function RestoreHome([string]$profile){
+ for($i=0;$i -lt 3;$i++){
+  $null=ConnectWlan $profile
+  if(WaitWlan $profile $false 20){return $true}
+ }
+ return $false
+}
+if($WifiGuard){
+ if(-not $HomeProfile){throw 'WifiGuard needs original profile'}
+ Log "Independent host Wi-Fi guard armed: $GuardDelaySeconds seconds"
+ Start-Sleep -Seconds $GuardDelaySeconds
+ if(Test-Path -LiteralPath $marker){Log 'Main process restored Wi-Fi';exit 0}
+ if((WlanProfile) -eq $HomeProfile){Log 'Home Wi-Fi already active';exit 0}
+ $ok=RestoreHome $HomeProfile
+ Log "Guard restoration status=$ok"
+ exit $(if($ok){0}else{3})
+}
+if(-not (Test-Path -LiteralPath $adb)){throw 'Windows adb.exe missing'}
+if(-not (Test-Path -LiteralPath $TargetScript)){throw 'Approved volatile target shell script missing'}
+if($TargetScript -notlike '*.sh'){throw 'Not a shell script'}
+$original=WlanProfile
+if(-not $original -or $original -eq $TargetProfile){throw 'Home profile unknown or already on dongle Wi-Fi'}
+if(-not ((netsh wlan show profiles | Out-String) -match [regex]::Escape($TargetProfile))){throw 'Saved dongle Wi-Fi profile missing'}
+VerifyUsbIpd
+Log "Validated home profile, dongle profile, target script and physical USB 1-2 attachment. mode=$(if($Execute){'execute'}else{'dry-run'})"
+if(-not $Execute){Log 'Dry-run completed; no Wi-Fi, target or USB writes';exit 0}
+$started=$false;$restored=$false;$launched=$false;$preflight=$false;$temporaryAdbd=$false;$stockReturn=$false
+try{
+ $shell=(Get-Command pwsh.exe).Source
+ $args=@('-NoLogo','-NoProfile','-File',('"'+$PSCommandPath+'"'),'-WifiGuard','-RunId',$RunId,'-HomeProfile',('"'+$original+'"'),'-GuardDelaySeconds',"$GuardDelaySeconds")
+ $guard=Start-Process -FilePath $shell -ArgumentList $args -WindowStyle Hidden -PassThru
+ if(-not $guard -or -not $guard.Id){throw 'Could not start detached Windows Wi-Fi guard'}
+ $started=$true
+ Log "Detached Windows watchdog PID=$($guard.Id)"
+ $null=ConnectWlan $TargetProfile
+ if(-not (WaitWlan $TargetProfile $true 58)){throw 'Dongle Wi-Fi association failed'}
+ Log 'Dongle Wi-Fi associated'
+ if(-not (Port 80)){throw 'Dongle HTTP unreachable'}
+ $server=RunAdb 'start-server' 10000
+ if($server.code -ne 0){throw 'Windows ADB server failed to start'}
+ if(-not (Port 5555)){
+  $out=CgiStartAdbd
+  $temporaryAdbd=$true
+  Log "One approved volatile TCP adbd activation: $out"
+  $found=$false
+  for($i=0;$i -lt 14;$i++){
+   if(Port 5555){$found=$true;break}
+   Start-Sleep -Milliseconds 500
+  }
+  if(-not $found){throw 'TCP ADB did not open after single approved activation'}
+ }
+ $c=RunAdb "connect $device" 9000
+ Log "ADB connect exit=$($c.code)"
+ $state=RunAdb "-s $device get-state" 4500
+ if($state.code -ne 0 -or $state.output.Trim() -ne 'device'){throw 'TCP ADB device state not ready'}
+ Log 'TCP ADB device ready'
+ $push=RunAdb ("-s {0} push `"{1}`" {2}" -f $device,$TargetScript,$remote) 9000
+ if($push.code -ne 0){throw 'Failed to stage RAM-only target script'}
+ $chk=RunAdb "-s $device shell sh $remote preflight" 7000
+ if($chk.output -notmatch 'V851SE_G1_PREFLIGHT_OK'){
+  Log "Target preflight refused: $($chk.output.Trim() -replace '[^A-Za-z0-9_\-]','')"
+  throw 'Target stock UDC/FFS/tmpfs/daemon preflight failed (no USB change)'
+ }
+ $preflight=$true
+ Log 'Target preflight PASS: stock kernel, sole owner, tmpfs, single daemon and tools'
+ VerifyUsbIpd
+ # Remote script is launched by nohup into /tmp with its own independent
+ # 38-second watchdog; host remains responsible for observing recovery.
+ $launchArgs=('-s {0} shell "nohup sh {1} start >/tmp/catplay-g1-launch.log 2>{2} < /dev/null &' -f $device,$remote,'/tmp/catplay-g1-launch.err') + '"'
+ $launch=RunAdb $launchArgs 3000
+ $launched=$true
+ Log "Single target volatile trial launch attempted, adb-status=$($launch.code). This is not proof of execution"
+ $begin=[DateTime]::UtcNow
+ for($n=1;$n -le 9;$n++){
+  Start-Sleep -Seconds 5
+  $usbipd=(usbipd.exe list | Out-String)
+  $identified=@($usbipd -split "`n" | Where-Object {$_ -match '1-2\s+' -or $_ -match '18d1:d002' -or $_ -match '05ac:12a8'})
+  Log "OBSERVE+$($n*5)s usbipd-target-lines=$($identified.Count) stock-present=$($usbipd -match '05ac:12a8') usb-adb-identity=$($usbipd -match '18d1:d002')"
+  $ds=RunAdb 'devices' 2000
+  $transport=($ds.output -split "`n" | Where-Object {$_ -match '\sdevice\s*$' -and $_ -notmatch '192\.168\.50\.100:5555'})
+  Log "OBSERVE+$($n*5)s adb-cli-status=$($ds.code) candidate-usb-transport=$([bool]$transport)"
+ }
+ # Confirm stock only after the target timed restore window has elapsed.
+ $usbEnd=(usbipd.exe list | Out-String)
+ $stockReturn=($usbEnd -match '1-2\s+05ac:12a8')
+ Log "End-of-trial stock USBIPD identity=$stockReturn"
+ if(Port 5555){
+  $c=RunAdb "connect $device" 5500
+  $state=RunAdb "-s $device get-state" 4000
+  if($state.output.Trim() -eq 'device'){
+   Log 'TCP ADB returned after bounded trial'
+   $t=RunAdb "-s $device shell cat /tmp/catplay-volatile-g1-once/log" 5000
+   # Private target trace belongs only in private Windows logs.
+   Add-Content -LiteralPath $log -Value "PRIVATE_TARGET_TRACE_BEGIN`n$($t.output)`nPRIVATE_TARGET_TRACE_END" -Encoding UTF8
+  }
+ }
+} catch {Log "EXPERIMENT_STOP: $($_.Exception.Message)"}
+finally{
+ if($temporaryAdbd -and -not $launched -and (WlanProfile) -eq $TargetProfile){
+  Log "Aborted before USB trial: temporary TCP adbd stop request=$(CgiStopTemporaryAdbd)"
+ }
+ $restored=RestoreHome $original
+ if($restored){Set-Content -LiteralPath $marker -Value 'home wifi restored' -Encoding UTF8}
+ Log "FINISHED launch_attempt=$launched target_preflight=$preflight home_wifi_restored=$restored host_guard=$started"
+}
+if(-not $restored){exit 3}
+if(-not $preflight){exit 2}
+if(-not $stockReturn){exit 4}
+exit 0

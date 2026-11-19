@@ -65,6 +65,12 @@ def seed_downloads(
 ) -> tuple[str, str]:
     """Return (result, SHA); never retain/replace a download without a match."""
     downloads.mkdir(parents=True, exist_ok=True)
+    # BitBake quarantines bad downloads as *_bad-checksum_<sha>. They came
+    # from the redirected/retired primary URL and must not be saved back to
+    # Actions cache on each retry. Limit cleanup to this one pinned basename.
+    for rejected in downloads.glob(f"{FILENAME}_bad-checksum_*"):
+        if rejected.is_file() and not rejected.is_symlink():
+            rejected.unlink()
     target = downloads / FILENAME
     if target.exists():
         digest = sha256_file(target)

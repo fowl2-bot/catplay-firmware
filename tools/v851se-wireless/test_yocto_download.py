@@ -64,6 +64,17 @@ class VerifiedSourceTest(unittest.TestCase):
             seed_downloads(self.root, expected_sha256=self.expected, sources=("broken",), fetch=fail)
         self.assertEqual([], list(self.root.iterdir()))
 
+    def test_discard_only_known_bad_zlib_quarantines(self):
+        (self.root / (FILENAME + "_bad-checksum_0123")).write_bytes(b"old rejected 404")
+        unrelated = self.root / "curl-elsewhere-bad-checksum"
+        unrelated.write_bytes(b"leave me alone")
+        (self.root / FILENAME).write_bytes(self.payload)
+        origin, _ = seed_downloads(self.root, expected_sha256=self.expected,
+                                   fetch=lambda *a: self.fail("cache valid; no network"))
+        self.assertEqual("verified-cache", origin)
+        self.assertEqual(b"leave me alone", unrelated.read_bytes())
+        self.assertEqual({FILENAME, unrelated.name}, {p.name for p in self.root.iterdir()})
+
     def test_wrong_recipe_sha_is_rejected(self):
         recipe = self.root / "zlib_1.3.2.bb"
         recipe.write_text('SRC_URI = "https://zlib.net/${BP}.tar.gz"\nSRC_URI[sha256sum] = "' + self.expected + '"\n')

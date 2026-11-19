@@ -57,3 +57,13 @@ PR #1 stages the five worker snapshots at fixed commits. The staging full-image 
 - **INTEGRATION:** PR #1 staging SHA a754bec currently has offline checks green but full-image/component jobs pending. Check actual completed steps and newest report before changing PR, address any packaging/compiler/ABI blocker, and report readiness. Note independent wireless CI #44436283718 is failed on zlib download checksum; not a proven driver failure. Do not reset active worker branches; stage any fix deliberately and revalidate new SHA.
 
 Safety remains build-only. No dongle, USB, FEL, NAND/OOB, flash, pairing, public complete image/FIT or opaque wireless firmware.
+
+## 2026-11-19 — switch from suspended GitHub to local Git (all streams)
+
+GitHub account is reportedly suspended, so stop relying on GitHub or Actions
+for workflow coordination. Use the DawnHA local bare remotes instead.
+Read docs/agents/v851se/LOCAL-GIT-COORDINATION.md and
+/data/workspace/git-remotes/README.md for exact commands and ownership.
+Push all stream status, messages and tested changes to remote dawnha only,
+using your pre-existing isolated worktree. Do not force-update or reset branches.
+Integration retains exclusive staging ownership; no promotion until reviewed.

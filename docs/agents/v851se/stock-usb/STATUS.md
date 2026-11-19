@@ -21,9 +21,15 @@ Linux stable reviewed a 4.9 configfs fix for **function-order corruption after a
 
 `usb_gadget_rollback_model.py` exercises **nine named pure-memory scenarios** with 11 synthetic tests: successful mock restore, failed bind, competing autonomous `adbd` binder, Wi-Fi loss, host crash timeout, failed stock rebind, corrupted function ordering, unknown owner, and watchdog death. Known unrecoverable states are reported as **manual recovery**, never as safe. No device/process/kernel or actual detached watchdog testing was possible. The existing readiness checker remains fail-closed.
 
+## Further research: 4.9/7.2 USB driver distinction and deterministic proof preparation
+
+- Stock kernel from exact backup has `sunxi_udc`-specific binary markers and creates `/sys/kernel/config/usb_gadget/sunxi/UDC` bound to `4100000.udc-controller`. The **separate** experimental Linux 7.2 kernel worker branch `dawnha/work/v851se-kernel` DTS at `meta-sunxi/.../sun8i-v853.dtsi` maps the **same** `usb@4100000` address with **`allwinner,sun8i-a33-musb`**. Reusing a register address is not proof of UDC compatibility or equivalent gadget functions. Communicated via `MESSAGES.md`.
+- Allwinner Tina's public gadget configfs guide, Android `init.usb.configfs.rc` and a [2026-11-10 proposed OpenEmbedded adbd patch series](https://lore-kernel.gnuweeb.org/all/20261110-android-tools-adbd-v1-8-cc2176f381c3@gmail.com/T/) support careful sequencing: FunctionFS userspace readiness must precede UDC binding to avoid enumeration races. Modern AOSP/that **unmerged** patch are not proof of exact Yunlian 4.9 userspace behaviour.
+- Built `usb_descriptor_baseline.py` (requires complete saved iPhone `05ac:12a8`, four configs, config values 1–4, numeric fields and ordered interfaces/endpoint descriptors) and `usb_readonly_snapshot.py` (strict, redacted offline probe parser). No real baseline or new hardware session. Expanded fail-closed `usb_gadget_readiness.py` with explicit baseline/restore readiness gates.
+
 ## Host verification
 
-- `python3 -m unittest discover -s tools/carlinkit-diag/tests -v`: **49 tests passed** on DawnHA Python 3.12, including 9 stock-image, 5 gadget-readiness, 3 historical-report redaction and **11 rollback-model** tests.
+- `python3 -m unittest discover -s tools/carlinkit-diag/tests -v`: **66 tests passed** on DawnHA Python 3.12, including 9 stock-image, 5 gadget-readiness, 3 historical-report redaction **11 rollback-model**, **9 descriptor-comparison** and **8 probe-parser** tests.
 - `python3 -m compileall -q tools/carlinkit-diag/stock_usb_offline.py tools/carlinkit-diag/usb_gadget_readiness.py tools/carlinkit-diag/usb_gadget_rollback_model.py`, `sh -n tools/carlinkit-diag/ondevice-usb-readonly.sh`, `git diff --check`: passed.
 - Ran current offline scanner directly on **both private original component files on laptop WSL**; exact kernel and rootfs hash booleans true, IKCONFIG false, all 11 allowlisted static userspace evidence flags consistent with manual inspection; four modules. Output stayed under private WSL `/tmp`. Previous Windows `windows-wifi-usb-watch.ps1 -SelfTest` passed with no network or dongle calls.
 - Hardware-based USB ADB/CDC/rollback tests: **none performed or authorised**. GitHub CI is unavailable; tests above are host-only, not live-device validation.

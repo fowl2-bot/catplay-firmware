@@ -18,7 +18,7 @@ class ReadinessTests(unittest.TestCase):
         self.assertTrue(result["blocked"])
         self.assertEqual(result["effect"], "none")
         self.assertFalse(result["device_commands"])
-        self.assertGreaterEqual(len(result["blockers"]), 12)
+        self.assertGreaterEqual(len(result["blockers"]), 14)
 
     def complete_input(self):
         return {**{key: True for key, _ in checker.CHECKS},

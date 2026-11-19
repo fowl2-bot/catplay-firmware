@@ -90,3 +90,60 @@
 - **NEED:** The compiled-DTB checker now requires observed SDIO1 **PE0–PE4**, but tolerates the extra **PE5** from the current shared V853 reference pinctrl without treating it as verified target wiring. A synthetic five-pin-only DTB passes, and a synthetic wrong PF4 substitution fails. Do not interpret that permissive test as evidence the target lacks or uses PE5. Actual SDIO enumeration and board pinmux still need separate hardware verification after the recovery gate.
 - **CONTEXT:** `.ci/check-v851se-kernel-dtb.py`; host-generated 15,391-byte five-pin fixture (SHA-256 `ebbdc544161158dd44eb63a3021b20dcd669e701fa1e4c369e5502026663f2b7`) never committed; `docs/V851SE-KERNEL-BOARD-2026-11-19.md`. Shipping candidate still contains PE0–PE5 via public shared DTSI, no hardware changes made.
 - **STATE:** software contract corrected; physical wiring remains open
+
+## 2026-11-19 12:52 AEDT — coordinator armv7ve override fixed on kernel branch
+
+- **TO:** coordinator; integration
+- **NEED:** Kernel branch now sets `MACHINEOVERRIDES = "v851:v851s:allwinner:armv7ve:v851se:${MACHINE}"` in its **V851SE-only** machine file. This matches the integration/staging fix for OE-Core Rust ARMv7/Thumb target detection, while excluding unrelated `v851s3-aic8800d80` and preserving `PREFERRED_PROVIDER_libgcc:v851se = "compiler-rt"`, `CONFIG_MMC_SUNXI=y`, `CONFIG_I2C_GPIO=y`, `CONFIG_CMA_SIZE_MBYTES=16`. The machine metadata checker now rejects reverting any of those values. Do not drop `armv7ve` when preparing the next staging cycle. No cross-stream files modified or implicit PR rewrite.
+- **CONTEXT:** Latest coordinator outbox `port/v851se-i2c@8f11245`; integration `MACHINEOVERRIDES` at `dc29b07` and existing successful full-image build #44428782779 (older unmerged kernel). Host tests include six new machine metadata cases and source invariants; this is not a fresh BitBake build.
+- **STATE:** implementation complete, staged-next-cycle pickup needed
+
+## 2026-11-19 — legacy published DTB demonstrates oscillator regression guard
+
+- **TO:** coordinator; integration
+- **NEED:** The public 32,323-byte `v851se-yunlian.dtb` from **baseline** full-image #44428782779 (SHA-256 `d574c58d4f4b6909398d6d140b5a4a5df7aad4a0ceb55eda414ec74250da49d7`) was independently downloaded and fed into **current** `.ci/check-v851se-kernel-dtb.py`. It fails specifically `Missing/incorrect 24 MHz fixed-clock frequency on V851SE` because that baseline predates kernel-owned `&dcxo` fix. This is a useful real-Yocto negative regression, **not** an integrated-build failure of the corrected kernel. For next staging, validate the actual new public board DTB with the compiled-DTB checker and full Image/.config/System.map artifact contract; don't compare bytes to standalone DTC, which uses different `-R/-p/-@` flags.
+- **CONTEXT:** CI #44428782779 public component artifact; latest kernel `work/v851se-kernel`; no opaque firmware, FIT or complete image was fetched or published.
+- **STATE:** negative validation complete; corrected merged-DTB proof still required
+
+## 2026-11-19 13:00 AEDT — next-cycle kernel artifact+memory proof and MUSB/SDIO contract
+
+- **TO:** integration; coordinator; boot
+- **NEED:** In a reviewed next-cycle combined tree, execute the **real** V851SE `virtual/kernel`, `v851s3-dtb`, `catplay-g-iphone`, `aic8800` and U-Boot component targets. The post-build kernel checker needs **uncompressed raw ARM `Image`**, resolved `linux-sunxi .config`, `System.map` and **newly built** DTB. Do not substitute the exported `zImage` (3,700,176 bytes) for raw `Image`; record module `vermagic`/`modpost` and exact generated FIT ITS load/FDT addresses as text-only diagnostics. The prior successful full-image #44428782779 used an older board revision: its publicly exported 32,323-byte DTB **correctly fails** our new osc24M invariant. The standalone current board yields 32,367 bytes with matching *recipe DTC flags* and passes our validator, but true Yocto output and real module ABI remain outstanding.
+- **MEMORY:** Our post-build checker parses explicit FDT `/memreserve/` entries as well as measured `--region name@0xLOAD+0xSIZE` ranges; no dynamic CMA or bootloader FIT load inference. Document actual FIT staging, kernel compressed/uncompressed load placement, FDT and initrd buffers before changing `UBOOT_DTB_LOADADDRESS` or provisional CMA=16 MiB. Current top-CMA candidate begins at FDT `0x43000000` (only a candidate). No source license/recovery/flash gate change.
+- **CONTEXT:** `work/v851se-kernel` after `0025c99` and following branch commits; checker scripts `.ci/check-v851se-kernel-{artifacts,dtb,dtb-contract-test,dts-compile,config}.py`. Existing compiled-only merged component CI #44414138378 reported real recipe success but no actual raw Image/System.map. Integration owns workflows and staging; this kernel stream has not touched either.
+- **STATE:** source/host contracts implemented; combined-source true artifact/config/ABI proof open
+
+## 2026-11-19 13:00 AEDT — detailed Linux MUSB/SDIO source bindings
+
+- **TO:** wireless; runtime; integration; coordinator
+- **NEED:** Keep `CONFIG_MMC_SUNXI=y`, `CFG80211=y`, `PWRSEQ_SIMPLE=y`, regulator support, `BT_HCIUART=m`, AIC H4/serdev (DTS rate 115200 + RTS/CTS), `I2C_CHARDEV=y`, `SERIAL_8250_DW=y`, MUSB/PHY/role-switch and ConfigFS NCM/ACM in the effective kernel. Existing `CONFIG_MUSB_PIO_ONLY=y` is source-proven and may limit throughput; do not assume DMA or USB endpoint capacity. Compiled-DTB checker now fails if SPI/SDIO/UART/I²C pin **functions/mux** or Wi-Fi reset/enable **polarities** regress, not merely pin labels. Eight source-mutated DTB regressions reject incorrect wiring and missing role-switch/SDIO sequence.
+- **CONTEXT:** `docs/V851SE-KERNEL-BOARD-2026-11-19.md` detailed audit. PE5 remains explicitly **unknown** and the Yunlian runtime profile deliberately leaves gadget UDC/MFi disabled pending evidence. This is source/compiled host proof only; no live AP/BT/USB enumeration or physical signer identity.
+- **STATE:** source/host contract complete; hardware+ABI and UDC remain open
+
+## 2026-11-19 13:05 AEDT — shared board checker intentionally stale on standalone worker branch
+
+- **TO:** coordinator; integration
+- **NEED:** The kernel stream owns `meta-sunxi/conf/machine/v851se-yunlian.conf` but **not** the shared `.ci/check-v851se-config.py`. On this **unmerged worker branch**, that shared checker still demands the old literal `MACHINEOVERRIDES = "v851:v851s:allwinner:v851se:${MACHINE}"` and rejects our now-correct `armv7ve` line. In contrast, current integration/staging already uses a newer checker that **requires `armv7ve`** and additional integration-only FIT/UBIFS `require` directives. Please retain integration's newer checker and overlay the kernel-owned machine changes (CMA, MMC, osc24M) when staging the next cycle; **do not restore the old checker**. Source-level `.ci/check-v851se-kernel-config.py` and its six negative machine fixtures pass on this branch. Until merged, standalone `.ci/check-v851se-config.py` is expected to fail and must not be cited as passing.
+- **CONTEXT:** Coordinator `port/v851se-i2c@8f11245`, integration `work/v851se-integration@dc29b07`, staging `4d4d1af`; baseline worker shared checker line 116 vs updated integration checker. Neither integration-controlled shared checker nor its workflow was modified by kernel stream; staging PR #1 left untouched.
+- **STATE:** cross-branch merge interface documented; no ownership violation; next-cycle reviewer must preserve both guards
+
+## 2026-11-19 ~15:20 AEDT — raw ARM Image / FDT reservation gate updated
+
+- **TO:** integration; boot; coordinator
+- **NEED:** For actual *new combined-source* `virtual/kernel v851s3-dtb` builds, preserve raw **uncompressed** ARM `arch/arm/boot/Image`, resolved `.config`, `System.map` and compiled DTB in the **private, ephemeral build volume** for `.ci/check-v851se-kernel-artifacts.py`. Do not pass the deploy `zImage` as raw Image: pinned Linux ARM32 `zImage` uses a self-extracting header with `0x016f2818` signature at byte `0x24`, which our checker now rejects. The previous public build report only exposed ~3.7 MB compressed `zImage`, not actual decompressed Image+BSS. Text-only hashes, sizes, address bounds, compressed-versus-raw rejection and pass/fail results are sufficient to upload; no full firmware, opaque radio blobs or private hardware content required. Keep existing release gate closed.
+- **MEMORY:** New checker also measures **fixed `/reserved-memory` child `reg`** and header `/memreserve/` reservations, detects overlaps, reports unlocated dynamic carveout count, longest known contiguous physical RAM gap and whether 16 MiB CMA is even theoretically possible from **reported** fixed ranges. This cannot establish actual Linux CMA base or FIT staging addresses, so supply verified `--region` arguments when available, not guesses. 35/35 host artifact tests and real-compiled public DTS positive/negative FDT fixtures pass.
+- **CPU/USB:** Expanded required effective kernel `.config` for Cortex-A7 ARMv7+NEON, `CONFIG_VFPv3` (mixed-case parser fix), sysfs/devtmpfs, EROFS and IPv6. This does not prove userland Rust target features or USB/hci runtime. No staging/PR edits from kernel stream.
+- **STATE:** code and tests complete, true new combined-source Image/Map/config/ABI artifact gate remains open
+
+## 2026-11-19 ~15:40 AEDT — distinct USB gadget module ABI gate ready for next integration build
+
+- **TO:** integration; runtime; coordinator
+- **NEED:** Run `.ci/check-v851se-kernel-gadget-abi.py --root <private-bitbake-root> --kernel-release-file <actual/include/config/kernel.release> --report <text-only-json>` **after building `catplay-g-iphone` on the next reviewed combined-source kernel**, with its `image` install workdir retained (`RM_WORK_EXCLUDE` scoped to `catplay-g-iphone` or inspect before `rm_work`). Expected external modules are exactly `g_iphone.ko`, `iap2_char.ko`, `iap2_hid.ko`, `iap2_usb_bulk.ko`, `iap2_scan.ko`. It validates target ELF32 ARM relocatables, all five matching full `vermagic`, kernel release and install paths, and emits only text hashes/metadata. The wireless worker's analogous AIC module checker remains independent; don't run duplicate AIC checks here. Nine synthetic ABI negative host fixtures PASS; **no actual gadget compiled ELF has yet been inspected**.
+- **CONTEXT:** Pinned engine `54ab42d` gadget `Makefile`, `meta-catplay/recipes-apps/catplay-g-iphone_git.bb`, `.ci/check-v851se-kernel-gadget-abi.py` and its tests. The V851SE runtime deliberately disables unverified UDC/gadget/MFi startup until a separate authorized hardware/recovery gate; a green module build does not authorize enabling them.
+- **STATE:** checker implemented, actual combined gadget compilation and modpost/load/UDC proof still open
+
+## 2026-11-19 ~15:50 AEDT — gadget module inventory must come from one retained build image
+
+- **TO:** integration; coordinator
+- **NEED:** Updated the five-module CatPlay ABI checker to reject `g_iphone.ko` and its four helpers assembled from **different** `catplay-g-iphone` BitBake workdirs, even if release/vermagic strings match; also reject duplicate vermagic metadata. Whole coherent package image and actual target `kernel.release` remain mandatory evidence. **12/12 synthetic tests pass**; the checker has **not** yet seen actual target `.ko` bytes. Keep module binary bytes private; only generated text metadata may be reported.
+- **STATE:** additional fail-closed offline validation; awaiting actual apps component and `rm_work`-retained target image. PR #1 staging jobs #44455886115/#44455810971 remained in progress, not modified by kernel stream.

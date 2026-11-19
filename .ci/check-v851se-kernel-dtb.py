@@ -75,16 +75,24 @@ def check(dtb: Path) -> None:
     require(text(aliases['i2c3']) == '/soc/i2c@2502c00', 'TWI3 alias mismatch')
     gpio = enabled('/i2c-gpio')
     require(text(gpio['compatible']) == 'i2c-gpio', 'GPIO-I2C controller missing')
-    enabled('/soc/i2c@2502c00')
+    twi3 = enabled('/soc/i2c@2502c00')
+    require(ints(twi3['clock-frequency']) == (100000,),
+            'TWI3 source clock speed changed from observed 100 kHz')
+    require(ints(gpio['i2c-gpio,delay-us']) == (5,),
+            'PH13/PH14 software I2C delay setting changed')
 
     phandle_to_node = {ints(p['phandle'])[0]: p for p in nodes.values() if 'phandle' in p}
 
-    def pinctrl(path: str) -> tuple[str, ...]:
+    def pinctrl(path: str, expected_function: str, expected_mux: int) -> tuple[str, ...]:
         props = enabled(path)
         groups = []
         for phandle in ints(props['pinctrl-0']):
             pin_node = phandle_to_node.get(phandle)
             require(pin_node is not None, f'Missing pinctrl phandle in {path}')
+            require(text(pin_node.get('function', b'')) == expected_function,
+                    f'Wrong pinctrl function in {path}; expected {expected_function}')
+            require(ints(pin_node.get('allwinner,pinmux', b'')) == (expected_mux,),
+                    f'Wrong pinctrl mux in {path}; expected {expected_mux}')
             groups.extend(s.decode('ascii') for s in pin_node['pins'].split(b'\0') if s)
         return tuple(groups)
 
@@ -96,39 +104,44 @@ def check(dtb: Path) -> None:
     require(ints(gpio['scl-gpios']) == (pio_id, 7, 13, 6),
             'Software I2C SCL must remain PH13 open-drain')
 
-    require(pinctrl('/soc/i2c@2502c00') == ('PA8', 'PA9'), 'TWI3 wrong pins')
-    require(pinctrl('/soc/spi@4025000') == tuple(f'PC{i}' for i in range(6)),
+    require(pinctrl('/soc/i2c@2502c00', 'i2c3', 4) == ('PA8', 'PA9'), 'TWI3 wrong pins')
+    require(pinctrl('/soc/spi@4025000', 'spi0', 4) == tuple(f'PC{i}' for i in range(6)),
             'SPI0 NAND wrong pinctrl')
     # Public stock-FDT summary confirms PE0..PE4 only. The common V853 DTSI
     # currently also selects PE5; accept (but never assert) that extra pin.
     # A future evidence-backed PE5 removal should not fail this contract.
-    mmc_pins = pinctrl('/soc/mmc@4021000')
+    mmc_pins = pinctrl('/soc/mmc@4021000', 'sdc1', 6)
     require(mmc_pins in (tuple(f'PE{i}' for i in range(5)),
                          tuple(f'PE{i}' for i in range(6))),
             'SDIO1 must keep observed PE0-PE4; reference PE5 is unverified')
     require(ints(enabled('/soc/mmc@4021000')['bus-width']) == (4,),
             'SDIO1 bus width changed')
     mmc = enabled('/soc/mmc@4021000')
-    require(all(field in mmc for field in ('cap-sdio-irq', 'non-removable', 'no-mmc', 'no-sd')),
+    require(all(field in mmc for field in ('cap-sdio-irq', 'non-removable', 'no-mmc', 'no-sd',
+                                           'keep-power-in-suspend', 'ignore-pm-notify')),
             'SDIO1 must remain a non-removable Wi-Fi-only host with IRQ support')
     require(ints(mmc['max-frequency']) == (50000000,), 'SDIO1 frequency bound changed')
     pwrseq = enabled('/wifi-pwrseq')
     regulator = enabled('/regulator-vcc-wifi')
-    require(ints(mmc['mmc-pwrseq']) == (ints(pwrseq['phandle'])[0],),
+    require(ints(mmc.get('mmc-pwrseq', b'')) == (ints(pwrseq['phandle'])[0],),
             'SDIO1 missing Wi-Fi reset power sequence phandle')
-    require(ints(mmc['vmmc-supply']) == (ints(regulator['phandle'])[0],),
+    require(ints(mmc.get('vmmc-supply', b'')) == (ints(regulator['phandle'])[0],),
             'SDIO1 missing Wi-Fi PE9 regulator phandle')
     require(ints(regulator['regulator-min-microvolt']) == (3300000,) and
             ints(regulator['regulator-max-microvolt']) == (3300000,),
             'Wi-Fi supply changed from provisional fixed 3.3 V')
     require('enable-active-high' in regulator, 'Wi-Fi PE9 enable polarity changed')
-    require(ints(pwrseq['reset-gpios'])[:3] == (pio_id, 0, 11),
+    require(ints(pwrseq['post-power-on-delay-ms']) == (100,),
+            'Wi-Fi power-on settle delay changed')
+    require(ints(pwrseq['reset-gpios']) == (pio_id, 0, 11, 1),
             'Wi-Fi PA11 reset GPIO lost')
-    require(ints(regulator['gpio'])[:3] == (pio_id, 4, 9),
+    require(ints(regulator['gpio']) == (pio_id, 4, 9, 0),
             'Wi-Fi PE9 chip enable GPIO lost')
 
-    require(pinctrl('/soc/serial@2500800') ==
+    require(pinctrl('/soc/serial@2500800', 'uart2', 6) ==
             ('PE10', 'PE11', 'PE12', 'PE13'), 'UART2 pinctrl changed')
+    require('uart-has-rtscts' in enabled('/soc/serial@2500800'),
+            'UART2 controller RTS/CTS declaration missing')
     bt = enabled('/soc/serial@2500800/bluetooth')
     require(text(bt['compatible']) == 'aic,aic-bt', 'AIC serdev binding lost')
     require(ints(bt['max-speed']) == (115200,), 'AIC HCI UART speed changed')

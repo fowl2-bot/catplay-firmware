@@ -84,24 +84,30 @@ def stage_patch_headers(include_dir: Path) -> None:
         destination.write_text('\n'.join(lines) + '\n')
 
 
-def compile_dtb(src: Path, include_dir: Path, output: Path, cpp: str, dtc: str) -> None:
+def compile_dtb(src: Path, include_dir: Path, output: Path, cpp: str, dtc: str,
+                yocto_dtc: bool = False) -> None:
     output.parent.mkdir(parents=True, exist_ok=True)
     preprocessor = [cpp, '-nostdinc', '-I', str(include_dir), '-I', str(DTSI_DIR),
                     '-undef', '-D__DTS__', '-x', 'assembler-with-cpp', str(src)]
     result = subprocess.run(preprocessor, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     require(not result.stderr, f'CPP diagnostics:\n{result.stderr.decode(errors="replace")}')
-    completed = subprocess.run([dtc, '-I', 'dts', '-O', 'dtb', '-o', str(output)],
+    # Match the observed v851s3-dtb_git's BitBake invocation if requested:
+    # reserve eight FDT memreserve slots, 12 KiB padding, emit __symbols__.
+    # This still uses a host compiler and only public headers, not BitBake.
+    dtc_options = ['-R', '8', '-b', '0', '-p', '0x3000', '-@'] if yocto_dtc else []
+    completed = subprocess.run([dtc, *dtc_options, '-I', 'dts', '-O', 'dtb', '-o', str(output)],
                                input=result.stdout, capture_output=True, check=True)
     require(not completed.stderr, f'DTC warnings/errors:\n{completed.stderr.decode(errors="replace")}')
 
 
-def check(src: Path, output: Path, cpp: str, dtc: str, offline_cache: Path | None) -> str:
+def check(src: Path, output: Path, cpp: str, dtc: str, offline_cache: Path | None,
+          yocto_dtc: bool = False) -> str:
     require(src.is_file(), f'Missing public DTS source: {src}')
     with tempfile.TemporaryDirectory(prefix='v851se-dts-bindings-') as temp:
         include_dir = Path(temp) / 'include'
         stage_public_headers(include_dir, offline_cache)
         stage_patch_headers(include_dir)
-        compile_dtb(src, include_dir, output, cpp, dtc)
+        compile_dtb(src, include_dir, output, cpp, dtc, yocto_dtc)
     parser = runpy.run_path(str(Path(__file__).with_name('check-v851se-kernel-dtb.py')))
     parser['check'](output)
     digest = sha256(output.read_bytes())
@@ -116,12 +122,14 @@ if __name__ == '__main__':
     cli.add_argument('--output', type=Path, help='optional path to preserve generated public DTB')
     cli.add_argument('--cpp', default='cpp')
     cli.add_argument('--dtc', default='dtc')
+    cli.add_argument('--yocto-dtc-flags', action='store_true',
+                     help='match v851s3-dtb recipe flags -R 8 -b 0 -p 0x3000 -@')
     cli.add_argument('--header-cache', type=Path,
                      help='offline public headers cached under dt-bindings/; SHA-256 checked')
     args = cli.parse_args()
     if args.output:
-        check(args.source, args.output, args.cpp, args.dtc, args.header_cache)
+        check(args.source, args.output, args.cpp, args.dtc, args.header_cache, args.yocto_dtc_flags)
     else:
         with tempfile.TemporaryDirectory(prefix='v851se-dts-out-') as temp:
             check(args.source, Path(temp) / 'v851se-yunlian.dtb', args.cpp,
-                  args.dtc, args.header_cache)
+                  args.dtc, args.header_cache, args.yocto_dtc_flags)

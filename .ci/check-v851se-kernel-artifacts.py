@@ -14,6 +14,7 @@ import importlib.util
 import itertools
 from pathlib import Path
 import re
+import runpy
 import struct
 
 BASE = 0x40000000
@@ -25,8 +26,17 @@ CMA_SIZE = 16 * 1024 * 1024  # provisional; resolved config check below
 
 REQUIRED = {
     'ARCH_SUNXI': 'y',
+    'ARM': 'y',
+    'CPU_V7': 'y',
+    'ARM_THUMB': 'y',
+    'AEABI': 'y',
+    'VFP': 'y',
+    'VFPv3': 'y',
+    'NEON': 'y',
     'I2C_GPIO': 'y',
     'I2C_MV64XXX': 'y',
+    'I2C_CHARDEV': 'y',
+    'SERIAL_8250_DW': 'y',
     'MMC': 'y',
     'MMC_SUNXI': 'y',
     'PWRSEQ_SIMPLE': 'y',
@@ -40,6 +50,11 @@ REQUIRED = {
     'MTD_SPI_NAND': 'y',
     'MTD_UBI': 'y',
     'USB_MUSB_HDRC': 'y',
+    'SYSFS': 'y',
+    'DEVTMPFS': 'y',
+    'DEVTMPFS_MOUNT': 'y',
+    'EROFS_FS': 'y',
+    'IPV6': 'y',
     'USB_MUSB_SUNXI': 'y',
     'USB_GADGET': 'y',
     'USB_CONFIGFS': 'y',
@@ -51,6 +66,7 @@ REQUIRED = {
     'USB_PHY': 'y',
     'PHY_SUN4I_USB': 'y',
     'USB_MUSB_DUAL_ROLE': 'y',
+    'MUSB_PIO_ONLY': 'y',  # current unverified throughput limitation
     'CONFIGFS_FS': 'y',
     'DMA_SUN6I': 'y',
     'CMA': 'y',
@@ -72,8 +88,8 @@ def require(condition: bool, detail: str) -> None:
 def check_config(source: str) -> None:
     found: dict[str, str | None] = {}
     for line in source.splitlines():
-        enabled = re.fullmatch(r'(CONFIG_[A-Z0-9_]+)=(.+)', line)
-        disabled = re.fullmatch(r'# (CONFIG_[A-Z0-9_]+) is not set', line)
+        enabled = re.fullmatch(r'(CONFIG_[A-Za-z0-9_]+)=(.+)', line)
+        disabled = re.fullmatch(r'# (CONFIG_[A-Za-z0-9_]+) is not set', line)
         if enabled or disabled:
             name = (enabled or disabled).group(1).removeprefix('CONFIG_')
             require(name not in found, f'duplicate CONFIG_{name} in resolved .config')
@@ -99,10 +115,18 @@ def mapped_symbols(source: str) -> dict[str, int]:
 def check_image(image: Path, map_text: str) -> tuple[int, int, int]:
     require(image.is_file() and image.stat().st_size > 0, 'Missing/empty uncompressed ARM Image')
     with image.open('rb') as f:
-        magic = f.read(4)
-    require(magic != b'\x7fELF' and not magic.startswith(b'\x1f\x8b\x08')
-            and magic != b'\xd0\x0d\xfe\xed',
+        header = f.read(0x28)
+    require(len(header) == 0x28,
+            'Image too short for ARM32 raw/compressed header validation')
+    require(header[:4] != b'\x7fELF' and not header.startswith(b'\x1f\x8b\x08')
+            and header[:4] != b'\xd0\x0d\xfe\xed',
             'Expected raw ARM Image, not ELF, gzip or FIT/FDT')
+    # ARM zImage is a self-extracting executable, not gzip at byte zero. Pinned
+    # Linux arch/arm/boot/compressed/head.S places `_magic_sig` at offset 0x24
+    # and compressed/vmlinux.lds.S sets it to 0x016f2818. Accidentally passing
+    # deploy/zImage here would give a false physical Image/BSS footprint.
+    require(struct.unpack_from('<I', header, 0x24)[0] != 0x016f2818,
+            'Expected uncompressed ARM Image; supplied ARM32 zImage header')
     symbols = mapped_symbols(map_text)
     image_text = symbols.get('_text', symbols.get('_stext'))
     bss_start = symbols.get('__bss_start')
@@ -134,6 +158,18 @@ def check_placement(image_end: int, footprint_end: int, dtb_size: int,
     require(footprint_end >= image_end >= ENTRY, 'Invalid kernel memory footprint')
     regions = [('kernel-image-and-linked-sections', ENTRY, footprint_end),
                ('fdt', FDT_LOAD, FDT_LOAD + dtb_size), *extra_regions]
+    # Two FDT mechanisms may record an identical static carveout. Normalize
+    # this redundancy but never collapse overlapping *different* ranges.
+    explicit = set()
+    unique = []
+    for region in regions:
+        name, begin, end = region
+        if name.startswith(('fdt-reserve-', 'reserved-memory:')):
+            if (begin, end) in explicit:
+                continue
+            explicit.add((begin, end))
+        unique.append(region)
+    regions = unique
     names = set()
     for name, begin, end in regions:
         require(name not in names, f'Duplicate memory region name: {name}')
@@ -144,6 +180,19 @@ def check_placement(image_end: int, footprint_end: int, dtb_size: int,
         require(b <= c or d <= a,
                 f'{first} {a:#x}..{b:#x} overlaps {second} {c:#x}..{d:#x}')
 
+    # Compute only an *optimistic* contiguous-gap upper bound. CMA may need
+    # more stringent alignment and Linux's memblock allocator has allocations
+    # invisible to this build-time checker, so a large gap is not sufficient
+    # evidence that a real CMA reservation succeeds.
+    gaps = []
+    previous_end = BASE
+    for _, begin, end in sorted(regions, key=lambda x: x[1]):
+        if begin > previous_end:
+            gaps.append((previous_end, begin))
+        previous_end = max(previous_end, end)
+    if previous_end < END:
+        gaps.append((previous_end, END))
+    longest_gap = max((end - begin for begin, end in gaps), default=0)
     # The normal arm32 CMA pool has no fixed physical base. This range is a
     # candidate if Linux allocates it at the top of 64 MiB RAM; report the
     # conflict, but do NOT claim a real allocator overlap or a boot failure.
@@ -155,6 +204,8 @@ def check_placement(image_end: int, footprint_end: int, dtb_size: int,
         'nominal_cma_bytes': CMA_SIZE,
         'upper_16m_cma_candidate_start': f'{candidate_start:#x}',
         'cma_top_candidate_fdt_overlap_possible': candidate_overlap,
+        'longest_unreserved_contiguous_ddr_bytes': longest_gap,
+        'optimistic_16m_cma_contiguous_gap_exists': longest_gap >= CMA_SIZE,
         'illustrative_budget_excluding_unmodelled_allocations': budget,
         'supplied_extra_region_count': len(extra_regions),
     }
@@ -176,6 +227,101 @@ def parse_extra_region(argument: str) -> tuple[str, int, int]:
     return name, start, start + size
 
 
+def fdt_memory_reservations(blob: bytes) -> tuple[tuple[str, int, int], ...]:
+    """Return physical DDR overlaps from the FDT header's /memreserve/ map.
+
+    Entries wholly outside the observed RAM window are not treated as DDR
+    allocations. A partially intersecting range is rejected as ambiguous.
+    Fixed `/reserved-memory` subnodes are inspected separately by
+    fdt_reserved_memory_regions(); dynamic allocations remain unplaced.
+    """
+    require(len(blob) >= 40, 'Truncated FDT header')
+    magic, total, off_struct, _off_strings, off_rsv, *_ = struct.unpack_from('>10I', blob)
+    require(magic == 0xD00DFEED and 40 <= total <= len(blob),
+            'Invalid FDT magic or total-size field')
+    require(off_rsv >= 40 and off_rsv % 8 == 0 and off_rsv + 16 <= off_struct <= total,
+            'Invalid FDT reserve-map offset or bounds')
+    result = []
+    # FDT's reserve map is terminated by two zero 64-bit integers. A hard
+    # bound also makes truncated/untrusted maps fail quickly.
+    for i in range(256):
+        pos = off_rsv + 16 * i
+        require(pos + 16 <= off_struct, 'Unterminated or overlong FDT reserve map')
+        start, size = struct.unpack_from('>QQ', blob, pos)
+        if start == 0 and size == 0:
+            return tuple(result)
+        require(size > 0 and start + size <= (1 << 64),
+                'Invalid zero-length or overflowing FDT reserve range')
+        end = start + size
+        if start < END and BASE < end:
+            require(BASE <= start and end <= END,
+                    f'FDT reserve range {start:#x}..{end:#x} crosses 64 MiB DRAM boundary')
+            result.append((f'fdt-reserve-{i}', start, end))
+    raise AssertionError('Excessive FDT memory reservation entries')
+
+
+def fdt_reserved_memory_regions(nodes: dict[str, dict[str, bytes]]) -> tuple[tuple[tuple[str, int, int], ...], int]:
+    """Find fixed /reserved-memory/reg areas; count unplaced dynamic carveouts.
+
+    DT reserved-memory is separate from /memreserve/. A child containing
+    `size` but no `reg` asks the kernel to allocate a region dynamically;
+    without a running kernel's memblock map its physical location is UNKNOWN.
+    Disabled nodes are ignored. This never assumes a dynamic CMA base.
+    """
+    parent = nodes.get('/reserved-memory')
+    if parent is None or parent.get('status', b'okay\0').rstrip(b'\0') == b'disabled':
+        return (), 0
+    root = nodes.get('/')
+    require(root is not None, 'FDT reserved-memory has no root node')
+
+    def one_cell(props: dict[str, bytes], prop: str) -> int:
+        raw = props.get(prop, b'')
+        require(len(raw) == 4, f'Invalid /reserved-memory {prop} cell count')
+        return struct.unpack('>I', raw)[0]
+
+    addr_cells, size_cells = one_cell(parent, '#address-cells'), one_cell(parent, '#size-cells')
+    require(1 <= addr_cells <= 2 and 1 <= size_cells <= 2,
+            'Unsupported /reserved-memory physical address/size cells')
+    require((addr_cells, size_cells) == (one_cell(root, '#address-cells'),
+                                        one_cell(root, '#size-cells')),
+            '/reserved-memory cells must match root cells')
+    require(parent.get('ranges', b'missing') == b'',
+            '/reserved-memory must contain an empty ranges mapping')
+
+    regions: list[tuple[str, int, int]] = []
+    dynamic_count = 0
+    prefix = '/reserved-memory/'
+    stride = (addr_cells + size_cells) * 4
+    for path, props in nodes.items():
+        if not path.startswith(prefix) or '/' in path[len(prefix):]:
+            continue
+        if props.get('status', b'okay\0').rstrip(b'\0') == b'disabled':
+            continue
+        raw = props.get('reg')
+        if raw is None:
+            require('size' in props, f'Unplaced reserved-memory child {path} has neither reg nor size')
+            require(len(props['size']) == size_cells * 4,
+                    f'Invalid dynamic reserved-memory size in {path}')
+            require(int.from_bytes(props['size'], 'big') > 0,
+                    f'Empty dynamic reserved-memory size in {path}')
+            dynamic_count += 1
+            continue
+        require(len(raw) > 0 and len(raw) % stride == 0,
+                f'Invalid reserved-memory reg cells in {path}')
+        for i in range(0, len(raw), stride):
+            begin = int.from_bytes(raw[i:i + addr_cells * 4], 'big')
+            length = int.from_bytes(raw[i + addr_cells * 4:i + stride], 'big')
+            require(length > 0 and begin + length <= (1 << 64),
+                    f'Invalid reserved-memory range in {path}')
+            end = begin + length
+            if begin < END and end > BASE:
+                require(BASE <= begin and end <= END,
+                        f'Reserved-memory {path} crosses 64 MiB DRAM boundary')
+                name = f'reserved-memory:{path[len(prefix):]}:{i // stride}'
+                regions.append((name, begin, end))
+    return tuple(regions), dynamic_count
+
+
 def check(config: Path, image: Path, system_map: Path, dtb: Path,
           dtb_validator=None,
           extra_regions: tuple[tuple[str, int, int], ...] = ()) -> dict[str, int | str | bool]:
@@ -185,7 +331,17 @@ def check(config: Path, image: Path, system_map: Path, dtb: Path,
     image_end, bss_end, footprint_end = check_image(image, system_map.read_text())
     require(dtb.stat().st_size > 0 and FDT_LOAD + dtb.stat().st_size <= END,
             f'Compiled board DTB does not fit inside 64 MiB RAM at {FDT_LOAD:#x}')
+    reservations = ()
+    reserved_nodes = ()
+    dynamic_nodes = 0
     if dtb_validator is None:
+        # Inspect the header reserve map only for real compiled FDT inputs;
+        # the injected test validator intentionally uses synthetic placeholders.
+        raw_dtb = dtb.read_bytes()
+        reservations = fdt_memory_reservations(raw_dtb)
+        board_parser = Path(__file__).resolve().parents[1] / 'tools/carlinkit-diag/dtb-summary.py'
+        board_reader = runpy.run_path(str(board_parser))['parse_dtb']
+        reserved_nodes, dynamic_nodes = fdt_reserved_memory_regions(board_reader(raw_dtb))
         module_path = Path(__file__).with_name('check-v851se-kernel-dtb.py')
         spec = importlib.util.spec_from_file_location('v851se_compiled_dtb', module_path)
         require(spec is not None and spec.loader is not None, 'Cannot load compiled board DTB validator')
@@ -194,9 +350,14 @@ def check(config: Path, image: Path, system_map: Path, dtb: Path,
         dtb_validator = module.check
     dtb_validator(dtb)
     placement = check_placement(image_end, footprint_end, dtb.stat().st_size,
-                                extra_regions)
+                                (*extra_regions, *reservations, *reserved_nodes))
+    # FDT-derived entries are reported separately from caller-supplied regions.
+    placement['supplied_extra_region_count'] = len(extra_regions)
     return {
         **placement,
+        'fdt_memreserve_in_ram_count': len(reservations),
+        'fdt_reserved_memory_fixed_in_ram_count': len(reserved_nodes),
+        'fdt_reserved_memory_dynamic_unplaced_count': dynamic_nodes,
         'image_bytes': image.stat().st_size,
         'image_end': f'{image_end:#x}',
         'bss_end': f'{bss_end:#x}',

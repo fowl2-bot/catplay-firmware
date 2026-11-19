@@ -91,6 +91,36 @@ function CgiStopTemporaryAdbd {
   $res=$req.GetResponse();try{return 'http-response'}finally{$res.Dispose()}
  }catch{return 'http-failed-or-timeout'}
 }
+function VerifyExactStockIdentity {
+ # Read-only CGI. Never log its raw response (may include device UUID).
+ $req=[System.Net.HttpWebRequest][System.Net.WebRequest]::Create("http://$ip/cgi-bin/getversion.cgi")
+ $req.Method='GET';$req.Proxy=$null;$req.AllowAutoRedirect=$false
+ $req.Timeout=2500;$req.ReadWriteTimeout=2500
+ $res=$null
+ try {
+  $res=[System.Net.HttpWebResponse]$req.GetResponse()
+  if([int]$res.StatusCode -ne 200){throw 'Version CGI did not return HTTP 200'}
+  if($res.ContentLength -gt 12000){throw 'Version response exceeds bounded size'}
+  $reader=[System.IO.StreamReader]::new($res.GetResponseStream())
+  try {
+   $body=$reader.ReadToEnd()
+  }finally{$reader.Dispose()}
+  if($body.Length -gt 12000){throw 'Oversized version response'}
+  $obj=$body | ConvertFrom-Json -ErrorAction Stop
+  if($null -eq $obj){throw 'Missing version identity'}
+  if($null -ne $obj.data -and $obj.data -is [psobject] -and
+     $null -ne $obj.data.system_version){$obj=$obj.data}
+  if($obj.system_version -cne '202507291728CA' -or
+     $obj.product_Model -cne 'v851se-yunlian-cp' -or
+     $obj.platform -cne 'v851se' -or $obj.custom -cne 'yunlian'){
+   throw 'Version identity does not match exact stock target'
+  }
+  return $true
+ }catch{
+  # Explicitly remove network exception details; never leak raw body/UUID.
+  throw 'Exact stock version validation failed; no state change authorised'
+ }finally{if($res){$res.Dispose()}}
+}
 function VerifyUsbIpd {
  $text=(usbipd.exe list | Out-String)
  if($LASTEXITCODE -ne 0){throw 'usbipd unavailable'}
@@ -136,6 +166,8 @@ try{
  if(-not (WaitWlan $TargetProfile $true 58)){throw 'Dongle Wi-Fi association failed'}
  Log 'Dongle Wi-Fi associated'
  if(-not (Port 80)){throw 'Dongle HTTP unreachable'}
+ if(-not (VerifyExactStockIdentity)){throw 'Stock firmware mismatch'}
+ Log 'Exact stock firmware identity verified by read-only version CGI'
  $server=RunAdb 'start-server' 10000
  if($server.code -ne 0){throw 'Windows ADB server failed to start'}
  if(-not (Port 5555)){

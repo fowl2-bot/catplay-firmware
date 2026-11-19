@@ -34,7 +34,8 @@ def fixture(*, hash_algo='crc32', hash_value=None, hash_ignored=False,
             image_payload: bytes | None = None, compression=None,
             conf_description='Synthetic V851SE FIT config',
             extra_config_reference=None, extra_config_description='Alternative FIT config',
-            firmware_ref=None) -> bytes:
+            firmware_ref=None, bootargs=None, ramdisk_ref=None,
+            image_type='kernel') -> bytes:
     """Produce a small FDT fixture with real libfdt-compatible structure."""
     payload = PAYLOAD if image_payload is None else image_payload
     strings = bytearray()
@@ -84,8 +85,14 @@ def fixture(*, hash_algo='crc32', hash_value=None, hash_ignored=False,
             prop('reusable', b'')
             end()
             end()
+    if bootargs is not None:
+        start('chosen')
+        prop('bootargs', bootargs.encode() + b'\x00')
+        end()
     start('images')
     start('kernel-1')
+    if image_type is not None:
+        prop('type', image_type.encode() + b'\x00')
     if compression is not None:
         prop('compression', compression.encode() + b'\x00')
     if external:
@@ -115,6 +122,8 @@ def fixture(*, hash_algo='crc32', hash_value=None, hash_ignored=False,
         prop('kernel', reference.encode() + b'\x00')
     if firmware_ref is not None:
         prop('firmware', firmware_ref.encode() + b'\x00')
+    if ramdisk_ref is not None:
+        prop('ramdisk', ramdisk_ref.encode() + b'\x00')
     end()
     if extra_config_reference is not None:
         start('conf-2')
@@ -155,6 +164,31 @@ class FitTests(unittest.TestCase):
 
     def verify(self, data):
         return mod.verify_fit(data, CONFIG, self.libfdt)
+
+    def test_report_load_ranges_with_no_private_names(self):
+        result = self.verify(fixture())
+        placements = result['memory']['explicit_load_placements']
+        self.assertEqual(placements, [{
+            'role': 'kernel', 'start': '0x40008000',
+            'end_exclusive': hex(0x40008000 + len(PAYLOAD)),
+            'load_bytes': len(PAYLOAD), 'stored_bytes': len(PAYLOAD),
+            'compression': 'none',
+        }])
+        self.assertNotIn('kernel-1', str(result['memory']))
+
+    def test_gzip_report_uses_expanded_load_footprint(self):
+        payload = b'X' * 4096
+        result = self.verify(fixture(image_payload=gzip.compress(payload),
+                                     compression='gzip'))
+        place = result['memory']['explicit_load_placements'][0]
+        self.assertEqual(place['load_bytes'], len(payload))
+        self.assertLess(place['stored_bytes'], place['load_bytes'])
+        self.assertEqual(place['compression'], 'gzip')
+
+    def test_private_image_types_are_redacted_to_other(self):
+        result = self.verify(fixture(image_type='private-impl-firmware'))
+        self.assertEqual(result['memory']['explicit_load_placements'][0]['role'], 'other')
+        self.assertNotIn('private-impl-firmware', str(result))
 
     def test_valid_embedded_crc(self):
         result = self.verify(fixture())

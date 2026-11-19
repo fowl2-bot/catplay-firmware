@@ -171,3 +171,20 @@ No UART, MUSB controller, AIC8800 firmware, USB gadget, SDIO association or MFi 
 **CMA fragmentation diagnostic:** The placement checker now reports `longest_unreserved_contiguous_ddr_bytes` from known static ranges and `optimistic_16m_cma_contiguous_gap_exists`. This is a *necessary but not sufficient* capacity indicator: Linux may need alignment, boot-time staging, special DMA zones or other reserved areas invisible in source. The current synthetic kernel/FDT fixture has an optimistic 44 MiB gap; inserting two hypothetical 1 MiB staging regions at `0x41000000` and `0x42000000` fragments memory so there is **no** 16 MiB contiguous gap, and the negative test confirms this detection. These staging addresses are **test fixtures**, not observed U-Boot load locations. The earlier FDT-at-`0x43000000` versus top-CMA hypothetical remains unresolved; no memory/load policy changed.
 
 **Validation boundary:** 35/35 artifact unit tests, 4 compiled-DTS test methods (including 8 wrong-wiring mutations and two reserved-memory scenarios), six machine metadata tests and kernel-only source checker pass on DawnHA. End-to-end compiled-tree FDT reserved-memory tests use synthetic `.config`, `Image` and `System.map`; no real post-BitBake raw `Image` or actual `System.map` was retrieved. Integration-owned current staging kernel/DTB CI #44455886115 and full image #44455810971 were still *in progress* when inspected, so they provide no completed proof at this checkpoint. No change to staged PR, device, public firmware or recovery gates.
+
+## 2026-11-19 ~15:40 AEDT — five-module CatPlay USB gadget ABI contract
+
+The `catplay-g-iphone_git.bb` recipe inherits the pinned OE-Core `module` class, and pinned CatPlay engine `usb/catplay_iap2_usb_host/g_iphone/Makefile` lists **five** required external modules: `g_iphone.ko`, `iap2_char.ko`, `iap2_hid.ko`, `iap2_usb_bulk.ko`, `iap2_scan.ko`. The wireless stream already owns a separate AIC8800 three-module ABI validator; rather than duplicating that driver-specific work, added `.ci/check-v851se-kernel-gadget-abi.py` for the **distinct USB gadget** module set.
+
+Run **after** compiling `catplay-g-iphone` against the same reviewed `virtual/kernel`, *inside* its private, isolated Yocto volume, retaining the install image across `rm_work`. Its input is the mounted BitBake build root containing `tmp*/work/*/catplay-g-iphone/*/image/(usr/)lib/modules/<kernel>/...` and the optional build-generated `include/config/kernel.release`:
+
+```sh
+python3 .ci/check-v851se-kernel-gadget-abi.py \
+  --root /actual/private/bitbake/build-root \
+  --kernel-release-file /actual/target/include/config/kernel.release \
+  --report /safe/text-only/gadget-abi.json
+```
+
+The checker fails closed if **any** of the five are missing, duplicated or placed outside target module installation directories; rejects an extra unexpected `.ko`; verifies ELF32 little-endian ARM `ET_REL` metadata, target kernel release path and `readelf -p .modinfo` vermagic; requires identical full vermagic across all five and optionally exact agreement with the real kernel-generated release. Only file names, size, SHA-256 and standard `modinfo` metadata are reported in JSON; there is no `.ko` or firmware artifact upload. **Nine host-only synthetic ELF/modinfo regression tests pass**, including sstate/rm_work missing-image diagnostics. Neither the source Makefile, synthetic fixtures nor a successful ELF header check proves an actual build, `modpost` symbol completeness, module load, USB endpoint allocation, MFi signing, UDC availability or CarPlay functionality. This checker **has not yet been run on actual `catplay-g-iphone` target `.ko` files**.
+
+Coordinate with integration to add the checker to its next *reviewed combined-source* `apps` component group rather than editing PR #1 staging. Preserve `RM_WORK_EXCLUDE` or use a precise pre-`rm_work` inspection phase for the gadget recipe; the wireless worker has demonstrated that successful sstate-only tasks do not recreate a removed package `image` tree. Never publish target gadget module bytes or full images while redistribution and recovery gates remain closed.

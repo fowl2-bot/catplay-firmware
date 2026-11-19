@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+from typing import Callable
 from pathlib import Path
 import re
 import sys
@@ -28,6 +29,20 @@ MODULE_PKG = re.compile(r"^kernel-module-aic8800-(bsp|fdrv|btlpm)-7\.2\.13(?:[-+
 
 class PackageError(ValueError):
     pass
+
+
+def module_elf_metadata(path: Path) -> tuple[str, str]:
+    """Preserve loadable ELF ABI identity when Yocto strips debug symbols."""
+    from check_module_abi import AbiError, MODINFO_LINE, read_elf_header, read_modinfo, verify_arm_elf
+    try:
+        verify_arm_elf(read_elf_header(path), path.name)
+        info = dict(MODINFO_LINE.findall(read_modinfo(path)))
+    except AbiError as exc:
+        raise PackageError(f"{path.name}: invalid packaged ELF module: {exc}") from exc
+    vermagic = info.get("vermagic", "").strip()
+    if not vermagic:
+        raise PackageError(f"{path.name}: packaged ELF lacks vermagic")
+    return vermagic, info.get("depends", "")
 
 
 def index_exports(root: Path) -> dict[tuple[str, str, str, tuple[str, ...]], Path]:
@@ -105,7 +120,11 @@ def verify_pair(index: dict, recipe: str, package: str, prefix: tuple[str, ...],
     return result
 
 
-def inspect_packages(root: Path, nvram_reference: Path | None = None) -> dict:
+def inspect_packages(
+    root: Path,
+    nvram_reference: Path | None = None,
+    module_reader: Callable[[Path], tuple[str, str]] = module_elf_metadata,
+) -> dict:
     index = index_exports(root)
     if not index:
         raise PackageError("no retained AIC/NVRAM package images; check RM_WORK_EXCLUDE for rm_work")
@@ -146,6 +165,13 @@ def inspect_packages(root: Path, nvram_reference: Path | None = None) -> dict:
             raise PackageError(f"unexpected AIC module: {name}")
         if not re.match(r"^7\.2\.13(?:[-+._A-Za-z0-9]*)?$", suffix[2]):
             raise PackageError(f"unexpected AIC module kernel install version: {suffix[2]}")
+        # OE-Core's split debug package legitimately carries a *second*
+        # .ko-named file beneath /lib/modules/.../.debug/. This is debug
+        # symbols, NOT a duplicate loadable kernel-module-* package. Ignore
+        # exactly that case, while refusing a module placed directly in the
+        # wrong package or a disguised runtime module with no .debug parent.
+        if stage == "packages-split" and package == "aic8800-dbg" and ".debug" in suffix[3:-1]:
+            continue
         if stage == "image":
             if name in image_modules:
                 raise PackageError(f"duplicate installed module {name}")
@@ -168,9 +194,22 @@ def inspect_packages(root: Path, nvram_reference: Path | None = None) -> dict:
             raise PackageError(f"module {name}: invalid mode")
         before = hashlib.sha256(installed.read_bytes()).hexdigest()
         after = hashlib.sha256(packaged.read_bytes()).hexdigest()
-        if before != after:
-            raise PackageError(f"module {name}: package bytes differ from compiled install")
-        modules.append({"name": name, "bytes": packaged.stat().st_size, "sha256": after})
+        if packaged.stat().st_size == 0:
+            raise PackageError(f"module {name}: empty runtime package module")
+        # Normal OE-Core do_package splits .debug ELF sections. The packaged
+        # loadable .ko may differ byte-for-byte from ${D} without indicating
+        # corruption. Keep firmware/NVRAM exact-byte checks unchanged, but
+        # require ELF32/ARM + identical vermagic/dependencies if stripped.
+        if before != after and module_reader(installed) != module_reader(packaged):
+            raise PackageError(f"module {name}: packaged ELF ABI differs from compiled install")
+        modules.append({
+            "name": name,
+            "bytes": packaged.stat().st_size,
+            "sha256": after,
+            "installed_sha256": before,
+            "stripped_or_changed": before != after,
+            "abi_compared": before != after,
+        })
     return {
         "machine": "v851se-yunlian", "package_qa": "offline fileset and split contents",
         "hardware_tested": False, "flashable": False,

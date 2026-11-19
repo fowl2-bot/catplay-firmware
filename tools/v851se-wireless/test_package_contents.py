@@ -109,6 +109,66 @@ class PackageContentsTest(unittest.TestCase):
         with self.assertRaisesRegex(PackageError, "permission must be 0644"):
             inspect_packages(self.root)
 
+    def test_debug_split_ko_is_not_a_second_runtime_module(self):
+        # Real CI #44455261373 encountered aic8800-dbg/.debug/*.ko when
+        # the three genuine kernel-module-* packages were present.
+        for name in KERNEL_MODULES:
+            debug = self.root / f"tmp/work/v851se-linux/aic8800/git/packages-split/aic8800-dbg/lib/modules/7.2.13/extra/.debug/{name}"
+            debug.parent.mkdir(parents=True, exist_ok=True)
+            debug.write_bytes(b"synthetic separate debugging symbols: " + name.encode())
+            debug.chmod(0o644)
+        report = inspect_packages(self.root)
+        self.assertEqual(3, len(report["kernel_modules"]))
+        self.assertTrue(all(row["name"] in KERNEL_MODULES for row in report["kernel_modules"]))
+
+    def test_debug_ko_under_usrmerge_is_allowed(self):
+        debug = self.root / "tmp/work/v851se-linux/aic8800/git/packages-split/aic8800-dbg/usr/lib/modules/7.2.13/extra/.debug/aic8800_bsp.ko"
+        debug.parent.mkdir(parents=True, exist_ok=True)
+        debug.write_bytes(b"synthetic separate debug ELF")
+        self.assertEqual(3, len(inspect_packages(self.root)["kernel_modules"]))
+
+    def test_bsp_loadable_module_in_debug_package_must_fail(self):
+        debug = self.root / "tmp/work/v851se-linux/aic8800/git/packages-split/aic8800-dbg/lib/modules/7.2.13/extra/aic8800_bsp.ko"
+        debug.parent.mkdir(parents=True, exist_ok=True)
+        debug.write_bytes(b"incorrect runtime module in debug package")
+        with self.assertRaisesRegex(PackageError, "wrong split module package"):
+            inspect_packages(self.root)
+
+    def test_debug_marked_module_in_wrong_package_must_fail(self):
+        debug = self.root / "tmp/work/v851se-linux/aic8800/git/packages-split/aic8800/lib/modules/7.2.13/extra/.debug/aic8800_bsp.ko"
+        debug.parent.mkdir(parents=True, exist_ok=True)
+        debug.write_bytes(b"incorrect package owns debug symbols")
+        with self.assertRaisesRegex(PackageError, "wrong split module package"):
+            inspect_packages(self.root)
+
+    def test_module_debug_stripping_allows_matching_elf_identity(self):
+        target = self.root / "tmp/work/v851se-linux/aic8800/git/packages-split/kernel-module-aic8800-bsp-7.2.13/lib/modules/7.2.13/extra/aic8800_bsp.ko"
+        target.write_bytes(b"synthetic-stripped-module")
+        observed = []
+        def inspector(path):
+            observed.append(path)
+            return "7.2.13 ARMv7 p2v8", ""
+        report = inspect_packages(self.root, module_reader=inspector)
+        self.assertEqual(2, len(observed))
+        bsp = next(row for row in report["kernel_modules"] if row["name"] == "aic8800_bsp.ko")
+        self.assertTrue(bsp["stripped_or_changed"])
+        self.assertTrue(bsp["abi_compared"])
+        self.assertNotEqual(bsp["sha256"], bsp["installed_sha256"])
+
+    def test_module_debug_stripping_rejects_changed_modinfo(self):
+        target = self.root / "tmp/work/v851se-linux/aic8800/git/packages-split/kernel-module-aic8800-bsp-7.2.13/lib/modules/7.2.13/extra/aic8800_bsp.ko"
+        target.write_bytes(b"synthetic-wrong-ABI")
+        def inspector(path):
+            return ("7.2.13 ARMv7 p2v8", "") if path.name == "aic8800_bsp.ko" and "image" in path.parts else ("7.2.12 ARMv7 p2v8", "")
+        with self.assertRaisesRegex(PackageError, "packaged ELF ABI differs"):
+            inspect_packages(self.root, module_reader=inspector)
+
+    def test_module_debug_stripping_rejects_invalid_elf(self):
+        target = self.root / "tmp/work/v851se-linux/aic8800/git/packages-split/kernel-module-aic8800-bsp-7.2.13/lib/modules/7.2.13/extra/aic8800_bsp.ko"
+        target.write_bytes(b"not-ELF")
+        with self.assertRaisesRegex(PackageError, "invalid packaged ELF"):
+            inspect_packages(self.root)
+
     def test_missing_split_module_fails(self):
         file = self.root / "tmp/work/v851se-linux/aic8800/git/packages-split/kernel-module-aic8800-bsp-7.2.13/lib/modules/7.2.13/extra/aic8800_bsp.ko"
         file.unlink()

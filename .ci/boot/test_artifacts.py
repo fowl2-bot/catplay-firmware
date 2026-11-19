@@ -43,10 +43,30 @@ class ArtifactTests(unittest.TestCase):
     def test_valid_synthetic_image_still_not_bootable(self) -> None:
         result = mod.validate(self.egon, self.config, b'x' * (512 * 1024), self.fit)
         self.assertEqual(result['egon_bytes'], 8192)
+        self.assertEqual(result['egon_sram_budget_bytes'], 0x1e000)
+        self.assertEqual(result['egon_sram_headroom_bytes'], 0x1e000 - 8192)
         self.assertEqual(result['fdt_totalsize'], 4096)
         self.assertFalse(result['bootable'])
         self.assertFalse(result['fit_image_hashes_verified'])
         self.assertFalse(result['memory']['runtime_load_addresses_proven'])
+
+    def test_variant_sram_addresses_do_not_alias_main(self) -> None:
+        config = self.config.replace('CONFIG_SPL_TEXT_BASE=0x20060',
+                                     'CONFIG_SPL_TEXT_BASE=0x28060')
+        config = config.replace('CONFIG_EGON_MAX_SIZE=0x1e000',
+                                'CONFIG_EGON_MAX_SIZE=0x18000')
+        result = mod.egon_check(self.egon, config, 'fel')
+        self.assertEqual(result['egon_sram_start'], 0x28000)
+        self.assertEqual(result['egon_sram_end'], 0x28000 + len(self.egon))
+        self.assertEqual(mod.egon_check(self.egon, config, 'staging'), result)
+        with self.assertRaisesRegex(AssertionError, 'variant'):
+            mod.egon_check(self.egon, self.config, 'fel')
+        with self.assertRaisesRegex(AssertionError, 'variant'):
+            mod.egon_check(self.egon, config, 'main')
+
+    def test_unknown_variant_rejected(self) -> None:
+        with self.assertRaisesRegex(AssertionError, 'unknown.*variant'):
+            mod.egon_check(self.egon, self.config, 'stock')
 
     def test_egon_payload_mutation_detected(self) -> None:
         changed = bytearray(self.egon)

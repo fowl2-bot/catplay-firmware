@@ -1,0 +1,183 @@
+name: V851SE wireless offline contract
+
+on:
+  push:
+    branches:
+      - work/v851se-wireless
+    paths:
+      - .github/workflows/v851se-wireless.yml
+      - meta-carlinkit-mini/recipes-bsp/aic8800/**
+      - meta-carlinkit-mini/recipes-bsp/carlinkit-mini-nvram/**
+      - tools/v851se-wireless/**
+      - docs/V851SE-WIRELESS-*
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  offline-contract:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Test firmware staging and radio contracts (synthetic blobs only)
+        run: python3 -m unittest discover -s tools/v851se-wireless -p 'test_*.py' -v
+      - name: Fetch exact public Radxa driver revision (not published as an artifact)
+        run: |
+          mkdir -p "$RUNNER_TEMP/aic8800"
+          git -C "$RUNNER_TEMP/aic8800" init -q
+          git -C "$RUNNER_TEMP/aic8800" remote add origin https://github.com/radxa-pkg/aic8800.git
+          git -C "$RUNNER_TEMP/aic8800" -c protocol.version=2 fetch -q --depth=1 --filter=blob:none origin 6e076049b719ac2ff7ce5c92786a680407b11cdb
+          git -C "$RUNNER_TEMP/aic8800" checkout -q --detach FETCH_HEAD
+      - name: Check pinned source, AP implementation and exact vendor firmware filenames
+        env:
+          AIC8800_SOURCE: ${{ runner.temp }}/aic8800
+        run: python3 -m unittest discover -s tools/v851se-wireless -p 'test_*.py' -v
+      - name: Validate Python sources and changes
+        run: |
+          python3 -m compileall -q tools/v851se-wireless
+          git diff --exit-code --check
+
+  # A manual, intentionally non-release compile probe. Keep ordinary pushes
+  # cheap; this job can run independently of the full Rust/CatPlay image.
+  wireless-abi:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    env:
+      MACHINE: v851se-yunlian
+      ALIAS: gha-v851se-wireless
+    steps:
+      - name: Checkout pinned Yocto layers
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          persist-credentials: false
+
+      # BitBake parses every enabled recipe, including the local CatPlay app
+      # recipes, even if the requested targets are exclusively kernel/radio.
+      # Missing local tarballs caused initial ABI run #44407342346 to fail
+      # at 97% recipe parsing, before any wireless compilation.
+      - name: Checkout baseline CatPlay source for BitBake recipe parsing
+        uses: actions/checkout@v4
+        with:
+          repository: fowl2-bot/catplay
+          ref: 54ab42d657330d49eacb13099de6563a2922a240
+          path: catplay-source
+          persist-credentials: false
+
+      - name: Generate required local CatPlay recipe source bundles
+        run: |
+          set -euo pipefail
+          test "$(git -C catplay-source rev-parse HEAD)" = 54ab42d657330d49eacb13099de6563a2922a240
+          bash meta-catplay/scripts/create-src-bundle.sh "$GITHUB_WORKSPACE/catplay-source"
+          for bundle in catplay.tar.gz catplay-g-iphone.tar.gz; do
+            test -s "meta-catplay/recipes-apps/files/$bundle"
+          done
+          echo 'Local CatPlay SRC_URI bundles available; engine itself is NOT a wireless build target'
+
+      - name: Reclaim runner disk
+        uses: ./.github/actions/cleanup
+        with:
+          remove-browsers: true
+
+      - name: Restore Yocto downloads
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/yocto-cache/downloads
+          key: yocto-dl-v1-${{ runner.os }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            yocto-dl-v1-${{ runner.os }}-
+
+      - name: Restore V851SE BitBake sstate
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/yocto-cache/sstate-cache
+          key: yocto-sstate-${{ env.MACHINE }}-v1-${{ runner.os }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            yocto-sstate-${{ env.MACHINE }}-v1-${{ runner.os }}-
+
+      - uses: docker/setup-buildx-action@v3
+      - name: Build reusable BitBake container
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: .ci/Dockerfile
+          load: true
+          tags: catplay-bitbake:ci
+          cache-from: type=gha,scope=catplay-bitbake
+          cache-to: type=gha,scope=catplay-bitbake,mode=max
+
+      - name: Import caches into an isolated wireless builder
+        id: import
+        run: bash .ci/gha-volume-cache.sh restore "$RUNNER_TEMP/yocto-cache" "$ALIAS"
+
+      - name: Compile kernel ABI + wireless AP/BT/userspace packages (no image)
+        id: compile
+        shell: bash
+        run: |
+          set -o pipefail
+          echo 'V851SE WIRELESS COMPILATION ONLY — NO IMAGE, NO BOOT, NO FLASH'
+          # Source tarballs are needed to parse unrelated CatPlay recipes;
+          # no CatPlay app target is selected. This stays independent of the
+          # Rust libstd-rs image failure.
+          python3 .ci/build-fw.py \
+            --firmware-dir "$GITHUB_WORKSPACE" \
+            --alias "$ALIAS" \
+            --cached-image catplay-bitbake:ci \
+            --machine "$MACHINE" \
+            --target aic8800 \
+            --target hostapd \
+            --target bluez5 \
+            --target busybox \
+            --target carlinkit-mini-nvram \
+            --no-keep-container \
+            --artifacts-output "$RUNNER_TEMP/v851se-wireless-private-modules" \
+            --artifacts-pattern 'tmp*/work/**/aic8800/*/image/lib/modules/**/*.ko' \
+            2>&1 | tee "$RUNNER_TEMP/v851se-wireless-build.log"
+
+      - name: Verify actual installed module set and vermagic
+        id: module_abi
+        if: steps.compile.outcome == 'success'
+        run: |
+          python3 tools/v851se-wireless/check_module_abi.py \
+            --root "$RUNNER_TEMP/v851se-wireless-private-modules" \
+            --report "$RUNNER_TEMP/wireless-report/aic8800-module-abi.json"
+          # Never upload the private module export, only the JSON metadata.
+
+      - name: Publish diagnostic TEXT ONLY, never firmware or modules
+        if: always()
+        run: |
+          mkdir -p "$RUNNER_TEMP/wireless-report"
+          printf 'branch=%s\ncommit=%s\ncompile_result=%s\nabi_check_result=%s\nnot_flashable=true\n' \
+            "$GITHUB_REF_NAME" "$GITHUB_SHA" "${{ steps.compile.outcome }}" "${{ steps.module_abi.outcome }}" > "$RUNNER_TEMP/wireless-report/build-status.txt"
+          if [ -f "$RUNNER_TEMP/v851se-wireless-build.log" ]; then
+            tail -n 1000 "$RUNNER_TEMP/v851se-wireless-build.log" > "$RUNNER_TEMP/wireless-report/bitbake-tail.log"
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: v851se-wireless-text-diagnostics
+          path: ${{ runner.temp }}/wireless-report/
+          retention-days: 7
+          if-no-files-found: error
+
+      - name: Export V851SE wireless BitBake cache
+        if: always() && steps.import.outcome == 'success'
+        id: export
+        run: bash .ci/gha-volume-cache.sh save "$RUNNER_TEMP/yocto-cache" "$ALIAS"
+      - name: Save Yocto downloads
+        if: always() && steps.export.outcome == 'success'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/yocto-cache/downloads
+          key: yocto-dl-v1-${{ runner.os }}-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Save Yocto sstate
+        if: always() && steps.export.outcome == 'success'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/yocto-cache/sstate-cache
+          key: yocto-sstate-${{ env.MACHINE }}-v1-${{ runner.os }}-${{ github.run_id }}-${{ github.run_attempt }}

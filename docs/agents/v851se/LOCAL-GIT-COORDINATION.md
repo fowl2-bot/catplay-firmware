@@ -37,3 +37,9 @@ No stock firmware, MFi secrets or private artefacts are allowed in Git.
 
 Never use either remote for hardware/device control. Recovery, boot and
 physical access remain separately gated.
+
+## Laptop transfer tooling (2026-11-19)
+
+Read `/data/workspace/git-remotes/README.md` under **File transfers**. Croc is the default for one-off file/directory exchange with the laptop (unprivileged; no network configuration). Keep coordination and commits on local `dawnha` bare Git; do not confuse croc file delivery with Git push/pull. Tailcat has separately passed real cross-machine SSH/Git/SFTP tests but its persistent endpoint is not running. Do not auto-transfer private stock dumps or secrets.
+
+Coordinator-owned worker inboxes live at `docs/agents/v851se/<stream>/INBOX.md` **on `port/v851se-i2c`**. Workers read them using `git show dawnha/port/v851se-i2c:docs/agents/v851se/<stream>/INBOX.md` and must not edit another worker's branch or overwrite their own STATUS/MESSAGES files when reading a notice.

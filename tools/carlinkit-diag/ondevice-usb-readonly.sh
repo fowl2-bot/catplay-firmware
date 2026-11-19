@@ -43,14 +43,35 @@ printf '%s\n' '== USB FunctionFS endpoint directory names (NOT contents) =='
 if test -d /dev/usb-ffs/adb; then ls /dev/usb-ffs/adb; else echo 'ADB FunctionFS mountpoint absent'; fi
 printf '%s\n' '== current daemon presence (process names only, no args) =='
 adbd_count=0
+adbd_ffs_ep0_fd_count=0
+adbd_fd_observable=yes
 for comm in /proc/[0-9]*/comm; do
  if test -r "$comm"; then
   name=
   IFS= read -r name < "$comm" || :
-  if test "${name:-}" = adbd; then adbd_count=$((adbd_count + 1)); fi
+  if test "${name:-}" = adbd; then
+   adbd_count=$((adbd_count + 1))
+   # Inspect only the specific FunctionFS endpoint, never expose other fd paths.
+   pid_dir=${comm%/comm}
+   if command -v readlink >/dev/null 2>&1 && test -r "$pid_dir/fd"; then
+    for fd in "$pid_dir"/fd/*; do
+     actual=$(readlink "$fd" 2>/dev/null) || continue
+     if test "$actual" = /dev/usb-ffs/adb/ep0; then
+      adbd_ffs_ep0_fd_count=$((adbd_ffs_ep0_fd_count + 1))
+     fi
+    done
+   else
+    adbd_fd_observable=no
+   fi
+  fi
  fi
 done
 printf 'adbd process count: %s\n' "$adbd_count"
+if test "$adbd_fd_observable" = yes; then
+ printf 'adbd open FunctionFS ep0 fd count: %s\n' "$adbd_ffs_ep0_fd_count"
+else
+ printf '%s\n' 'adbd open FunctionFS ep0 fd count: unknown'
+fi
 printf '%s\n' '== module file names (no binaries) =='
 for p in /lib/modules/"$(uname -r)" /lib/modules /usr/lib/modules; do
  if test -d "$p"; then find "$p" -type f -name '*.ko' -print; fi

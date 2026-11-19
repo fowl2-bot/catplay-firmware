@@ -82,10 +82,14 @@ def parse_report(text):
             ready = line if line in ("0", "1") else "unknown"
             awaiting_ffs = False
     count = None
+    ep0_fd_count = None
     for line in parts["daemons"]:
         match = re.fullmatch(r"adbd process count: ([0-9]{1,3})", line)
         if match:
             count = int(match.group(1))
+        match = re.fullmatch(r"adbd open FunctionFS ep0 fd count: ([0-9]{1,3}|unknown)", line)
+        if match:
+            ep0_fd_count = (int(match.group(1)) if match.group(1) != "unknown" else None)
     found_ep0 = "ep0" in parts["endpoints"]
     # `*_verified` flags not derivable offline are deliberately not emitted.
     return {"scope": "offline_historical_target_probe",
@@ -99,6 +103,7 @@ def parse_report(text):
             "functionfs_ep0_name_present": found_ep0,
             "ffs_adb_ready_attribute": ready,
             "adbd_process_count": count,
+            "adbd_functionfs_ep0_fd_count": ep0_fd_count,
             "network_reachability_proven": False,
             "usb_change_approved": False,
             "note": "This is static log parsing; never evidence of a recovery watchdog or live TCP ADB"}

@@ -1,0 +1,76 @@
+# Stock V851SE: bounded, volatile USB ADB experiment — proposed runbook
+
+**Coordinator approval basis:** `dawnha/port/v851se-i2c@48af646`, `docs/agents/v851se/USB-VOLATILE-DEBUG-DECISION.md` (2026-11-19 AEDT). **Status:** prepared OFFLINE; **zero live access or state-change permission**. Target stock Yunlian Linux **4.9.191 only**, not new CatPlay Linux 7.2. No firmware/flash/NAND/bootloader/FEL work. The goal is **USB ADB with Wi-Fi ADB preserved**. A manual power cycle is an acceptable *operational* fallback; it is not guaranteed to restore USB, and is not bootloader recovery. **Do not introduce a recovery-grade watchdog as a mandatory prerequisite.**
+
+## 1. Live, read-only stage — requires its own user approval
+
+The dongle is presently **not attached**. On a future separately authorised session:
+
+1. Keep laptop **Ethernet** as the Internet route; connect laptop Wi-Fi to dongle AP (previously `192.168.50.100` for device). Check routes to the AP do not displace Ethernet/WSL tunnel. Record which ADB transport is TCP and preserve a working TCP shell and the existing `adbd` PID. Do **not** use `adb usb`, `adb tcpip`, service restarts, `setprop`, `killall`, init scripts, CGI activation or module loads as part of an *unconditionally read-only* step. If temporary ADB is not already active, seek approval for **starting** it via the previously proven one-shot CGI separately; that is a live service change, even if volatile.
+2. When an authorised TCP ADB session exists, capture `ondevice-usb-readonly.sh` output privately. It reads the 4.9.191 kernel version, optional `/proc/config.gz` existence, all UDC names, the **current** `sunxi/UDC`, `g1/UDC`, `ffs.adb/ready`, FunctionFS `ep0` entry, running `adbd` process count and whether that **same process** holds an `ep0` FD. It neither opens USB endpoints nor reveals serial strings/process arguments. Parse privately with `usb_readonly_snapshot.py` to avoid copy/pasting secrets into Git.
+3. On the host, save the current four-configuration iPhone `05ac:12a8` **full** `lsusb -v` descriptor text privately (WSL USB passthrough or another permitted read-only host method); ensure all four configuration/interface/endpoint descriptors are readable. `usb_descriptor_baseline.py` will reject an incomplete/non-stock capture. Record baseline iPhone function/CarPlay behaviour, not just VID:PID. Use `windows-wifi-usb-watch.ps1` as a host observer only **when separately authorised**, without `adb connect` or changing host routes.
+4. Read-only answers determine whether the **same existing `adbd`** has USB FunctionFS initialised *while serving TCP*: check **one `adbd`**, its `/dev/usb-ffs/adb/ep0` FD, `g1/functions/ffs.adb/ready=1`, unbound `g1`, and a working TCP ADB session. None alone proves USB will enumerate. Do not start a second daemon. AOSP 7.1 `adbd_main` initialises USB only if its endpoint exists when the daemon starts, and then can also listen on TCP; see [AOSP 7.1 source, lines 195–219](https://android.googlesource.com/platform/system/core/+/android-7.1.1_r57/adb/daemon/main.cpp). This is **prior art, not proven control flow for the custom Yunlian binary**. Historical private captures showed FunctionFS **not mounted in 38/38** `mounts` samples, so readiness is a real unknown, not an assumption.
+
+**Go/no-go for the *simple* switch:** Go to the second approval stage only if the actual, current observations show the correct **sole UDC**, stock `sunxi` owning it, valid complete and unbound `g1/ffs.adb`, **ready=1 in the current process**, working TCP ADB independently of USB, a complete host baseline, user physically able to power-cycle, and the user has explicitly approved a short volatile switch. A mere `g1` directory or `adbd` binary strings do not suffice. Any unexpected owner/UDC, absent FunctionFS or multiple conflicting adbd processes => **STOP**; assess a *separate*, still-volatile gadget preparation proposal (which might require daemon startup changes) before another decision. No unapproved restart or USB bind.
+
+## 2. *Proposed*, separately approved state-change stage — NOT RUN
+
+**Only after** stage 1 and **distinct fresh user approval** for a 30-second USB reconfiguration. Keep actual power access available: detach/reconnect its USB power to restart stock software if runtime USB wedges (no bootloader or flash commands). This will disrupt iPhone/CarPlay enumeration. Stop if the host cannot distinguish USB and TCP ADB transports. Do **not** run stock `destory_apple.sh` (it targets `rockchip`, not `sunxi`).
+
+**Proposed BusyBox/POSIX-shell shape** below; it is a *review template*, **not** a tested executable or an authorisation to run it. Use an existing TCP ADB shell, not USB ADB, so the control path remains independently observable. Do **not** create `g1`, remount FunctionFS, alter descriptor strings, or relaunch `adbd` in this minimal scenario. Validate live preflight again immediately before switching.
+
+```sh
+# DONGLE ONLY: REVIEW TEMPLATE. NEVER RUN WITHOUT THE TWO APPROVALS.
+G=/sys/kernel/config/usb_gadget
+D=4100000.udc-controller
+[ "$(uname -r)" = 4.9.191 ] || exit 10
+[ "$(ls /sys/class/udc)" = "$D" ] || exit 11
+[ "$(cat "$G/sunxi/UDC")" = "$D" ] || exit 12
+[ -r "$G/g1/UDC" ] && [ -L "$G/g1/configs/c.1/ffs.adb" ] || exit 13
+[ -z "$(cat "$G/g1/UDC")" ] || exit 14
+[ "$(cat "$G/g1/functions/ffs.adb/ready")" = 1 ] || exit 15
+# Before this script: externally verify ONE live TCP adbd with FFS ep0 open.
+restore_stock() {
+  actual_g1=$(cat "$G/g1/UDC" 2>/dev/null) || return 1
+  case "$actual_g1" in
+    "$D") printf '\n' > "$G/g1/UDC" || return 1 ;;
+    '') : ;;
+    *) return 1 ;;  # unknown owner: do not alter blindly
+  esac
+  [ -z "$(cat "$G/g1/UDC" 2>/dev/null)" ] || return 1
+  actual_sunxi=$(cat "$G/sunxi/UDC" 2>/dev/null) || return 1
+  case "$actual_sunxi" in
+    '') printf '%s\n' "$D" > "$G/sunxi/UDC" || return 1 ;;
+    "$D") : ;;
+    *) return 1 ;;
+  esac
+  [ "$(cat "$G/sunxi/UDC" 2>/dev/null)" = "$D" ]
+}
+trap 'restore_stock || echo "MANUAL POWER CYCLE MAY BE NEEDED" >&2' 0 1 2 15
+printf '\n' > "$G/sunxi/UDC" || exit 20  # disconnect iPhone gadget
+new_owner=$(cat "$G/g1/UDC" 2>/dev/null) || exit 21
+case "$new_owner" in
+  '') printf '%s\n' "$D" > "$G/g1/UDC" || exit 22 ;;
+  "$D") : ;;  # stock daemon may have raced in and claimed it
+  *) exit 23 ;;
+esac
+sleep 30  # host checks USB ADB AND ongoing TCP ADB during this interval
+# EXIT trap unbinds g1, rebinds untouched sunxi; host must verify descriptors.
+```
+
+**Bounded trial** is the foreground `sleep 30` plus an EXIT/signal trap, **not a guaranteed detached watchdog**. A killed shell, crashed `adbd`, kernel USB crash or blocked configfs write can prevent the trap. If TCP ADB dies, use manual power-cycle as the coordinator permits; do not escalate to FEL/NAND/Boot0 or attempt speculative configfs cleanups. The `printf '\n'` unbind writes a **newline** to the configfs `UDC` attribute, matching Linux's documented `echo "" > UDC` semantics; `printf '' > UDC` would write *zero bytes* and is **not** an equivalent unbind. The code is intentionally not auto-executable from the repository. Confirm it with a private target-specific review after real stage-1 observations.
+
+During the 30-second window, check USB device enumeration and `adb -d get-state` or an equivalent **unambiguously USB-only** ADB selection; independently poll the **existing TCP** `adb -s 192.168.50.100:5555 get-state` and shell. Do not issue `adb usb` (restarts transport). No USB ADB or TCP access is worth keeping if it requires losing Wi-Fi ADB permanently.
+
+## 3. Verify restoration, then decide
+
+Check `sunxi/UDC` returned to the original UDC, `g1/UDC` is unbound, and TCP ADB stayed/recovered. On the host, save a **second full descriptor capture** and run `usb_descriptor_baseline.py before.txt after.txt`. Re-enumeration as `05ac:12a8` alone is insufficient: the Linux 4.9 configfs binding failure/function-order bug may leave changed interface order. Check normal iPhone/CarPlay behavior as well. If restoration or USB enumeration fails, physically remove/reapply power under the user's already approved fallback and **re-check** descriptors and Wi-Fi. If the stock boot does not reconstruct it, stop; do not claim the device is recovered and do not flash anything.
+
+**Success:** working USB ADB **and** preserved Wi-Fi ADB during trial, then exact stock iPhone descriptors and behavior restored. **Partial/failed:** record observations privately and stop. No persistent configfs setup, `setprop`, writes to `/etc`/rootfs/NAND, no changes to the production port or staging. A real USB handshake is the remaining hardware-dependent question, not another dozen hypothetical watchdog variants.
+
+## Evidence and provenance
+
+- Coordinator directive: `48af646` and same-branch `USB-VOLATILE-DEBUG-DECISION.md`.
+- Linux configfs gadget bind/unbind: [kernel documentation](https://www.kernel.org/doc/html/latest/usb/gadget_configfs.html).
+- AOSP 7.1 ADB startup: [adbd `main.cpp`](https://android.googlesource.com/platform/system/core/+/android-7.1.1_r57/adb/daemon/main.cpp); illustrates possible concurrent USB+TCP, and why late-mounted `ep0` may be insufficient.
+- Exact stock source scripts and kernel/rootfs: `V851SE-STOCK-USB-OFFLINE.md` (SHA-256 verified); private binaries stay outside Git.

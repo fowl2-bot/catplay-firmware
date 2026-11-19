@@ -124,4 +124,4 @@ Open source references:
 
 ## Stock USB debugging study (2026-11-19)
 
-See [the exact-stock offline report](docs/V851SE-STOCK-USB-OFFLINE.md). Existing private Windows `v851se-stock-kernel.img` and `v851se-stock-rootfs.squashfs` were SHA-256 matched and read offline. No stock IKCONFIG was embedded; the rootfs and kernel binary confirm built-in configfs/FunctionFS-style USB ADB support, but a Wi-Fi-controlled gadget switch requires a separate explicit approval and safe rollback. **No dongle was accessed.**
+Read the [2026-11-19 bounded volatile USB ADB runbook](docs/V851SE-VOLATILE-USB-ADB-RUNBOOK.md) **first** (coordinator decision `48af646`; manual power-cycle fallback accepted, no mandatory recovery watchdog). See [the exact-stock offline report](docs/V851SE-STOCK-USB-OFFLINE.md). Existing private Windows `v851se-stock-kernel.img` and `v851se-stock-rootfs.squashfs` were SHA-256 matched and read offline. No stock IKCONFIG was embedded; the rootfs and kernel binary confirm built-in configfs/FunctionFS-style USB ADB support, but a Wi-Fi-controlled gadget switch requires a separate explicit approval and safe rollback. **No dongle was accessed.**

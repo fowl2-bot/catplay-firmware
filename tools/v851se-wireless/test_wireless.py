@@ -286,6 +286,40 @@ class PinnedVendorSourceTest(unittest.TestCase):
         self.assertIn('CONFIG_SDIO_SUPPORT =y', makefile)
         self.assertIn('CONFIG_SDIO_BT=n', makefile)
 
+    def test_64m_bsp_prealloc_txq_off_patch_and_memory_budget(self) -> None:
+        base = self.root / "src/SDIO/driver_fw/driver/aic8800"
+        patch = ROOT / "meta-carlinkit-mini/recipes-bsp/aic8800/files/bsp-prealloc-txq-off.patch"
+        self.assertIn("file://bsp-prealloc-txq-off.patch", RECIPE.read_text())
+        root_make = (base / "Makefile").read_text()
+        fdrv_make = (base / "aic8800_fdrv/Makefile").read_text()
+        self.assertIn("export CONFIG_PREALLOC_TXQ = y", root_make)
+        self.assertIn("CONFIG_PREALLOC_TXQ ?= y", fdrv_make)
+        with tempfile.TemporaryDirectory() as td:
+            subdir = Path(td) / "aic8800_bsp"
+            subdir.mkdir()
+            dest = subdir / "Makefile"
+            shutil.copy2(base / "aic8800_bsp/Makefile", dest)
+            self.assertIn("CONFIG_PREALLOC_TXQ = y", dest.read_text())
+            check = subprocess.run(["git", "apply", "--check", str(patch)],
+                                   cwd=td, capture_output=True, text=True)
+            self.assertEqual(0, check.returncode, check.stderr)
+            applied = subprocess.run(["git", "apply", str(patch)],
+                                     cwd=td, capture_output=True, text=True)
+            self.assertEqual(0, applied.returncode, applied.stderr)
+            fixed = dest.read_text()
+            self.assertIn("CONFIG_PREALLOC_TXQ ?= n", fixed)
+            self.assertNotIn("CONFIG_PREALLOC_TXQ = y", fixed)
+            self.assertIn("ccflags-$(CONFIG_PREALLOC_TXQ) += -DCONFIG_PREALLOC_TXQ", fixed)
+            self.assertIn("$(MODULE_NAME)-$(CONFIG_PREALLOC_TXQ)", fixed)
+        # Separately known static pool is 98,304 bytes, not a bound on
+        # the driver's total RAM or dynamic allocations at runtime.
+        bsp = (base / "aic8800_bsp/aic_bsp_driver.c").read_text()
+        match = re.search(r'\{AIC_RESV_MEM_TXDATA, (\d+)\*(\d+),', bsp)
+        self.assertIsNotNone(match)
+        bytes_reserved = int(match.group(1)) * int(match.group(2))
+        self.assertEqual(98304, bytes_reserved)
+        self.assertLessEqual(bytes_reserved, 256 * 1024)
+
     def test_expected_aic8800_module_outputs_are_declared(self) -> None:
         # The module recipe's empty PN depends on OE-Core auto-split modules.
         # Assert what Kbuild actually requests; this is NOT vermagic proof.

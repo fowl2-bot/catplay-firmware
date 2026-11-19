@@ -17,6 +17,7 @@ SRC_URI = " \
     file://mips-pc-macro-fix.patch \
     file://rwnx-msg-tx-add-vmalloc-include.patch \
     file://config.patch \
+    file://bsp-prealloc-txq-off.patch \
     file://d80-rf-calib-file.patch \
     file://rwnx_cfg80211_init.patch \
 "

@@ -38,7 +38,34 @@ def read_modinfo(path: Path) -> str:
     return result.stdout
 
 
-def inspect_modules(root: Path, reader: Callable[[Path], str] = read_modinfo) -> dict:
+def read_elf_header(path: Path) -> str:
+    try:
+        result = subprocess.run(["readelf", "-h", str(path)], text=True,
+                                capture_output=True, check=False)
+    except FileNotFoundError as exc:
+        raise AbiError("readelf is required for target ELF header verification") from exc
+    if result.returncode:
+        raise AbiError(f"readelf header check failed on {path.name}: {result.stderr.strip()}")
+    return result.stdout
+
+
+def verify_arm_elf(header: str, name: str) -> None:
+    # The V851SE userspace is Cortex-A7 (ARM32 little-endian). A stale host
+    # ELF, ARM64 module, linked executable, or big-endian module is not a
+    # valid install artifact regardless of its textual .modinfo fields.
+    required = (
+        (r"(?m)^\s*Class:\s*ELF32\s*$", "ELF32"),
+        (r"(?m)^\s*Data:\s*2's complement, little endian\s*$", "little-endian"),
+        (r"(?m)^\s*Type:\s*REL\s+\(", "relocatable ELF"),
+        (r"(?m)^\s*Machine:\s*ARM\s*$", "ARM32"),
+    )
+    for pattern, meaning in required:
+        if not re.search(pattern, header):
+            raise AbiError(f"{name}: expected {meaning} kernel module ELF header")
+
+
+def inspect_modules(root: Path, reader: Callable[[Path], str] = read_modinfo,
+                    header_reader: Callable[[Path], str] = read_elf_header) -> dict:
     """Validate the three Kbuild modules' actual .modinfo kernel ABI contracts."""
     root = root.resolve()
     if not root.is_dir():
@@ -81,6 +108,7 @@ def inspect_modules(root: Path, reader: Callable[[Path], str] = read_modinfo) ->
         if not re.match(r"^7\.2\.13(?:[-+._A-Za-z0-9]*)$", installed_kernel):
             raise AbiError(f"unexpected kernel module install version: {installed_kernel}")
 
+        verify_arm_elf(header_reader(path), name)
         raw = reader(path)
         info = dict(MODINFO_LINE.findall(raw))
         vermagic = info.get("vermagic", "").strip()

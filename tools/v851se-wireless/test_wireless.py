@@ -75,6 +75,8 @@ class WirelessRecipeTest(unittest.TestCase):
         self.assertNotIn("INSANE_SKIP:${PN}", self.recipe)
         self.assertIn("inherit module", self.recipe)
         self.assertIn("EXTRA_OEMAKE", self.recipe)
+        self.assertIn('B = "${S}"', self.recipe)
+        self.assertIn('M=${S}', self.recipe)
         self.assertNotIn("|| (echo", self.recipe)
 
     def test_manifest_matches_package_and_runtime(self) -> None:

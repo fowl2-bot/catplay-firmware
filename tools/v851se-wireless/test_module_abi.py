@@ -16,9 +16,14 @@ class ModuleAbiTest(unittest.TestCase):
         for name in EXPECTED_MODULES:
             (self.modules / name).write_bytes(name.encode())
         self.meta = "String dump of section '.modinfo':\n  [ 0] vermagic=7.2.13-sunxi SMP mod_unload ARMv7\n  [32] depends=cfg80211,aic8800_bsp\n"
+        self.header = "ELF Header:\n  Class: ELF32\n  Data: 2's complement, little endian\n  Type: REL (Relocatable file)\n  Machine: ARM\n"
+
+    def inspect(self, reader=None, header_reader=None):
+        return inspect_modules(self.root, reader=reader or (lambda _: self.meta),
+                               header_reader=header_reader or (lambda _: self.header))
 
     def test_expected_module_set_and_vermagic(self) -> None:
-        report = inspect_modules(self.root, reader=lambda _: self.meta)
+        report = self.inspect()
         self.assertEqual(3, report["module_count"])
         self.assertEqual(EXPECTED_MODULES, {row["module"] for row in report["modules"]})
         self.assertTrue(all(row["vermagic"] == "7.2.13-sunxi SMP mod_unload ARMv7" for row in report["modules"]))
@@ -29,46 +34,57 @@ class ModuleAbiTest(unittest.TestCase):
         migrated = self.modules.parents[3] / "usr/lib"
         migrated.parent.mkdir(parents=True, exist_ok=True)
         libdir.rename(migrated)
-        report = inspect_modules(self.root, reader=lambda _: self.meta)
+        report = self.inspect()
         self.assertEqual(3, report["module_count"])
 
     def test_missing_module_fails(self) -> None:
         (self.modules / "aic8800_bsp.ko").unlink()
         with self.assertRaisesRegex(AbiError, "missing AIC modules"):
-            inspect_modules(self.root, reader=lambda _: self.meta)
+            self.inspect()
 
     def test_wrong_module_kernel_version_fails(self) -> None:
         with self.assertRaisesRegex(AbiError, "vermagic/install kernel version mismatch"):
-            inspect_modules(self.root, reader=lambda _: self.meta.replace("7.2.13-sunxi SMP", "7.2.12-sunxi SMP"))
+            self.inspect(reader=lambda _: self.meta.replace("7.2.13-sunxi SMP", "7.2.12-sunxi SMP"))
 
     def test_absent_modinfo_fails(self) -> None:
         with self.assertRaisesRegex(AbiError, "missing ELF .modinfo vermagic"):
-            inspect_modules(self.root, reader=lambda _: "String dump of section '.modinfo':\n [ 0] license=GPL\n")
+            self.inspect(reader=lambda _: "String dump of section '.modinfo':\n [ 0] license=GPL\n")
+
+    def test_rejects_non_arm_elf_headers(self) -> None:
+        for invalid in (
+            self.header.replace("ELF32", "ELF64"),
+            self.header.replace("little endian", "big endian"),
+            self.header.replace("REL (Relocatable file)", "EXEC (Executable file)"),
+            self.header.replace("Machine: ARM", "Machine: AArch64"),
+        ):
+            with self.subTest(header=invalid):
+                with self.assertRaisesRegex(AbiError, "expected .* kernel module ELF header"):
+                    self.inspect(header_reader=lambda _: invalid)
 
     def test_inconsistent_vermagic_fails(self) -> None:
         def reader(path: Path) -> str:
             return self.meta.replace("SMP mod_unload", "PREEMPT mod_unload") if path.name == "aic8800_fdrv.ko" else self.meta
         with self.assertRaisesRegex(AbiError, "vermagic differs"):
-            inspect_modules(self.root, reader=reader)
+            self.inspect(reader=reader)
 
     def test_wrong_origin_fails(self) -> None:
         image_dir = self.modules.parents[3]
         image_dir.rename(image_dir.parent / "not-image")
         with self.assertRaisesRegex(AbiError, "missing AIC modules"):
-            inspect_modules(self.root, reader=lambda _: self.meta)
+            self.inspect()
 
     def test_wrong_recipe_fails(self) -> None:
         recipe_dir = self.modules.parents[5]
         recipe_dir.rename(recipe_dir.parent / "unrelated")
         with self.assertRaisesRegex(AbiError, "missing AIC modules"):
-            inspect_modules(self.root, reader=lambda _: self.meta)
+            self.inspect()
 
     def test_duplicate_export_fails(self) -> None:
         duplicated = self.root / "tmp-c2a/work/arm/aic8800/git/image/lib/modules/7.2.13-sunxi/extra"
         duplicated.mkdir(parents=True)
         (duplicated / "aic8800_bsp.ko").write_bytes(b"duplicate")
         with self.assertRaisesRegex(AbiError, "duplicate module export"):
-            inspect_modules(self.root, reader=lambda _: self.meta)
+            self.inspect()
 
 
 if __name__ == "__main__":

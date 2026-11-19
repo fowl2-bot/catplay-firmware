@@ -30,7 +30,12 @@ COMPILE_DIR = "${SRC_DIR}/src/SDIO/driver_fw/driver/aic8800"
 FIRMWARE_DIR = "${SRC_DIR}/src/SDIO/driver_fw/fw/"
 
 S = "${COMPILE_DIR}"
-B = "${WORKDIR}/build"
+# Linux Kbuild with M=${S} emits Module.symvers and .ko in the vendor source
+# tree, NOT in ${WORKDIR}/build. OE-Core module.bbclass also searches ${B}
+# for Module.symvers during do_install; align B with the actual output dir.
+# This preserves the existing Kbuild M=${S} compile/install target and lets
+# module dependency metadata be staged instead of warning about a missing B.
+B = "${S}"
 
 PACKAGES =+ "\
     ${PN}-fw-aic8800 \

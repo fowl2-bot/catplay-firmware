@@ -266,8 +266,8 @@ def fdt_memory_reservations(blob: bytes) -> tuple[tuple[str, int, int], ...]:
     raise AssertionError('Excessive FDT memory reservation entries')
 
 
-def fdt_reserved_memory_regions(nodes: dict[str, dict[str, bytes]]) -> tuple[tuple[tuple[str, int, int], ...], int]:
-    """Find fixed /reserved-memory/reg areas; count unplaced dynamic carveouts.
+def fdt_reserved_memory_regions(nodes: dict[str, dict[str, bytes]]) -> tuple[tuple[tuple[str, int, int], ...], int, int]:
+    """Find fixed /reserved-memory/reg areas; quantify unplaced carveouts.
 
     DT reserved-memory is separate from /memreserve/. A child containing
     `size` but no `reg` asks the kernel to allocate a region dynamically;
@@ -276,7 +276,7 @@ def fdt_reserved_memory_regions(nodes: dict[str, dict[str, bytes]]) -> tuple[tup
     """
     parent = nodes.get('/reserved-memory')
     if parent is None or parent.get('status', b'okay\0').rstrip(b'\0') == b'disabled':
-        return (), 0
+        return (), 0, 0
     root = nodes.get('/')
     require(root is not None, 'FDT reserved-memory has no root node')
 
@@ -296,6 +296,7 @@ def fdt_reserved_memory_regions(nodes: dict[str, dict[str, bytes]]) -> tuple[tup
 
     regions: list[tuple[str, int, int]] = []
     dynamic_count = 0
+    dynamic_bytes = 0  # requested, not physically placed or additional to CMA
     prefix = '/reserved-memory/'
     stride = (addr_cells + size_cells) * 4
     for path, props in nodes.items():
@@ -308,9 +309,46 @@ def fdt_reserved_memory_regions(nodes: dict[str, dict[str, bytes]]) -> tuple[tup
             require('size' in props, f'Unplaced reserved-memory child {path} has neither reg nor size')
             require(len(props['size']) == size_cells * 4,
                     f'Invalid dynamic reserved-memory size in {path}')
-            require(int.from_bytes(props['size'], 'big') > 0,
+            requested = int.from_bytes(props['size'], 'big')
+            require(requested > 0,
                     f'Empty dynamic reserved-memory size in {path}')
+            require(requested <= SIZE,
+                    f'Dynamic reserved-memory {path} exceeds all 64 MiB DRAM')
+            value = 1  # absent alignment: no additional restriction modeled
+            if 'alignment' in props:
+                alignment = props['alignment']
+                require(len(alignment) == size_cells * 4,
+                        f'Invalid dynamic reserved-memory alignment in {path}')
+                value = int.from_bytes(alignment, 'big')
+                require(value > 0 and (value & (value - 1)) == 0,
+                        f'Invalid non-power-of-two reserved-memory alignment in {path}')
+            # alloc-ranges is a list of physical (address,size) tuples in the
+            # parent's cell format, not a real allocated region. Validate its
+            # shape without inventing a physical base or a CMA reservation.
+            if 'alloc-ranges' in props:
+                allocations = props['alloc-ranges']
+                require(len(allocations) > 0 and len(allocations) % stride == 0,
+                        f'Invalid reserved-memory alloc-ranges in {path}')
+                feasible = False
+                for offset in range(0, len(allocations), stride):
+                    start = int.from_bytes(allocations[offset:offset + addr_cells * 4], 'big')
+                    length = int.from_bytes(allocations[offset + addr_cells * 4:
+                                                         offset + stride], 'big')
+                    require(length > 0 and start + length <= (1 << 64),
+                            f'Invalid alloc-ranges span in {path}')
+                    # A requested region cannot be placed outside the only
+                    # physical RAM range declared by this board. Alignment
+                    # and constrained windows are *necessary* conditions only:
+                    # previously occupied kernel/FDT memory is not modeled.
+                    low, high = max(start, BASE), min(start + length, END)
+                    aligned_low = (low + value - 1) & -value
+                    if aligned_low + requested <= high:
+                        feasible = True
+                require(feasible,
+                        f'Dynamic reserved-memory {path} cannot fit its size and alignment '
+                        'inside known 64 MiB DDR alloc-ranges')
             dynamic_count += 1
+            dynamic_bytes += requested
             continue
         require(len(raw) > 0 and len(raw) % stride == 0,
                 f'Invalid reserved-memory reg cells in {path}')
@@ -325,7 +363,7 @@ def fdt_reserved_memory_regions(nodes: dict[str, dict[str, bytes]]) -> tuple[tup
                         f'Reserved-memory {path} crosses 64 MiB DRAM boundary')
                 name = f'reserved-memory:{path[len(prefix):]}:{i // stride}'
                 regions.append((name, begin, end))
-    return tuple(regions), dynamic_count
+    return tuple(regions), dynamic_count, dynamic_bytes
 
 
 def check(config: Path, image: Path, system_map: Path, dtb: Path,
@@ -340,6 +378,7 @@ def check(config: Path, image: Path, system_map: Path, dtb: Path,
     reservations = ()
     reserved_nodes = ()
     dynamic_nodes = 0
+    dynamic_bytes = 0
     if dtb_validator is None:
         # Inspect the header reserve map only for real compiled FDT inputs;
         # the injected test validator intentionally uses synthetic placeholders.
@@ -347,7 +386,7 @@ def check(config: Path, image: Path, system_map: Path, dtb: Path,
         reservations = fdt_memory_reservations(raw_dtb)
         board_parser = Path(__file__).resolve().parents[1] / 'tools/carlinkit-diag/dtb-summary.py'
         board_reader = runpy.run_path(str(board_parser))['parse_dtb']
-        reserved_nodes, dynamic_nodes = fdt_reserved_memory_regions(board_reader(raw_dtb))
+        reserved_nodes, dynamic_nodes, dynamic_bytes = fdt_reserved_memory_regions(board_reader(raw_dtb))
         module_path = Path(__file__).with_name('check-v851se-kernel-dtb.py')
         spec = importlib.util.spec_from_file_location('v851se_compiled_dtb', module_path)
         require(spec is not None and spec.loader is not None, 'Cannot load compiled board DTB validator')
@@ -364,6 +403,7 @@ def check(config: Path, image: Path, system_map: Path, dtb: Path,
         'fdt_memreserve_in_ram_count': len(reservations),
         'fdt_reserved_memory_fixed_in_ram_count': len(reserved_nodes),
         'fdt_reserved_memory_dynamic_unplaced_count': dynamic_nodes,
+        'fdt_reserved_memory_dynamic_requested_bytes_unplaced': dynamic_bytes,
         'image_bytes': image.stat().st_size,
         'image_end': f'{image_end:#x}',
         'bss_end': f'{bss_end:#x}',

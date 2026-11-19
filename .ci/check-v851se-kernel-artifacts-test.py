@@ -231,23 +231,25 @@ class KernelArtifactTests(unittest.TestCase):
         return result
 
     def test_reserved_memory_fixed_reg(self):
-        fixed, unknown = contract.fdt_reserved_memory_regions(
+        fixed, unknown, requested = contract.fdt_reserved_memory_regions(
             self.reserved_nodes(regions=((0x42000000, 0x100000),)))
         self.assertEqual((('reserved-memory:firmware@42000000:0',
                            0x42000000, 0x42100000),), fixed)
         self.assertEqual(0, unknown)
+        self.assertEqual(0, requested)
 
     def test_reserved_memory_multiple_ranges_and_dynamic(self):
-        fixed, unknown = contract.fdt_reserved_memory_regions(self.reserved_nodes(
+        fixed, unknown, requested = contract.fdt_reserved_memory_regions(self.reserved_nodes(
             regions=((0x42000000, 0x100000), (0x42200000, 0x200000)), dynamic=0x400000))
         self.assertEqual(2, len(fixed))
         self.assertEqual(1, unknown)  # cannot infer CMA/runtime allocation base
+        self.assertEqual(0x400000, requested)
 
     def test_reserved_memory_disabled_ignored(self):
         nodes = self.reserved_nodes(regions=((0x42000000, 0x100000),), dynamic=0x100000)
         nodes['/reserved-memory/dynamic-pool']['status'] = b'disabled\0'
         nodes['/reserved-memory/firmware@42000000']['status'] = b'disabled\0'
-        self.assertEqual(((), 0), contract.fdt_reserved_memory_regions(nodes))
+        self.assertEqual(((), 0, 0), contract.fdt_reserved_memory_regions(nodes))
 
     def test_reserved_memory_crosses_ram_rejected(self):
         with self.assertRaisesRegex(AssertionError, 'DRAM boundary'):
@@ -264,8 +266,58 @@ class KernelArtifactTests(unittest.TestCase):
         with self.assertRaisesRegex(AssertionError, 'Empty dynamic'):
             contract.fdt_reserved_memory_regions(self.reserved_nodes(dynamic=0))
 
+    def test_dynamic_reserved_memory_size_larger_than_ram_rejected(self):
+        with self.assertRaisesRegex(AssertionError, 'exceeds all 64 MiB'):
+            contract.fdt_reserved_memory_regions(self.reserved_nodes(dynamic=0x4000001))
+
+    def test_dynamic_reserved_memory_alignment_and_ranges(self):
+        nodes = self.reserved_nodes(dynamic=0x300000)
+        props = nodes['/reserved-memory/dynamic-pool']
+        props['alignment'] = struct.pack('>I', 0x100000)
+        props['alloc-ranges'] = struct.pack('>II', 0x41000000, 0x500000)
+        self.assertEqual(((), 1, 0x300000), contract.fdt_reserved_memory_regions(nodes))
+        props['alignment'] = struct.pack('>I', 3)
+        with self.assertRaisesRegex(AssertionError, 'non-power-of-two'):
+            contract.fdt_reserved_memory_regions(nodes)
+        props['alignment'] = struct.pack('>I', 0x100000)
+        props['alloc-ranges'] = struct.pack('>I', 0x41000000)
+        with self.assertRaisesRegex(AssertionError, 'alloc-ranges'):
+            contract.fdt_reserved_memory_regions(nodes)
+
+    def test_dynamic_alloc_ranges_too_small_for_requested_pool_rejected(self):
+        nodes = self.reserved_nodes(dynamic=0x300000)
+        props = nodes['/reserved-memory/dynamic-pool']
+        props['alloc-ranges'] = struct.pack('>II', 0x41000000, 0x200000)
+        with self.assertRaisesRegex(AssertionError, 'cannot fit'):
+            contract.fdt_reserved_memory_regions(nodes)
+
+    def test_dynamic_alloc_ranges_alignment_makes_requested_pool_impossible(self):
+        nodes = self.reserved_nodes(dynamic=0x200000)
+        props = nodes['/reserved-memory/dynamic-pool']
+        props['alignment'] = struct.pack('>I', 0x200000)
+        props['alloc-ranges'] = struct.pack('>II', 0x41100000, 0x200000)
+        with self.assertRaisesRegex(AssertionError, 'cannot fit'):
+            contract.fdt_reserved_memory_regions(nodes)
+
+    def test_dynamic_alloc_ranges_multiple_windows_find_valid_aligned_slot(self):
+        nodes = self.reserved_nodes(dynamic=0x200000)
+        props = nodes['/reserved-memory/dynamic-pool']
+        props['alignment'] = struct.pack('>I', 0x200000)
+        props['alloc-ranges'] = struct.pack('>IIII', 0x41100000, 0x200000,
+                                            0x42000000, 0x400000)
+        self.assertEqual(((), 1, 0x200000), contract.fdt_reserved_memory_regions(nodes))
+
+    def test_dynamic_requests_do_not_double_subtract_nominal_cma(self):
+        # A reserved-memory node may itself be a default CMA pool, so report
+        # its requested size without counting it as an *extra* fixed carveout.
+        nodes = self.reserved_nodes(dynamic=contract.CMA_SIZE)
+        fixed, count, requested = contract.fdt_reserved_memory_regions(nodes)
+        self.assertEqual(((), 1, contract.CMA_SIZE), (fixed, count, requested))
+        baseline = contract.check_placement(0x40009000, 0x40400000, 32768)
+        self.assertEqual(16 * 1024 * 1024, baseline['nominal_cma_bytes'])
+
     def test_reserved_memory_overlap_with_kernel_rejected(self):
-        fixed, _ = contract.fdt_reserved_memory_regions(self.reserved_nodes(
+        fixed, _, _ = contract.fdt_reserved_memory_regions(self.reserved_nodes(
             regions=((0x40300000, 0x100000),)))
         with self.assertRaisesRegex(AssertionError, 'overlaps'):
             contract.check_placement(0x40009000, 0x40400000, 1024, fixed)

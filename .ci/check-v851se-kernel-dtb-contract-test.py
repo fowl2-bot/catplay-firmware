@@ -107,16 +107,17 @@ class CompiledBoardFixtures(unittest.TestCase):
         #size-cells = <1>;
         ranges;
         firmware@42000000 { reg = <0x42000000 0x100000>; no-map; };
-        dynamic-pool { size = <0x400000>; alignment = <0x200000>; reusable; };
+        dynamic-pool { size = <0x400000>; alignment = <0x200000>; alloc-ranges = <0x41000000 0x500000>; reusable; };
     };
 };
 '''
         dtb = self.compile(dts, 'reserved-ram-fdt')
         CHECKER['check'](dtb)
-        regions, dynamic = ARTIFACTS['fdt_reserved_memory_regions'](FDT_READER(dtb.read_bytes()))
+        regions, dynamic, requested = ARTIFACTS['fdt_reserved_memory_regions'](FDT_READER(dtb.read_bytes()))
         self.assertEqual((('reserved-memory:firmware@42000000:0',
                            0x42000000, 0x42100000),), regions)
         self.assertEqual(1, dynamic)
+        self.assertEqual(0x400000, requested)
         self.assertTrue(ARTIFACTS['check_placement'](
             0x40009000, 0x40400000, dtb.stat().st_size, regions))
         # Exercise the full post-BitBake contract with a *synthetic* kernel
@@ -131,6 +132,7 @@ class CompiledBoardFixtures(unittest.TestCase):
         evidence = ARTIFACTS['check'](config, raw_image, map_path, dtb)
         self.assertEqual(1, evidence['fdt_reserved_memory_fixed_in_ram_count'])
         self.assertEqual(1, evidence['fdt_reserved_memory_dynamic_unplaced_count'])
+        self.assertEqual(0x400000, evidence['fdt_reserved_memory_dynamic_requested_bytes_unplaced'])
 
     def test_compiled_reserved_memory_conflict_detected(self):
         dts = '''
@@ -144,10 +146,27 @@ class CompiledBoardFixtures(unittest.TestCase):
 };
 '''
         dtb = self.compile(dts, 'overlap-ram-fdt')
-        regions, _ = ARTIFACTS['fdt_reserved_memory_regions'](FDT_READER(dtb.read_bytes()))
+        regions, _, _ = ARTIFACTS['fdt_reserved_memory_regions'](FDT_READER(dtb.read_bytes()))
         with self.assertRaisesRegex(AssertionError, 'overlaps'):
             ARTIFACTS['check_placement'](0x40009000, 0x40400000,
                                           dtb.stat().st_size, regions)
+
+    def test_compiled_dynamic_reserved_memory_impossible_window_rejected(self):
+        source = '''
+/ {
+    reserved-memory {
+        #address-cells = <1>;
+        #size-cells = <1>;
+        ranges;
+        dynamic-pool { size = <0x300000>; alignment = <0x200000>;
+                       alloc-ranges = <0x41100000 0x200000>; };
+    };
+};
+'''
+        dtb = self.compile(source, 'dynamic-pool-no-placement')
+        CHECKER['check'](dtb)  # peripheral DTS itself remains valid
+        with self.assertRaisesRegex(AssertionError, 'cannot fit'):
+            ARTIFACTS['fdt_reserved_memory_regions'](FDT_READER(dtb.read_bytes()))
 
     def test_mutated_hardware_contracts_rejected(self):
         changes = (
@@ -170,6 +189,12 @@ class CompiledBoardFixtures(unittest.TestCase):
              'Software I2C SDA must remain PH14 open-drain'),
             ('twi3-speed', '&i2c3 { clock-frequency = <400000>; };',
              'TWI3 source clock speed changed'),
+            ('usb-host-ehci-compatible', '&ehci0 { compatible = "generic-missing"; };',
+             'MUSB role-switch generic-ehci host child compatible missing'),
+            ('usb-host-ohci-missing-clocks', '&ohci0 { /delete-property/ clocks; };',
+             'MUSB role-switch generic-ohci host clocks/resets/IRQ missing'),
+            ('usb-host-ehci-wrong-phy', '&ehci0 { phys = <&usbphy 1>; };',
+             'MUSB role-switch generic-ehci child is not linked to PHY0'),
         )
         for suffix, change, message in changes:
             with self.subTest(case=suffix):

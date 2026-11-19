@@ -56,8 +56,68 @@ def read_modinfo(path: Path) -> str:
     return proc.stdout
 
 
+def packaged_modules(workdir: Path, root: Path, installed: dict[str, tuple[Path, str]],
+                     reader: Callable[[Path], str]) -> dict[str, dict]:
+    """Validate real runtime kernel-module-* split packages of one recipe build.
+
+    OE may strip .ko debug symbols while packaging. Validate actual *packaged*
+    target ELF/.modinfo rather than incorrectly requiring byte-identical files.
+    A legitimate -dbg split may contain .debug/*.ko; never confuse those with
+    a second runtime module. No module content is placed in the report.
+    """
+    split = workdir / 'packages-split'
+    if not split.is_dir():
+        raise ModuleAbiError('catplay-g-iphone packages-split absent: rm_work or sstate-only reuse')
+    found: dict[str, dict] = {}
+    for path in split.rglob('*.ko'):
+        if not path.is_file() or not path.resolve().is_relative_to(root):
+            raise ModuleAbiError(f'Packaged gadget module leaves private build root: {path.name}')
+        parts = path.relative_to(split).parts
+        if not parts:
+            raise ModuleAbiError('Invalid packaged module path')
+        package = parts[0]
+        if '.debug' in parts[1:]:
+            if not package.endswith('-dbg'):
+                raise ModuleAbiError(f'Debug module must belong to -dbg package: {path.name}')
+            continue
+        if path.name not in EXPECTED:
+            raise ModuleAbiError(f'Unexpected packaged gadget module: {path.name}')
+        if path.name in found:
+            raise ModuleAbiError(f'Duplicate gadget module in runtime packages: {path.name}')
+        stem = path.stem.replace('_', '-')
+        if not re.fullmatch(rf'kernel-module-{re.escape(stem)}-7\.2\.13(?:[-+._A-Za-z0-9]*)?', package):
+            raise ModuleAbiError(f'{path.name}: unexpected package owner {package!r}')
+        suffix = parts[1:]
+        if suffix[:1] == ('usr',):
+            suffix = suffix[1:]
+        if len(suffix) < 4 or suffix[:2] != ('lib', 'modules'):
+            raise ModuleAbiError(f'{path.name}: wrongly packaged outside /lib/modules/')
+        release = suffix[2]
+        if release != installed[path.name][1]:
+            raise ModuleAbiError(f'{path.name}: packaged kernel release mismatches install image')
+        elf32_arm_relocatable(path)
+        entries = MODINFO_LINE.findall(reader(path))
+        if sum(key == 'vermagic' for key, _ in entries) != 1:
+            raise ModuleAbiError(f'{path.name}: package must have exactly one ELF vermagic')
+        metadata = dict(entries)
+        if metadata['vermagic'].strip().split()[0] != release:
+            raise ModuleAbiError(f'{path.name}: packaged vermagic mismatches kernel release')
+        found[path.name] = {
+            'package': package,
+            'bytes': path.stat().st_size,
+            'sha256': hashlib.sha256(path.read_bytes()).hexdigest(),
+            'vermagic': metadata['vermagic'].strip(),
+            'depends': metadata.get('depends', ''),
+        }
+    if set(found) != EXPECTED:
+        raise ModuleAbiError(f'Incomplete packaged gadget module set: missing '
+                             f'{sorted(EXPECTED - set(found))}')
+    return found
+
+
 def inspect(root: Path, reader: Callable[[Path], str] = read_modinfo,
-            expected_kernel: str | None = None) -> dict:
+            expected_kernel: str | None = None,
+            validate_packages: bool = False) -> dict:
     root = root.resolve()
     if not root.is_dir():
         raise ModuleAbiError(f'BitBake output root missing: {root}')
@@ -118,12 +178,22 @@ def inspect(root: Path, reader: Callable[[Path], str] = read_modinfo,
     if len(vermagic_values) != 1:
         raise ModuleAbiError(f'CatPlay gadget modules built against inconsistent ABIs: '
                              f'{sorted(vermagic_values)}')
+    if validate_packages:
+        split_info = packaged_modules(next(iter(sources)).parent, root, found, reader)
+        for row in rows:
+            packed = split_info[row['module']]
+            if packed['vermagic'] != row['vermagic'] or packed['depends'] != row['depends']:
+                raise ModuleAbiError(f"{row['module']}: packaged ELF ABI differs from install image")
+            row['package'] = packed['package']
+            row['packaged_bytes'] = packed['bytes']
+            row['packaged_sha256'] = packed['sha256']
     return {
         'board': 'v851se-yunlian',
         'not_flashable': True,
         'not_booted': True,
         'provenance': 'real installed kernel ELF .modinfo and ELF32 header only',
         'module_count': len(rows),
+        'package_split_validated': validate_packages,
         'modules': rows,
     }
 
@@ -134,6 +204,8 @@ def main() -> int:
                         help='private BitBake build root containing tmp*/work, not public artifacts')
     parser.add_argument('--kernel-release-file', type=Path,
                         help='build-generated include/config/kernel.release, when available')
+    parser.add_argument('--validate-package-split', action='store_true',
+                        help='also inspect five actual kernel-module-* package-split ELF payloads')
     parser.add_argument('--report', type=Path, required=True,
                         help='text-only JSON result; no .ko bytes published')
     args = parser.parse_args()
@@ -141,7 +213,8 @@ def main() -> int:
         release = args.kernel_release_file.read_text().strip() if args.kernel_release_file else None
         if release is not None and not release:
             raise ModuleAbiError('Empty build-generated kernel.release')
-        report = inspect(args.root, expected_kernel=release)
+        report = inspect(args.root, expected_kernel=release,
+                         validate_packages=args.validate_package_split)
     except (OSError, ModuleAbiError) as exc:
         print(f'Gadget module ABI validation FAILED: {exc}', file=sys.stderr)
         return 1

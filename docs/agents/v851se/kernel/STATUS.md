@@ -111,3 +111,10 @@
 - Added raw uncompressed Image vs linked `System.map` provenance guard: Image's physical payload end cannot extend into mapped `__bss_start`; test fails stale/mismatched fixture even though the old footprint overlap check alone would pass. This is a necessary check, not reproducibility or target execution proof.
 - **38/38** kernel artifact unit tests PASS, plus 12/12 gadget ABI synthetic tests. Standalone corrected host DTB with previous CI bootargs passes full DTB/placement checker; genuine old public DTB matched exactly five intended semantic corrections. New raw Image/System.map/actual FIT load ranges remain unavailable and unresolved.
 - Continue independent source analysis and coordinator handoff; no changes to staging/peer refs or physical device.
+
+## 2026-11-19 ~16:35 AEDT — package-split module ABI extension
+
+- Confirmed previous genuine public image **text manifest** had all five `kernel-module-*` CatPlay gadget packages and their exact naming; no module binaries or actual target kernel `System.map` were locally accessible.
+- Added optional `--validate-package-split` to the five-module gadget ABI checker: validates actual installed **and split package** ELF32 ARM relocatables, `vermagic`, `depends`, release and exact owner, permitting OE debug stripping and ignoring only legitimate `-dbg/.debug` copies. Both install/split hashes and sizes are reported text-only, not uploaded as modules. Rejects missing package tree, missing or wrongly owned runtime modules, bad metadata or mixed builds.
+- Expanded gadget suite to **18/18 synthetic positive/negative fixtures PASS**; real gadget target package output remains blocked by absent retained private Yocto workdir. Requested integration run against its next reviewed kernel/apps build, with narrow rm_work retention and fresh task execution if needed.
+- All changes remain on own `work/v851se-kernel`; no other branch, staging or device access. Next independent tasks include actual kernel `.config`/Image/map and FIT load regions when integration provides artifact metadata, a real gadget package ABI report and MUSB peripheral/UDC runtime contract when hardware evidence is authorized.

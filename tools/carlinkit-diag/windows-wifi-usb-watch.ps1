@@ -30,6 +30,14 @@ function Test-TcpPort {
 
 function Get-ExistingAdbState {
   param([string]$Address,[int]$Port)
+  # `adb get-state` can auto-start a local ADB server. This read-only stage
+  # must not initiate any daemon, even on the Windows host.
+  if ($env:ADB_SERVER_SOCKET -or $env:ANDROID_ADB_SERVER_PORT -or $env:ADB_SERVER_PORT) {
+    return 'custom-adb-server-unverified'
+  }
+  if (-not (Test-TcpPort -Address '127.0.0.1' -Port 5037 -TimeoutMs 300)) {
+    return 'adb-server-not-running'
+  }
   $proc = [System.Diagnostics.Process]::new()
   try {
     $psi = [System.Diagnostics.ProcessStartInfo]::new()

@@ -1,0 +1,222 @@
+"""FIT hash + memory tests using real libfdt on synthetic FDT structures.
+
+No firmware payloads or private images. The small FDT *fixture encoder* only
+creates minimal fixtures; verification uses upstream libfdt (not this encoder).
+"""
+from __future__ import annotations
+
+import importlib.util
+import os
+from pathlib import Path
+import struct
+import unittest
+import zlib
+
+SCRIPT = Path(__file__).with_name('check-v851se-fit.py')
+spec = importlib.util.spec_from_file_location('v851se_fit_check', SCRIPT)
+assert spec and spec.loader
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+
+PAYLOAD = b'synthetic-v851se-kernel-1234'
+CONFIG = (Path(__file__).resolve().parents[2] /
+          'meta-sunxi/recipes-bsp/u-boot/files/v851s3/v851se_yunlian_defconfig').read_text()
+
+
+def fixture(*, hash_algo='crc32', hash_value=None, hash_ignored=False,
+            include_hash=True, external=False, load=0x40008000,
+            entry=0x40008000, malformed=False, data_position=False,
+            external_offset=0) -> bytes:
+    """Produce a small FDT fixture with real libfdt-compatible structure."""
+    strings = bytearray()
+    names: dict[str, int] = {}
+    structure = bytearray()
+
+    def emit(n):
+        structure.extend(struct.pack('>I', n))
+
+    def pad():
+        structure.extend(b'\x00' * (-len(structure) % 4))
+
+    def start(name):
+        emit(1)
+        structure.extend(name.encode() + b'\x00')
+        pad()
+
+    def end():
+        emit(2)
+
+    def prop(name, value):
+        if name not in names:
+            names[name] = len(strings)
+            strings.extend(name.encode() + b'\x00')
+        emit(3)
+        structure.extend(struct.pack('>II', len(value), names[name]))
+        structure.extend(value)
+        pad()
+
+    start('')
+    start('images')
+    start('kernel-1')
+    if external:
+        prop('data-position' if data_position else 'data-offset',
+             struct.pack('>I', 0 if not data_position else 0xffffff00))
+        prop('data-size', struct.pack('>I', len(PAYLOAD)))
+    else:
+        prop('data', PAYLOAD)
+    prop('load', struct.pack('>I', load))
+    prop('entry', struct.pack('>I', entry))
+    if include_hash:
+        start('hash-1')
+        prop('algo', hash_algo.encode() + b'\x00')
+        if hash_ignored:
+            prop('ignore', b'')
+        value = (struct.pack('>I', zlib.crc32(PAYLOAD)) if hash_value is None else hash_value)
+        prop('value', value)
+        end()
+    end()
+    end()
+    start('configurations')
+    prop('default', b'conf-1\x00')
+    start('conf-1')
+    prop('kernel', b'kernel-1\x00')
+    end()
+    end()
+    end()
+    emit(9)
+    rsv = b'\x00' * 16
+    struct_off = 40 + len(rsv)
+    strings_off = struct_off + len(structure)
+    total = strings_off + len(strings)
+    header = struct.pack('>10I', 0xD00DFEED, total,
+                         struct_off, strings_off, 40, 17, 16, 0,
+                         len(strings), len(structure))
+    image = header + rsv + structure + strings
+    if external:
+        image += b'\x00' * (-len(image) % 4) + (b'\x00' * external_offset) + PAYLOAD
+        if data_position:
+            # Patch test fixture's placeholder data-position in FDT header.
+            # This is fixture assembly, not part of the parser under test.
+            needle = struct.pack('>I', 0xffffff00)
+            assert image.count(needle) == 1
+            image = image.replace(needle, struct.pack('>I', (total + 3 & ~3) + external_offset))
+    if malformed:
+        image = image[:total - 4] + image[total:]
+    return image
+
+
+class FitTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.libfdt = os.environ.get('V851SE_LIBFDT') or mod.find_library('fdt')
+        if not cls.libfdt:
+            raise unittest.SkipTest('upstream libfdt library not installed')
+
+    def verify(self, data):
+        return mod.verify_fit(data, CONFIG, self.libfdt)
+
+    def test_valid_embedded_crc(self):
+        result = self.verify(fixture())
+        self.assertEqual(result['image_count'], 1)
+        self.assertEqual(result['hash_count'], 1)
+        self.assertEqual(result['algorithms'], ['crc32'])
+        self.assertFalse(result['signed_or_authenticated'])
+        self.assertFalse(result['flashable'])
+
+    def test_valid_external_crc(self):
+        result = self.verify(fixture(external=True))
+        self.assertEqual(result['hash_count'], 1)
+
+    def test_missing_hash_rejected(self):
+        with self.assertRaisesRegex(ValueError, 'missing mandatory hash'):
+            self.verify(fixture(include_hash=False))
+
+    def test_hash_ignore_rejected(self):
+        with self.assertRaisesRegex(ValueError, 'ignored FIT image hash'):
+            self.verify(fixture(hash_ignored=True))
+
+    def test_wrong_digest_rejected(self):
+        with self.assertRaisesRegex(ValueError, 'payload hash mismatch'):
+            self.verify(fixture(hash_value=b'\x00\x00\x00\x00'))
+
+    def test_unconfigured_sha256_rejected(self):
+        with self.assertRaisesRegex(ValueError, 'SHA256 is unsupported'):
+            self.verify(fixture(hash_algo='sha256'))
+
+    def test_valid_external_absolute_position(self):
+        result = self.verify(fixture(external=True, data_position=True))
+        self.assertEqual(result['hash_count'], 1)
+
+    def test_external_data_offset_mismatch_rejected(self):
+        # Encoder puts payload four bytes after the declared offset.
+        with self.assertRaisesRegex(ValueError, 'payload hash mismatch'):
+            self.verify(fixture(external=True, external_offset=4))
+
+    def test_external_data_truncation_rejected(self):
+        with self.assertRaisesRegex(ValueError, 'FIT external data exceeds'):
+            self.verify(fixture(external=True)[:-1])
+
+    def test_invalid_fdt_header_rejected(self):
+        bad = bytearray(fixture())
+        bad[0] = 0
+        with self.assertRaisesRegex(ValueError, 'not an FDT/FIT header'):
+            self.verify(bytes(bad))
+
+    def test_sha256_supported_with_explicit_config(self):
+        import hashlib
+        value = hashlib.sha256(PAYLOAD).digest()
+        config = CONFIG + '\nCONFIG_SPL_SHA256=y\n'
+        result = mod.verify_fit(fixture(hash_algo='sha256', hash_value=value),
+                                config, self.libfdt)
+        self.assertEqual(result['algorithms'], ['sha256'])
+
+    def test_crc32_disabled_rejected(self):
+        config = CONFIG.replace('CONFIG_SPL_CRC32=y', '# CONFIG_SPL_CRC32 is not set')
+        with self.assertRaisesRegex(ValueError, 'CRC32 cannot be verified'):
+            mod.verify_fit(fixture(), config, self.libfdt)
+
+    def test_fit_staging_limit_rejected(self):
+        with self.assertRaisesRegex(ValueError, '16 MiB staging budget'):
+            self.verify(fixture() + b'\x00' * (0x1000000 + 1))
+
+    def test_unknown_algo_rejected(self):
+        with self.assertRaisesRegex(ValueError, 'unknown or unsupported'):
+            self.verify(fixture(hash_algo='md5'))
+
+    def test_invalid_truncated_fdt_rejected(self):
+        with self.assertRaisesRegex(ValueError, 'FIT totalsize outside file'):
+            self.verify(fixture(malformed=True))
+
+    def test_load_past_64m_rejected(self):
+        with self.assertRaisesRegex(ValueError, '64 MiB'):
+            self.verify(fixture(load=0x43fffff0, entry=0x43fffff0))
+
+    def test_load_inside_staging_rejected(self):
+        with self.assertRaisesRegex(ValueError, 'staged FIT'):
+            self.verify(fixture(load=0x41000000, entry=0x41000000))
+
+    def test_active_spl_bss_collision_rejected(self):
+        with self.assertRaisesRegex(ValueError, 'SPL BSS'):
+            self.verify(fixture(load=0x43e00000, entry=0x43e00000))
+
+    def test_spl_stack_pointer_collision_rejected(self):
+        with self.assertRaisesRegex(ValueError, 'SPL stack pointer'):
+            self.verify(fixture(load=mod.SPL_STACK_POINTER, entry=mod.SPL_STACK_POINTER))
+
+    def test_top_of_ram_cma_is_hypothesis_not_veto(self):
+        result = self.verify(fixture(load=0x43000000, entry=0x43000000))
+        self.assertEqual(result['memory']['overlap_with_hypothetical_top_16m_cma'], 1)
+        self.assertFalse(result['memory']['actual_cma_placement_verified'])
+        self.assertFalse(result['memory']['spl_stack_extent_verified'])
+
+    def test_bad_entry_rejected(self):
+        with self.assertRaisesRegex(ValueError, 'entry outside'):
+            self.verify(fixture(entry=0x40000000))
+
+    def test_unsupported_digest_length_rejected(self):
+        with self.assertRaisesRegex(ValueError, 'payload hash mismatch'):
+            self.verify(fixture(hash_value=b'\x00' * 32))
+
+
+if __name__ == '__main__':
+    unittest.main()

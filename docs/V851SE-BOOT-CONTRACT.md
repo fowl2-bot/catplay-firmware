@@ -55,7 +55,7 @@ python3 tools/carlinkit-diag/verify-sunxi-boot-copies.py --selftest
 python3 .ci/check-v851se-config.py
 ```
 
-`.ci/boot/check-v851se-boot.py` checks the quilt patch's hunk counts, fail-closed C source patterns, FIT-only flags and geometry/config assumptions. Its machine-readable output explicitly marks all device/recovery gates `false` and `resolved_config_validated=false` until an actual main-build `.config` is supplied. **47 host-only synthetic/source tests** intentionally reintroduce ID bypass, raw fallback, enabled legacy/raw image handlers, disabled FIT hash verification, wrong NAND ID and wrong board/SRAM settings. A passing static test does **not** substitute for an actual patched U-Boot build, emulator, ROM analysis or hardware validation.
+`.ci/boot/check-v851se-boot.py` checks the quilt patch's hunk counts, fail-closed C source patterns, FIT-only flags and geometry/config assumptions. Its machine-readable output explicitly marks all device/recovery gates `false` and `resolved_config_validated=false` until an actual main-build `.config` is supplied. **69 host-only synthetic/source and libfdt tests** intentionally reintroduce ID bypass, raw fallback, enabled legacy/raw image handlers, disabled FIT hash verification, wrong NAND ID and wrong board/SRAM settings. A passing static test does **not** substitute for an actual patched U-Boot build, emulator, ROM analysis or hardware validation.
 
 ### FIT hash presence is now mandatory on V851SE
 
@@ -92,6 +92,22 @@ python3 .ci/boot/check-v851se-artifacts.py \
 Omit `--fit` if the build did not generate one; **do not substitute a stock `sunxi-package`**. The optional `--load-map` accepts a JSON object with exactly `kernel`, `fdt`, `initrd` regions, each with `load` (hex string or integer) and `size` (positive bytes), to check they fit in 64 MiB and avoid overlapping SPL BSS, U-Boot text, staged FIT and one another. Such metadata must be populated from a genuine build/packaging step, not guessed. Even if provided, the tool explicitly records `runtime_load_addresses_proven=false` and `flashable=false`; external BootROM/FEL and proper NAND OOB backup still need separate evidence. The **15 new additional** eGON/FDT/RAM negative/positive fixtures are synthetic and cannot prove the real artifacts.
 
 Note: signed FIT authentication is not configured. Hash presence+matching alone does not prevent deliberate FIT replacement, and checking the FDT header alone does not prove the embedded images' hashes.
+
+### Actual FIT image hash and 64 MiB load validation
+
+`check-v851se-artifacts.py --fit` historically examines **only** the FDT header and explicitly says zero payload images verified; that is insufficient to accept the image. Use the independent, **strict** `.ci/boot/check-v851se-fit.py` whenever BitBake generates an actual FIT. It uses upstream **`libfdt.so.1`** via Python `ctypes` (no new FDT parser and no copying private FIT bytes into Git). The script checks the full FDT structure, every image's embedded or externally referenced payload, and all non-ignored `hash*` children. Each hash must actually match the bytes (`crc32`, or SHA1/SHA256 only if the real SPL configuration enables that algorithm), and every image must have a hash. For this V851SE defconfig `SPL_CRC32=y`, while SPL SHA1/SHA256 are disabled. It also verifies `/images`, `/configurations`, image count, and pre-handoff explicit `load`/`entry` addresses against the **configured** minimum DDR map. It reports only counts/algorithms/boolean contracts, never payload, stock firmware or image-derived identifiers.
+
+Example **inside the trusted, non-publishing BitBake job**, with `libfdt1` installed:
+
+```sh
+python3 .ci/boot/check-v851se-fit.py \
+  --fit /private/build/deploy/fitImage \
+  --resolved-config /private/build/v851-main/.config
+```
+
+For reproducible local CI fixtures, `V851SE_LIBFDT=/path/to/libfdt.so.1 python3 -m unittest discover -s .ci/boot -p 'test_*.py' -v` includes the additional **22 FIT tests** (real `libfdt`, synthetic payloads); tests skip with a dependency warning when `libfdt` is unavailable. One independent, **external `dtc`-generated** 590-byte synthetic FIT with CRC32 passed the same command. This validates the inspector, **not the hardware/production FIT**. Never publish a generated production FIT while it may contain opaque radio/EROFS material; only output text-only validation results.
+
+For 64 MiB placement, the script rejects declared image loads outside `0x40000000..0x44000000`, overlaps between explicit loads, collisions with configured FIT staging at `0x41000000..0x42000000`, active SPL BSS `0x43e00000..0x43e80000`, and crossing the SPL stack pointer at `0x43c00000`. Those ranges are **phase assumptions**: full stack extent, decompress expansion, U-Boot relocation and runtime image lifetime are not proven. In particular, `UBOOT_DTB_LOADADDRESS=0x43000000` would be in a *hypothetical* top-of-DDR 16 MiB CMA window (`0x43000000..0x44000000`); the checker flags this overlap rather than claiming CMA is allocated there or vetoing a build. Kernel-owned compiled DTS/CMA and a real FIT's selected image placements are needed to resolve it. Hash validity supplies *integrity*, not signed *authentication* or NAND recovery.
 
 ### Integration's exact compile-only handoff
 

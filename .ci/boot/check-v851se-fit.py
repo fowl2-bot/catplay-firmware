@@ -1,0 +1,250 @@
+#!/usr/bin/env python3
+"""Verify generated FIT image payload hashes and load ranges offline.
+
+Uses the system's existing libfdt library, not an ad-hoc FDT parser. The FIT
+stays local and no payloads, keys, hashes or private image names are printed.
+Unsigned hashes detect damage, NOT malicious replacement or ROM bootability.
+"""
+from __future__ import annotations
+
+import argparse
+import ctypes
+from ctypes import c_char_p, c_int, c_size_t, c_void_p, POINTER
+from ctypes.util import find_library
+import hashlib
+import json
+from pathlib import Path
+import struct
+import zlib
+
+FIT_MAGIC = 0xD00DFEED
+DRAM_START, DRAM_END = 0x40000000, 0x44000000
+FIT_STAGING_START, FIT_STAGING_END = 0x41000000, 0x42000000
+# Real values in v851se_yunlian_defconfig; the active SPL uses these before
+# its kernel/U-Boot handoff. The SPL stack grows downward from its pointer,
+# with a build-dependent extent, so an exact stack-region proof is unavailable.
+SPL_BSS_START, SPL_BSS_END = 0x43e00000, 0x43e80000
+SPL_STACK_POINTER = 0x43c00000
+CMA_TOP16_HYPOTHESIS = (0x43000000, DRAM_END)
+FDT_NOTFOUND = -1
+
+
+class Fdt:
+    """Small ctypes interface to the installed *upstream* libfdt library."""
+
+    def __init__(self, data: bytes, library: str | None = None):
+        if len(data) < 40 or struct.unpack_from('>I', data)[0] != FIT_MAGIC:
+            raise ValueError('not an FDT/FIT header')
+        size = struct.unpack_from('>I', data, 4)[0]
+        if not 40 <= size <= len(data):
+            raise ValueError('FIT totalsize outside file')
+        path = library or find_library('fdt')
+        if not path:
+            raise RuntimeError('libfdt is required (install libfdt1 or set --libfdt)')
+        self.lib = ctypes.CDLL(path)
+        self.lib.fdt_check_full.argtypes = [c_void_p, c_size_t]
+        self.lib.fdt_check_full.restype = c_int
+        self.lib.fdt_path_offset.argtypes = [c_void_p, c_char_p]
+        self.lib.fdt_path_offset.restype = c_int
+        self.lib.fdt_first_subnode.argtypes = [c_void_p, c_int]
+        self.lib.fdt_first_subnode.restype = c_int
+        self.lib.fdt_next_subnode.argtypes = [c_void_p, c_int]
+        self.lib.fdt_next_subnode.restype = c_int
+        self.lib.fdt_get_name.argtypes = [c_void_p, c_int, POINTER(c_int)]
+        self.lib.fdt_get_name.restype = c_void_p
+        self.lib.fdt_getprop.argtypes = [c_void_p, c_int, c_char_p, POINTER(c_int)]
+        self.lib.fdt_getprop.restype = c_void_p
+        self._buf = ctypes.create_string_buffer(data)
+        self._ptr = c_void_p(ctypes.addressof(self._buf))
+        self.data = data
+        self.total = size
+        code = self.lib.fdt_check_full(self._ptr, size)
+        if code < 0:
+            raise ValueError(f'libfdt rejects FIT structure (code={code})')
+
+    def path(self, name: str) -> int:
+        node = self.lib.fdt_path_offset(self._ptr, name.encode('ascii'))
+        if node < 0:
+            raise ValueError(f'missing FIT path {name}')
+        return node
+
+    def children(self, parent: int):
+        node = self.lib.fdt_first_subnode(self._ptr, parent)
+        while node >= 0:
+            yield node
+            node = self.lib.fdt_next_subnode(self._ptr, node)
+        if node != FDT_NOTFOUND:
+            raise ValueError(f'invalid FIT subnode traversal ({node})')
+
+    def name(self, node: int) -> str:
+        length = c_int()
+        ptr = self.lib.fdt_get_name(self._ptr, node, ctypes.byref(length))
+        if not ptr or length.value <= 0:
+            raise ValueError('invalid FIT node name')
+        return ctypes.string_at(ptr, length.value).decode('ascii', errors='strict')
+
+    def prop(self, node: int, name: str) -> bytes | None:
+        length = c_int()
+        ptr = self.lib.fdt_getprop(self._ptr, node, name.encode('ascii'), ctypes.byref(length))
+        if not ptr:
+            if length.value == FDT_NOTFOUND:
+                return None
+            raise ValueError(f'invalid FIT property {name} ({length.value})')
+        if length.value < 0:
+            raise ValueError(f'negative FIT property size {name}')
+        return ctypes.string_at(ptr, length.value)
+
+
+def u32(data: bytes | None, name: str) -> int:
+    if data is None or len(data) != 4:
+        raise ValueError(f'{name} must be one FDT big-endian u32 cell')
+    return struct.unpack('>I', data)[0]
+
+
+def textprop(value: bytes | None, name: str) -> str:
+    if value is None or not value.endswith(b'\x00') or value.count(b'\x00') != 1:
+        raise ValueError(f'{name} must be a single NUL-terminated string')
+    try:
+        return value[:-1].decode('ascii')
+    except UnicodeDecodeError as exc:
+        raise ValueError(f'{name} is non-ASCII') from exc
+
+
+def image_bytes(tree: Fdt, node: int) -> bytes:
+    embedded = tree.prop(node, 'data')
+    pos = tree.prop(node, 'data-position')
+    offset = tree.prop(node, 'data-offset')
+    external = pos is not None or offset is not None
+    if embedded is not None and external or pos is not None and offset is not None:
+        raise ValueError('ambiguous embedded/external FIT data')
+    if embedded is not None:
+        if not embedded:
+            raise ValueError('empty FIT image data')
+        return embedded
+    size = u32(tree.prop(node, 'data-size'), 'data-size')
+    if not size:
+        raise ValueError('empty FIT external data')
+    absolute = (u32(pos, 'data-position') if pos is not None
+                else ((tree.total + 3) & ~3) + u32(offset, 'data-offset') if offset is not None
+                else None)
+    if absolute is None or absolute < tree.total or absolute > len(tree.data) or size > len(tree.data) - absolute:
+        raise ValueError('FIT external data exceeds file or overlaps FDT structure')
+    return tree.data[absolute:absolute + size]
+
+
+def memory_ranges(tree: Fdt, image_nodes: list[tuple[int, bytes]]) -> dict[str, object]:
+    # FIT payload load addresses are a *build-time requirement*, not a proof
+    # that the running SPL U-Boot/kernel will use/retain these ranges.
+    observed: list[tuple[int, int]] = []
+    entries = 0
+    potential_cma_top_overlap = 0
+    for node, payload in image_nodes:
+        raw_load = tree.prop(node, 'load')
+        if raw_load is None:
+            continue  # auto-placed FDTs need linker/runtime evidence elsewhere
+        if len(raw_load) not in (4, 8):
+            raise ValueError('FIT load address must be one or two FDT cells')
+        start = int.from_bytes(raw_load, 'big')
+        size = len(payload)
+        if not DRAM_START <= start < DRAM_END or size > DRAM_END - start:
+            raise ValueError('FIT load range exceeds minimum 64 MiB DRAM')
+        if max(start, FIT_STAGING_START) < min(start + size, FIT_STAGING_END):
+            raise ValueError('FIT loaded payload overlaps staged FIT / decompression window')
+        if max(start, SPL_BSS_START) < min(start + size, SPL_BSS_END):
+            raise ValueError('FIT payload overwrites active SPL BSS')
+        if start <= SPL_STACK_POINTER < start + size:
+            raise ValueError('FIT payload crosses active SPL stack pointer')
+        if max(start, CMA_TOP16_HYPOTHESIS[0]) < min(start + size, CMA_TOP16_HYPOTHESIS[1]):
+            potential_cma_top_overlap += 1
+        for low, high in observed:
+            if max(low, start) < min(high, start + size):
+                raise ValueError('FIT image load ranges overlap')
+        entry_prop = tree.prop(node, 'entry')
+        if entry_prop is not None:
+            if len(entry_prop) not in (4, 8):
+                raise ValueError('FIT entry address is malformed')
+            entry = int.from_bytes(entry_prop, 'big')
+            if not start <= entry < start + size:
+                raise ValueError('FIT entry outside image load range')
+            entries += 1
+        observed.append((start, start + size))
+    return {'explicit_load_ranges_checked': len(observed),
+            'entry_points_checked': entries,
+            'auto_placed_images_not_proven': len(observed) != len(image_nodes),
+            'overlap_with_hypothetical_top_16m_cma': potential_cma_top_overlap,
+            'actual_cma_placement_verified': False,
+            'spl_stack_extent_verified': False}
+
+
+def verify_fit(data: bytes, config: str, library: str | None = None) -> dict[str, object]:
+    if len(data) > 0x1000000:
+        raise ValueError('FIT exceeds configured 16 MiB staging budget')
+    tree = Fdt(data, library)
+    images = tree.path('/images')
+    image_nodes = list(tree.children(images))
+    if not image_nodes:
+        raise ValueError('FIT contains no images')
+    checked: list[tuple[int, bytes]] = []
+    hashes = 0
+    algorithms: set[str] = set()
+    for node in image_nodes:
+        payload = image_bytes(tree, node)
+        # Match U-Boot's fit_image_verify_with_data(): hash nodes begin 'hash'.
+        hash_nodes = [child for child in tree.children(node) if tree.name(child).startswith('hash')]
+        if not hash_nodes:
+            raise ValueError('FIT image missing mandatory hash')
+        for hash_node in hash_nodes:
+            if tree.prop(hash_node, 'ignore') is not None:
+                raise ValueError('ignored FIT image hash is forbidden')
+            algo = textprop(tree.prop(hash_node, 'algo'), 'hash algorithm')
+            if algo == 'crc32':
+                if 'CONFIG_SPL_CRC32=y' not in config.splitlines():
+                    raise ValueError('FIT CRC32 cannot be verified by configured SPL')
+                actual = struct.pack('>I', zlib.crc32(payload))
+            elif algo == 'sha256':
+                if 'CONFIG_SPL_SHA256=y' not in config.splitlines():
+                    raise ValueError('FIT SHA256 is unsupported by configured SPL')
+                actual = hashlib.sha256(payload).digest()
+            elif algo == 'sha1':
+                if 'CONFIG_SPL_SHA1=y' not in config.splitlines():
+                    raise ValueError('FIT SHA1 is unsupported by configured SPL')
+                actual = hashlib.sha1(payload).digest()
+            else:
+                raise ValueError('unknown or unsupported FIT hash algorithm')
+            if tree.prop(hash_node, 'value') != actual:
+                raise ValueError('FIT payload hash mismatch')
+            algorithms.add(algo)
+            hashes += 1
+        checked.append((node, payload))
+    # Configuration existence matters: no firmware/OS selection can proceed
+    # without /configurations. Do not make promises about SPL's selected image.
+    configs = tree.path('/configurations')
+    if not list(tree.children(configs)):
+        raise ValueError('FIT has no configurations')
+    memory = memory_ranges(tree, checked)
+    return {'fit_contract': 'PASS (libfdt and all payload hashes)',
+            'fit_bytes': len(data), 'fdt_bytes': tree.total,
+            'image_count': len(checked), 'hash_count': hashes,
+            'algorithms': sorted(algorithms), 'memory': memory,
+            'signed_or_authenticated': False,
+            'bootrom_or_spl_execution_verified': False, 'flashable': False}
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--fit', type=Path, required=True, help='local generated FIT; never uploaded')
+    parser.add_argument('--resolved-config', type=Path, help='actual v851-main/.config')
+    parser.add_argument('--libfdt', help='explicit installed libfdt.so.1 path')
+    args = parser.parse_args()
+    base = Path(__file__).resolve().parents[2]
+    if args.resolved_config:
+        if args.resolved_config.name != '.config' or args.resolved_config.parent.name != 'v851-main':
+            parser.error('resolved .config must come from v851-main/.config')
+        config = args.resolved_config.read_text()
+    else:
+        config = (base / 'meta-sunxi/recipes-bsp/u-boot/files/v851s3/v851se_yunlian_defconfig').read_text()
+    print(json.dumps(verify_fit(args.fit.read_bytes(), config, args.libfdt), indent=2))
+
+
+if __name__ == '__main__':
+    main()

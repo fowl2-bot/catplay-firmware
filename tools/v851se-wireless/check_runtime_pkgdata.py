@@ -19,7 +19,13 @@ MODULE_NAMES = ("aic8800-bsp", "aic8800-fdrv", "aic8800-btlpm")
 MODULE_PKG_NAMES = tuple(f"kernel-module-{name}-{KERNEL_VERSION}" for name in MODULE_NAMES)
 FIRMWARE_PKG = "aic8800-fw-aic8800d80"
 NVRAM_PKG = "carlinkit-mini-nvram"
-REQUIRED_USERSPACE = ("hostapd", "bluez5", "busybox", "dbus")
+# The real C2A rootfs package manifest uses dbus-1, not a `dbus` binary
+# package. Require the actual DBus daemon + library and static regdb, and
+# separately the kernel's UART HCI transport expected by the AIC chipset.
+REQUIRED_USERSPACE = (
+    "hostapd", "bluez5", "busybox", "dbus-1", "libdbus-1-3",
+    "wireless-regdb-static", "kernel-module-hci-uart-7.2.13",
+)
 
 
 class PkgdataError(ValueError):

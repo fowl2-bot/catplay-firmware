@@ -29,13 +29,13 @@ class RuntimePkgdataTest(unittest.TestCase):
 
     def test_real_dependency_shape_passes(self):
         result = inspect_pkgdata(self.root)
-        self.assertEqual(10, len(result["present_packages"]))
+        self.assertEqual(len(("aic8800", FIRMWARE_PKG, NVRAM_PKG) + MODULE_PKG_NAMES + REQUIRED_USERSPACE), len(result["present_packages"]))
         self.assertEqual(3, len(result["verified_dependencies"]["aic8800"]))
 
     def test_generic_rdepends_metadata_is_accepted(self):
         fdrv = self.runtime / f"kernel-module-aic8800-fdrv-{KERNEL_VERSION}"
         fdrv.write_text("PKG: " + fdrv.name + "\nRDEPENDS: kernel-module-aic8800-bsp-7.2.13\n")
-        self.assertEqual(10, len(inspect_pkgdata(self.root)["present_packages"]))
+        self.assertEqual(len(("aic8800", FIRMWARE_PKG, NVRAM_PKG) + MODULE_PKG_NAMES + REQUIRED_USERSPACE), len(inspect_pkgdata(self.root)["present_packages"]))
 
     def test_package_qualified_rdepends_not_confused_with_wrong_package(self):
         self.add("aic8800", "RDEPENDS:some-other-package: nonsense")
@@ -51,6 +51,16 @@ class RuntimePkgdataTest(unittest.TestCase):
         (self.runtime / FIRMWARE_PKG).unlink()
         with self.assertRaisesRegex(PkgdataError, "missing generated runtime pkgdata"):
             inspect_pkgdata(self.root)
+
+    def test_missing_real_dbus_daemon_or_hci_uart_fails(self):
+        for required in ("dbus-1", "libdbus-1-3", "kernel-module-hci-uart-7.2.13", "wireless-regdb-static"):
+            with self.subTest(required=required):
+                path = self.runtime / required
+                content = path.read_bytes()
+                path.unlink()
+                with self.assertRaisesRegex(PkgdataError, "missing generated runtime pkgdata"):
+                    inspect_pkgdata(self.root)
+                path.write_bytes(content)
 
     def test_missing_blue_z_package_fails(self):
         (self.runtime / "bluez5").unlink()

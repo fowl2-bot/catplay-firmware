@@ -112,6 +112,26 @@ class BootExportTests(unittest.TestCase):
         self.assertIn('libfdt1', workflow)
         self.assertNotIn('v851se-build-output/', workflow.split('name: Upload selected experimental open components')[1])
 
+    def test_fit_light_requires_rootless_dtb_and_no_fit_ramdisk(self):
+        valid = {'rootfs_bootargs': {
+            'default_fit_ramdisk_declared': False,
+            'compiled_dtb_root_device_class': 'not-declared-in-dtb',
+            'rootfs_bootability_verified': False,
+            'rootfs_storage_location_verified': False,
+        }}
+        self.assertTrue(mod.verify_yunlian_rootfs_policy(valid)['requires_coordinator_media_mapping_review'])
+        for changes in (
+            {'default_fit_ramdisk_declared': True},
+            {'compiled_dtb_root_device_class': 'initrd'},
+            {'compiled_dtb_root_device_class': 'other-explicit'},
+            {'rootfs_storage_location_verified': True},
+            {'rootfs_bootability_verified': True},
+        ):
+            wrong = {'rootfs_bootargs': {**valid['rootfs_bootargs'], **changes}}
+            with self.subTest(changes=changes):
+                with self.assertRaisesRegex(ValueError, 'Yunlian'):
+                    mod.verify_yunlian_rootfs_policy(wrong)
+
     def test_staging_requires_resolved_boot_contract(self):
         workflow = (ROOT / '.github/workflows/v851se-image.yml').read_text()
         self.assertIn('v851se-compiled-boot-export.py', workflow)

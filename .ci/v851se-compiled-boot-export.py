@@ -66,6 +66,26 @@ def select_generated(root: Path) -> dict[str, Path]:
     return files
 
 
+def verify_yunlian_rootfs_policy(chain: dict) -> dict:
+    """The light FIT has *no* RAM root; external EROFS location is unknown.
+
+    Refuse both a newly smuggled FIT ramdisk and arbitrary root= MTD claims
+    until a separately reviewed media map/boot policy is provided. This gate
+    establishes a consistent *compile-only* image, never bootability.
+    """
+    root = chain.get('rootfs_bootargs', {})
+    if (root.get('default_fit_ramdisk_declared') is not False or
+            root.get('compiled_dtb_root_device_class') != 'not-declared-in-dtb'):
+        raise ValueError('unapproved Yunlian FIT rootfs medium or explicit root device')
+    if root.get('rootfs_bootability_verified') is not False or root.get('rootfs_storage_location_verified') is not False:
+        raise ValueError('unsupported Yunlian rootfs bootability or medium claim')
+    return {'rootfs_policy': 'UNMAPPED_EXTERNAL_EROFS_BUILD_ONLY',
+            'fit_ramdisk_present': False, 'compiled_dtb_root_declared': False,
+            'rootfs_storage_location_verified': False,
+            'rootfs_bootability_verified': False,
+            'requires_coordinator_media_mapping_review': True}
+
+
 def check(root: Path, readelf: str | None = None, libfdt: str | None = None) -> dict:
     files = select_generated(root)
     tool = readelf or shutil.which('readelf')
@@ -86,10 +106,12 @@ def check(root: Path, readelf: str | None = None, libfdt: str | None = None) -> 
         raise ValueError('complete compiled boot contract did not pass')
     if chain.get('flashable') is not False:
         raise ValueError('invalid release status in boot contract')
+    rootfs_policy = verify_yunlian_rootfs_policy(chain)
     return {
         'status': 'VALIDATED FULL COMPILED U-BOOT/FIT/FDT CHAIN — NOT HARDWARE TESTED',
         'machine': MACHINE,
         'generated_chain': chain,
+        'rootfs_policy': rootfs_policy,
         'sources': {name: path.relative_to(root.resolve()).as_posix() for name, path in files.items()},
         'limitations': ['FIT CRCs are unsigned, not authenticated; real BootROM/FEL operation unknown',
                         'No actual runtime RAM/CMA allocation, flash geometry or restoration proof'],

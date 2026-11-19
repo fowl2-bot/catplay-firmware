@@ -115,6 +115,14 @@ def check() -> None:
             "V851SE bundle must build FIT+standalone EROFS, not an absent cpio.gz")
     require('require conf/system/include/c2a/persist/ubifs.conf' in machine.splitlines(),
             "V851SE persistence must select UBI for image validation")
+    require('INITRAMFS_IMAGE = ""' in (ROOT / 'meta-carplay/conf/system/include/c2a/machine-boot/fit-erofs-light.conf').read_text(),
+            "V851SE light FIT policy must not package a ramdisk")
+    require('C2A_APPEND = "quiet"' in machine.splitlines() and
+            'C2A_BOOTARGS = "${C2A_APPEND}"' in machine.splitlines(),
+            "Yunlian must override inherited root=/dev/initrd until an explicit verified rootfs mapping exists")
+    require(not any('/dev/mtdblock' in line or 'root=/dev/initrd' in line for line in machine.splitlines()
+                    if line.lstrip().startswith(('C2A_APPEND', 'C2A_BOOTARGS'))),
+            "Yunlian must not guess external flash root or claim a missing FIT ramdisk")
     require(not any('include/v851s3/flash-nand.conf' in line or 'include/v851s3/bundle/main.conf' in line
                     for line in machine.splitlines()),
             "Must not import reference PCB NAND flash/bundle offsets")

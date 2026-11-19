@@ -30,7 +30,7 @@ def number(config: str, key: str) -> int:
     return int(match[1], 0)
 
 
-def egon_check(image: bytes, config: str) -> dict[str, int]:
+def egon_check(image: bytes, config: str, variant: str = 'main') -> dict[str, int]:
     assert len(image) >= EGON_HEADER_BYTES, 'generated eGON header truncated'
     assert len(image) % 512 == 0, 'generated eGON image length not sector-aligned'
     assert image[4:12] == b'eGON.BT0', 'not an eGON.BT0 image'
@@ -47,14 +47,22 @@ def egon_check(image: bytes, config: str) -> dict[str, int]:
     struct.pack_into('<I', words, 12, STAMP)
     checksum = sum(word[0] for word in struct.iter_unpack('<I', words)) & 0xffffffff
     assert stored == checksum, 'eGON checksum invalid'
-    assert number(config, 'SPL_TEXT_BASE') == 0x20000 + EGON_HEADER_BYTES, (
-        'eGON header and SPL link address disagree'
+    starts = {'main': 0x20000, 'fel': 0x28000, 'staging': 0x28000}
+    assert variant in starts, 'unknown V851SE eGON variant'
+    sram_start = starts[variant]
+    expected_limit = 0x1e000 if variant == 'main' else 0x18000
+    assert number(config, 'EGON_MAX_SIZE') == expected_limit, (
+        'eGON variant SRAM size differs from compiled build contract'
     )
-    assert number(config, 'SPL_TEXT_BASE') + length - EGON_HEADER_BYTES <= 0x20000 + number(config, 'EGON_MAX_SIZE'), (
+    assert number(config, 'SPL_TEXT_BASE') == sram_start + EGON_HEADER_BYTES, (
+        'eGON variant header and SPL link address disagree'
+    )
+    assert sram_start + length <= sram_start + number(config, 'EGON_MAX_SIZE'), (
         'SPL executable extends beyond eGON SRAM load area'
     )
     return {'egon_bytes': length, 'egon_header_bytes': EGON_HEADER_BYTES,
-            'egon_sram_end': 0x20000 + length}
+            'egon_sram_start': sram_start,
+            'egon_sram_end': sram_start + length}
 
 
 def fit_header_check(image: bytes) -> dict[str, int]:
@@ -136,8 +144,9 @@ def memory_check(config: str, uboot_bytes: int | None, fit_bytes: int | None,
 
 
 def validate(spl: bytes, config: str, uboot: bytes | None = None,
-             fit: bytes | None = None, load_map: dict | None = None) -> dict:
-    details = egon_check(spl, config)
+             fit: bytes | None = None, load_map: dict | None = None,
+             variant: str = 'main') -> dict:
+    details = egon_check(spl, config, variant)
     if fit is not None:
         details.update(fit_header_check(fit))
     memory = memory_check(config, len(uboot) if uboot is not None else None,
@@ -154,17 +163,24 @@ def main() -> None:
     parser.add_argument('--u-boot', type=Path, help='real generated u-boot.bin')
     parser.add_argument('--fit', type=Path, help='real generated FIT binary (if present)')
     parser.add_argument('--load-map', type=Path, help='optional caller-supplied build-time JSON placement')
-    parser.add_argument('--resolved-config', type=Path, help='real main U-Boot .config, if available')
+    parser.add_argument('--variant', choices=('main', 'fel', 'staging'), default='main',
+                        help='eGON SRAM load variant; non-main requires generated .config')
+    parser.add_argument('--resolved-config', type=Path, help='actual matching v851-<variant>/.config')
     opts = parser.parse_args()
+    assert opts.variant == 'main' or opts.resolved_config, (
+        'FEL/staging require their actual resolved Kconfig (do not use main defconfig)'
+    )
     config = CONFIG.read_text() if not opts.resolved_config else opts.resolved_config.read_text()
     if opts.resolved_config:
-        assert opts.resolved_config.name == '.config' and opts.resolved_config.parent.name == 'v851-main', (
-            'resolved config must be from v851-main/.config'
+        expected_parent = 'v851-' + opts.variant
+        assert opts.resolved_config.name == '.config' and opts.resolved_config.parent.name == expected_parent, (
+            f'resolved config must be from {expected_parent}/.config'
         )
     print(json.dumps(validate(opts.spl.read_bytes(), config,
                               opts.u_boot.read_bytes() if opts.u_boot else None,
                               opts.fit.read_bytes() if opts.fit else None,
-                              json.loads(opts.load_map.read_text()) if opts.load_map else None), indent=2))
+                              json.loads(opts.load_map.read_text()) if opts.load_map else None,
+                              variant=opts.variant), indent=2))
 
 
 if __name__ == '__main__':

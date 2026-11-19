@@ -27,7 +27,9 @@ def fixture(*, hash_algo='crc32', hash_value=None, hash_ignored=False,
             include_hash=True, external=False, load=0x40008000,
             entry=0x40008000, malformed=False, data_position=False,
             external_offset=0, default_name='conf-1', reference='kernel-1',
-            include_kernel_ref=True) -> bytes:
+            include_kernel_ref=True, memory_start=None,
+            memory_size=0x04000000, memory_reg=None,
+            board_compatible='catplay,v851se-yunlian', reserved=False) -> bytes:
     """Produce a small FDT fixture with real libfdt-compatible structure."""
     strings = bytearray()
     names: dict[str, int] = {}
@@ -57,6 +59,25 @@ def fixture(*, hash_algo='crc32', hash_value=None, hash_ignored=False,
         pad()
 
     start('')
+    if memory_start is not None:
+        prop('#address-cells', struct.pack('>I', 1))
+        prop('#size-cells', struct.pack('>I', 1))
+        prop('compatible', board_compatible.encode() + b'\x00')
+        start('memory@%x' % memory_start)
+        prop('device_type', b'memory\x00')
+        prop('reg', memory_reg if memory_reg is not None
+             else struct.pack('>II', memory_start, memory_size))
+        end()
+        if reserved:
+            start('reserved-memory')
+            prop('#address-cells', struct.pack('>I', 1))
+            prop('#size-cells', struct.pack('>I', 1))
+            prop('ranges', b'')
+            start('cma')
+            prop('size', struct.pack('>I', 0x1000000))
+            prop('reusable', b'')
+            end()
+            end()
     start('images')
     start('kernel-1')
     if external:

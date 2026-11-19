@@ -55,7 +55,7 @@ python3 tools/carlinkit-diag/verify-sunxi-boot-copies.py --selftest
 python3 .ci/check-v851se-config.py
 ```
 
-`.ci/boot/check-v851se-boot.py` checks the quilt patch's hunk counts, fail-closed C source patterns, FIT-only flags and geometry/config assumptions. Its machine-readable output explicitly marks all device/recovery gates `false` and `resolved_config_validated=false` until an actual main-build `.config` is supplied. **73 host-only synthetic/source and libfdt tests** intentionally reintroduce ID bypass, raw fallback, enabled legacy/raw image handlers, disabled FIT hash verification, wrong NAND ID and wrong board/SRAM settings. A passing static test does **not** substitute for an actual patched U-Boot build, emulator, ROM analysis or hardware validation.
+`.ci/boot/check-v851se-boot.py` checks the quilt patch's hunk counts, fail-closed C source patterns, FIT-only flags and geometry/config assumptions. Its machine-readable output explicitly marks all device/recovery gates `false` and `resolved_config_validated=false` until an actual main-build `.config` is supplied. **85 host-only synthetic/source and libfdt tests** intentionally reintroduce ID bypass, raw fallback, enabled legacy/raw image handlers, disabled FIT hash verification, wrong NAND ID and wrong board/SRAM settings. A passing static test does **not** substitute for an actual patched U-Boot build, emulator, ROM analysis or hardware validation.
 
 ### FIT hash presence is now mandatory on V851SE
 
@@ -108,6 +108,24 @@ python3 .ci/boot/check-v851se-fit.py \
 For reproducible local CI fixtures, `V851SE_LIBFDT=/path/to/libfdt.so.1 python3 -m unittest discover -s .ci/boot -p 'test_*.py' -v` includes the additional **26 FIT tests** (real `libfdt`, synthetic payloads); tests skip with a dependency warning when `libfdt` is unavailable. One independent, **external `dtc`-generated** 590-byte synthetic FIT with CRC32 passed the same command. This validates the inspector, **not the hardware/production FIT**. Actual upstream `libfdt` validates the FDT structure; the script checks the default configuration only as a source-level reference contract, not a guarantee the runtime SPL board-compatibility selector chooses that configuration. Never publish a generated production FIT while it may contain opaque radio/EROFS material; only output text-only validation results.
 
 For 64 MiB placement, the script rejects declared image loads outside `0x40000000..0x44000000`, overlaps between explicit loads, collisions with configured FIT staging at `0x41000000..0x42000000`, active SPL BSS `0x43e00000..0x43e80000`, and crossing the SPL stack pointer at `0x43c00000`. Those ranges are **phase assumptions**: full stack extent, decompress expansion, U-Boot relocation and runtime image lifetime are not proven. In particular, `UBOOT_DTB_LOADADDRESS=0x43000000` would be in a *hypothetical* top-of-DDR 16 MiB CMA window (`0x43000000..0x44000000`); the checker flags this overlap rather than claiming CMA is allocated there or vetoing a build. Kernel-owned compiled DTS/CMA and a real FIT's selected image placements are needed to resolve it. Hash validity supplies *integrity*, not signed *authentication* or NAND recovery.
+
+### Variant-specific SRAM checks and actual compiled DTB
+
+The standalone `check-v851se-artifacts.py` now distinguishes **main** eGON SPL (SRAM base `0x20000`, image maximum `0x1e000`, entry `0x20060`) from **FEL**/**staging** (`0x28000`, maximum `0x18000`, entry `0x28060`). A valid checksum alone does not distinguish these images: the built eGON header contains no guaranteed variant label. For non-main, `--variant fel|staging` **requires** the corresponding real `v851-fel/.config` or `v851-staging/.config`; it cannot silently use the main defconfig and report the wrong SRAM endpoint.
+
+The independent `.ci/boot/check-v851se-dtb.py` uses the shared upstream libfdt loader to parse an **actual** compiled DTB's board compatibility, root address/size cells and memory-node `reg`. It rejects any memory declaration other than exactly `0x40000000..0x44000000`, and counts but does not guess the base of reserved-memory and dynamically allocated CMA nodes. For example:
+
+```sh
+python3 .ci/boot/check-v851se-dtb.py --dtb /actual/deploy/v851se-yunlian.dtb
+python3 .ci/boot/check-v851se-artifacts.py --variant main \
+  --spl /actual/v851-main/spl/sunxi-spl.bin \
+  --resolved-config /actual/v851-main/.config
+python3 .ci/boot/check-v851se-artifacts.py --variant fel \
+  --spl /actual/v851-fel/spl/sunxi-spl.bin \
+  --resolved-config /actual/v851-fel/.config
+```
+
+**Actual build evidence:** downloaded the already-public, open-source-only baseline output of integration CI #44428782779 (not the latest boot branch) and validated the real main `sunxi-spl` eGON at 57,344 bytes, U-Boot proper at 208,240 bytes, and Yunlian DTB at 32,323 bytes. The DTB's real `/memory@40000000` node specifies `reg = <0x40000000 0x4000000>` and has no fixed CMA reservation. The kernel's dynamic CMA position is not proven by this absence. The real main eGON structural check passed; the FEL/staging images also have correct 57,344-byte eGON headers and checksums, but need their own resolved `.config` before **variant-specific SRAM** certification. Neither this DTB nor the older baseline proves boot on the dongle.
 
 ### Integration's exact compile-only handoff
 

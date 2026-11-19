@@ -27,6 +27,9 @@ Full instructions: **[USB-FIRST-SESSION.md](docs/USB-FIRST-SESSION.md)**.
 | `windows-wifi-cycle.ps1` | Autonomous Windows Wi-Fi change, ADB capture, restore + watchdog | Temporarily changes connected Wi-Fi; no firmware writes |
 | `windows-wifi-launch.ps1` | Start the Wi-Fi cycle detached from WSL/tmux | Launches cycle so the remote connection may drop safely |
 | `ondevice-readonly.sh` | Optional authenticated device-shell inventory: RAM, MTD, graphics, USB, device tree | Reads `/proc`, `/sys` and device-node filenames; **no writes** |
+| `stock_usb_offline.py` | Exact-stock 4.9.191 boot/IKCONFIG and SquashFS USB capability audit | **Offline**, private images remain local |
+| `ondevice-usb-readonly.sh` | Optional *separately authorised* gadget/UDC read-only inventory | Reads `/proc`, `/sys`, names only; **no writes** |
+| `windows-wifi-usb-watch.ps1` | Optional future host TCP/ADB/USB health observer; `-SelfTest` touches no devices | Host read-only; default run connects to existing dongle TCP service |
 | `carlinkit_diag.py` | Offline `.swu` checks, component comparisons, one HTTP GET to `getversion.cgi` | Offline or *one* read-only GET |
 | `firmware_evidence.py` | Offline U-Boot CRC verification, boot container metadata, vendor update stages | Offline only |
 | `board-evidence.json` | Provenance metadata from the three real uploaded images | None |
@@ -113,3 +116,7 @@ Open source references:
 - [Microsoft: USB devices with WSL](https://learn.microsoft.com/en-us/windows/wsl/connect-usb)
 
 **Safety:** use only one male plug at a time, with the dongle disconnected from the car; preserve identity and flash backups; do not try unverified recovery modes or any flash operations yet.
+
+## Stock USB debugging study (2026-11-19)
+
+See [the exact-stock offline report](docs/V851SE-STOCK-USB-OFFLINE.md). Existing private Windows `v851se-stock-kernel.img` and `v851se-stock-rootfs.squashfs` were SHA-256 matched and read offline. No stock IKCONFIG was embedded; the rootfs and kernel binary confirm built-in configfs/FunctionFS-style USB ADB support, but a Wi-Fi-controlled gadget switch requires a separate explicit approval and safe rollback. **No dongle was accessed.**

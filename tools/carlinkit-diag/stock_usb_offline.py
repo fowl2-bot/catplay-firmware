@@ -43,6 +43,26 @@ SYMBOLS = (
     "CONFIG_CONFIGFS_FS", "CONFIG_FUNCTIONFS", "CONFIG_USB_F_UAC1",
     "CONFIG_USB_F_UAC2", "CONFIG_USB_F_MASS_STORAGE",
 )
+# These are literal kernel-string markers, NOT replacements for an exact .config.
+# Negative marker checks never imply CONFIG_* is disabled. `cdc_ncm` can refer
+# to a USB *host* driver and must not be reported as a gadget function.
+KERNEL_MARKERS = {
+    "gadget_configfs_source": b"drivers/usb/gadget/configfs.c",
+    "gadget_composite_source": b"drivers/usb/gadget/composite.c",
+    "gadget_ffs_source": b"drivers/usb/gadget/function/f_fs.c",
+    "gadget_accessory_source": b"drivers/usb/gadget/function/f_accessory.c",
+    "sunxi_udc_source": b"sunxi_udc",
+    "vendor_ptp_function": b"ptp_sd",
+    "vendor_hid_function": b"hid_sd",
+    "vendor_audio_function": b"audio_sd",
+    "vendor_mux_function": b"mux_sd",
+    "vendor_vsc_function": b"vsc_sd",
+    "gadget_acm_source": b"drivers/usb/gadget/function/f_acm.c",
+    "gadget_ecm_source": b"drivers/usb/gadget/function/f_ecm.c",
+    "gadget_ncm_source": b"drivers/usb/gadget/function/f_ncm.c",
+    "gadget_rndis_source": b"drivers/usb/gadget/function/f_rndis.c",
+    "host_cdc_ncm_marker": b"cdc_ncm_bind_common",
+}
 KEYWORDS = ("g_iphone", "g_serial", "g_ether", "g_multi", "libcomposite", "configfs",
             "usb_gadget", "android_usb", "ffs.adb", "functionfs", "adbd", "ttygs", "usb0",
             "rndis", "cdc_ether", "ecm", "ncm", "musb", "udc", "insmod", "modprobe")
@@ -179,6 +199,9 @@ def inspect_kernel(blob, expected="4.9.191"):
         "ikconfig_found": bool(hit), "ikconfig_layer": hit[0] if hit else None,
         "ikconfig_sha256": sha256(hit[1]) if hit else None,
         "ikconfig_symbol_count": len(config),
+        "static_kernel_markers": {name: any(marker in data for _, data in layers)
+                                  for name, marker in KERNEL_MARKERS.items()},
+        "marker_limit": "positive in-image strings are supporting evidence only; false does not prove disabled",
         "usb_config": {key: config.get(key, "unknown") if (confirmed or stock_hash) else "unverified"
                        for key in SYMBOLS},
         "interpretation": ("exact stock kernel digest: embedded IKCONFIG" if hit and stock_hash
@@ -229,9 +252,16 @@ def inspect_rootfs_blob(blob):
         dest = Path(temp) / "tree"
         p = subprocess.run(["unsquashfs", "-no-progress", "-d", str(dest), str(img)],
                            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=90)
-        if p.returncode != 0:
-            return {"error": "unsquashfs failed (not a supported SquashFS image?)"}
-        return inspect_rootfs_dir(dest)
+        errlines = p.stderr.decode("utf-8", "replace").splitlines()
+        only_unprivileged_special_nodes = bool(errlines) and all(
+            "could not create character device" in line and "not superuser" in line
+            for line in errlines)
+        if p.returncode != 0 and not (p.returncode == 2 and only_unprivileged_special_nodes):
+            return {"error": "unsquashfs failed (non-allowlisted extraction errors)"}
+        result = inspect_rootfs_dir(dest)
+        if only_unprivileged_special_nodes:
+            result["extraction_warning"] = "unprivileged extraction omitted character device nodes only"
+        return result
 
 
 def main(argv=None):

@@ -6,6 +6,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+from unittest import mock
 import unittest
 
 SOURCE = Path(__file__).resolve().parents[1] / "stock_usb_offline.py"
@@ -52,6 +53,14 @@ class StockUSBTests(unittest.TestCase):
         self.assertEqual(report["usb_config"]["CONFIG_USB_CONFIGFS"], "m")
         self.assertEqual(report["usb_config"]["CONFIG_USB_CONFIGFS_RNDIS"], "n")
         self.assertEqual(report["usb_config"]["CONFIG_USB_F_FS"], "unknown")
+        self.assertFalse(report["static_kernel_markers"]["gadget_configfs_source"])
+
+    def test_static_string_markers_are_not_config_values(self):
+        raw = b"Linux version 4.9.191\x00drivers/usb/gadget/configfs.c\x00"
+        r = usb.inspect_kernel(raw)
+        self.assertTrue(r["static_kernel_markers"]["gadget_configfs_source"])
+        self.assertFalse(r["ikconfig_found"])
+        self.assertEqual(r["usb_config"]["CONFIG_USB_CONFIGFS"], "unknown")
 
     def test_cannot_attribute_different_kernel(self):
         report = usb.inspect_kernel(make_image(release="7.2.0"))
@@ -77,6 +86,19 @@ class StockUSBTests(unittest.TestCase):
         damaged[128] ^= 1
         with self.assertRaises(ValueError):
             usb.parse_newc(damaged)
+
+    def test_unprivileged_squashfs_special_node_is_allowed_only_if_known(self):
+        warning = b"create_inode: could not create character device /tmp/X/dev/console, because you're not superuser!\n"
+        response = subprocess.CompletedProcess([], 2, stderr=warning)
+        with mock.patch.object(usb.shutil, "which", return_value="unsquashfs"), \
+             mock.patch.object(usb.subprocess, "run", return_value=response):
+            result = usb.inspect_rootfs_blob(b"hsqs")
+            self.assertIn("extraction_warning", result)
+        error = subprocess.CompletedProcess([], 2, stderr=b"file corruption!\n")
+        with mock.patch.object(usb.shutil, "which", return_value="unsquashfs"), \
+             mock.patch.object(usb.subprocess, "run", return_value=error):
+            result = usb.inspect_rootfs_blob(b"hsqs")
+            self.assertIn("error", result)
 
     def test_directory_inventory_hides_script_contents_and_secrets(self):
         with tempfile.TemporaryDirectory() as temp:

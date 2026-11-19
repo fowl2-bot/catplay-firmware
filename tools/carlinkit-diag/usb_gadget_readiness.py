@@ -20,6 +20,8 @@ CHECKS = (
     ("adbd_tcp_preservation_tested", "adbd TCP must survive USB gadget change; not tested"),
     ("vendor_gadget_rebind_excluded", "vendor auto-rebind/race behaviour not excluded"),
     ("watchdog_rollback_tested", "detached RAM-only rebind watchdog not independently tested"),
+    ("stock_descriptor_baseline_verified", "complete, exact four-configuration USB baseline not captured"),
+    ("host_descriptor_restore_verification_ready", "independent full host descriptor comparison not prepared"),
     ("recovery_without_reboot", "non-reboot recovery path not confirmed"),
     ("separate_device_change_approval", "separate consent for device USB state change absent"),
 )

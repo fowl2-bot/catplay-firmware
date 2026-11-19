@@ -33,7 +33,7 @@ jobs:
         run: python -m unittest discover -s tests -v
       - name: Compile Python sources
         working-directory: tools/carlinkit-diag
-        run: python -m compileall -q carlinkit_diag.py firmware_evidence.py stock_usb_offline.py stock_usb_capture_summary.py usb_gadget_readiness.py usb_gadget_rollback_model.py usb_probe.py assemble-sys.py verify-ubi-headers.py inspect-ubi-volumes.py verify-sunxi-boot-copies.py scripts tests
+        run: python -m compileall -q carlinkit_diag.py firmware_evidence.py stock_usb_offline.py stock_usb_capture_summary.py usb_gadget_readiness.py usb_gadget_rollback_model.py usb_readonly_snapshot.py usb_descriptor_baseline.py usb_probe.py assemble-sys.py verify-ubi-headers.py inspect-ubi-volumes.py verify-sunxi-boot-copies.py scripts tests
       - name: Offline MTD assembly and UBI header verification self-tests
         working-directory: tools/carlinkit-diag
         run: |

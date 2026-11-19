@@ -145,6 +145,10 @@ class WirelessRecipeTest(unittest.TestCase):
         self.assertIn('MACHINEOVERRIDES:append = ":armv7ve"', workflow)
         self.assertIn('PREFERRED_PROVIDER_libgcc:v851se = "compiler-rt"', workflow)
         self.assertIn('--config-dir "$RUNNER_TEMP/wireless-bitbake-config"', workflow)
+        self.assertIn('RM_WORK_EXCLUDE:append = " aic8800 carlinkit-mini-nvram"', workflow)
+        self.assertNotIn('INHERIT:remove = "rm_work"', workflow)
+        self.assertIn('INHERIT += "rm_work',
+                      (ROOT / "meta-carplay/conf/local/include/c2a/common.conf").read_text())
         self.assertNotIn('BB_STRICT_CHECKSUM = "0"', workflow)
         self.assertNotIn("SRC_URI[sha256sum]", workflow)
 

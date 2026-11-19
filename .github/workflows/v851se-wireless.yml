@@ -132,6 +132,12 @@ jobs:
           # pinned Cortex-A7/armv7ve and compiler-rt provider resolution.
           MACHINEOVERRIDES:append = ":armv7ve"
           PREFERRED_PROVIDER_libgcc:v851se = "compiler-rt"
+          # The C2A distro inherits rm_work and removes ${D}/packages-split
+          # at the end of each recipe. Retain only these two owned recipes
+          # until the private, text-only ABI/package checks have inspected
+          # their real compiled/install artifacts. Do not disable rm_work for
+          # the toolchain or unrelated packages and do not upload binaries.
+          RM_WORK_EXCLUDE:append = " aic8800 carlinkit-mini-nvram"
           EOF
           grep -F 'PREFERRED_PROVIDER_libgcc:v851se = "compiler-rt"' "$RUNNER_TEMP/wireless-bitbake-config/local.conf"
 

@@ -27,6 +27,8 @@ REQUIRED = {
     'ARCH_SUNXI': 'y',
     'I2C_GPIO': 'y',
     'I2C_MV64XXX': 'y',
+    'I2C_CHARDEV': 'y',
+    'SERIAL_8250_DW': 'y',
     'MMC': 'y',
     'MMC_SUNXI': 'y',
     'PWRSEQ_SIMPLE': 'y',
@@ -51,6 +53,7 @@ REQUIRED = {
     'USB_PHY': 'y',
     'PHY_SUN4I_USB': 'y',
     'USB_MUSB_DUAL_ROLE': 'y',
+    'MUSB_PIO_ONLY': 'y',  # current unverified throughput limitation
     'CONFIGFS_FS': 'y',
     'DMA_SUN6I': 'y',
     'CMA': 'y',
@@ -176,6 +179,39 @@ def parse_extra_region(argument: str) -> tuple[str, int, int]:
     return name, start, start + size
 
 
+def fdt_memory_reservations(blob: bytes) -> tuple[tuple[str, int, int], ...]:
+    """Return physical DDR overlaps from the FDT header's /memreserve/ map.
+
+    Entries wholly outside the observed RAM window are not treated as DDR
+    allocations. A partially intersecting range is rejected as ambiguous.
+    This does not interpret `/reserved-memory` subnodes or firmware's dynamic
+    allocations; those remain separate build/boot integration contracts.
+    """
+    require(len(blob) >= 40, 'Truncated FDT header')
+    magic, total, off_struct, _off_strings, off_rsv, *_ = struct.unpack_from('>10I', blob)
+    require(magic == 0xD00DFEED and 40 <= total <= len(blob),
+            'Invalid FDT magic or total-size field')
+    require(off_rsv >= 40 and off_rsv % 8 == 0 and off_rsv + 16 <= off_struct <= total,
+            'Invalid FDT reserve-map offset or bounds')
+    result = []
+    # FDT's reserve map is terminated by two zero 64-bit integers. A hard
+    # bound also makes truncated/untrusted maps fail quickly.
+    for i in range(256):
+        pos = off_rsv + 16 * i
+        require(pos + 16 <= off_struct, 'Unterminated or overlong FDT reserve map')
+        start, size = struct.unpack_from('>QQ', blob, pos)
+        if start == 0 and size == 0:
+            return tuple(result)
+        require(size > 0 and start + size <= (1 << 64),
+                'Invalid zero-length or overflowing FDT reserve range')
+        end = start + size
+        if start < END and BASE < end:
+            require(BASE <= start and end <= END,
+                    f'FDT reserve range {start:#x}..{end:#x} crosses 64 MiB DRAM boundary')
+            result.append((f'fdt-reserve-{i}', start, end))
+    raise AssertionError('Excessive FDT memory reservation entries')
+
+
 def check(config: Path, image: Path, system_map: Path, dtb: Path,
           dtb_validator=None,
           extra_regions: tuple[tuple[str, int, int], ...] = ()) -> dict[str, int | str | bool]:
@@ -185,7 +221,11 @@ def check(config: Path, image: Path, system_map: Path, dtb: Path,
     image_end, bss_end, footprint_end = check_image(image, system_map.read_text())
     require(dtb.stat().st_size > 0 and FDT_LOAD + dtb.stat().st_size <= END,
             f'Compiled board DTB does not fit inside 64 MiB RAM at {FDT_LOAD:#x}')
+    reservations = ()
     if dtb_validator is None:
+        # Inspect the header reserve map only for real compiled FDT inputs;
+        # the injected test validator intentionally uses synthetic placeholders.
+        reservations = fdt_memory_reservations(dtb.read_bytes())
         module_path = Path(__file__).with_name('check-v851se-kernel-dtb.py')
         spec = importlib.util.spec_from_file_location('v851se_compiled_dtb', module_path)
         require(spec is not None and spec.loader is not None, 'Cannot load compiled board DTB validator')
@@ -194,9 +234,12 @@ def check(config: Path, image: Path, system_map: Path, dtb: Path,
         dtb_validator = module.check
     dtb_validator(dtb)
     placement = check_placement(image_end, footprint_end, dtb.stat().st_size,
-                                extra_regions)
+                                (*extra_regions, *reservations))
+    # FDT-derived entries are reported separately from caller-supplied regions.
+    placement['supplied_extra_region_count'] = len(extra_regions)
     return {
         **placement,
+        'fdt_memreserve_in_ram_count': len(reservations),
         'image_bytes': image.stat().st_size,
         'image_end': f'{image_end:#x}',
         'bss_end': f'{bss_end:#x}',

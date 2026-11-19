@@ -16,6 +16,8 @@ DEFCONFIG = ROOT / 'meta-sunxi/recipes-kernel/linux-sunxi/files/v851s_defconfig'
 DTS = ROOT / 'meta-sunxi/recipes-kernel/v851s3-dtb/files/v851se-yunlian.dts'
 DTSI = ROOT / 'meta-sunxi/recipes-kernel/linux-sunxi/files/arch/arm/boot/dts/allwinner/sun8i-v853.dtsi'
 KERNEL = ROOT / 'meta-sunxi/recipes-kernel/linux-sunxi/linux-sunxi_git.bb'
+ROLE_PATCH = ROOT / 'meta-sunxi/recipes-kernel/linux-sunxi/files/drivers/usb/musb/0003-usb-musb-sunxi-expose-userspace-role-switch.patch'
+AIC_PATCH = ROOT / 'meta-sunxi/recipes-kernel/linux-sunxi/files/drivers/bluetooth/0002-bluetooth-add-basic-HCI-driver-for-AIC8800.patch'
 
 
 def require(test: bool, detail: str) -> None:
@@ -65,6 +67,7 @@ def check() -> None:
     machine, base, dts, dtsi, recipe = (
         p.read_text() for p in (MACHINE, DEFCONFIG, DTS, DTSI, KERNEL)
     )
+    role_patch, aic_patch = ROLE_PATCH.read_text(), AIC_PATCH.read_text()
     check_machine_overrides(machine)
     # The shared V851S3 config is reference hardware, never patch its global
     # defconfig to force a change on one unrelated Yunlian PCB.
@@ -77,7 +80,8 @@ def check() -> None:
         require(machine_option(machine, key) == board, f'Board CONFIG_{key} must be {board}')
 
     for key in ('ARCH_SUNXI', 'MTD_SPI_NAND', 'MTD_UBI', 'SPI_SUN6I',
-                'I2C_MV64XXX', 'USB_MUSB_HDRC', 'USB_MUSB_SUNXI',
+                'I2C_MV64XXX', 'I2C_CHARDEV', 'SERIAL_8250_DW',
+                'USB_MUSB_HDRC', 'USB_MUSB_SUNXI', 'MUSB_PIO_ONLY',
                 'USB_GADGET', 'USB_LIBCOMPOSITE', 'USB_CONFIGFS',
                 'USB_CONFIGFS_ACM', 'USB_CONFIGFS_NCM', 'DMA_SUN6I',
                 'MMC', 'PWRSEQ_SIMPLE', 'REGULATOR_FIXED_VOLTAGE',
@@ -136,6 +140,12 @@ def check() -> None:
             'Peripheral USB controller disabled')
     require('dr_mode = "peripheral"' in node_header(dts, 'usb_otg'),
             'CarPlay USB gadget currently expects peripheral mode')
+    require('device_property_read_bool(glue->dev, "usb-role-switch")' in role_patch and
+            'usb_role_switch_register(glue->dev, &desc)' in role_patch and
+            '.allow_userspace_control = true' in role_patch,
+            'MUSB role-switch patch no longer matches board DTS software role contract')
+    require('uart-has-rtscts' in aic_patch and 'max-speed' in aic_patch,
+            'AIC Bluetooth serdev patch no longer reads DTS baud/RTS-CTS')
     require('LINUX_VERSION = "7.2.13"' in recipe,
             'Kernel version changed: re-review feature/driver matrix')
     print('V851SE Linux/board source invariants: PASS (static only; no kernel/DT build or hardware validation)')

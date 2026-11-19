@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib.util
+import struct
 from pathlib import Path
 import tempfile
 import unittest
@@ -110,6 +111,49 @@ class KernelArtifactTests(unittest.TestCase):
                            dtb_validator=lambda path: None,
                            extra_regions=(contract.parse_extra_region('fit@0x41000000+0x1000'),
                                           contract.parse_extra_region('fit@0x42000000+0x1000')))
+
+    @staticmethod
+    def make_reserve_map(*ranges):
+        # Simplified FDT header+reserve-map fixture: only header parsing is
+        # under test; the structural FDT is tested by the compiled-DTB checker.
+        reservations = b''.join(struct.pack('>QQ', start, size) for start, size in ranges)
+        reservations += struct.pack('>QQ', 0, 0)
+        struct_offset = 40 + len(reservations)
+        header = struct.pack('>10I', 0xD00DFEED, struct_offset, struct_offset,
+                             struct_offset, 40, 17, 16, 0, 0, 0)
+        return header + reservations
+
+    def test_fdt_memreserve_empty_and_non_dram(self):
+        self.assertEqual((), contract.fdt_memory_reservations(self.make_reserve_map()))
+        self.assertEqual((), contract.fdt_memory_reservations(
+            self.make_reserve_map((0x01000000, 0x4000))))
+
+    def test_fdt_memreserve_reports_real_ddr(self):
+        self.assertEqual((('fdt-reserve-0', 0x42000000, 0x42100000),),
+                         contract.fdt_memory_reservations(
+                             self.make_reserve_map((0x42000000, 0x100000))))
+
+    def test_fdt_memreserve_intersecting_dram_boundary_rejected(self):
+        with self.assertRaisesRegex(AssertionError, 'DRAM boundary'):
+            contract.fdt_memory_reservations(
+                self.make_reserve_map((0x3fff0000, 0x20000)))
+
+    def test_fdt_memreserve_zero_length_rejected(self):
+        with self.assertRaisesRegex(AssertionError, 'zero-length'):
+            contract.fdt_memory_reservations(
+                self.make_reserve_map((0x42000000, 0)))
+
+    def test_fdt_memreserve_unterminated_rejected(self):
+        blob = bytearray(self.make_reserve_map((0x42000000, 0x100000)))
+        blob[-16:] = struct.pack('>QQ', 0x42200000, 0x100000)
+        with self.assertRaisesRegex(AssertionError, 'Unterminated'):
+            contract.fdt_memory_reservations(blob)
+
+    def test_fdt_memreserve_collision_with_kernel_rejected(self):
+        reserves = contract.fdt_memory_reservations(
+            self.make_reserve_map((0x40300000, 0x10000)))
+        with self.assertRaisesRegex(AssertionError, 'overlaps'):
+            contract.check_placement(0x40009000, 0x40400000, 1024, reserves)
 
     def test_missing_image_fails(self):
         self.image.unlink()

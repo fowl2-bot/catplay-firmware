@@ -86,10 +86,13 @@ impl SystemUtil {
                     core::ptr::null(),
                 ];
 
+                // Pass the PATH/HOME environment constructed above. A null
+                // envp previously discarded it, so init scripts and their
+                // subprocesses could run without the expected PATH.
                 libc::execve(
                     shell.as_ptr() as *const _,
                     argv.as_ptr() as *const _,
-                    core::ptr::null(),
+                    envp.as_ptr() as *const _,
                 );
 
                 libc::_exit(127);
@@ -220,7 +223,10 @@ impl SystemUtil {
             }
 
             if pid == 0 {
-                libc::execve(path_c.as_ptr() as *const _, argv.as_ptr() as *const _, core::ptr::null());
+                let path = c"PATH=/usr/sbin:/usr/bin:/sbin:/bin";
+                let home = c"HOME=/";
+                let envp = [path.as_ptr(), home.as_ptr(), core::ptr::null()];
+                libc::execve(path_c.as_ptr() as *const _, argv.as_ptr() as *const _, envp.as_ptr() as *const _);
                 libc::_exit(127);
             }
 
@@ -419,5 +425,25 @@ impl SystemUtil {
 
     pub fn getpid() -> libc::pid_t {
         unsafe { libc::getpid() }
+    }
+}
+
+#[cfg(test)]
+mod runtime_startup_environment_tests {
+    use super::SystemUtil;
+
+    #[test]
+    fn shell_init_scripts_receive_minimal_path_and_home() {
+        assert_eq!(SystemUtil::run_shell(r#"test "$HOME" = / && test "$PATH" = /usr/sbin:/usr/bin:/sbin:/bin"#), Ok(()));
+    }
+
+    #[test]
+    fn direct_exec_child_receives_minimal_environment() {
+        assert_eq!(SystemUtil::exec("/bin/sh", &["-c", r#"test "$HOME" = / && test "$PATH" = /usr/sbin:/usr/bin:/sbin:/bin"#]), Ok(()));
+    }
+
+    #[test]
+    fn shell_child_nonzero_status_is_propagated() {
+        assert_eq!(SystemUtil::run_shell("exit 7"), Err("command failed"));
     }
 }

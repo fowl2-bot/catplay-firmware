@@ -55,8 +55,12 @@ impl SmallFd {
 
     fn open_with_flags(path: &str, flags: c_int) -> Result<Self, &'static str> {
         let mut buf = [0u8; 1024];
+        // A long path used to panic at the slice before its assert; embedded
+        // NUL silently directed libc::open to a different (truncated) path.
+        if path.len() >= buf.len() || path.as_bytes().contains(&0) {
+            return Err("invalid file path");
+        }
         buf[..path.len()].copy_from_slice(path.as_bytes());
-        assert!(path.len() < buf.len());
 
         let fd = unsafe { open(buf.as_ptr() as *const _, flags, S_IRWXU) };
         if fd < 0 {
@@ -221,5 +225,20 @@ impl Drop for MmapGuard {
     fn drop(&mut self) {
         let _ = self.msync();
         let _ = unsafe { munmap(self.addr, self.map_len) };
+    }
+}
+
+#[cfg(test)]
+mod runtime_fd_path_tests {
+    use super::SmallFd;
+
+    #[test]
+    fn rejects_overlong_or_embedded_nul_paths_without_panicking_or_opening() {
+        let too_long = "x".repeat(1024);
+        for path in [too_long.as_str(), "/tmp/example\0other"] {
+            assert!(SmallFd::open(path).is_err());
+            assert!(SmallFd::open_writeonly(path).is_err());
+            assert!(SmallFd::create(path).is_err());
+        }
     }
 }

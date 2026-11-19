@@ -14,20 +14,17 @@ impl Hostapd {
             fd.write(cfg.as_bytes()).map_err(|_| "failed to write hostapd config")?;
         }
 
-        let mut ret = Ok(());
-        for i in 0..5 {
-            dmesg!("[boot] Starting hostapd now (attempt {i})");
-            ret = SystemUtil::run_shell("/etc/init.d/hostapd start");
-            if ret.is_err() {
+        retry_hostapd_launch(
+            5,
+            |attempt| {
+                dmesg!("[boot] Starting hostapd now (attempt {attempt})");
+                SystemUtil::run_shell("/etc/init.d/hostapd start")
+            },
+            || {
                 dmesg!("[boot] hostapd returned non-zero exit-code!");
                 SystemUtil::sleep(Duration::from_millis(500));
-            } else {
-                dmesg!("[boot] hostapd has started!");
-                return Ok(());
-            }
-        }
-
-        ret
+            },
+        )
     }
 
     pub fn start_p2p(template: &str, params: &HostapdConfigParams) -> Result<(), &'static str> {
@@ -68,5 +65,52 @@ impl Hostapd {
 
         dmesg!("[boot] wpa_supplicant now forked to background");
         Ok(())
+    }
+}
+
+/// The SysV service start result is not an AP association proof, but a failed
+/// service start must not be treated as success. The callback seam permits
+/// failure/retry fixtures without spawning daemons.
+fn retry_hostapd_launch(
+    attempts: usize,
+    mut launch: impl FnMut(usize) -> Result<(), &'static str>,
+    mut after_failure: impl FnMut(),
+) -> Result<(), &'static str> {
+    let mut last_error = Err("hostapd was not attempted");
+    for attempt in 0..attempts {
+        match launch(attempt) {
+            Ok(()) => return Ok(()),
+            Err(err) => last_error = Err(err),
+        }
+        after_failure();
+    }
+    last_error
+}
+
+#[cfg(test)]
+mod runtime_hostapd_startup_tests {
+    use super::retry_hostapd_launch;
+    use core::cell::Cell;
+
+    #[test]
+    fn retries_transient_hostapd_launch_failure_then_returns_success() {
+        let attempts = Cell::new(0);
+        let sleeps = Cell::new(0);
+        assert_eq!(retry_hostapd_launch(5, |_| {
+            attempts.set(attempts.get() + 1);
+            if attempts.get() < 3 { Err("temporary") } else { Ok(()) }
+        }, || sleeps.set(sleeps.get() + 1)), Ok(()));
+        assert_eq!(attempts.get(), 3);
+        assert_eq!(sleeps.get(), 2);
+    }
+
+    #[test]
+    fn exhausted_launch_retries_propagate_error() {
+        let mut attempts = Vec::new();
+        assert_eq!(retry_hostapd_launch(5, |i| {
+            attempts.push(i);
+            Err("service failed")
+        }, || {}), Err("service failed"));
+        assert_eq!(attempts, [0, 1, 2, 3, 4]);
     }
 }

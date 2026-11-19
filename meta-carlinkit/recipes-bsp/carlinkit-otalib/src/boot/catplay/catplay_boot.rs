@@ -9,14 +9,17 @@ impl CatPlay {
         rust_log_level: Option<&str>,
         tracing: bool,
     ) -> Result<(), &'static str> {
-        let _ = SystemUtil::unlink_if_exists("/etc/catplay/catplay.conf");
-        let _ = SystemUtil::mkdir_if_missing("/etc/catplay");
+        SystemUtil::mkdir_if_missing("/etc/catplay")
+            .map_err(|_| "failed to create catplay config directory")?;
+        SystemUtil::unlink_if_exists("/etc/catplay/catplay.conf")
+            .map_err(|_| "failed to remove previous catplay config")?;
 
         let cfg = params
             .format()
             .map_err(|_| "failed to format catplay config")?;
 
-        let _ = SystemUtil::write_file("/etc/catplay/catplay.conf", cfg.as_str());
+        SystemUtil::write_file("/etc/catplay/catplay.conf", cfg.as_str())
+            .map_err(|_| "failed to write catplay config")?;
 
         dmesg!("[dmesg] CatPlay forking now");
         let mut env = Vec::<(&str, &str), 2>::new();

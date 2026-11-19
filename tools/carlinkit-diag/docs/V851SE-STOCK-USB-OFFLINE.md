@@ -41,6 +41,29 @@ The *reliable alternatives* used here are: exact stock kernel strings showing co
 
 `CONFIG_USB_GADGET=y`, `CONFIG_USB_CONFIGFS=y`, `CONFIG_USB_CONFIGFS_F_FS=y`, and the sunxi UDC being built into the kernel are **strong inferences** from exact compiled-in code and installed scripts, **not verbatim extracted Kconfig values**. The corresponding other USB gadget function `=y/m/n` choices remain unresolved.
 
+### Independently re-analysed historical running-state captures (no new device access)
+
+Read **40 previously captured private Wi-Fi ADB JSON reports** from the laptop's existing Git-ignored `tools/carlinkit-diag/reports/v851se/adb/`. The new fully offline `stock_usb_capture_summary.py` selectively inspects the `adb.modules.stdout` and `adb.mounts.stdout` fields and outputs allowlisted aggregate counts **without** printing device IDs, raw shell results, timestamps, IPs or private paths.
+
+| Previously captured fact | Aggregate, exact offline result |
+|---|---|
+| Saved ADB reports | 40 |
+| Valid `/proc/modules` snapshots | 38; loaded modules seen: **`aic8800_bsp` and `aic8800_fdrv` only** |
+| Gadget `.ko` seen in loaded module snapshots | **0 of 38** |
+| Valid `/proc/mounts` snapshots | 38 |
+| Configfs filesystem mounted | **37 of 38** |
+| FunctionFS filesystem mounted | **0 of 38** |
+
+**Interpretation:** Running system evidence corroborates that configfs works on the stock kernel, and no gadget modules are required for the stock iPhone function. These are historical snapshots captured during temporary **TCP** ADB sessions; the current state is unknown. Absence of a FunctionFS mount in those captures is consistent with USB ADB being inactive then, but **does not** prove FunctionFS is disabled or unavailable. The remaining `1/38` mount capture without configfs may represent timing or incomplete output and has not been explained. `/proc/modules` lists only loaded modules, not all compiled modules or built-in features; the full rootfs `.ko` inventory is a separate source. The raw report files remain private.
+
+Reproduction, using a directory containing *existing* privately retained reports:
+
+```bash
+python3 stock_usb_capture_summary.py /private/path/to/reports/v851se/adb
+```
+
+The scanner does not contact ADB, the device, network, or USB, and does not re-run old diagnostics. It can only establish the state of the old captures, not live USB preflight readiness.
+
 ### Rootfs script-specific issues and limitations
 
 - `/etc/start_apple_dev.sh` creates configfs gadget `sunxi` with four iPhone configurations (`PTP`, audio/HID, multiplexor and the vendor "Apple USB Ethernet"-labelled configuration) and binds **`4100000.udc-controller`**. This exactly explains prior host-side descriptors and why Apple USB Ethernet is not equivalent to CDC ECM/NCM.

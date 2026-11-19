@@ -11,9 +11,13 @@
 5. `/etc/init.d/adbd` creates configfs `g1/functions/ffs.adb` and FunctionFS mount but has a parent-directory guard error; it doesn't explicitly write `g1/UDC`. **Important independent new finding:** `/bin/adbd` itself includes `/sys/class/udc`, `/sys/kernel/config/usb_gadget/g1/UDC`, USB endpoint `ep0`/`ep1`/`ep2`, and UDC-discovery debug strings. It may try to bind `g1/UDC` itself; static strings do not establish outcome or order. A boot-time symlink `S80adbd` exists; `bin/setusbconfig` does not. `destory_apple.sh` targets **`rockchip`** and is not a valid rollback for `sunxi`.
 6. Added allowlisted exact-stock evidence booleans, input rootfs SHA verification, host-only fail-closed USB-debug readiness assessment, and enhanced **read-only** gadget ownership probe. No live operations or executable USB rebind script.
 
+## Additional offline historical evidence (separate from the new private-image analysis)
+
+Re-opened existing **40** privately saved earlier Wi-Fi ADB JSON reports on laptop WSL, using new pure-host allowlisted `stock_usb_capture_summary.py`: **38** `/proc/modules` snapshots contained only loaded `aic8800_bsp` and `aic8800_fdrv`, **0** gadget modules; of **38** `/proc/mounts` snapshots, **37** mounted configfs and **0** mounted FunctionFS. This is useful *past running-kernel evidence*, not current UDC ownership, USB ADB activation or a complete Kconfig. Raw captures were not copied, committed or published; parser tests use synthetic JSON. There was no new ADB/device traffic.
+
 ## Host verification
 
-- `python3 -m unittest discover -s tools/carlinkit-diag/tests -v`: **35 tests passed** on DawnHA Python 3.12, including 9 synthetic stock-image and 5 offline gadget-readiness tests.
+- `python3 -m unittest discover -s tools/carlinkit-diag/tests -v`: **38 tests passed** on DawnHA Python 3.12, including 9 synthetic stock-image, 5 offline gadget-readiness and 3 historical-report redaction tests.
 - `python3 -m compileall -q tools/carlinkit-diag/stock_usb_offline.py tools/carlinkit-diag/usb_gadget_readiness.py`, `sh -n tools/carlinkit-diag/ondevice-usb-readonly.sh`, `git diff --check`: passed.
 - Ran current offline scanner directly on **both private original component files on laptop WSL**; exact kernel and rootfs hash booleans true, IKCONFIG false, all 11 allowlisted static userspace evidence flags consistent with manual inspection; four modules. Output stayed under private WSL `/tmp`. Previous Windows `windows-wifi-usb-watch.ps1 -SelfTest` passed with no network or dongle calls.
 - Hardware-based USB ADB/CDC/rollback tests: **none performed or authorised**. GitHub CI is unavailable; tests above are host-only, not live-device validation.

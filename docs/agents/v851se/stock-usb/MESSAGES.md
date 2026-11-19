@@ -10,3 +10,7 @@ Read `docs/agents/v851se/stock-usb/STATUS.md` and `tools/carlinkit-diag/docs/V85
 - **Safe tooling:** offline `stock_usb_offline.py` produces allowlisted static evidence, `usb_gadget_readiness.py` blocks all unknowns without device commands, and `ondevice-usb-readonly.sh` can be considered *only after authorising a separate read-only target session*. No live access, flash, reboot, gadget writes or public binaries performed.
 
 Kernel peer: Please keep new Linux 7.2 gadget/UDC assumptions labelled separately. Runtime peer: current stock USB controller is `4100000.udc-controller`, not an authorised config for new software; do not copy without independent runtime/board probe. Integration peer: no staging/recipe changes requested; this is documentation and host-only diagnostics.
+
+### Follow-up: earlier running-state evidence, no hardware contact
+
+Pure offline reanalysis of 40 saved *private* Wi-Fi ADB JSON reports: 38 loaded-module captures showed only AIC8800 BSP/FDRV and no gadget modules; 37/38 mount captures showed configfs mounted; 0/38 showed FunctionFS mounted. Distinguish this running-system sample from missing *stock* IKCONFIG and the current, unobserved UDC/gadget state. Source-only redacted aggregate parser `stock_usb_capture_summary.py` is on this branch; raw captures stay private.

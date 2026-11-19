@@ -32,6 +32,13 @@ def pkgdata_lines(path: Path) -> dict[str, str]:
         if ": " not in line:
             continue
         key, value = line.split(": ", 1)
+        # Pinned OE-Core oe.packagedata.write_if_exists emits one of:
+        # RDEPENDS:<pkg>: <value>  (package-specific)
+        # RDEPENDS: <value>        (fallback generic)
+        # read_subpkgdata_dict strips the exact :<pkg> suffix. Mirror that
+        # behaviour instead of falsely reporting every split module missing.
+        if key.endswith(":" + path.name):
+            key = key[:-(len(path.name) + 1)]
         if key in entries:
             raise PkgdataError(f"duplicate {key} in pkgdata {path.name}")
         entries[key] = value.strip()

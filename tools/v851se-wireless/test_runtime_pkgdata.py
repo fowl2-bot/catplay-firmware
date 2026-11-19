@@ -19,9 +19,9 @@ class RuntimePkgdataTest(unittest.TestCase):
         packages = ("aic8800", FIRMWARE_PKG, NVRAM_PKG) + MODULE_PKG_NAMES + REQUIRED_USERSPACE
         for pkg in packages:
             self.add(pkg, "PKG: " + pkg)
-        self.add("aic8800", "RDEPENDS: " + " ".join(MODULE_PKG_NAMES))
+        self.add("aic8800", "RDEPENDS:aic8800: " + " ".join(MODULE_PKG_NAMES))
         self.add(f"kernel-module-aic8800-fdrv-{KERNEL_VERSION}",
-                 f"RDEPENDS: kernel-module-aic8800-bsp-{KERNEL_VERSION} (>= 1.0)")
+                 f"RDEPENDS:kernel-module-aic8800-fdrv-{KERNEL_VERSION}: kernel-module-aic8800-bsp-{KERNEL_VERSION} (>= 1.0)")
 
     def add(self, package, line):
         path = self.runtime / package
@@ -30,6 +30,16 @@ class RuntimePkgdataTest(unittest.TestCase):
     def test_real_dependency_shape_passes(self):
         result = inspect_pkgdata(self.root)
         self.assertEqual(10, len(result["present_packages"]))
+        self.assertEqual(3, len(result["verified_dependencies"]["aic8800"]))
+
+    def test_generic_rdepends_metadata_is_accepted(self):
+        fdrv = self.runtime / f"kernel-module-aic8800-fdrv-{KERNEL_VERSION}"
+        fdrv.write_text("PKG: " + fdrv.name + "\nRDEPENDS: kernel-module-aic8800-bsp-7.2.13\n")
+        self.assertEqual(10, len(inspect_pkgdata(self.root)["present_packages"]))
+
+    def test_package_qualified_rdepends_not_confused_with_wrong_package(self):
+        self.add("aic8800", "RDEPENDS:some-other-package: nonsense")
+        result = inspect_pkgdata(self.root)
         self.assertEqual(3, len(result["verified_dependencies"]["aic8800"]))
 
     def test_missing_module_pkg_fails(self):
@@ -65,7 +75,7 @@ class RuntimePkgdataTest(unittest.TestCase):
             inspect_pkgdata(self.root)
 
     def test_duplicate_metadata_keys_fail(self):
-        self.add("aic8800", "RDEPENDS: duplicate")
+        self.add("aic8800", "RDEPENDS:aic8800: duplicate")
         with self.assertRaisesRegex(PkgdataError, "duplicate RDEPENDS"):
             inspect_pkgdata(self.root)
 

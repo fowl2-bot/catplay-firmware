@@ -141,6 +141,7 @@ jobs:
             --artifacts-pattern 'tmp*/work/**/linux-sunxi/*/build/.config' \
             --artifacts-pattern 'tmp*/work/**/linux-sunxi/*/build/System.map' \
             --artifacts-pattern 'tmp*/work/**/linux-sunxi/*/build/arch/arm/boot/Image' \
+            --artifacts-pattern 'tmp*/work/**/u-boot/*/build/v851-main/.config' \
             --artifacts-pattern 'tmp-c2a/v851se-yunlian/*' \
             2>&1 | tee "$RUNNER_TEMP/v851se-build.log"
           rc=${PIPESTATUS[0]}
@@ -181,6 +182,14 @@ jobs:
             --root "$RUNNER_TEMP/v851se-build-output" \
             --report "$RUNNER_TEMP/v851se-report/kernel-compiled-contract.json"
 
+      - name: Validate generated SPL, FIT, and resolved U-Boot Kconfig
+        id: boot-contract
+        if: steps.validation.outcome == 'success'
+        run: |
+          python3 .ci/v851se-compiled-boot-export.py \
+            --root "$RUNNER_TEMP/v851se-build-output" \
+            --report "$RUNNER_TEMP/v851se-report/boot-compiled-contract.json"
+
       - name: Preserve diagnostics even on failed BitBake recipes
         if: always()
         run: |
@@ -207,7 +216,7 @@ jobs:
 
       - name: Stage only open-source reviewable build components
         id: public-components
-        if: steps.validation.outcome == 'success' && steps.kernel-contract.outcome == 'success'
+        if: steps.validation.outcome == 'success' && steps.kernel-contract.outcome == 'success' && steps.boot-contract.outcome == 'success'
         run: |
           python3 .ci/v851se-public-artifacts.py \
             --source "$RUNNER_TEMP/v851se-build-output" \

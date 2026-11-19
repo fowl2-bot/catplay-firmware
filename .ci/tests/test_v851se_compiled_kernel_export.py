@@ -69,6 +69,6 @@ class KernelWorkflowSafetyTests(unittest.TestCase):
     def test_raw_kernel_artifacts_are_not_published(self):
         workflow = (SOURCE.parents[1] / '.github/workflows/v851se-image.yml').read_text()
         self.assertIn('v851se-compiled-kernel-export.py', workflow)
-        self.assertIn("if: steps.validation.outcome == 'success' && steps.kernel-contract.outcome == 'success'", workflow)
+        self.assertIn("if: steps.validation.outcome == 'success' && steps.kernel-contract.outcome == 'success' && steps.boot-contract.outcome == 'success'", workflow)
         self.assertIn('kernel-compiled-contract.json', workflow)
         self.assertNotIn('v851se-build-output/', workflow.split('name: Upload selected experimental open components')[1])

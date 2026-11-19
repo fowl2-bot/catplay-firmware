@@ -194,9 +194,11 @@ jobs:
           docker run --rm --user "$(id -u):$(id -g)" \
             --mount "type=volume,src=catplay-bitbake-${ALIAS}-cache,dst=/cache,readonly" \
             --mount "type=bind,src=$GITHUB_WORKSPACE/tools/v851se-wireless,dst=/verify,readonly" \
+            --mount "type=bind,src=$GITHUB_WORKSPACE/meta-carlinkit-mini/recipes-bsp/carlinkit-mini-nvram/files,dst=/nvram-reference,readonly" \
             --mount "type=bind,src=$RUNNER_TEMP/wireless-report,dst=/report" \
             catplay-bitbake:ci python3 /verify/check_package_contents.py \
-            --root /cache/build --report /report/aic8800-package-contents.json
+            --root /cache/build --nvram-reference /nvram-reference \
+            --report /report/aic8800-package-contents.json
 
       - name: Publish diagnostic TEXT ONLY, never firmware or modules
         if: always()

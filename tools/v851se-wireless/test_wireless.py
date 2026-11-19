@@ -177,6 +177,8 @@ class WirelessRecipeTest(unittest.TestCase):
         self.assertIn("python3 /verify/check_module_abi.py", workflow)
         self.assertIn("python3 /verify/check_package_contents.py", workflow)
         self.assertIn("--report /report/aic8800-package-contents.json", workflow)
+        self.assertIn("--nvram-reference /nvram-reference", workflow)
+        self.assertIn("dst=/nvram-reference,readonly", workflow)
         self.assertIn("--report /report/aic8800-module-abi.json", workflow)
         self.assertEqual(2, workflow.count("if: steps.compile.outcome == 'success'"))
         self.assertIn("v851se-wireless-text-diagnostics", workflow)

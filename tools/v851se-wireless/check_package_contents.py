@@ -105,7 +105,7 @@ def verify_pair(index: dict, recipe: str, package: str, prefix: tuple[str, ...],
     return result
 
 
-def inspect_packages(root: Path) -> dict:
+def inspect_packages(root: Path, nvram_reference: Path | None = None) -> dict:
     index = index_exports(root)
     if not index:
         raise PackageError("no retained AIC/NVRAM package images; check RM_WORK_EXCLUDE for rm_work")
@@ -122,6 +122,16 @@ def inspect_packages(root: Path) -> dict:
             "retain it with RM_WORK_EXCLUDE"
         )
     configs = verify_pair(index, "carlinkit-mini-nvram", "carlinkit-mini-nvram", D80_PATH, D80_CONFIG)
+    if nvram_reference is not None:
+        if not nvram_reference.is_dir():
+            raise PackageError(f"NVRAM reference source directory missing: {nvram_reference}")
+        for config in configs:
+            path = nvram_reference / config["name"]
+            if not path.is_file() or path.is_symlink():
+                raise PackageError(f"NVRAM tracked input missing or not a regular file: {config['name']}")
+            digest = hashlib.sha256(path.read_bytes()).hexdigest()
+            if digest != config["sha256"]:
+                raise PackageError(f"NVRAM packaged bytes differ from tracked source: {config['name']}")
 
     # Vendor driver recipe inherits OE-Core module.bbclass, which auto-splits
     # the three .ko files into kernel-module-* packages. Require every split
@@ -171,10 +181,12 @@ def inspect_packages(root: Path) -> dict:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, required=True)
+    parser.add_argument("--nvram-reference", type=Path, required=True,
+                        help="read-only tracked input files, not published as artifacts")
     parser.add_argument("--report", type=Path, required=True)
     args = parser.parse_args()
     try:
-        report = inspect_packages(args.root)
+        report = inspect_packages(args.root, nvram_reference=args.nvram_reference)
     except PackageError as exc:
         print(f"V851SE package verification FAILED: {exc}", file=sys.stderr)
         return 1

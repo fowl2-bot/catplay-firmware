@@ -65,6 +65,26 @@ class PackageContentsTest(unittest.TestCase):
         with self.assertRaisesRegex(PackageError, "sstate-only task reuse"):
             inspect_packages(self.root)
 
+    def test_packaged_nvram_matches_exact_tracked_source(self):
+        source = self.root / "reference"
+        source.mkdir()
+        for name in D80_CONFIG:
+            (source / name).write_bytes(b"synthetic-" + name.encode())
+        report = inspect_packages(self.root, nvram_reference=source)
+        self.assertEqual(2, len(report["nvram"]))
+
+    def test_wrong_nvram_source_or_missing_input_fails(self):
+        source = self.root / "reference"
+        source.mkdir()
+        for name in D80_CONFIG:
+            (source / name).write_bytes(b"synthetic-" + name.encode())
+        (source / "aic_rf_calib.bin").write_bytes(b"different source")
+        with self.assertRaisesRegex(PackageError, "packaged bytes differ from tracked source"):
+            inspect_packages(self.root, nvram_reference=source)
+        (source / "aic_rf_calib.bin").unlink()
+        with self.assertRaisesRegex(PackageError, "tracked input missing"):
+            inspect_packages(self.root, nvram_reference=source)
+
     def test_missing_firmware_fails(self):
         file = self.root / "tmp/work/v851se-linux/aic8800/git/packages-split/aic8800-fw-aic8800d80/lib/firmware/aic8800_fw/SDIO/aic8800D80/fmacfw_8800d80_u02.bin"
         file.unlink()

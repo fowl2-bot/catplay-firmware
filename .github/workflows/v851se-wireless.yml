@@ -65,14 +65,14 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: fowl2-bot/catplay
-          ref: 54ab42d657330d49eacb13099de6563a2922a240
+          ref: 121702b6d6f92d508a426461cb44cfc10282a5a8
           path: catplay-source
           persist-credentials: false
 
       - name: Generate required local CatPlay recipe source bundles
         run: |
           set -euo pipefail
-          test "$(git -C catplay-source rev-parse HEAD)" = 54ab42d657330d49eacb13099de6563a2922a240
+          test "$(git -C catplay-source rev-parse HEAD)" = 121702b6d6f92d508a426461cb44cfc10282a5a8
           bash meta-catplay/scripts/create-src-bundle.sh "$GITHUB_WORKSPACE/catplay-source"
           for bundle in catplay.tar.gz catplay-g-iphone.tar.gz; do
             test -s "meta-catplay/recipes-apps/files/$bundle"

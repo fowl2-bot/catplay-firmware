@@ -37,6 +37,34 @@ class PublicArtifactsTests(unittest.TestCase):
             self.assertEqual(sorted(selected), sorted(allowed))
             self.assertEqual(sorted(p.name for p in target.iterdir()), sorted(allowed))
 
+    def test_nested_devicetree_dtb_is_safe_to_export_without_fit(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "source"
+            board = root / "tmp/deploy/images/v851se-yunlian"
+            nested = board / "devicetree"
+            nested.mkdir(parents=True)
+            (nested / "v851se-yunlian.dtb").write_bytes(bytes.fromhex("d00dfeed"))
+            (board / "v851se-yunlian-u-boot-spl.egon.bin").write_bytes(b"egon")
+            (board / "fitImage").write_bytes(b"radio firmware in initrd")
+            (nested / "unrelated.dtb").write_bytes(b"not for this board")
+            target = Path(tmp) / "selected"
+            copied = MODULE.stage(root, target)
+            self.assertEqual(sorted(copied), ["v851se-yunlian-u-boot-spl.egon.bin",
+                                              "v851se-yunlian.dtb"])
+            self.assertEqual(sorted(p.name for p in target.iterdir()), sorted(copied))
+            self.assertFalse((target / "fitImage").exists())
+
+    def test_duplicate_root_and_nested_dtb_fail_closed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "source"
+            board = root / "tmp/deploy/images/v851se-yunlian"
+            nested = board / "devicetree"
+            nested.mkdir(parents=True)
+            (nested / "v851se-yunlian.dtb").write_bytes(b"nested")
+            (board / "v851se-yunlian.dtb").write_bytes(b"root")
+            with self.assertRaisesRegex(ValueError, "ambiguous duplicate"):
+                MODULE.stage(root, Path(tmp) / "selected")
+
     def test_missing_board_fails_closed(self):
         with tempfile.TemporaryDirectory() as tmp:
             p = Path(tmp) / "source/tmp/deploy/images/v851se-yunlian"

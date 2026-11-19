@@ -1,0 +1,50 @@
+name: V851SE integration merge gate (offline)
+on:
+  push:
+    branches:
+      - 'staging/v851se-*'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  source-contracts:
+    name: All five streams — offline source/host contracts
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          persist-credentials: false
+      - name: Check board, tune and kernel source contracts
+        run: |
+          set -euo pipefail
+          python3 .ci/check-v851se-config.py
+          python3 .ci/check-v851se-kernel-config.py
+          python3 .ci/check-v851se-rust-tune.py --require-source
+      - name: Verify image safety and manifest tests including real DTB deployment convention
+        run: python3 -m unittest discover -s .ci/tests -p 'test_v851se_*.py' -v
+      - name: Validate boot and NAND recovery software contracts
+        run: python3 -m unittest discover -s .ci/boot -p 'test_*.py' -v
+      - name: Validate kernel artifact and memory-placement fixtures
+        run: python3 .ci/check-v851se-kernel-artifacts-test.py
+      - name: Validate wireless packaging and module ABI fixtures
+        run: python3 -m unittest discover -s tools/v851se-wireless -p 'test_*.py' -v
+      - name: Validate CatPlay runtime source bundle
+        run: python3 -m unittest discover -s .ci/runtime -p 'test_*.py' -v
+      - name: No private flash, signer material or tracked stock dumps
+        run: |
+          set -euo pipefail
+          if git ls-files | grep -Ei '(^|/)(v851se-stock-fdt-.*\.dtb|v851se-adb-.*\.json|.*nand.*\.(dump|img)|secure_storage.*\.bin)$'; then
+            echo 'Private stock NAND/identity material is unexpectedly tracked' >&2
+            exit 1
+          fi
+          git diff --check
+      - name: Summarise safety limitations
+        run: |
+          printf '%s\n' \
+            'OFFLINE MERGE GATE ONLY' \
+            'No device access, USB/FEL/OOB, flashing, restoration or boot proof.' \
+            'Native firmware compilation, binary provenance and recovery remain separate gates.'

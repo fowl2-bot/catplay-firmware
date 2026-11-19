@@ -129,7 +129,10 @@ class WirelessRecipeTest(unittest.TestCase):
     def test_abi_ci_generates_required_catplay_parse_inputs(self) -> None:
         workflow = (ROOT / ".github/workflows/v851se-wireless.yml").read_text()
         # The full-image workflow already uses this pinned source revision.
-        self.assertIn("ref: 54ab42d657330d49eacb13099de6563a2922a240", workflow)
+        # Staging uses the newer engine fork with host CI green; reject
+        # unreviewed changes to the pinned source bundle.
+        self.assertIn("ref: 121702b6d6f92d508a426461cb44cfc10282a5a8", workflow)
+        self.assertIn('test "$(git -C catplay-source rev-parse HEAD)" = 121702b6d6f92d508a426461cb44cfc10282a5a8', workflow)
         self.assertIn('bash meta-catplay/scripts/create-src-bundle.sh "$GITHUB_WORKSPACE/catplay-source"', workflow)
         self.assertIn("test -s \"meta-catplay/recipes-apps/files/$bundle\"", workflow)
         self.assertIn("if: github.event_name == 'workflow_dispatch'", workflow)

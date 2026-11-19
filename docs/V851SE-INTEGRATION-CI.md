@@ -33,7 +33,7 @@ submodules; or on a suitably provisioned Linux/Docker host:
 
     git submodule update --init --recursive
     git clone https://github.com/fowl2-bot/catplay catplay-source
-    git -C catplay-source checkout 54ab42d657330d49eacb13099de6563a2922a240
+    git -C catplay-source checkout 121702b6d6f92d508a426461cb44cfc10282a5a8
     bash meta-catplay/scripts/create-src-bundle.sh "$PWD/catplay-source"
     python3 .ci/check-v851se-config.py
     python3 -m unittest discover -s .ci/tests -p 'test_v851se_*.py' -v

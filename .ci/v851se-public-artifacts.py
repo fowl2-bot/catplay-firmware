@@ -37,9 +37,17 @@ def stage(root: Path, destination: Path) -> list[str]:
         raise ValueError("expected exactly one compiled V851SE board image directory")
     board = board_dirs[0]
     copied = []
-    for path in sorted(board.iterdir()):
+    # devicetree_c2a deploys under the image directory's devicetree folder.
+    # Traverse only that known subdirectory, not arbitrary build directories.
+    paths = list(board.iterdir())
+    tree_dir = board / "devicetree"
+    if tree_dir.is_dir():
+        paths.extend(tree_dir.glob(MACHINE + ".dtb"))
+    for path in sorted(paths):
         if not path.is_file() or not permitted(path.name):
             continue
+        if path.name in copied:
+            raise ValueError("ambiguous duplicate compiled board component: " + path.name)
         if not path.resolve().is_relative_to(root):
             raise ValueError("refusing symlink escaping source: " + path.name)
         if path.stat().st_size > 128 * 1024 * 1024:

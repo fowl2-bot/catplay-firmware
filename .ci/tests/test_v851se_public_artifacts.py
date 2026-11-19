@@ -28,8 +28,9 @@ class PublicArtifactsTests(unittest.TestCase):
             board = root / "tmp/deploy/images/v851se-yunlian"
             board.mkdir(parents=True)
             allowed = ["v851se-yunlian.dtb", "v851se-yunlian-u-boot-spl.egon.bin"]
-            for filename in allowed:
-                (board / filename).write_bytes(b"synthetic test")
+            (board / 'devicetree').mkdir()
+            (board / 'devicetree' / 'v851se-yunlian.dtb').write_bytes(b"synthetic DTB")
+            (board / 'v851se-yunlian-u-boot-spl.egon.bin').write_bytes(b"synthetic U-Boot")
             (board / "c2a-initrd-image-v851se-yunlian.erofs-lz4hc").write_bytes(b"vendor firmware inside")
             (board / "fitImage").write_bytes(b"vendor firmware inside FIT ramdisk")
             target = Path(tmp) / "public"

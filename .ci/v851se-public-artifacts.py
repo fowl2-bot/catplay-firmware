@@ -37,7 +37,9 @@ def stage(root: Path, destination: Path) -> list[str]:
         raise ValueError("expected exactly one compiled V851SE board image directory")
     board = board_dirs[0]
     copied = []
-    for path in sorted(board.iterdir()):
+    # devicetree_c2a.bbclass deploys under images/<machine>/devicetree/;
+    # never require a duplicate board-root DTB or flatten unrelated files.
+    for path in sorted([*board.iterdir(), *(board / 'devicetree').glob('*')]):
         if not path.is_file() or not permitted(path.name):
             continue
         if not path.resolve().is_relative_to(root):
@@ -45,6 +47,8 @@ def stage(root: Path, destination: Path) -> list[str]:
         if path.stat().st_size > 128 * 1024 * 1024:
             raise ValueError("unexpectedly large selected component: " + path.name)
         destination.mkdir(parents=True, exist_ok=True)
+        if (destination / path.name).exists():
+            raise ValueError("duplicate selected component name: " + path.name)
         shutil.copyfile(path, destination / path.name)
         copied.append(path.name)
     if not any(name == MACHINE + ".dtb" for name in copied):

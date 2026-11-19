@@ -27,6 +27,15 @@ class ImageManifestTests(unittest.TestCase):
             self.assertIn("Missing board DTB: v851se-yunlian.dtb", problems)
             self.assertIn("Missing deployed image package manifest", problems)
 
+    def test_nested_devicetree_deploy_is_recognized(self):
+        with tempfile.TemporaryDirectory() as directory:
+            board = Path(directory) / "tmp/deploy/images/v851se-yunlian"
+            (board / 'devicetree').mkdir(parents=True)
+            (board / 'devicetree/v851se-yunlian.dtb').write_bytes(bytes.fromhex('d00dfeed'))
+            _, errors, _ = MODULE.inspect(Path(directory), True)
+            self.assertNotIn('Missing board DTB: v851se-yunlian.dtb', errors)
+            self.assertFalse(any('Invalid board DTB signature' in error for error in errors))
+
     def test_missing_carplay_package_fails(self):
         with tempfile.TemporaryDirectory() as directory:
             board = Path(directory) / "tmp/deploy/images/v851se-yunlian"

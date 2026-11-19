@@ -136,6 +136,7 @@ jobs:
             --no-keep-container \
             --artifacts-output "$RUNNER_TEMP/v851se-build-output" \
             --artifacts-pattern 'tmp*/deploy/images/v851se-yunlian/*' \
+            --artifacts-pattern 'tmp*/deploy/images/v851se-yunlian/devicetree/*' \
             --artifacts-pattern 'tmp-c2a/v851se-yunlian/*' \
             2>&1 | tee "$RUNNER_TEMP/v851se-build.log"
           rc=${PIPESTATUS[0]}

@@ -1,0 +1,229 @@
+name: V851SE experimental full Yocto image (build only)
+
+on:
+  push:
+    branches:
+      - work/v851se-integration
+    paths:
+      - '.github/workflows/v851se-image.yml'
+      - '.ci/**'
+      - '.gitmodules'
+      - 'meta-sunxi/**'
+      - 'meta-carplay/**'
+      - 'meta-catplay/**'
+      - 'meta-carlinkit/**'
+      - 'meta-carlinkit-mini/**'
+      - 'docs/agents/v851se/integration/**'
+  workflow_dispatch:
+    inputs:
+      cache_mode:
+        description: 'BitBake cache mode'
+        type: choice
+        options: [warm, cold]
+        default: warm
+
+permissions:
+  contents: read
+
+concurrency:
+  group: v851se-image-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  full-firmware:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 330
+    env:
+      MACHINE: v851se-yunlian
+      ALIAS: gha-v851se-full
+      CACHE_MODE: ${{ inputs.cache_mode == 'cold' && 'cold' || 'warm' }}
+    steps:
+      - name: Checkout pinned Yocto source and layers
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          persist-credentials: false
+
+      - name: Checkout pinned CatPlay engine
+        uses: actions/checkout@v4
+        with:
+          repository: fowl2-bot/catplay
+          ref: 54ab42d657330d49eacb13099de6563a2922a240
+          path: catplay-source
+          persist-credentials: false
+
+      - name: Verify build inputs and manifest validator
+        run: |
+          set -euo pipefail
+          python3 .ci/check-v851se-config.py
+          python3 .ci/check-v851se-rust-tune.py --require-source
+          python3 -m unittest discover -s .ci/tests -p 'test_v851se_*.py' -v
+          python3 -m py_compile .ci/v851se-image-manifest.py .ci/v851se-public-artifacts.py
+          git submodule status
+          git -C catplay-source rev-parse HEAD
+          test -f meta-carplay/recipes-system/c2a-initrd-image.bb
+          test -f meta-sunxi/recipes-system/c2a-initrd-image.bbappend
+          grep -F 'PACKAGE_INSTALL:append:v851se-yunlian' meta-sunxi/recipes-system/c2a-initrd-image.bbappend
+
+      - name: Bundle pinned CatPlay engine source
+        run: |
+          set -euo pipefail
+          bash meta-catplay/scripts/create-src-bundle.sh "$GITHUB_WORKSPACE/catplay-source"
+          sha256sum meta-catplay/recipes-apps/files/catplay*.tar.gz
+
+      - name: Reclaim GitHub runner disk
+        uses: ./.github/actions/cleanup
+        with:
+          remove-browsers: true
+
+      - name: Restore download cache (warm only)
+        if: env.CACHE_MODE == 'warm'
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/yocto-cache/downloads
+          key: yocto-dl-v1-${{ runner.os }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            yocto-dl-v1-${{ runner.os }}-
+
+      - name: Restore V851SE sstate cache (warm only)
+        if: env.CACHE_MODE == 'warm'
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/yocto-cache/sstate-cache
+          key: yocto-sstate-${{ env.MACHINE }}-v1-${{ runner.os }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            yocto-sstate-${{ env.MACHINE }}-v1-${{ runner.os }}-
+
+      - name: Setup Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build pinned BitBake container
+        id: container-image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: .ci/Dockerfile
+          load: true
+          tags: catplay-bitbake:ci
+          cache-from: type=gha,scope=catplay-bitbake
+          cache-to: type=gha,scope=catplay-bitbake,mode=max
+
+      - name: Import warm caches
+        id: import
+        if: env.CACHE_MODE == 'warm'
+        run: bash .ci/gha-volume-cache.sh restore "$RUNNER_TEMP/yocto-cache" "$ALIAS"
+
+      # The bundle requires a real initramfs, persistent rootfs, kernel and
+      # board DT. It deliberately cannot create a V851SE NAND/OTA flash image.
+      - name: Build experimental full image and board components
+        id: build
+        shell: bash
+        run: |
+          # GitHub invokes bash with -e; disable it around the tee pipeline so
+          # PIPESTATUS and elapsed time survive a failed BitBake invocation.
+          set +e
+          set -uo pipefail
+          start="$(date +%s)"
+          echo "MACHINE=$MACHINE cache=$CACHE_MODE; NOT FLASHABLE / NO VERIFIED RECOVERY"
+          /usr/bin/time -v python3 .ci/build-fw.py \
+            --firmware-dir "$GITHUB_WORKSPACE" \
+            --alias "$ALIAS" \
+            --cached-image catplay-bitbake:ci \
+            --machine "$MACHINE" \
+            --target c2a-system-bundle \
+            --target virtual/bootloader \
+            --target virtual/dtb \
+            --no-keep-container \
+            --artifacts-output "$RUNNER_TEMP/v851se-build-output" \
+            --artifacts-pattern 'tmp*/deploy/images/v851se-yunlian/*' \
+            --artifacts-pattern 'tmp-c2a/v851se-yunlian/*' \
+            2>&1 | tee "$RUNNER_TEMP/v851se-build.log"
+          rc=${PIPESTATUS[0]}
+          elapsed=$(($(date +%s)-start))
+          echo "$rc" > "$RUNNER_TEMP/v851se-build-exit"
+          echo "$elapsed" > "$RUNNER_TEMP/v851se-build-elapsed"
+          echo "exit_code=$rc" >> "$GITHUB_OUTPUT"
+          echo "elapsed_seconds=$elapsed" >> "$GITHUB_OUTPUT"
+          exit "$rc"
+
+      - name: Validate and record image/build provenance
+        id: validation
+        if: always()
+        run: |
+          phase=preflight
+          if [[ "${{ steps.build.outcome }}" != "skipped" ]]; then phase=bitbake; fi
+          rc=125
+          if test -f "$RUNNER_TEMP/v851se-build-exit"; then rc="$(cat "$RUNNER_TEMP/v851se-build-exit")"; fi
+          elapsed=0
+          if test -f "$RUNNER_TEMP/v851se-build-elapsed"; then elapsed="$(cat "$RUNNER_TEMP/v851se-build-elapsed")"; fi
+          python3 .ci/v851se-image-manifest.py \
+            --source "$GITHUB_WORKSPACE" \
+            --engine "$GITHUB_WORKSPACE/catplay-source" \
+            --artifacts "$RUNNER_TEMP/v851se-build-output" \
+            --output "$RUNNER_TEMP/v851se-report" \
+            --log "$RUNNER_TEMP/v851se-build.log" \
+            --build-exit "$rc" \
+            --elapsed-seconds "$elapsed" \
+            --cache-mode "$CACHE_MODE" \
+            --phase "$phase" \
+            --run-url "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+
+      - name: Preserve diagnostics even on failed BitBake recipes
+        if: always()
+        run: |
+          mkdir -p "$RUNNER_TEMP/v851se-report"
+          if test -f "$RUNNER_TEMP/v851se-build.log"; then
+            tail -n 4000 "$RUNNER_TEMP/v851se-build.log" > "$RUNNER_TEMP/v851se-report/bitbake-tail.log"
+          fi
+          if test -f "$RUNNER_TEMP/v851se-build.log"; then
+            python3 .ci/v851se-rust-diagnostics.py \
+              --log "$RUNNER_TEMP/v851se-build.log" \
+              --output "$RUNNER_TEMP/v851se-report/rust-target-diagnostics.txt"
+          fi
+          df -h > "$RUNNER_TEMP/v851se-report/disk.txt"
+          git submodule status > "$RUNNER_TEMP/v851se-report/yocto-layers.txt"
+
+      - name: Upload failure/success report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: v851se-build-report-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/v851se-report/
+          retention-days: 7
+          if-no-files-found: warn
+
+      - name: Stage only open-source reviewable build components
+        id: public-components
+        if: steps.validation.outcome == 'success'
+        run: |
+          python3 .ci/v851se-public-artifacts.py \
+            --source "$RUNNER_TEMP/v851se-build-output" \
+            --output "$RUNNER_TEMP/v851se-public-components"
+
+      - name: Upload selected experimental open components (not a release)
+        if: steps.public-components.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: v851se-open-components-NOT-FLASHABLE-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/v851se-public-components/
+          retention-days: 7
+          if-no-files-found: error
+
+      - name: Export warm BitBake caches
+        id: export
+        if: always() && env.CACHE_MODE == 'warm' && steps.import.outcome == 'success'
+        run: bash .ci/gha-volume-cache.sh save "$RUNNER_TEMP/yocto-cache" "$ALIAS"
+
+      - name: Save incremental downloads
+        if: always() && steps.export.outcome == 'success'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/yocto-cache/downloads
+          key: yocto-dl-v1-${{ runner.os }}-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Save incremental V851SE sstate
+        if: always() && steps.export.outcome == 'success'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/yocto-cache/sstate-cache
+          key: yocto-sstate-${{ env.MACHINE }}-v1-${{ runner.os }}-${{ github.run_id }}-${{ github.run_attempt }}

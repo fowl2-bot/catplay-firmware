@@ -1,0 +1,55 @@
+"""Run with python3 -m unittest discover -s .ci/tests -v."""
+import importlib.util
+from pathlib import Path
+import struct
+import tempfile
+import unittest
+
+SPEC = importlib.util.spec_from_file_location("v851se_manifest", Path(__file__).resolve().parents[1] / "v851se-image-manifest.py")
+MODULE = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(MODULE)
+
+
+class ImageManifestTests(unittest.TestCase):
+    def test_colorized_bitbake_errors_and_warnings_counted(self):
+        warnings, errors = MODULE.build_log_diagnostics(
+            "\x1b[1;33mWARNING\x1b[0m: configure warning\n"
+            "\x1b[1;31mERROR\x1b[0m: No recipes in default available for:\n"
+            "  /workdir/meta-sunxi/recipes-system/example.bbappend\n"
+        )
+        self.assertEqual(warnings, ["WARNING: configure warning"])
+        self.assertEqual(errors, ["ERROR: No recipes in default available for:"])
+
+    def test_absent_success_artifacts_fail_closed(self):
+        with tempfile.TemporaryDirectory() as directory:
+            items, problems, _ = MODULE.inspect(Path(directory), True)
+            self.assertEqual(items, [])
+            self.assertIn("Missing board DTB: v851se-yunlian.dtb", problems)
+            self.assertIn("Missing deployed image package manifest", problems)
+
+    def test_missing_carplay_package_fails(self):
+        with tempfile.TemporaryDirectory() as directory:
+            board = Path(directory) / "tmp/deploy/images/v851se-yunlian"
+            board.mkdir(parents=True)
+            for filename in ("v851se-yunlian.dtb", "fitImage",
+                             "c2a-initrd-image-v851se-yunlian.erofs-lz4hc",
+                             "c2a-system-image-v851se-yunlian.rootfs.ubi"):
+                (board / filename).write_bytes(b"test")
+            (board / "c2a-initrd-image-v851se-yunlian.rootfs.manifest").write_text(
+                "bluez5 armv7a 1\nhostapd armv7a 1\n"
+            )
+            _, errors, _ = MODULE.inspect(Path(directory), True)
+            self.assertIn("Missing installed package: catplay", errors)
+            self.assertIn("Invalid board DTB signature: v851se-yunlian.dtb", errors)
+            self.assertIn("Invalid UBI persist signature: c2a-system-image-v851se-yunlian.rootfs.ubi", errors)
+
+    def test_forbid_private_backup(self):
+        with tempfile.TemporaryDirectory() as directory:
+            (Path(directory) / "stock-nand.dump").write_bytes(b"private")
+            files, errors, _ = MODULE.inspect(Path(directory), False)
+            self.assertEqual(files, [])
+            self.assertTrue(any("Forbidden" in error for error in errors))
+
+
+if __name__ == "__main__":
+    unittest.main()

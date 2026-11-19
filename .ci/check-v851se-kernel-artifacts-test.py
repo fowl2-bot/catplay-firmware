@@ -70,6 +70,14 @@ class KernelArtifactTests(unittest.TestCase):
         with self.assertRaisesRegex(AssertionError, 'duplicate'):
             self.run_contract()
 
+    def test_raw_image_cannot_extend_into_system_map_bss(self):
+        # A synthetic stale System.map with BSS starting inside Image must
+        # fail even if total linked memory stays below FDT at 0x43000000.
+        self.sysmap.write_text('c0008000 T _text\nc0008800 B __bss_start\n'
+                               'c0400000 B __bss_stop\n')
+        with self.assertRaisesRegex(AssertionError, 'after System.map BSS start'):
+            self.run_contract()
+
     def test_image_and_bss_overlap_reserved_dtb_address(self):
         self.sysmap.write_text('c0008000 T _text\nc2000000 B __bss_start\nc3100000 B __bss_stop\n')
         with self.assertRaisesRegex(AssertionError, 'provisional FDT'):
@@ -111,6 +119,26 @@ class KernelArtifactTests(unittest.TestCase):
         self.assertFalse(placement['optimistic_16m_cma_contiguous_gap_exists'])
         self.assertLess(placement['longest_unreserved_contiguous_ddr_bytes'],
                         contract.CMA_SIZE)
+
+    def test_known_extra_reservations_reduce_optimistic_free_budget(self):
+        base = contract.check_placement(0x40009000, 0x40400000, 32768)
+        extra = contract.check_placement(0x40009000, 0x40400000, 32768,
+            (contract.parse_extra_region('fit@0x41000000+0x100000'),
+             contract.parse_extra_region('staging@0x42000000+0x200000')))
+        self.assertEqual(3 * 1024 * 1024,
+            base['illustrative_budget_excluding_unmodelled_allocations'] -
+            extra['illustrative_budget_excluding_unmodelled_allocations'])
+        self.assertEqual(3 * 1024 * 1024,
+            extra['known_fixed_region_bytes'] - base['known_fixed_region_bytes'])
+
+    def test_identical_header_and_reserved_node_counted_once_in_budget(self):
+        reserve = (('fdt-reserve-0', 0x42000000, 0x42100000),
+                   ('reserved-memory:firmware:0', 0x42000000, 0x42100000))
+        one = contract.check_placement(0x40009000, 0x40400000, 32768, reserve[:1])
+        both = contract.check_placement(0x40009000, 0x40400000, 32768, reserve)
+        self.assertEqual(one['known_fixed_region_bytes'], both['known_fixed_region_bytes'])
+        self.assertEqual(one['illustrative_budget_excluding_unmodelled_allocations'],
+                         both['illustrative_budget_excluding_unmodelled_allocations'])
 
     def test_extra_fit_region_inside_free_ram(self):
         result = contract.check(self.config, self.image, self.sysmap, self.dtb,

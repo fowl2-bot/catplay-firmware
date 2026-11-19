@@ -21,6 +21,7 @@ COMPILER = runpy.run_path(str(SCRIPTS / 'check-v851se-kernel-dts-compile.py'))
 CHECKER = runpy.run_path(str(SCRIPTS / 'check-v851se-kernel-dtb.py'))
 ARTIFACTS = runpy.run_path(str(SCRIPTS / 'check-v851se-kernel-artifacts.py'))
 FDT_READER = runpy.run_path(str(SCRIPTS.parent / 'tools/carlinkit-diag/dtb-summary.py'))['parse_dtb']
+BASELINE = runpy.run_path(str(SCRIPTS / 'check-v851se-kernel-dtb-baseline.py'))['compare']
 
 
 class CompiledBoardFixtures(unittest.TestCase):
@@ -41,16 +42,62 @@ class CompiledBoardFixtures(unittest.TestCase):
     def tearDownClass(cls):
         cls.temporary.cleanup()
 
-    def compile(self, extra: str, suffix: str):
+    def compile(self, extra: str, suffix: str, bootargs: str | None = None,
+                old_warning_fixture: bool = False):
         src = self.root / f'{suffix}.dts'
         dtb = self.root / f'{suffix}.dtb'
         src.write_text(self.source + '\n' + extra + '\n')
-        COMPILER['compile_dtb'](src, self.headers, dtb, self.cpp, self.dtc,
-                                yocto_dtc=True)
+        try:
+            COMPILER['compile_dtb'](src, self.headers, dtb, self.cpp, self.dtc,
+                                    yocto_dtc=True, bootargs=bootargs)
+        except AssertionError as exc:
+            # An *old* source fixture without the two interrupt-provider
+            # fixes necessarily generates exactly these two DTC warnings.
+            # Treat warnings as errors everywhere else, including production.
+            if not old_warning_fixture or str(exc).count('Warning (interrupt_provider)') != 2 or not dtb.is_file():
+                raise
         return dtb
 
     def test_current_compiled_board(self):
         CHECKER['check'](self.compile('', 'current'))
+
+    def test_build_bootargs_macro_preserved(self):
+        commandline = 'root=/dev/initrd rootfstype=erofs rw quiet'
+        candidate = self.compile('', 'with-real-build-bootargs', bootargs=commandline)
+        chosen = FDT_READER(candidate.read_bytes())['/chosen']
+        self.assertEqual(commandline.encode() + b'\0', chosen['bootargs'])
+        CHECKER['check'](candidate)
+
+    def test_bootargs_validation_blocks_cpp_injection(self):
+        for bad in ('\n#undef CONFIG_ARM', 'bad\0args', 'x' * 4097):
+            with self.subTest(bad=repr(bad)[:50]):
+                with self.assertRaisesRegex(AssertionError, 'Invalid C2A_BOOTARGS'):
+                    self.compile('', 'invalid-bootargs', bootargs=bad)
+
+    def test_previous_build_diff_is_only_expected_fixes(self):
+        # No old compiled DTB in Git. This fixture models an older public
+        # Yocto DTB, reversing the five known corrections from a real DTC
+        # candidate. The external old Yocto FDT is validated separately.
+        old_dts = '''
+&dcxo { /delete-property/ clock-frequency; };
+&gic { /delete-property/ #address-cells; };
+&pio { /delete-property/ #address-cells; };
+&spi0 { /delete-property/ allwinner,sample-delay; /delete-property/ allwinner,sample-mode; };
+'''
+        old = self.compile(old_dts, 'prior-board',
+                           bootargs='root=/dev/initrd rootfstype=erofs rw quiet',
+                           old_warning_fixture=True)
+        current = self.compile('', 'current-board')
+        report = BASELINE(old.read_bytes(), current.read_bytes(),
+                          expected_bootargs='root=/dev/initrd rootfstype=erofs rw quiet')
+        self.assertEqual(6, len(report['allowed_property_changes']))
+        self.assertTrue(report['not_flashable'])
+        # The regenerated FDT must be rejected if an unrelated pin/GPIO
+        # contract changes, even when it still parses as a well-formed FDT.
+        altered = self.compile('&reg_vcc_wifi { gpio = <&pio 4 10 0>; };', 'altered-board')
+        with self.assertRaisesRegex(AssertionError, 'Unexpected compiled DTB property'):
+            BASELINE(old.read_bytes(), altered.read_bytes(),
+                     expected_bootargs='root=/dev/initrd rootfstype=erofs rw quiet')
 
     def test_real_compiled_reserved_memory_and_unplaced_dynamic_pool(self):
         dts = '''

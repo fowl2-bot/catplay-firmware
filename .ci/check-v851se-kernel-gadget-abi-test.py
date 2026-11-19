@@ -30,15 +30,72 @@ class GadgetAbiTests(unittest.TestCase):
             (self.destination / name).write_bytes(self.header + b'kernel-module-fixture')
         self.meta = "String dump of section '.modinfo':\n  [ 0] vermagic=7.2.13-c2a SMP mod_unload ARMv7\n [45] depends=\n"
 
-    def inspect(self, reader=None, expected_kernel=None):
+    def inspect(self, reader=None, expected_kernel=None, validate_packages=False):
         return abi.inspect(self.root, reader=reader or (lambda _: self.meta),
-                           expected_kernel=expected_kernel)
+                           expected_kernel=expected_kernel,
+                           validate_packages=validate_packages)
+
+    def package(self, name: str, *, owner: str | None = None, debug: bool = False):
+        pkg = owner or ('kernel-module-' + name.removesuffix('.ko').replace('_', '-') + '-7.2.13')
+        suffix = 'lib/modules/7.2.13-c2a/extra/' + ('.debug/' if debug else '') + name
+        target = self.destination.parents[4] / 'packages-split' / pkg / suffix
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes((self.destination / name).read_bytes())
+        return target
+
+    def package_all(self):
+        for name in abi.EXPECTED:
+            self.package(name)
 
     def test_five_modules_match_vermagic(self):
         report = self.inspect(expected_kernel='7.2.13-c2a')
         self.assertEqual(5, report['module_count'])
         self.assertTrue(report['not_flashable'])
         self.assertEqual(set(abi.EXPECTED), {entry['module'] for entry in report['modules']})
+
+    def test_realistic_per_module_package_split(self):
+        self.package_all()
+        report = self.inspect(validate_packages=True)
+        self.assertTrue(report['package_split_validated'])
+        self.assertEqual(5, len([row['package'] for row in report['modules']]))
+
+    def test_packaged_elf_may_be_debug_stripped_but_modinfo_stable(self):
+        self.package_all()
+        (self.destination.parents[4] / 'packages-split' / 'kernel-module-g-iphone-7.2.13' /
+         'lib/modules/7.2.13-c2a/extra/g_iphone.ko').write_bytes(self.header + b'stripped-fixture')
+        report = self.inspect(validate_packages=True)
+        g = next(row for row in report['modules'] if row['module'] == 'g_iphone.ko')
+        self.assertNotEqual(g['sha256'], g['packaged_sha256'])
+
+    def test_debug_module_excluded_from_runtime_inventory(self):
+        self.package_all()
+        self.package('g_iphone.ko', owner='catplay-g-iphone-dbg', debug=True)
+        self.assertEqual(5, self.inspect(validate_packages=True)['module_count'])
+
+    def test_runtime_package_owner_mismatch_rejected(self):
+        self.package_all()
+        path = self.destination.parents[4] / 'packages-split/kernel-module-g-iphone-7.2.13/lib/modules/7.2.13-c2a/extra/g_iphone.ko'
+        wrong = self.destination.parents[4] / 'packages-split/wrong-package/lib/modules/7.2.13-c2a/extra/g_iphone.ko'
+        wrong.parent.mkdir(parents=True)
+        path.rename(wrong)
+        with self.assertRaisesRegex(abi.ModuleAbiError, 'unexpected package owner'):
+            self.inspect(validate_packages=True)
+
+    def test_missing_split_module_rejected(self):
+        self.package_all()
+        path = self.destination.parents[4] / 'packages-split/kernel-module-iap2-hid-7.2.13/lib/modules/7.2.13-c2a/extra/iap2_hid.ko'
+        path.unlink()
+        with self.assertRaisesRegex(abi.ModuleAbiError, 'Incomplete packaged'):
+            self.inspect(validate_packages=True)
+
+    def test_package_vermagic_regression_rejected(self):
+        self.package_all()
+        def reader(path):
+            if 'packages-split' in path.parts and path.name == 'g_iphone.ko':
+                return self.meta.replace('SMP mod_unload', 'mod_unload')
+            return self.meta
+        with self.assertRaisesRegex(abi.ModuleAbiError, 'packaged ELF ABI differs'):
+            self.inspect(reader=reader, validate_packages=True)
 
     def test_missing_gadget_module_rejected(self):
         (self.destination / 'g_iphone.ko').unlink()

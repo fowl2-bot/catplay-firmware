@@ -156,7 +156,11 @@ jobs:
             --artifacts-pattern 'tmp*/work/**/linux-sunxi/*/build/.config' \
             --artifacts-pattern 'tmp*/work/**/linux-sunxi/*/build/System.map' \
             --artifacts-pattern 'tmp*/work/**/linux-sunxi/*/build/arch/arm/boot/Image' \
-            --artifacts-pattern 'tmp*/work/**/u-boot/*/build/v851-main/.config' \
+            --artifacts-pattern 'tmp*/work/**/u-boot/*/build/v851-*/.config' \
+            --artifacts-pattern 'tmp*/work/**/u-boot/*/build/v851-*/u-boot' \
+            --artifacts-pattern 'tmp*/work/**/u-boot/*/build/v851-*/u-boot.bin' \
+            --artifacts-pattern 'tmp*/work/**/u-boot/*/build/v851-*/spl/u-boot-spl' \
+            --artifacts-pattern 'tmp*/work/**/u-boot/*/build/v851-*/spl/sunxi-spl.bin' \
             --artifacts-pattern 'tmp-c2a/v851se-yunlian/*' \
             2>&1 | tee "$RUNNER_TEMP/v851se-build.log"
           rc=${PIPESTATUS[0]}
@@ -197,7 +201,16 @@ jobs:
             --root "$RUNNER_TEMP/v851se-build-output" \
             --report "$RUNNER_TEMP/v851se-report/kernel-compiled-contract.json"
 
-      - name: Validate generated SPL, FIT, and resolved U-Boot Kconfig
+      # The full private chain verifier uses upstream libfdt to compare the
+      # actual FIT-selected DTB to the compiled deploy DTB. This dependency
+      # is runner-only; no extra binary becomes a public artifact.
+      - name: Install native FIT verification prerequisites
+        if: steps.validation.outcome == 'success'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libfdt1 binutils
+
+      - name: Validate generated U-Boot/FIT full chain, all variants and board FDT
         id: boot-contract
         if: steps.validation.outcome == 'success'
         run: |

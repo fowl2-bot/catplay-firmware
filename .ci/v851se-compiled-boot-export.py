@@ -10,6 +10,7 @@ import argparse
 import importlib.util
 import json
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 
@@ -38,42 +39,60 @@ def select(root: Path) -> dict[str, Path]:
     return files
 
 
-def check(root: Path) -> dict:
+def select_generated(root: Path) -> dict[str, Path]:
+    """Require one complete *same-workdir* U-Boot build and deployed board FDT.
+
+    The legacy main-source selector remains independently tested; this gate
+    also requires the three alternative SPLs, both proper ELFs and the
+    standalone compiled board DTB. Never accept an empty/sstate-only workdir.
+    """
     files = select(root)
-    # Reuse the boot stream's exact reviewers, which enforce eGON checksum,
-    # FIT header bounds, memory ranges, NAND ID fail-closed and Kconfig hashes.
-    args = [sys.executable, str(ROOT / '.ci/boot/check-v851se-artifacts.py'),
-            '--resolved-config', str(files['resolved_config']),
-            '--spl', str(files['spl']), '--u-boot', str(files['u_boot']),
-            '--fit', str(files['fit'])]
-    artifacts = subprocess.run(args, text=True, capture_output=True, check=False)
-    if artifacts.returncode:
-        raise ValueError('generated eGON/FIT validation failed: ' + artifacts.stderr[-2000:])
-    args = [sys.executable, str(ROOT / '.ci/boot/check-v851se-boot.py'),
-            '--json', '--resolved-config', str(files['resolved_config'])]
-    boot = subprocess.run(args, text=True, capture_output=True, check=False)
-    if boot.returncode:
-        raise ValueError('generated main U-Boot Kconfig contract failed: ' + boot.stderr[-2000:])
-    artifact_details = json.loads(artifacts.stdout)
-    source_details = json.loads(boot.stdout)
-    fit_spec = importlib.util.spec_from_file_location('v851se_fit_hashes',
-        ROOT / '.ci/v851se-fit-hashes.py')
-    if fit_spec is None or fit_spec.loader is None:
-        raise ValueError('FIT hash verifier missing')
-    fit_module = importlib.util.module_from_spec(fit_spec)
-    fit_spec.loader.exec_module(fit_module)
-    fit_hashes = fit_module.verify(files['fit'].read_bytes())
-    if not source_details.get('resolved_config_validated'):
-        raise ValueError('boot contract did not validate the compiled main .config')
+    base = files['resolved_config'].parent.parent
+    for variant in ('main', 'fel', 'staging', 'staging-proper'):
+        files[f'{variant}_config'] = base / f'v851-{variant}/.config'
+    for variant in ('main', 'fel', 'staging'):
+        files[f'{variant}_spl'] = base / f'v851-{variant}/spl/sunxi-spl.bin'
+        files[f'{variant}_spl_elf'] = base / f'v851-{variant}/spl/u-boot-spl'
+    for variant in ('main', 'staging-proper'):
+        files[f'{variant}_proper'] = base / f'v851-{variant}/u-boot.bin'
+        files[f'{variant}_proper_elf'] = base / f'v851-{variant}/u-boot'
+    dtbs = sorted(root.resolve().glob(f'tmp*/deploy/images/{MACHINE}/devicetree/{MACHINE}.dtb'))
+    if len(dtbs) != 1:
+        raise ValueError(f'expected one deployed compiled Yunlian DTB, found {len(dtbs)}')
+    files['dtb'] = dtbs[0]
+    for name, path in files.items():
+        if not path.is_file() or not path.resolve().is_relative_to(root.resolve()):
+            raise ValueError(f'missing or escaping private boot build artifact: {name}')
+    return files
+
+
+def check(root: Path, readelf: str | None = None, libfdt: str | None = None) -> dict:
+    files = select_generated(root)
+    tool = readelf or shutil.which('readelf')
+    if not tool:
+        raise ValueError('GNU readelf required for every real ARM linked ELF')
+    # The new boot-owned gate verifies *all* four resolved configs, five ELF
+    # binaries, three eGON images, FIT hashes/decoded memory and exact board
+    # FDT equivalence. Do not silently downgrade to main-only/header checks.
+    spec = importlib.util.spec_from_file_location('v851se_generated_boot',
+        ROOT / '.ci/boot/check-v851se-generated.py')
+    if spec is None or spec.loader is None:
+        raise ValueError('missing full generated-boot verifier')
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    chain = module.validate(files['resolved_config'].parent.parent,
+                            files['fit'], files['dtb'], tool, libfdt)
+    if not chain.get('generated_component_contract', '').startswith('PASS'):
+        raise ValueError('complete compiled boot contract did not pass')
+    if chain.get('flashable') is not False:
+        raise ValueError('invalid release status in boot contract')
     return {
-        'status': 'VALIDATED COMPILED U-BOOT/FIT — NOT HARDWARE TESTED',
+        'status': 'VALIDATED FULL COMPILED U-BOOT/FIT/FDT CHAIN — NOT HARDWARE TESTED',
         'machine': MACHINE,
-        'artifacts': artifact_details,
-        'fit_payload_hashes': fit_hashes,
-        'resolved_config': source_details,
+        'generated_chain': chain,
         'sources': {name: path.relative_to(root.resolve()).as_posix() for name, path in files.items()},
-        'limitations': ['Unknown physical NAND geometry, actual BootROM boot path, FEL and restoration',
-                        'Compiled SPL and FIT are NOT a flash-safe firmware release'],
+        'limitations': ['FIT CRCs are unsigned, not authenticated; real BootROM/FEL operation unknown',
+                        'No actual runtime RAM/CMA allocation, flash geometry or restoration proof'],
     }
 
 
@@ -81,12 +100,21 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--root', type=Path, required=True)
     parser.add_argument('--report', type=Path, required=True)
+    parser.add_argument('--readelf', help='path to native GNU readelf (must support ARM ELF)')
+    parser.add_argument('--libfdt', help='path to native libfdt.so.1')
     args = parser.parse_args()
     try:
-        report = check(args.root)
-    except (OSError, ValueError, AssertionError, KeyError, json.JSONDecodeError) as error:
+        report = check(args.root, args.readelf, args.libfdt)
+    except (OSError, ValueError, AssertionError, KeyError,
+            subprocess.CalledProcessError, RuntimeError, json.JSONDecodeError) as error:
+        # Do not expose the private raw FIT path/bytes or ELF command line in
+        # reports; carry only the build-owned contract failure category.
+        reason = ('GNU readelf rejected an exported linked ELF'
+                  if isinstance(error, subprocess.CalledProcessError)
+                  else 'required private artifact missing'
+                  if isinstance(error, OSError) else str(error))
         report = {'status': 'FAILED COMPILED U-BOOT/FIT CONTRACT', 'machine': MACHINE,
-                  'error': str(error), 'not_flashable': True}
+                  'error': reason, 'not_flashable': True}
     args.report.parent.mkdir(parents=True, exist_ok=True)
     args.report.write_text(json.dumps(report, indent=2, sort_keys=True) + '\n')
     print(report['status'], file=sys.stderr)

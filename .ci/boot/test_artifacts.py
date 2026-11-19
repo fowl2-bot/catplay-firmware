@@ -43,6 +43,8 @@ class ArtifactTests(unittest.TestCase):
     def test_valid_synthetic_image_still_not_bootable(self) -> None:
         result = mod.validate(self.egon, self.config, b'x' * (512 * 1024), self.fit)
         self.assertEqual(result['egon_bytes'], 8192)
+        self.assertEqual(result['egon_sram_budget_bytes'], 0x1e000)
+        self.assertEqual(result['egon_sram_headroom_bytes'], 0x1e000 - 8192)
         self.assertEqual(result['fdt_totalsize'], 4096)
         self.assertFalse(result['bootable'])
         self.assertFalse(result['fit_image_hashes_verified'])

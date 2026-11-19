@@ -55,7 +55,7 @@ python3 tools/carlinkit-diag/verify-sunxi-boot-copies.py --selftest
 python3 .ci/check-v851se-config.py
 ```
 
-`.ci/boot/check-v851se-boot.py` checks the quilt patch's hunk counts, fail-closed C source patterns, FIT-only flags and geometry/config assumptions. Its machine-readable output explicitly marks all device/recovery gates `false` and `resolved_config_validated=false` until an actual main-build `.config` is supplied. **94 host-only synthetic/source and libfdt tests** intentionally reintroduce ID bypass, raw fallback, enabled legacy/raw image handlers, disabled FIT hash verification, wrong NAND ID and wrong board/SRAM settings. A passing static test does **not** substitute for an actual patched U-Boot build, emulator, ROM analysis or hardware validation.
+`.ci/boot/check-v851se-boot.py` checks the quilt patch's hunk counts, fail-closed C source patterns, FIT-only flags and geometry/config assumptions. Its machine-readable output explicitly marks all device/recovery gates `false` and `resolved_config_validated=false` until an actual main-build `.config` is supplied. **97 host-only synthetic/source and libfdt tests** intentionally reintroduce ID bypass, raw fallback, enabled legacy/raw image handlers, disabled FIT hash verification, wrong NAND ID and wrong board/SRAM settings. A passing static test does **not** substitute for an actual patched U-Boot build, emulator, ROM analysis or hardware validation.
 
 ### FIT hash presence is now mandatory on V851SE
 
@@ -140,7 +140,7 @@ python3 .ci/boot/check-v851se-provenance.py \
   --expected-head f8ff8b1e63f5183dc579c4d0b8b5bdb6487e9f3e
 ```
 
-Using **actual** GitHub Actions baseline #44428782779 artifacts downloaded only to an isolated directory: the three public outputs matched every reported size and SHA256. The report records a separate `fitImage` of **3,733,855 bytes** and an archive SHA256, but those withheld FIT bytes were **not obtained** and its embedded CRC32/FIT image hashes were **not verified**. The private BitBake job should call `check-v851se-fit.py` against its own generated image and publish only text results, with no FIT or radio firmware attachments.
+Using **actual** GitHub Actions baseline #44428782779 artifacts downloaded only to an isolated directory: the three public outputs matched every reported size and SHA256. The real main eGON image is **57,344 bytes against a 122,880-byte SRAM cap**, leaving exactly **65,536 bytes (64 KiB) headroom** in the configured eGON budget. The report records a separate `fitImage` of **3,733,855 bytes**, safely below the build-time **16 MiB staging ceiling**, and both the deploy FIT and `tmp-c2a` FIT copies have matching reported size/hash. The validator rejects FITs over budget or mismatched reported copies; these are report-side consistency checks **not** inspection of the withheld FIT. Those FIT bytes were **not obtained** and embedded CRC32/image hashes were **not reverified**. The private BitBake job should call `check-v851se-fit.py` against its own generated image and publish only text results, with no FIT or radio firmware attachments.
 
 ### Integration's exact compile-only handoff
 

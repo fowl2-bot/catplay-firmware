@@ -55,6 +55,31 @@ class ProvenanceTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'size mismatch'):
             checker.validate(bad, {'spl': SPL})
 
+    def test_fit_larger_than_16mb_is_rejected_from_text_only_report(self):
+        bad = manifest()
+        bad['artifacts'][2]['bytes'] = 0x1000001
+        with self.assertRaisesRegex(ValueError, 'FIT reported size exceeds'):
+            checker.validate(bad, {'spl': SPL})
+
+    def test_fit_copy_disagreement_rejected(self):
+        bad = manifest()
+        bad['artifacts'].append({
+            'path': 'tmp-c2a/v851se-yunlian/v851se-yunlian.fitImage',
+            'bytes': 3_733_854, 'sha256': 'a' * 64,
+        })
+        with self.assertRaisesRegex(ValueError, 'FIT copy and deployed'):
+            checker.validate(bad, {'spl': SPL})
+
+    def test_fit_copy_match_is_only_report_consistency(self):
+        bad = manifest()
+        bad['artifacts'].append({
+            'path': 'tmp-c2a/v851se-yunlian/v851se-yunlian.fitImage',
+            'bytes': 3_733_855, 'sha256': 'a' * 64,
+        })
+        result = checker.validate(bad, {'spl': SPL})
+        self.assertTrue(result['reported_fit_fits_16m_staging'])
+        self.assertFalse(result['fit_payload_hashes_reverified'])
+
     def test_wrong_source_commit_fails(self):
         with self.assertRaisesRegex(ValueError, 'source SHA'):
             checker.validate(manifest(), {'spl': SPL}, '0' * 40)

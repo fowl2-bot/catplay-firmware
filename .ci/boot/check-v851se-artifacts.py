@@ -62,7 +62,9 @@ def egon_check(image: bytes, config: str, variant: str = 'main') -> dict[str, in
     )
     return {'egon_bytes': length, 'egon_header_bytes': EGON_HEADER_BYTES,
             'egon_sram_start': sram_start,
-            'egon_sram_end': sram_start + length}
+            'egon_sram_end': sram_start + length,
+            'egon_sram_budget_bytes': expected_limit,
+            'egon_sram_headroom_bytes': expected_limit - length}
 
 
 def fit_header_check(image: bytes) -> dict[str, int]:

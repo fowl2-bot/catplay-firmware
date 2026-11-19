@@ -66,12 +66,30 @@ def validate(manifest: dict, artifacts: dict[str, bytes],
     fit_entries = [entry for entry in records if isinstance(entry, dict) and
                    isinstance(entry.get('path'), str) and
                    entry['path'].endswith('/fitImage')]
+    if len(fit_entries) > 1:
+        raise ValueError('multiple primary fitImage records in build report')
+    if fit_entries:
+        item = fit_entries[0]
+        if (not isinstance(item.get('bytes'), int) or
+                not 0 < item['bytes'] <= 0x1000000):
+            raise ValueError('FIT reported size exceeds 16 MiB staging budget')
+        sha = item.get('sha256')
+        if not isinstance(sha, str) or len(sha) != 64:
+            raise ValueError('FIT digest missing from report')
+        # C2A's bundled FIT should be the same bytes as the deploy fitImage.
+        for alias in records:
+            if not isinstance(alias, dict) or not isinstance(alias.get('path'), str):
+                continue
+            if alias['path'].endswith('/v851se-yunlian.fitImage'):
+                if alias.get('bytes') != item['bytes'] or alias.get('sha256') != sha:
+                    raise ValueError('FIT copy and deployed fitImage hashes differ')
     return {
         'public_components_match_report': True,
         'verified_public_components': sorted(verified),
         'build_source_revision': head,
         'build_report_lists_fit': len(fit_entries) == 1,
-        'fit_manifest_bytes': fit_entries[0]['bytes'] if len(fit_entries) == 1 else None,
+        'fit_manifest_bytes': fit_entries[0]['bytes'] if fit_entries else None,
+        'reported_fit_fits_16m_staging': bool(fit_entries),
         'fit_payload_hashes_reverified': False,
         'build_bitwise_reproducibility_verified': False,
         'bootrom_or_hardware_verified': False,

@@ -119,6 +119,7 @@ case "$mode" in
   kill -0 "$wpid" 2>/dev/null || { log WATCHDOG_NOT_RUNNING; exit 65; }
   log WATCHDOG_ARMED
   sleep 2
+  kill -0 "$wpid" 2>/dev/null || { log WATCHDOG_DIED_BEFORE_HANDOFF; exit 65; }
   # If we exit after this point, best effort target-local restore still runs.
   printf '\n' > "$S/UDC" || { log SUNXI_UNBIND_FAILED; exit 66; }
   log SUNXI_UNBOUND

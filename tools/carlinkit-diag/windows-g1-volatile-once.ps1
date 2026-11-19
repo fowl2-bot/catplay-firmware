@@ -81,6 +81,16 @@ function CgiStartAdbd {
   $res=$req.GetResponse();try{return 'http-response'}finally{$res.Dispose()}
  }catch{return 'http-failed-or-timeout'}
 }
+function CgiStopTemporaryAdbd {
+ $uri=('http://{0}/cgi-bin/submition.cgi?filename=a;killall'+'$'+'{{IFS}}adbd&') -f $ip
+ $req=[System.Net.HttpWebRequest][System.Net.WebRequest]::Create($uri)
+ $req.Method='POST';$req.Proxy=$null;$req.AllowAutoRedirect=$false
+ $req.Timeout=3000;$req.ReadWriteTimeout=3000;$req.ContentLength=1
+ try{
+  $stream=$req.GetRequestStream();try{$stream.Write([byte[]](120),0,1)}finally{$stream.Dispose()}
+  $res=$req.GetResponse();try{return 'http-response'}finally{$res.Dispose()}
+ }catch{return 'http-failed-or-timeout'}
+}
 function VerifyUsbIpd {
  $text=(usbipd.exe list | Out-String)
  if($LASTEXITCODE -ne 0){throw 'usbipd unavailable'}
@@ -114,7 +124,7 @@ if(-not ((netsh wlan show profiles | Out-String) -match [regex]::Escape($TargetP
 VerifyUsbIpd
 Log "Validated home profile, dongle profile, target script and physical USB 1-2 attachment. mode=$(if($Execute){'execute'}else{'dry-run'})"
 if(-not $Execute){Log 'Dry-run completed; no Wi-Fi, target or USB writes';exit 0}
-$started=$false;$restored=$false;$launched=$false;$preflight=$false
+$started=$false;$restored=$false;$launched=$false;$preflight=$false;$temporaryAdbd=$false;$stockReturn=$false
 try{
  $shell=(Get-Command pwsh.exe).Source
  $args=@('-NoLogo','-NoProfile','-File',('"'+$PSCommandPath+'"'),'-WifiGuard','-RunId',$RunId,'-HomeProfile',('"'+$original+'"'),'-GuardDelaySeconds',"$GuardDelaySeconds")
@@ -130,6 +140,7 @@ try{
  if($server.code -ne 0){throw 'Windows ADB server failed to start'}
  if(-not (Port 5555)){
   $out=CgiStartAdbd
+  $temporaryAdbd=$true
   Log "One approved volatile TCP adbd activation: $out"
   $found=$false
   for($i=0;$i -lt 14;$i++){
@@ -171,7 +182,8 @@ try{
  }
  # Confirm stock only after the target timed restore window has elapsed.
  $usbEnd=(usbipd.exe list | Out-String)
- Log "End-of-trial stock USBIPD identity=$($usbEnd -match '1-2\s+05ac:12a8')"
+ $stockReturn=($usbEnd -match '1-2\s+05ac:12a8')
+ Log "End-of-trial stock USBIPD identity=$stockReturn"
  if(Port 5555){
   $c=RunAdb "connect $device" 5500
   $state=RunAdb "-s $device get-state" 4000
@@ -184,10 +196,14 @@ try{
  }
 } catch {Log "EXPERIMENT_STOP: $($_.Exception.Message)"}
 finally{
+ if($temporaryAdbd -and -not $launched -and (WlanProfile) -eq $TargetProfile){
+  Log "Aborted before USB trial: temporary TCP adbd stop request=$(CgiStopTemporaryAdbd)"
+ }
  $restored=RestoreHome $original
  if($restored){Set-Content -LiteralPath $marker -Value 'home wifi restored' -Encoding UTF8}
  Log "FINISHED launch_attempt=$launched target_preflight=$preflight home_wifi_restored=$restored host_guard=$started"
 }
 if(-not $restored){exit 3}
 if(-not $preflight){exit 2}
+if(-not $stockReturn){exit 4}
 exit 0

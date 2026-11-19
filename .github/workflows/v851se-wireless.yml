@@ -92,6 +92,10 @@ jobs:
           restore-keys: |
             yocto-dl-v1-${{ runner.os }}-
 
+      # Reuse integration's checksum-verified staging preflight unchanged.
+      - name: Preflight pinned zlib source archive
+        run: bash .ci/v851se-seed-zlib.sh "$RUNNER_TEMP/yocto-cache/downloads"
+
       - name: Restore V851SE BitBake sstate
         uses: actions/cache/restore@v4
         with:
@@ -120,6 +124,28 @@ jobs:
         id: import
         run: bash .ci/gha-volume-cache.sh restore "$RUNNER_TEMP/yocto-cache" "$ALIAS"
 
+      # Keep this branch's independent component CI aligned with integration's
+      # V851SE-only provider/ARMv7 override fix, without editing kernel-owned
+      # machine files or propagating preferences to other boards.
+      - name: Prepare isolated V851SE BitBake configuration
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/wireless-bitbake-config"
+          cp -a .ci/config/. "$RUNNER_TEMP/wireless-bitbake-config/"
+          cat >> "$RUNNER_TEMP/wireless-bitbake-config/local.conf" <<'EOF'
+          # V851SE independent wireless build only: follows integration's
+          # pinned Cortex-A7/armv7ve and compiler-rt provider resolution.
+          MACHINEOVERRIDES:append = ":armv7ve"
+          PREFERRED_PROVIDER_libgcc:v851se = "compiler-rt"
+          # The C2A distro inherits rm_work and removes ${D}/packages-split
+          # at the end of each recipe. Retain only these two owned recipes
+          # until the private, text-only ABI/package checks have inspected
+          # their real compiled/install artifacts. Do not disable rm_work for
+          # the toolchain or unrelated packages and do not upload binaries.
+          RM_WORK_EXCLUDE:append = " aic8800 carlinkit-mini-nvram"
+          EOF
+          grep -F 'PREFERRED_PROVIDER_libgcc:v851se = "compiler-rt"' "$RUNNER_TEMP/wireless-bitbake-config/local.conf"
+
       - name: Compile kernel ABI + wireless AP/BT/userspace packages (no image)
         id: compile
         shell: bash
@@ -129,36 +155,74 @@ jobs:
           # Source tarballs are needed to parse unrelated CatPlay recipes;
           # no CatPlay app target is selected. This stays independent of the
           # Rust libstd-rs image failure.
+          # RM_WORK_EXCLUDE preserves output only if do_install actually runs.
+          # Warm sstate reuse can skip that task and leave no ${D} or split
+          # packages to inspect. Clean only the two small owned recipes and
+          # rebuild them; preserve the toolchain, kernel and all other cache.
           python3 .ci/build-fw.py \
             --firmware-dir "$GITHUB_WORKSPACE" \
             --alias "$ALIAS" \
             --cached-image catplay-bitbake:ci \
+            --config-dir "$RUNNER_TEMP/wireless-bitbake-config" \
             --machine "$MACHINE" \
+            --unglitch-recipe aic8800 \
+            --unglitch-recipe carlinkit-mini-nvram \
             --target aic8800 \
             --target hostapd \
             --target bluez5 \
             --target busybox \
             --target carlinkit-mini-nvram \
             --no-keep-container \
-            --artifacts-output "$RUNNER_TEMP/v851se-wireless-private-modules" \
-            --artifacts-pattern 'tmp*/work/**/aic8800/*/image/lib/modules/**/*.ko' \
             2>&1 | tee "$RUNNER_TEMP/v851se-wireless-build.log"
 
+      # Do not copy .ko or opaque firmware out of the private Yocto volume.
+      # BitBake's install and package-split directories can be under /usr/lib
+      # (usrmerge), so inspecting *inside* the volume also avoids brittle
+      # host-export globs and accidental binary artifact publication.
       - name: Verify actual installed module set and vermagic
         id: module_abi
         if: steps.compile.outcome == 'success'
         run: |
-          python3 tools/v851se-wireless/check_module_abi.py \
-            --root "$RUNNER_TEMP/v851se-wireless-private-modules" \
-            --report "$RUNNER_TEMP/wireless-report/aic8800-module-abi.json"
-          # Never upload the private module export, only the JSON metadata.
+          mkdir -p "$RUNNER_TEMP/wireless-report"
+          docker run --rm --user "$(id -u):$(id -g)" \
+            --mount "type=volume,src=catplay-bitbake-${ALIAS}-cache,dst=/cache,readonly" \
+            --mount "type=bind,src=$GITHUB_WORKSPACE/tools/v851se-wireless,dst=/verify,readonly" \
+            --mount "type=bind,src=$RUNNER_TEMP/wireless-report,dst=/report" \
+            catplay-bitbake:ci python3 /verify/check_module_abi.py \
+            --root /cache/build --report /report/aic8800-module-abi.json
+
+      - name: Verify exact package-split module, D80 firmware and NVRAM payloads
+        id: package_contents
+        if: steps.compile.outcome == 'success'
+        run: |
+          mkdir -p "$RUNNER_TEMP/wireless-report"
+          docker run --rm --user "$(id -u):$(id -g)" \
+            --mount "type=volume,src=catplay-bitbake-${ALIAS}-cache,dst=/cache,readonly" \
+            --mount "type=bind,src=$GITHUB_WORKSPACE/tools/v851se-wireless,dst=/verify,readonly" \
+            --mount "type=bind,src=$GITHUB_WORKSPACE/meta-carlinkit-mini/recipes-bsp/carlinkit-mini-nvram/files,dst=/nvram-reference,readonly" \
+            --mount "type=bind,src=$RUNNER_TEMP/wireless-report,dst=/report" \
+            catplay-bitbake:ci python3 /verify/check_package_contents.py \
+            --root /cache/build --nvram-reference /nvram-reference \
+            --report /report/aic8800-package-contents.json
+
+      - name: Verify target package metadata and module dependency edges
+        id: package_dependencies
+        if: steps.compile.outcome == 'success'
+        run: |
+          mkdir -p "$RUNNER_TEMP/wireless-report"
+          docker run --rm --user "$(id -u):$(id -g)" \
+            --mount "type=volume,src=catplay-bitbake-${ALIAS}-cache,dst=/cache,readonly" \
+            --mount "type=bind,src=$GITHUB_WORKSPACE/tools/v851se-wireless,dst=/verify,readonly" \
+            --mount "type=bind,src=$RUNNER_TEMP/wireless-report,dst=/report" \
+            catplay-bitbake:ci python3 /verify/check_runtime_pkgdata.py \
+            --root /cache/build --report /report/aic8800-runtime-pkgdata.json
 
       - name: Publish diagnostic TEXT ONLY, never firmware or modules
         if: always()
         run: |
           mkdir -p "$RUNNER_TEMP/wireless-report"
-          printf 'branch=%s\ncommit=%s\ncompile_result=%s\nabi_check_result=%s\nnot_flashable=true\n' \
-            "$GITHUB_REF_NAME" "$GITHUB_SHA" "${{ steps.compile.outcome }}" "${{ steps.module_abi.outcome }}" > "$RUNNER_TEMP/wireless-report/build-status.txt"
+          printf 'branch=%s\ncommit=%s\ncompile_result=%s\nabi_check_result=%s\npackage_contents_result=%s\npackage_dependencies_result=%s\nnot_flashable=true\n' \
+            "$GITHUB_REF_NAME" "$GITHUB_SHA" "${{ steps.compile.outcome }}" "${{ steps.module_abi.outcome }}" "${{ steps.package_contents.outcome }}" "${{ steps.package_dependencies.outcome }}" > "$RUNNER_TEMP/wireless-report/build-status.txt"
           if [ -f "$RUNNER_TEMP/v851se-wireless-build.log" ]; then
             tail -n 1000 "$RUNNER_TEMP/v851se-wireless-build.log" > "$RUNNER_TEMP/wireless-report/bitbake-tail.log"
           fi

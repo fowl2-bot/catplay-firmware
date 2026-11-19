@@ -1,0 +1,89 @@
+"""Synthetic actual-format pkgdata fixtures; no Yocto runner or radios."""
+from pathlib import Path
+import tempfile
+import unittest
+
+from check_runtime_pkgdata import (
+    FIRMWARE_PKG, KERNEL_VERSION, MODULE_PKG_NAMES, NVRAM_PKG,
+    REQUIRED_USERSPACE, PkgdataError, inspect_pkgdata,
+)
+
+
+class RuntimePkgdataTest(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.runtime = self.root / "tmp-c2a/pkgdata/v851se-yunlian/runtime"
+        self.runtime.mkdir(parents=True)
+        packages = ("aic8800", FIRMWARE_PKG, NVRAM_PKG) + MODULE_PKG_NAMES + REQUIRED_USERSPACE
+        for pkg in packages:
+            self.add(pkg, "PKG: " + pkg)
+        self.add("aic8800", "RDEPENDS:aic8800: " + " ".join(MODULE_PKG_NAMES))
+        self.add(f"kernel-module-aic8800-fdrv-{KERNEL_VERSION}",
+                 f"RDEPENDS:kernel-module-aic8800-fdrv-{KERNEL_VERSION}: kernel-module-aic8800-bsp-{KERNEL_VERSION} (>= 1.0)")
+
+    def add(self, package, line):
+        path = self.runtime / package
+        path.write_text(path.read_text() + line + "\n" if path.exists() else line + "\n")
+
+    def test_real_dependency_shape_passes(self):
+        result = inspect_pkgdata(self.root)
+        self.assertEqual(10, len(result["present_packages"]))
+        self.assertEqual(3, len(result["verified_dependencies"]["aic8800"]))
+
+    def test_generic_rdepends_metadata_is_accepted(self):
+        fdrv = self.runtime / f"kernel-module-aic8800-fdrv-{KERNEL_VERSION}"
+        fdrv.write_text("PKG: " + fdrv.name + "\nRDEPENDS: kernel-module-aic8800-bsp-7.2.13\n")
+        self.assertEqual(10, len(inspect_pkgdata(self.root)["present_packages"]))
+
+    def test_package_qualified_rdepends_not_confused_with_wrong_package(self):
+        self.add("aic8800", "RDEPENDS:some-other-package: nonsense")
+        result = inspect_pkgdata(self.root)
+        self.assertEqual(3, len(result["verified_dependencies"]["aic8800"]))
+
+    def test_missing_module_pkg_fails(self):
+        (self.runtime / MODULE_PKG_NAMES[0]).unlink()
+        with self.assertRaisesRegex(PkgdataError, "missing generated runtime pkgdata"):
+            inspect_pkgdata(self.root)
+
+    def test_missing_firmware_package_fails(self):
+        (self.runtime / FIRMWARE_PKG).unlink()
+        with self.assertRaisesRegex(PkgdataError, "missing generated runtime pkgdata"):
+            inspect_pkgdata(self.root)
+
+    def test_missing_blue_z_package_fails(self):
+        (self.runtime / "bluez5").unlink()
+        with self.assertRaisesRegex(PkgdataError, "missing generated runtime pkgdata"):
+            inspect_pkgdata(self.root)
+
+    def test_missing_meta_module_dependency_fails(self):
+        self.add("aic8800", "RECOMMENDS: " + MODULE_PKG_NAMES[0])
+        (self.runtime / "aic8800").write_text("PKG: aic8800\nRDEPENDS: " + " ".join(MODULE_PKG_NAMES[1:]) + "\n")
+        with self.assertRaisesRegex(PkgdataError, "RDEPENDS missing required"):
+            inspect_pkgdata(self.root)
+
+    def test_wrong_fdrv_dependency_fails(self):
+        fdrv = self.runtime / f"kernel-module-aic8800-fdrv-{KERNEL_VERSION}"
+        fdrv.write_text("PKG: " + fdrv.name + "\nRDEPENDS: kernel-module-aic8800-btlpm-7.2.13\n")
+        with self.assertRaisesRegex(PkgdataError, "RDEPENDS missing required"):
+            inspect_pkgdata(self.root)
+
+    def test_no_false_positive_for_prefix_collision(self):
+        (self.runtime / "aic8800").write_text("PKG: aic8800\nRDEPENDS: " + " ".join(MODULE_PKG_NAMES[1:]) + "-bad " + MODULE_PKG_NAMES[0] + "\n")
+        with self.assertRaisesRegex(PkgdataError, "RDEPENDS missing required"):
+            inspect_pkgdata(self.root)
+
+    def test_duplicate_metadata_keys_fail(self):
+        self.add("aic8800", "RDEPENDS:aic8800: duplicate")
+        with self.assertRaisesRegex(PkgdataError, "duplicate RDEPENDS"):
+            inspect_pkgdata(self.root)
+
+    def test_wrong_machine_directory_fails(self):
+        self.runtime.rename(self.runtime.parent / "other-runtime")
+        with self.assertRaisesRegex(PkgdataError, "expected one v851se-yunlian"):
+            inspect_pkgdata(self.root)
+
+
+if __name__ == '__main__':
+    unittest.main()

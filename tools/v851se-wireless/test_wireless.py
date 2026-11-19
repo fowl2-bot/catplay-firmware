@@ -75,6 +75,8 @@ class WirelessRecipeTest(unittest.TestCase):
         self.assertNotIn("INSANE_SKIP:${PN}", self.recipe)
         self.assertIn("inherit module", self.recipe)
         self.assertIn("EXTRA_OEMAKE", self.recipe)
+        self.assertIn('B = "${S}"', self.recipe)
+        self.assertIn('M=${S}', self.recipe)
         self.assertNotIn("|| (echo", self.recipe)
 
     def test_manifest_matches_package_and_runtime(self) -> None:
@@ -126,6 +128,37 @@ class WirelessRecipeTest(unittest.TestCase):
             missing = run_install(self.recipe, source.parent, Path(temp) / "out")
             self.assertNotEqual(0, missing.returncode, "missing firmware must fail the recipe")
 
+    def test_wireless_abi_ci_keeps_checksum_validation_and_armv7_provider_local(self) -> None:
+        workflow = (ROOT / ".github/workflows/v851se-wireless.yml").read_text()
+        # Restored downloads must be checked before they are loaded into the
+        # BitBake Docker volume. Never disable BitBake's own checksum gate.
+        restore = workflow.index("- name: Restore Yocto downloads")
+        verify = workflow.index("- name: Preflight pinned zlib source archive")
+        import_cache = workflow.index("- name: Import caches into an isolated wireless builder")
+        self.assertLess(restore, verify)
+        self.assertLess(verify, import_cache)
+        self.assertIn('bash .ci/v851se-seed-zlib.sh "$RUNNER_TEMP/yocto-cache/downloads"', workflow)
+        seed_script = (ROOT / ".ci/v851se-seed-zlib.sh").read_text()
+        self.assertIn("sha256sum -c --status", seed_script)
+        self.assertIn("bb329a0a2cd0274d05519d61c667c062e06990d72e125ee2dfa8de64f0119d16", seed_script)
+        self.assertIn("https://github.com/madler/zlib/releases/download/v1.3.2/", seed_script)
+        self.assertIn('MACHINEOVERRIDES:append = ":armv7ve"', workflow)
+        self.assertIn('PREFERRED_PROVIDER_libgcc:v851se = "compiler-rt"', workflow)
+        self.assertIn('--config-dir "$RUNNER_TEMP/wireless-bitbake-config"', workflow)
+        self.assertIn('RM_WORK_EXCLUDE:append = " aic8800 carlinkit-mini-nvram"', workflow)
+        # Retention alone is insufficient when sstate restored a package from
+        # a previous build with no install image left. Force these two only.
+        self.assertIn('--unglitch-recipe aic8800', workflow)
+        self.assertIn('--unglitch-recipe carlinkit-mini-nvram', workflow)
+        self.assertEqual(2, workflow.count('--unglitch-recipe '))
+        orchestrator = (ROOT / '.ci/main.py').read_text()
+        self.assertIn('"-f", "-c", "cleansstate", recipe', orchestrator)
+        self.assertNotIn('INHERIT:remove = "rm_work"', workflow)
+        self.assertIn('INHERIT += "rm_work',
+                      (ROOT / "meta-carplay/conf/local/include/c2a/common.conf").read_text())
+        self.assertNotIn('BB_STRICT_CHECKSUM = "0"', workflow)
+        self.assertNotIn("SRC_URI[sha256sum]", workflow)
+
     def test_abi_ci_generates_required_catplay_parse_inputs(self) -> None:
         workflow = (ROOT / ".github/workflows/v851se-wireless.yml").read_text()
         # The full-image workflow already uses this pinned source revision.
@@ -139,8 +172,20 @@ class WirelessRecipeTest(unittest.TestCase):
         for target in ("aic8800", "hostapd", "bluez5", "busybox", "carlinkit-mini-nvram"):
             self.assertIn(f"--target {target}", workflow)
         self.assertNotIn("--target catplay", workflow)
-        self.assertIn("--artifacts-pattern 'tmp*/work/**/aic8800/*/image/lib/modules/**/*.ko'", workflow)
-        self.assertIn("tools/v851se-wireless/check_module_abi.py", workflow)
+        self.assertNotIn("--artifacts-pattern", workflow)
+        self.assertIn("catplay-bitbake-${ALIAS}-cache", workflow)
+        self.assertIn("--root /cache/build", workflow)
+        self.assertIn("src=$GITHUB_WORKSPACE/tools/v851se-wireless,dst=/verify,readonly", workflow)
+        self.assertIn("dst=/cache,readonly", workflow)
+        self.assertIn("python3 /verify/check_module_abi.py", workflow)
+        self.assertIn("python3 /verify/check_package_contents.py", workflow)
+        self.assertIn("--report /report/aic8800-package-contents.json", workflow)
+        self.assertIn("--nvram-reference /nvram-reference", workflow)
+        self.assertIn("dst=/nvram-reference,readonly", workflow)
+        self.assertIn("--report /report/aic8800-module-abi.json", workflow)
+        self.assertIn("python3 /verify/check_runtime_pkgdata.py", workflow)
+        self.assertIn("--report /report/aic8800-runtime-pkgdata.json", workflow)
+        self.assertEqual(3, workflow.count("if: steps.compile.outcome == 'success'"))
         self.assertIn("v851se-wireless-text-diagnostics", workflow)
         self.assertNotIn("--pack-artifacts", workflow)
 
@@ -243,6 +288,40 @@ class PinnedVendorSourceTest(unittest.TestCase):
         makefile = (src.parent / 'Makefile').read_text()
         self.assertIn('CONFIG_SDIO_SUPPORT =y', makefile)
         self.assertIn('CONFIG_SDIO_BT=n', makefile)
+
+    def test_64m_bsp_prealloc_txq_off_patch_and_memory_budget(self) -> None:
+        base = self.root / "src/SDIO/driver_fw/driver/aic8800"
+        patch = ROOT / "meta-carlinkit-mini/recipes-bsp/aic8800/files/bsp-prealloc-txq-off.patch"
+        self.assertIn("file://bsp-prealloc-txq-off.patch", RECIPE.read_text())
+        root_make = (base / "Makefile").read_text()
+        fdrv_make = (base / "aic8800_fdrv/Makefile").read_text()
+        self.assertIn("export CONFIG_PREALLOC_TXQ = y", root_make)
+        self.assertIn("CONFIG_PREALLOC_TXQ ?= y", fdrv_make)
+        with tempfile.TemporaryDirectory() as td:
+            subdir = Path(td) / "aic8800_bsp"
+            subdir.mkdir()
+            dest = subdir / "Makefile"
+            shutil.copy2(base / "aic8800_bsp/Makefile", dest)
+            self.assertIn("CONFIG_PREALLOC_TXQ = y", dest.read_text())
+            check = subprocess.run(["git", "apply", "--check", str(patch)],
+                                   cwd=td, capture_output=True, text=True)
+            self.assertEqual(0, check.returncode, check.stderr)
+            applied = subprocess.run(["git", "apply", str(patch)],
+                                     cwd=td, capture_output=True, text=True)
+            self.assertEqual(0, applied.returncode, applied.stderr)
+            fixed = dest.read_text()
+            self.assertIn("CONFIG_PREALLOC_TXQ ?= n", fixed)
+            self.assertNotIn("CONFIG_PREALLOC_TXQ = y", fixed)
+            self.assertIn("ccflags-$(CONFIG_PREALLOC_TXQ) += -DCONFIG_PREALLOC_TXQ", fixed)
+            self.assertIn("$(MODULE_NAME)-$(CONFIG_PREALLOC_TXQ)", fixed)
+        # Separately known static pool is 98,304 bytes, not a bound on
+        # the driver's total RAM or dynamic allocations at runtime.
+        bsp = (base / "aic8800_bsp/aic_bsp_driver.c").read_text()
+        match = re.search(r'\{AIC_RESV_MEM_TXDATA, (\d+)\*(\d+),', bsp)
+        self.assertIsNotNone(match)
+        bytes_reserved = int(match.group(1)) * int(match.group(2))
+        self.assertEqual(98304, bytes_reserved)
+        self.assertLessEqual(bytes_reserved, 256 * 1024)
 
     def test_expected_aic8800_module_outputs_are_declared(self) -> None:
         # The module recipe's empty PN depends on OE-Core auto-split modules.

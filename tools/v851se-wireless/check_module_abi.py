@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Fail-closed metadata validation of *real* built AIC8800 kernel modules.
 
-Input: private, local BitBake `image/lib/modules/.../*.ko` exports.
+Input: private, local BitBake AIC install images retained through rm_work.
 Output: text/JSON metadata only. Never serialise or publish module bytes.
-This checks module identity/vermagic, not symbol resolution, probe or radio RF.
+Checks ELF architecture, vermagic, modinfo dependencies, and generated
+Module.symvers exports. Not a modprobe/symbol resolution or RF test.
 """
 
 from __future__ import annotations
@@ -38,13 +39,44 @@ def read_modinfo(path: Path) -> str:
     return result.stdout
 
 
-def inspect_modules(root: Path, reader: Callable[[Path], str] = read_modinfo) -> dict:
+def read_elf_header(path: Path) -> str:
+    try:
+        result = subprocess.run(["readelf", "-h", str(path)], text=True,
+                                capture_output=True, check=False)
+    except FileNotFoundError as exc:
+        raise AbiError("readelf is required for target ELF header verification") from exc
+    if result.returncode:
+        raise AbiError(f"readelf header check failed on {path.name}: {result.stderr.strip()}")
+    return result.stdout
+
+
+def verify_arm_elf(header: str, name: str) -> None:
+    # The V851SE userspace is Cortex-A7 (ARM32 little-endian). A stale host
+    # ELF, ARM64 module, linked executable, or big-endian module is not a
+    # valid install artifact regardless of its textual .modinfo fields.
+    required = (
+        (r"(?m)^\s*Class:\s*ELF32\s*$", "ELF32"),
+        (r"(?m)^\s*Data:\s*2's complement, little endian\s*$", "little-endian"),
+        (r"(?m)^\s*Type:\s*REL\s+\(", "relocatable ELF"),
+        (r"(?m)^\s*Machine:\s*ARM\s*$", "ARM32"),
+    )
+    for pattern, meaning in required:
+        if not re.search(pattern, header):
+            raise AbiError(f"{name}: expected {meaning} kernel module ELF header")
+
+
+def inspect_modules(root: Path, reader: Callable[[Path], str] = read_modinfo,
+                    header_reader: Callable[[Path], str] = read_elf_header) -> dict:
     """Validate the three Kbuild modules' actual .modinfo kernel ABI contracts."""
     root = root.resolve()
     if not root.is_dir():
         raise AbiError(f"module export root is absent: {root}")
     modules: dict[str, Path] = {}
-    for path in root.rglob("*.ko"):
+    # Do NOT traverse the entire Yocto build root: downloaded sources and
+    # sstate-cache may contain millions of unrelated files. Only inspect the
+    # AIC install image for this machine; nothing outside it is an ABI proof.
+    for image_dir in root.glob("tmp*/work/*/aic8800/*/image"):
+      for path in image_dir.rglob("*.ko"):
         if path.name not in EXPECTED_MODULES:
             continue
         if path.name in modules:
@@ -53,7 +85,16 @@ def inspect_modules(root: Path, reader: Callable[[Path], str] = read_modinfo) ->
             raise AbiError(f"module is absent or leaves export root: {path.name}")
         modules[path.name] = path
     if set(modules) != EXPECTED_MODULES:
-        raise AbiError(f"missing AIC modules: {sorted(EXPECTED_MODULES - set(modules))}; found: {sorted(modules)}")
+        candidates = sorted(root.glob("tmp*/work/*/aic8800/*/image"))
+        hint = (
+            "no AIC install-image workdir retained; check RM_WORK_EXCLUDE for rm_work"
+            if not candidates else
+            "retained AIC install-image dirs: " + ", ".join(str(p.relative_to(root)) for p in candidates[:3])
+        )
+        raise AbiError(
+            f"missing AIC modules: {sorted(EXPECTED_MODULES - set(modules))}; "
+            f"found: {sorted(modules)}; {hint}"
+        )
 
     report = []
     all_versions = set()
@@ -67,12 +108,17 @@ def inspect_modules(root: Path, reader: Callable[[Path], str] = read_modinfo) ->
         if "aic8800" not in parts[:image_positions[0]]:
             raise AbiError(f"module not from aic8800 target recipe: {name}")
         suffix = parts[image_positions[0] + 1:]
+        # usrmerge distributions can stage nonarch modules under /usr/lib.
+        # Only the two standard module roots are accepted, not arbitrary dirs.
+        if suffix[:1] == ("usr",):
+            suffix = suffix[1:]
         if len(suffix) < 4 or suffix[:2] != ("lib", "modules"):
-            raise AbiError(f"not a target /lib/modules install: {name}")
+            raise AbiError(f"not a target /lib/modules or /usr/lib/modules install: {name}")
         installed_kernel = suffix[2]
         if not re.match(r"^7\.2\.13(?:[-+._A-Za-z0-9]*)$", installed_kernel):
             raise AbiError(f"unexpected kernel module install version: {installed_kernel}")
 
+        verify_arm_elf(header_reader(path), name)
         raw = reader(path)
         info = dict(MODINFO_LINE.findall(raw))
         vermagic = info.get("vermagic", "").strip()
@@ -91,10 +137,48 @@ def inspect_modules(root: Path, reader: Callable[[Path], str] = read_modinfo) ->
         })
     if len(all_versions) != 1:
         raise AbiError(f"AIC module vermagic differs across modules: {sorted(all_versions)}")
+
+    by_module = {entry["module"]: entry for entry in report}
+    depends = {
+        name: {dep for dep in entry["depends"].split(",") if dep}
+        for name, entry in by_module.items()
+    }
+    if "aic8800_bsp" not in depends["aic8800_fdrv.ko"]:
+        raise AbiError("AIC WLAN fdrv must declare its aic8800_bsp modinfo dependency")
+    if "aic8800_fdrv" in depends["aic8800_bsp.ko"]:
+        raise AbiError("AIC BSP must not depend on its downstream WLAN fdrv module")
+
+    # OE-Core's pinned module.bbclass installs Module.symvers from ${B} to
+    # ${D}${includedir}/${BPN} (normally /usr/include/aic8800). This must
+    # exist for downstream module build symbol/version compatibility.
+    symvers_paths = list(root.glob("tmp*/work/*/aic8800/*/image/usr/include/aic8800/Module.symvers"))
+    if len(symvers_paths) != 1:
+        raise AbiError("AIC Module.symvers missing from installed include tree: check B=${S} and Kbuild M=${S}")
+    symvers_file = symvers_paths[0]
+    if not symvers_file.resolve().is_relative_to(root):
+        raise AbiError("AIC Module.symvers resolves outside the private build root")
+    if symvers_file.stat().st_size == 0:
+        raise AbiError("AIC Module.symvers is empty")
+    # Exact public symbol identifiers from the pinned SDIO BSP. Check names,
+    # not checksums or kernel address details. Only a full modprobe on the
+    # target can prove that every symbol resolves and that the driver probes.
+    symvers_symbols = {
+        parts[1] for line in symvers_file.read_text().splitlines()
+        if len(parts := line.split()) >= 4
+    }
+    essential = {"get_sdio_func", "aicbsp_set_subsys"}
+    if not essential.issubset(symvers_symbols):
+        raise AbiError(f"AIC Module.symvers missing BSP exports: {sorted(essential - symvers_symbols)}")
+
     return {
         "machine": "v851se-yunlian", "inspection": "built ELF .modinfo only",
         "not_booted": True, "not_flashable": True,
         "module_count": len(report), "modules": report,
+        "module_symvers": {
+            "installed": True,
+            "exported_symbol_count": len(symvers_symbols),
+            "required_bsp_exports": sorted(essential),
+        },
     }
 
 

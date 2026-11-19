@@ -1,0 +1,20 @@
+Upstream-Status: Inappropriate [64 MiB V851SE product-specific memory configuration]
+
+The 64 MiB CatPlay config.patch sets CONFIG_PREALLOC_TXQ=n in the top-level
+Makefile, but the vendor BSP sub-Makefile overrides that exported setting
+with unconditional CONFIG_PREALLOC_TXQ = y, enabling aicwf_txq_prealloc.o.
+Use a disabled, overrideable default consistent with both the top-level
+CatPlay setting and the fdrv Makefile. This avoids forcing a separate BSP
+preallocation implementation on the constrained V851SE board.
+
+--- a/aic8800_bsp/Makefile
++++ b/aic8800_bsp/Makefile
+@@ -22,7 +22,7 @@
+ CONFIG_FDRV_NO_REG_SDIO = n
+ CONFIG_VRF_DCDC_MODE = y
+ CONFIG_OOB ?= n
+-CONFIG_PREALLOC_TXQ = y
++CONFIG_PREALLOC_TXQ ?= n
+ CONFIG_DPD = y
+ CONFIG_FORCE_DPD_CALIB = y
+ CONFIG_LOFT_CALIB = n

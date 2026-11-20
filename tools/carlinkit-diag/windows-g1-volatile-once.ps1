@@ -72,6 +72,16 @@ function RunAdb([string]$arguments,[int]$timeoutMs=7000){
   return @{code=$p.ExitCode;output=($output+$errorOutput)}
  }catch{return @{code=-2;output='execution-error'}}finally{$p.Dispose()}
 }
+function CaptureFailedStage([hashtable]$result) {
+ # Store exact ADB diagnostic privately on Windows. Never write its raw bytes
+ # to Git or main logs (device paths or identifiers may be present).
+ $code=[int]$result.code
+ $raw=[string]$result.output
+ if($raw.Length -gt 8192){$raw=$raw.Substring(0,8192)}
+ $private=Join-Path $root ("g1-$RunId-adb-push-error.private.txt")
+ [System.IO.File]::WriteAllText($private,$raw)
+ Log "RAM_STAGING_FAILED_ADB_CODE=$code`_OUTPUT_CHARS=$($raw.Length)`_WIN_SOURCE_PRESENT=$(Test-Path -LiteralPath $TargetScript)`_SOURCE_BYTES=$((Get-Item -LiteralPath $TargetScript).Length)"
+}
 function StartNativeTargetProcess {
  # Windows-local tracked process, no shell background '&'/quoting ambiguity.
  # Actual target start MUST be independently acknowledged by a RAM marker.
@@ -331,7 +341,10 @@ try{
   return
  }
  $push=RunAdb ("-s {0} push `"{1}`" {2}" -f $device,$TargetScript,$remote) 9000
- if($push.code -ne 0){throw 'Failed to stage RAM-only target script'}
+ if($push.code -ne 0){
+  CaptureFailedStage $push
+  throw 'Failed to stage RAM-only target script: no gadget/UDC changes'
+ }
  $chk=RunAdb "-s $device shell sh $remote preflight" 7000
  if($chk.output -notmatch 'V851SE_G1_PREFLIGHT_OK'){
   Log "Target preflight refused: $($chk.output.Trim() -replace '[^A-Za-z0-9_\-]','')"

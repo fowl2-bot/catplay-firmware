@@ -143,6 +143,40 @@ function CaptureTargetFailureTrace {
   Log ("TARGET_FORENSIC_{0}_ADB_CODE={1}_BYTES={2}" -f $request.name,$trace.code,$text.Length)
  }
 }
+function CaptureTargetMemorySnapshot {
+ # Read-only target stock-kernel diagnostics. Keep full procfs output PRIVATE
+ # on Windows; expose only fixed whitelist counters in the main run log.
+ # Avoid /proc/slabinfo and full dmesg here: large outputs may fill the
+ # Windows child-process pipe before its bounded WaitForExit completes.
+ $requests=@(
+  @{name='meminfo'; path='/proc/meminfo'},
+  @{name='buddyinfo'; path='/proc/buddyinfo'},
+  @{name='vmstat'; path='/proc/vmstat'},
+  @{name='zoneinfo'; path='/proc/zoneinfo'},
+  @{name='stock_udc'; path='/sys/kernel/config/usb_gadget/sunxi/UDC'},
+  @{name='vm_min_free_kbytes'; path='/proc/sys/vm/min_free_kbytes'},
+  @{name='proc_mounts'; path='/proc/mounts'}
+ )
+ foreach($request in $requests){
+  $probe=RunAdb ("-s {0} shell /bin/cat {1}" -f $device,$request.path) 3500
+  $raw=[string]$probe.output
+  if($raw.Length -gt 8192){$raw=$raw.Substring(0,8192)}
+  $private=Join-Path $root ("g1-{0}-kernel-{1}.private.txt" -f $RunId,$request.name)
+  [System.IO.File]::WriteAllText($private,$raw)
+  Log ("TARGET_KERNEL_{0}_ADB_CODE={1}_CHARS={2}" -f $request.name,$probe.code,$raw.Length)
+  if($request.name -eq 'meminfo' -and $probe.code -eq 0){
+   $map=@{}
+   foreach($line in ($raw -split "`n")){
+    if($line -match '^(MemTotal|MemFree|MemAvailable|Cached|Slab|SReclaimable|SUnreclaim|CmaTotal|CmaFree):\s*(\d+)\s+kB'){
+     $map[$Matches[1]]=[long]$Matches[2]
+    }
+   }
+   foreach($key in @('MemTotal','MemFree','MemAvailable','Cached','Slab','CmaTotal','CmaFree')){
+    if($map.ContainsKey($key)){Log ("TARGET_MEMORY_{0}_KB={1}" -f $key,$map[$key])}
+   }
+  }
+ }
+}
 function SendSingleGo {
  # ADB push one ASCII token avoids remote sh quoting or applet dependencies.
  $token=Join-Path $root "g1-$RunId-go.token"
@@ -333,6 +367,8 @@ try{
  if($state.code -ne 0 -or $state.output.Trim() -ne 'device'){throw 'TCP ADB device state not ready'}
  Log 'TCP ADB device ready'
  if($InspectOnly){
+  # Capture current stock memory/allocator state without creating a gadget.
+  CaptureTargetMemorySnapshot
   # Previous run's RAM trace before any new start, cleanup, or UDC change.
   CaptureTargetFailureTrace
   Log 'READ_ONLY_TARGET_FORENSICS_COMPLETED_NO_GADGET_CHANGE'

@@ -31,6 +31,13 @@ class TwoPhaseUsbTest(unittest.TestCase):
         self.assertIn('if($InspectOnly){',ps)
         self.assertIn('if(-not $Execute -and -not $InspectOnly)',ps)
         self.assertLess(ps.index('if($InspectOnly){'),ps.index('TARGET_NATIVE_PROCESS_SUBMITTED'))
+        self.assertIn('function CaptureTargetMemorySnapshot',ps)
+        for name in ('meminfo','buddyinfo','vmstat','zoneinfo','stock_udc','vm_min_free_kbytes','proc_mounts'):
+            self.assertIn(f"name='{name}'",ps)
+        self.assertIn('TARGET_MEMORY_{0}_KB=',ps)
+        self.assertIn('CaptureTargetMemorySnapshot',ps)
+        self.assertIn('g1-{0}-kernel-{1}.private.txt',ps)
+        self.assertLess(ps.index('CaptureTargetMemorySnapshot\n  # Previous'), ps.index('TARGET_NATIVE_PROCESS_SUBMITTED'))
         self.assertIn('function CaptureFailedStage',ps)
         self.assertIn('g1-$RunId-adb-push-error.private.txt',ps)
         self.assertIn('RAM_STAGING_FAILED_ADB_CODE=',ps)

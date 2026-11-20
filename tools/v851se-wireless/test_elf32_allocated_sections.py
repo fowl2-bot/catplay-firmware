@@ -103,3 +103,59 @@ class Elf32AllocatedTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+@unittest.skipUnless(__import__('os').environ.get('ARM_GNU_TOOLCHAIN_BIN'),
+                     'optional extracted GNU ARM binutils not provided')
+class RealGnuArmRelocatableTests(unittest.TestCase):
+    """Validate the fingerprint against *real ARM objects*, not a kernel ABI."""
+
+    def setUp(self):
+        import os
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        bindir = Path(os.environ['ARM_GNU_TOOLCHAIN_BIN'])
+        self.assembler = bindir / 'arm-linux-gnueabihf-as'
+        self.objcopy = bindir / 'arm-linux-gnueabihf-objcopy'
+        self.assertTrue(self.assembler.is_file() and self.objcopy.is_file())
+
+    def compile(self, *, symbol='external_func', text='    bl {symbol}\n    bx lr'):
+        import subprocess
+        source = self.root / 'source.s'
+        source.write_text(
+            '.syntax unified\n'
+            '.section .text,"ax",%progbits\n'
+            '.global helper\n'
+            '.type helper,%function\n'
+            'helper:\n'
+            + text.format(symbol=symbol)
+            + '\n.size helper, .-helper\n'
+            '.section .data,"aw",%progbits\n'
+            '.word 0x12345678\n'
+        )
+        output = self.root / 'object.o'
+        subprocess.run([str(self.assembler), '-g', '-o', str(output), str(source)],
+                       check=True, capture_output=True, text=True)
+        return allocated_fingerprint(output)
+
+    def test_real_arm_objcopy_strip_debug_preserves_allocations(self):
+        import subprocess
+        original = self.compile()
+        path = self.root / 'object.o'
+        stripped = self.root / 'stripped.o'
+        subprocess.run([str(self.objcopy), '--strip-debug', str(path), str(stripped)],
+                       check=True, capture_output=True, text=True)
+        self.assertNotEqual(path.read_bytes(), stripped.read_bytes())
+        self.assertEqual(original, allocated_fingerprint(stripped))
+        self.assertEqual(2, len(original[1]))
+
+    def test_real_arm_external_relocation_symbol_change_detected(self):
+        original = self.compile(symbol='external_func')
+        altered = self.compile(symbol='different_external')
+        self.assertNotEqual(original, altered)
+
+    def test_real_arm_code_change_detected(self):
+        original = self.compile(text='    bl {symbol}\n    bx lr')
+        altered = self.compile(text='    mov r0, #1\n    bl {symbol}\n    bx lr')
+        self.assertNotEqual(original, altered)

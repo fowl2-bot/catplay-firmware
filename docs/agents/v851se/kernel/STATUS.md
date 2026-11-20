@@ -169,3 +169,8 @@
 
 - Guarded **`llvm-native 22.1.3:do_compile` still in progress**. Reused existing Ninja cache (no full restart), added **728/2,576** compilation steps during next 1,780s single-job session; expected duration cutoff 143, **no compiler errors, no leftover workers**. Build cache intact, scratch ~12 GiB, `/data` ~141 GiB free, MemAvailable ~5.5 GiB, swap ~1.6 GiB, PSI ~0%. Actual target `.config`, Image, System.map, `.ko`, FIT remain missing.
 - Host GCC Kconfig smoke PASS 52 board flags but drops Clang/LTO. New `026573b` target checker correctly fails closed on this GCC input; `6+47+23+8` host tests pass. Resume single-job compiler under guard; no staging, system, peer or device operations.
+
+## 2026-11-20 ~21:03 AEDT — fourth supervised native LLVM compile run cached
+
+- **Real native LLVM 22.1.3 do_compile incomplete**: another **415 of the 1,848 outstanding Ninja steps** completed in a correctly resumed existing build cache, no compiler errors. `bitbake -c kernel_configme linux-sunxi` stopped only at scheduled 1,780s cutoff (exit 143/duration). `linux-sunxi:do_kernel_configme` still unexecuted; real Clang `.config`/Image/System.map/modules still absent.
+- **Safety verified:** no residual processes; ~12 GiB private scratch; 141 GiB free `/data`; 5.5 GiB available RAM, 1.5 GiB swap, PSI zero. No system/staging/peer/device changes. Four available CPU cores and low pressure suggest `-j2` might be worth a separately coordinator-reviewed guarded trial, but **no concurrency settings changed** here. Continue cached LLVM; full notes in `LOCAL-BUILDER-TRIAL-2026-11-20.md`.

@@ -79,6 +79,30 @@ def run_patch(patch_bin: Path, patch: Path, cwd: Path) -> dict:
     return {'name': patch.name, 'offset_hunks': offsets, 'fuzzy_hunks': 0}
 
 
+def validate_bsp_symbol_contract(build_src: Path) -> None:
+    """Validate BSP provider/consumer sources after full patch replay.
+
+    Static evidence only: does not substitute for Kbuild Module.symvers,
+    MODVERSIONS CRC or successful module loading.
+    """
+    bsp = build_src / 'aic8800_bsp'
+    fdrv = build_src / 'aic8800_fdrv'
+    bsp_make = (bsp / 'Makefile').read_text()
+    bsp_source = (bsp / 'aicsdio.c').read_text()
+    fdrv_main = (fdrv / 'rwnx_main.c').read_text()
+    fdrv_sdio = (fdrv / 'aicwf_sdio.c').read_text()
+    if re.search(r'(?m)^\s*aicsdio\.o\s*\\', bsp_make) is None:
+        raise StackError('BSP does not include aicsdio.o in its Kbuild object list')
+    for export in ('EXPORT_SYMBOL(get_sdio_func);',
+                   'EXPORT_SYMBOL_GPL(aicbsp_set_subsys);'):
+        if bsp_source.count(export) != 1:
+            raise StackError('missing or duplicate required BSP symbol export declaration')
+    if 'aicbsp_set_subsys(AIC_WIFI, AIC_PWR_ON)' not in fdrv_main:
+        raise StackError('FDRV source lost BSP radio power provider call')
+    if 'aicwf_sdio_probe_(get_sdio_func(), NULL)' not in fdrv_sdio:
+        raise StackError('FDRV source lost BSP SDIO provider call')
+
+
 def inspect(source: Path, patch_bin: Path) -> dict:
     recipe_text = RECIPE.read_text()
     rev = pinned_rev(recipe_text)
@@ -133,6 +157,7 @@ def inspect(source: Path, patch_bin: Path) -> dict:
             raise StackError('BSP re-enables preallocated TXQ after patch replay')
         if 'CONFIG_PREALLOC_TXQ ?= y' not in fdrv_make:
             raise StackError('FDRV original overrideable prealloc option was changed')
+        validate_bsp_symbol_contract(build_src)
         return {
             'vendor_src_rev': rev,
             'inspection': 'offline GNU patch replay, not BitBake nor ARM target compilation',
@@ -148,6 +173,7 @@ def inspect(source: Path, patch_bin: Path) -> dict:
                 'bsp': hashlib.sha256(bsp_make.encode()).hexdigest(),
                 'fdrv': hashlib.sha256(fdrv_make.encode()).hexdigest(),
             },
+            'bsp_symbol_source_contract_checked': True,
             'loadable_module_compiled': False,
             'not_hardware_tested': True,
         }

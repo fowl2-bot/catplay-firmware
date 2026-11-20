@@ -3,7 +3,10 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from check_aic_patch_stack import StackError, normalize_crlf, pinned_rev, product_patch_names, run_patch
+from check_aic_patch_stack import (
+    StackError, normalize_crlf, pinned_rev, product_patch_names,
+    run_patch, validate_bsp_symbol_contract,
+)
 
 
 class AicPatchStackTests(unittest.TestCase):
@@ -30,6 +33,27 @@ class AicPatchStackTests(unittest.TestCase):
             fake_patch.chmod(0o755)
             with self.assertRaisesRegex(StackError, 'ambiguous fuzzy context'):
                 run_patch(fake_patch, patch, root)
+
+    def test_bsp_export_contract_rejects_missing_provider_or_consumer(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            bsp = root / 'aic8800_bsp'
+            fdrv = root / 'aic8800_fdrv'
+            bsp.mkdir()
+            fdrv.mkdir()
+            (bsp / 'Makefile').write_text('aicsdio.o \\\n')
+            source = bsp / 'aicsdio.c'
+            source.write_text('EXPORT_SYMBOL(get_sdio_func);\nEXPORT_SYMBOL_GPL(aicbsp_set_subsys);\n')
+            (fdrv / 'rwnx_main.c').write_text('aicbsp_set_subsys(AIC_WIFI, AIC_PWR_ON);')
+            (fdrv / 'aicwf_sdio.c').write_text('aicwf_sdio_probe_(get_sdio_func(), NULL);')
+            validate_bsp_symbol_contract(root)
+            source.write_text('EXPORT_SYMBOL(get_sdio_func);\n')
+            with self.assertRaisesRegex(StackError, 'required BSP symbol export'):
+                validate_bsp_symbol_contract(root)
+            source.write_text('EXPORT_SYMBOL(get_sdio_func);\nEXPORT_SYMBOL_GPL(aicbsp_set_subsys);\n')
+            (fdrv / 'aicwf_sdio.c').write_text('no more SDIO probe')
+            with self.assertRaisesRegex(StackError, 'lost BSP SDIO provider'):
+                validate_bsp_symbol_contract(root)
 
     def test_crlf_normalization_skips_private_binary_and_lf(self):
         with tempfile.TemporaryDirectory() as temp:

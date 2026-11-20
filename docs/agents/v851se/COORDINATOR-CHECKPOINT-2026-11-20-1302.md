@@ -1,0 +1,7 @@
+# Coordinator checkpoint — 2026-11-20 ~13:02 AEDT
+
+User confirms they instructed the dedicated USB worker to start the next experiment. Coordinator did **not** contact Laptop-WSL or target USB, launch test, or change worker branches/staging.
+
+Current observed: stock USB worker `2cd9a3e` completed exact private stock rootfs command inventory, QEMU-executed ARM BusyBox applets, fixed absolute paths/`PATH`, Windows plain-text CGI version parser with native AST tests and 108 host regressions. Latest worker Git still calls its **second** live Windows trial ~10:12 UNKNOWN because of tunnel disconnect; the new code was not run on device. For any subsequent user-directed live run, first obtain original native Windows logs, prove previous run ended and check current stock USB state to avoid overlapping/double runs. Worker exclusively owns execution. If physical unplug/replug is needed the user can provide it, but no software reset guarantees VBUS cut.
+
+Integration `c9c5002` pinned Yocto metadata 1,772 recipes/zero parse errors, rootless `quiet`, 502/504 source/fixture tests, C2A host 27/27; true root medium and production target kernel/FIT not validated. Kernel `89c386e` user-approved local build stopped at 161/291 tasks on perl-native Errno macro generation, scratch ~4.3 GiB and no observed resource exhaustion. Other branch heads unchanged. Staging `963ee54` untouched; no NAND/FEL/flashing/public firmware approval.

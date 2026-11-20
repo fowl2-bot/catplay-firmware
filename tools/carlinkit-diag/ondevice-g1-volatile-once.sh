@@ -116,7 +116,17 @@ case "$mode" in
   trap 'code=$?; if [ "$code" -ne 0 ]; then log "ABORT_CODE_$code"; restore && cleanup || log MANUAL_REPLUG_MAY_BE_NEEDED; fi' EXIT
   # All changes below are in configfs, devtmpfs, or verified tmpfs /tmp.
   mem_snapshot BEFORE_G1_MKDIR
-  mkdir "$G" || { log G1_MKDIR_FAILED; mem_snapshot AFTER_G1_MKDIR_FAILURE; exit 53; }
+  mkdir "$G" || {
+   log G1_MKDIR_FAILED
+   mem_snapshot AFTER_G1_MKDIR_FAILURE
+   # Stock rootfs /bin/dmesg symlink was verified in the pinned SquashFS.
+   # Keep last kernel messages bounded (2 KiB), logged only in private RAM.
+   /bin/dmesg -s 2048 >> "$LOG" 2>&1 || log DMESG_UNAVAILABLE
+   # Native Windows ADB captures stdout privately; this survives a later
+   # TCP adbd disconnect even if the target RAM log becomes unreachable.
+   /bin/cat "$LOG"
+   exit 53
+  }
   printf '%s\n' 0x18d1 > "$G/idVendor" || exit 54
   printf '%s\n' 0xD002 > "$G/idProduct" || exit 55
   mkdir "$G/strings/0x409" || exit 56

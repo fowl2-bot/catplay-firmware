@@ -36,3 +36,7 @@ status/messages, staging approval and all hardware/USB safety gates.
 ## 2026-11-20 ~10:25 AEDT — Kernel worker owns local target build trial
 
 Kernel branch `89c386e` has the user-approved isolated single-thread low-resource genuine `virtual/kernel`/DTB/gadget feasibility attempt; avoid concurrent competing OE-Core/Clang provisioning on DawnHA. Continue source-only rootfs/production FIT/64MiB memory layout, and review newer worker refs without staging promotion. Stock USB worker trial outcome is **unknown**, with no repeat pending logs, not a firmware bootability gate.
+
+## 2026-11-20 ~12:43 AEDT — Pinned BitBake metadata milestone confirmed; kernel owner has native blocker
+
+Disposable `test/v851se-integration-morning-20261120@c9c5002`: all 7 exact pinned Yocto gitlinks, actual BitBake recipe parsing and effective `quiet`/empty initramfs metadata verified, **502 pass / 2 expected skips**, native `catplay_c2a` **27/27**. Treat as metadata/host validation only: external rootfs medium and production FIT/target build missing. Kernel worker already got 161/291 BitBake tasks but stopped on `perl-native Errno_pm.PL` no error definitions at 10:53; avoid a duplicate heavy build, offer private hosttools/CPP insight. Continue rootfs-medium/64MiB analysis and source reviews; no staging promotion. See latest COORDINATOR-OUTBOX.md.

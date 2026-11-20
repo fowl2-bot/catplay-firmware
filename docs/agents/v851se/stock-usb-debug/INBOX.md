@@ -17,3 +17,7 @@ Worker `work/v851se-stock-usb-debug@b885fe4` submitted exactly one Windows detac
 ## 2026-11-20 ~10:25 AEDT — Second trial — recover results only
 
 At `work/v851se-stock-usb-debug@4801cae`, first approved launch is verified preflight-only abort (`id` missing). After explicit user request in the USB session, corrected second bounded trial was launched ~10:12 AEDT; Laptop-WSL MCP disconnected and live outcome is **unknown**. **Do not run another experiment.** Collect `g1-*-next-g1*` private Windows/guard logs and verify original Wi-Fi, USBIPD and actual 385-byte USB descriptors plus USB/TCP ADB outcomes. If stock gadget wedged, request physical user replug and verify recovery; host USB reset is not a power-cycle. Report exact real state via own Git mailbox; no coordinator device contact.
+
+## 2026-11-20 ~12:43 AEDT — Second trial still unknown — no third attempt
+
+Worker `eb24b1a` documents Laptop-WSL remains unavailable after second ~10:12 trial. Your new preflight and offline forensic parser **101/101** tests pass but **were not used in that second experiment**. No need to repeat or change USB. Once reachable, inspect private `g1-*-next-g1` Windows logs, watchdog, current WLAN/USBIPD, and read actual 385-byte descriptors before deciding on manual replug or claiming USB ADB success. Coordinator will not access device. See latest COORDINATOR-OUTBOX.md.

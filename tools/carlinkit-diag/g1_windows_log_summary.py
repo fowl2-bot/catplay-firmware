@@ -19,6 +19,8 @@ EVENTS = {
     'dongle_wifi_associated': 'Dongle Wi-Fi associated',
     'tcp_adb_ready': 'TCP ADB device ready',
     'target_preflight_pass': 'Target preflight PASS:',
+    'host_usbipd_gate_refused': 'EXPERIMENT_STOP: Exact physical USBIPD baseline missing:',
+    'main_finished_without_launch': 'FINISHED launch_attempt=False target_preflight=True home_wifi_restored=True',
     'target_launch_attempt': 'Single target volatile trial launch attempted,',
     'stock_identity_positive': 'End-of-trial stock USBIPD identity=True',
     'tcp_adb_returned': 'TCP ADB returned after bounded trial',
@@ -50,6 +52,9 @@ def summarise(text):
             stage = 'inconsistent_log_requires_manual_review'
     elif events['target_launch_attempt']:
         stage = 'target_launch_attempt_reported_execution_unverified'
+    elif (events['target_preflight_pass'] and events['host_usbipd_gate_refused']
+          and events['main_finished_without_launch'] and not events['target_launch_attempt']):
+        stage = 'host_usbipd_gate_abort_after_target_preflight'
     elif events['target_preflight_pass']:
         stage = 'target_preflight_passed_launch_not_observed'
     elif events['host_validation']:

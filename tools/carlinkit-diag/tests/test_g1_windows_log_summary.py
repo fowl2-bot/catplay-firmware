@@ -27,6 +27,20 @@ class OfflineWindowsLogSummaryTests(unittest.TestCase):
         self.assertFalse(d['verified_stock_descriptor_restoration'])
         self.assertTrue(d['events']['home_wifi_restored_by_guard'])
 
+    def test_host_usbipd_change_after_preflight_is_a_no_launch_abort(self):
+        s=('Validated home profile, dongle profile, target script and physical USB 1-2 attachment.\n'
+           'Dongle Wi-Fi associated\nTCP ADB device ready\n'
+           'Target preflight PASS: stock kernel, sole owner, tmpfs, single daemon and tools\n'
+           'EXPERIMENT_STOP: Exact physical USBIPD baseline missing: 1-2 05ac:12a8 Attached\n'
+           'FINISHED launch_attempt=False target_preflight=True home_wifi_restored=True host_guard=True\n'
+           'Main process restored Wi-Fi\n')
+        d=mod.summarise(s)
+        self.assertEqual(d['classification'],'host_usbipd_gate_abort_after_target_preflight')
+        self.assertTrue(d['events']['target_preflight_pass'])
+        self.assertFalse(d['events']['target_launch_attempt'])
+        self.assertFalse(d['verified_usb_adb_success'])
+        self.assertFalse(d['verified_stock_descriptor_restoration'])
+
     def test_target_launch_is_not_proof_of_usb_success_or_restoration(self):
         d=mod.summarise('Target preflight PASS:\nSingle target volatile trial launch attempted,\n'
                         'End-of-trial stock USBIPD identity=True\n')

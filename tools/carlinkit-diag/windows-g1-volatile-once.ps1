@@ -107,13 +107,14 @@ function WaitForTargetArmed([System.Diagnostics.Process]$proc){
  # `setsid` is a separate, stock BusyBox utility and may intentionally fork;
  # the Windows adb launcher PID exiting does NOT imply its target child died.
  # Confirm exact RAM marker over TCP ADB. Never treat a process exit as proof.
- for($i=0;$i -lt 22;$i++){
+ $deadline=[DateTime]::UtcNow.AddSeconds(30)
+ do{
   $check=RunAdb "-s $device shell /bin/cat /tmp/catplay-volatile-g1-once/armed" 2200
   if($check.code -eq 0 -and $check.output.Trim() -ceq 'ARMED'){
    return $true
   }
-  Start-Sleep -Seconds 1
- }
+  Start-Sleep -Milliseconds 500
+ }while([DateTime]::UtcNow -lt $deadline)
  return $false
 }
 function CaptureTargetFailureTrace {

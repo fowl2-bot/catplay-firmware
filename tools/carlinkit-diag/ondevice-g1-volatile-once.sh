@@ -129,7 +129,7 @@ case "$mode" in
   log TARGET_ARMED_WAIT_GO
   go=0
   n=0
-  while [ "$n" -lt 35 ]; do
+  while [ "$n" -lt 75 ]; do
    if [ -r "$T/go" ] && [ "$(/bin/cat "$T/go")" = GO ]; then
     go=1
     break

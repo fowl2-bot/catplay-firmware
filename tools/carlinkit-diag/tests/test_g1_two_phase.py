@@ -13,7 +13,7 @@ class TwoPhaseUsbTest(unittest.TestCase):
         self.assertLess(body.index('GO_ACCEPTED'),body.index('SUNXI_UNBOUND'))
         self.assertLess(body.index('WATCHDOG_ARMED'),body.index('SUNXI_UNBOUND'))
         self.assertIn('if [ "$go" -ne 1 ]; then log GO_NOT_RECEIVED; exit 69; fi',body)
-        self.assertIn('while [ "$n" -lt 35 ]; do',body)
+        self.assertIn('while [ "$n" -lt 75 ]; do',body)
         self.assertIn('sleep 38',shell)
         self.assertNotIn('rm -rf',shell)
 
@@ -29,6 +29,8 @@ class TwoPhaseUsbTest(unittest.TestCase):
         self.assertIn('function CaptureNativeTargetProcessDiagnostic',ps)
         self.assertIn('EXACT_STOCK_SETSID_PREFLIGHT_EXIT=',ps)
         self.assertIn('NATIVE_TARGET_PROCESS_EXIT=',ps)
+        self.assertIn('AddSeconds(30)',ps)
+        self.assertIn('while([DateTime]::UtcNow -lt $deadline)',ps)
         self.assertIn('V851SE_G1_START_PREFLIGHT_FAIL_', (ROOT/'ondevice-g1-volatile-once.sh').read_text())
         self.assertLess(ps.index('EXACT_STOCK_SETSID_PREFLIGHT_EXIT='),ps.index('TARGET_NATIVE_PROCESS_SUBMITTED'))
         self.assertIn('function CaptureTargetFailureTrace',ps)

@@ -12,10 +12,12 @@ provider using the vendor DT clock and reset names.
  3 files changed, 151 insertions(+)
 
 diff --git a/drivers/char/hw_random/Kconfig b/drivers/char/hw_random/Kconfig
-index 0000000..0000001 100644
 --- a/drivers/char/hw_random/Kconfig
 +++ b/drivers/char/hw_random/Kconfig
-@@ -654,0 +655,9 @@
+@@ -636,6 +636,15 @@
+ 	  To compile this driver as a module, choose M here: the module
+ 	  will be called xilinx-trng.
+ 
 +config HW_RANDOM_SUNXI_V821
 +	tristate "Allwinner V821 standalone TRNG"
 +	depends on HW_RANDOM && ARCH_SUNXI
@@ -25,11 +27,16 @@ index 0000000..0000001 100644
 +	  Enable the standalone True Random Number Generator found on the
 +	  Allwinner V821.  The driver is bound to allwinner,sunxi-trng.
 +
+ endif # HW_RANDOM
+ 
+ config UML_RANDOM
 diff --git a/drivers/char/hw_random/Makefile b/drivers/char/hw_random/Makefile
-index 0000000..0000001 100644
 --- a/drivers/char/hw_random/Makefile
 +++ b/drivers/char/hw_random/Makefile
-@@ -56,0 +57,1 @@
+@@ -54,3 +54,4 @@
+ obj-$(CONFIG_HW_RANDOM_ROCKCHIP) += rockchip-rng.o
+ obj-$(CONFIG_HW_RANDOM_JH7110) += jh7110-trng.o
+ obj-$(CONFIG_HW_RANDOM_XILINX) += xilinx-trng.o
 +obj-$(CONFIG_HW_RANDOM_SUNXI_V821) += sunxi-v821.o
 diff --git a/drivers/char/hw_random/sunxi-v821.c b/drivers/char/hw_random/sunxi-v821.c
 new file mode 100644

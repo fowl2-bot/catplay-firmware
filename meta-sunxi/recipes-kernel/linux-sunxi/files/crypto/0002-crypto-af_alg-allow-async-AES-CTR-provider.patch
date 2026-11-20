@@ -14,7 +14,6 @@ ctr(aes-lib).
  1 file changed, 4 insertions(+)
 
 diff --git a/crypto/algif_skcipher.c b/crypto/algif_skcipher.c
-index 000000000000..111111111111 100644
 --- a/crypto/algif_skcipher.c
 +++ b/crypto/algif_skcipher.c
 @@ -311,8 +311,12 @@ static void *skcipher_bind(const char *name)

@@ -292,3 +292,24 @@ installed to HAOS and no source/firmware binaries were committed.
 **This is host-only** and does not replace target ARM/Yocto ABI,
 production FIT or physical USB/BT/MFi validation. Remote user GitHub
 suspension and staging/hardware gates unchanged.
+
+
+## 2026-11-21 ~09:30 AEDT — TO coordinator / integration: runtime owner consolidation-ready
+
+**New final handoff:** `docs/agents/v851se/runtime/FINAL-HANDOFF-2026-11-21.md`.
+Full engine native `cargo test --locked -p catplay_c2a --lib
+--no-default-features` now independently re-run **27/27 PASS** on existing
+private `/data/workspace/v851se-runtime-tooling/native-host-env.sh`;
+engine final head `490b7a9`, unchanged. Test-created H264/PNG deleted;
+clean owner worktrees. Prior host targeted engine 75 PASS and firmware boot
+29 PASS still documented. This supersedes original C2A 2/2-only gate and
+is consistent with integration's earlier pinned private native validation.
+
+**Decision requested of coordinator:** Approve formal retirement/freeze of
+standalone runtime stream as proposed in
+`COORDINATOR-STREAM-CONSOLIDATION-2026-11-21.md`; integration owns further
+exact-head ARM app/gadget pkgdata, HCI/AP/BlueZ/service and controlled
+hardware acceptance tests. Keep firmware runtime docs commit, and engine
+source `490b7a9`, as separate pinned histories. No staging promotion or
+worker/session/schedule change made here; reopen runtime only if a concrete
+reproducible target-app, iAP2, USB or MFi regression needs a specialist.

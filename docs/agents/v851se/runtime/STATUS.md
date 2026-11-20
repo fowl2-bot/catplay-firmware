@@ -1,3 +1,21 @@
+# 2026-11-21 runtime acceptance handoff — native C2A full suite green
+
+**Owner recommendation:** ready for coordinator-proposed consolidation into
+integration; no freeze/merge/session change executed. Complete handoff:
+`docs/agents/v851se/runtime/FINAL-HANDOFF-2026-11-21.md`.
+
+`catplay_c2a --lib --no-default-features` at engine
+`dawnha/work/v851se-runtime@490b7a9`: **27/27 PASS** on private native
+DawnHA host sysroot (2026-11-21). Prior 75 targeted engine tests and
+29 boot firmware tests remain validated at the same heads. Generated test
+`test.h264`/`test.png` cleaned after run; both worktrees clean.
+Current firmware source head before this doc-only handoff: `55d5eb5`.
+No target ARM ABI, live USB/MFi/AP, FIT bootability, NAND geometry or
+physical recovery inference. Kernel/integration already own those gates.
+Historical status entries below are preserved for traceability.
+
+---
+
 # 2026-11-20 ~00:40 AEDT — native host C2A dependency blocker resolved
 
 **Prior "missing libturbojpeg >=3.0" native-host blocker is resolved**, not

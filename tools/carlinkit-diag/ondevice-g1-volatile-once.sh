@@ -119,9 +119,12 @@ case "$mode" in
   mkdir "$G" || {
    log G1_MKDIR_FAILED
    mem_snapshot AFTER_G1_MKDIR_FAILURE
-   # Stock rootfs /bin/dmesg symlink was verified in the pinned SquashFS.
-   # Keep last kernel messages bounded (2 KiB), logged only in private RAM.
-   /bin/dmesg -s 2048 >> "$LOG" 2>&1 || log DMESG_UNAVAILABLE
+   # Exact stock SquashFS contains BusyBox dmesg, grep and tail. Keep
+   # failure-relevant kernel diagnostics bounded, otherwise the 8 KiB private
+   # Windows ADB stdout capture may truncate before its final status markers.
+   /bin/dmesg -s 8192 2>&1 \
+     | /bin/grep -Ei '(page allocation failure|out of memory|kzalloc|kmalloc|configfs|gadget|slab)' \
+     | /usr/bin/tail -n 18 >> "$LOG" 2>&1 || log DMESG_FILTER_EMPTY_OR_UNAVAILABLE
    # Native Windows ADB captures stdout privately; this survives a later
    # TCP adbd disconnect even if the target RAM log becomes unreachable.
    /bin/cat "$LOG"

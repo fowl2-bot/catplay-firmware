@@ -15,6 +15,11 @@ class TwoPhaseUsbTest(unittest.TestCase):
         self.assertIn('if [ "$go" -ne 1 ]; then log GO_NOT_RECEIVED; exit 69; fi',body)
         self.assertIn('while [ "$n" -lt 75 ]; do',body)
         self.assertIn('sleep 38',shell)
+        self.assertIn('mem_snapshot BEFORE_G1_MKDIR',shell)
+        self.assertIn('mem_snapshot AFTER_G1_MKDIR_FAILURE',shell)
+        self.assertIn('/proc/meminfo',shell)
+        self.assertIn('/proc/buddyinfo',shell)
+        self.assertLess(shell.index('mem_snapshot BEFORE_G1_MKDIR'),shell.index('log G1_MKDIR_FAILED'))
         self.assertNotIn('rm -rf',shell)
 
     def test_windows_waits_for_real_ack_and_verified_usb_before_go(self):

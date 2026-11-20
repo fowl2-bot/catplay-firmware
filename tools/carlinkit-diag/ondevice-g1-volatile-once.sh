@@ -15,6 +15,16 @@ LOG=$T/log
 mode=${1:-invalid}
 log() { printf '%s %s\n' "$(date +%H:%M:%S)" "$*" >> "$LOG"; }
 readattr() { cat "$1" 2>/dev/null; }
+# Diagnostic-only snapshot in the same volatile private RAM log. A configfs
+# -ENOMEM may be either true RAM pressure or an allocation failure/limit;
+# use actual kernel counters rather than assuming the errno means low free RAM.
+mem_snapshot() {
+ log "MEMORY_SNAPSHOT_$1"
+ grep -E '^(MemTotal|MemFree|MemAvailable|Buffers|Cached|Slab|SReclaimable|SUnreclaim|CmaTotal|CmaFree):' /proc/meminfo >> "$LOG" 2>/dev/null || :
+ if [ -r /proc/buddyinfo ]; then
+  cat /proc/buddyinfo >> "$LOG" 2>/dev/null || :
+ fi
+}
 preflight() {
  # Exact stock rootfs does not provide an `id` applet. Use procfs,
  # required for Linux, without executing a nonexistent utility.
@@ -105,7 +115,8 @@ case "$mode" in
   # Abort or prepare failure: best effort restore and selective cleanup.
   trap 'code=$?; if [ "$code" -ne 0 ]; then log "ABORT_CODE_$code"; restore && cleanup || log MANUAL_REPLUG_MAY_BE_NEEDED; fi' EXIT
   # All changes below are in configfs, devtmpfs, or verified tmpfs /tmp.
-  mkdir "$G" || exit 53
+  mem_snapshot BEFORE_G1_MKDIR
+  mkdir "$G" || { log G1_MKDIR_FAILED; mem_snapshot AFTER_G1_MKDIR_FAILURE; exit 53; }
   printf '%s\n' 0x18d1 > "$G/idVendor" || exit 54
   printf '%s\n' 0xD002 > "$G/idProduct" || exit 55
   mkdir "$G/strings/0x409" || exit 56

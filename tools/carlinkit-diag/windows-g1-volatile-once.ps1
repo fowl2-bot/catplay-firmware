@@ -91,11 +91,104 @@ function CgiStopTemporaryAdbd {
   $res=$req.GetResponse();try{return 'http-response'}finally{$res.Dispose()}
  }catch{return 'http-failed-or-timeout'}
 }
+function TestExactStockVersionText([string]$body) {
+ if(-not $body -or $body.Length -gt 12000){throw 'Invalid version response size'}
+  # Verified original vendor CGI returns plain text `key:value` lines,
+  # NOT JSON. Reject duplicate/missing/conflicting identity keys.
+  $expected=[ordered]@{
+   system_version='202507291728CA'
+   product_Model='v851se-yunlian-cp'
+   platform='v851se'
+   custom='yunlian'
+  }
+  $entries=[regex]::Matches($body,
+    '(?m)^[ \t]*(system_version|product_Model|platform|custom)[ \t]*:[ \t]*([^\r\n]*)$',
+    [System.Text.RegularExpressions.RegexOptions]::CultureInvariant)
+  if($entries.Count -ne $expected.Count){throw 'Wrong identity key count'}
+  $found=@{}
+  foreach($entry in $entries){
+   $key=$entry.Groups[1].Value
+   if($found.ContainsKey($key)){throw 'Duplicate version identity key'}
+   $found[$key]=$entry.Groups[2].Value.Trim()
+  }
+  foreach($key in $expected.Keys){
+   if(-not $found.ContainsKey($key) -or $found[$key] -cne $expected[$key]){
+    throw 'Stock identity mismatch'
+   }
+  }
+ return $true
+}
+function VerifyExactStockIdentity {
+ # Read-only CGI. Never log its raw response (may include device UUID).
+ $req=[System.Net.HttpWebRequest][System.Net.WebRequest]::Create("http://$ip/cgi-bin/getversion.cgi")
+ $req.Method='GET';$req.Proxy=$null;$req.AllowAutoRedirect=$false
+ $req.Timeout=2500;$req.ReadWriteTimeout=2500
+ $res=$null
+ try {
+  $res=[System.Net.HttpWebResponse]$req.GetResponse()
+  if([int]$res.StatusCode -ne 200){throw 'Version CGI did not return HTTP 200'}
+  if($res.ContentLength -gt 12000){throw 'Version response exceeds bounded size'}
+  $reader=[System.IO.StreamReader]::new($res.GetResponseStream())
+  try {
+   $body=$reader.ReadToEnd()
+  }finally{$reader.Dispose()}
+  if(-not (TestExactStockVersionText $body)){throw 'Stock version identity mismatch'}
+  return $true
+ }catch{
+  # Explicitly remove network exception details; never leak raw body/UUID.
+  throw 'Exact stock version validation failed; no state change authorised'
+ }finally{if($res){$res.Dispose()}}
+}
+# USBIPD's attach state is advisory; Windows Wi-Fi switches may change
+# `Attached` to `Shared (forced)` while the same dongle is still forwarded to
+# WSL. Fail closed unless native PnP AND WSL's actual raw bytes agree.
+function TestUsbIpdTargetLine([string]$text){
+ $matches=[regex]::Matches($text,'(?m)^[ \t]*1-2[ \t]+05ac:12a8[ \t]+.+?[ \t]+(Attached|Shared \(forced\))[ \t\r]*$',
+   [System.Text.RegularExpressions.RegexOptions]::CultureInvariant)
+ $total=[regex]::Matches($text,'(?m)^[ \t]*[^ \t\r\n]+[ \t]+05ac:12a8[ \t]+',
+   [System.Text.RegularExpressions.RegexOptions]::CultureInvariant)
+ return ($matches.Count -eq 1 -and $total.Count -eq 1)
+}
+function TestStockDescriptorBytesViaWsl {
+ # Do NOT use `wc -c` on USB sysfs: it reports fake st_size=65553.
+ # Byte-read exact stock 385 bytes and SHA-256 through Windows-local WSL.
+ # Keep the descriptor content off both output logs and Git.
+ $script='import hashlib,pathlib; data=pathlib.Path(bytes([47,115,121,115,47,98,117,115,47,117,115,98,47,100,101,118,105,99,101,115,47,49,45,49,47,100,101,115,99,114,105,112,116,111,114,115]).decode()).read_bytes(); print(len(data),hashlib.sha256(data).hexdigest())'
+ $process=[System.Diagnostics.Process]::new()
+ $process.StartInfo.FileName=(Get-Command wsl.exe -ErrorAction Stop).Source
+ $process.StartInfo.UseShellExecute=$false
+ $process.StartInfo.CreateNoWindow=$true
+ $process.StartInfo.RedirectStandardOutput=$true
+ $process.StartInfo.RedirectStandardError=$true
+ $process.StartInfo.ArgumentList.Add('--exec')
+ $process.StartInfo.ArgumentList.Add('/usr/bin/python3')
+ $process.StartInfo.ArgumentList.Add('-c')
+ $process.StartInfo.ArgumentList.Add($script)
+ try {
+  $null=$process.Start()
+  if(-not $process.WaitForExit(12000)){
+   try{$process.Kill($true)}catch{}
+   throw 'WSL raw descriptor check timed out'
+  }
+  $out=$process.StandardOutput.ReadToEnd().Trim()
+  $null=$process.StandardError.ReadToEnd()
+  if($process.ExitCode -ne 0){return $false}
+  return ($out -ceq '385 fa93fc7eae44a864341b60927565204844a9489fab1d59e205cf29b1ed1319db')
+ }catch{
+  return $false
+ }finally{$process.Dispose()}
+}
 function VerifyUsbIpd {
  $text=(usbipd.exe list | Out-String)
- if($LASTEXITCODE -ne 0){throw 'usbipd unavailable'}
- if($text -notmatch '(?m)^1-2\s+05ac:12a8\s+.*\bAttached\b'){
-  throw 'Exact physical USBIPD baseline missing: 1-2 05ac:12a8 Attached'
+ if($LASTEXITCODE -ne 0 -or -not (TestUsbIpdTargetLine $text)){
+  throw 'Exact physical USBIPD BUSID/VID/PID/state check failed'
+ }
+ $pnp=@(Get-PnpDevice -PresentOnly | Where-Object {
+  $_.InstanceId -like 'USB\VID_05AC&PID_12A8*' -and $_.Status -eq 'OK'
+ })
+ if($pnp.Count -ne 1){throw 'Exact stock USB Windows PnP identity/status check failed'}
+ if(-not (TestStockDescriptorBytesViaWsl)){
+  throw 'WSL actual USB descriptor size/SHA-256 mismatch or read failure'
  }
 }
 function RestoreHome([string]$profile){
@@ -122,7 +215,7 @@ $original=WlanProfile
 if(-not $original -or $original -eq $TargetProfile){throw 'Home profile unknown or already on dongle Wi-Fi'}
 if(-not ((netsh wlan show profiles | Out-String) -match [regex]::Escape($TargetProfile))){throw 'Saved dongle Wi-Fi profile missing'}
 VerifyUsbIpd
-Log "Validated home profile, dongle profile, target script and physical USB 1-2 attachment. mode=$(if($Execute){'execute'}else{'dry-run'})"
+Log "Validated home profile, dongle profile, target script and exact physical USB 1-2 identity/raw descriptors. mode=$(if($Execute){'execute'}else{'dry-run'})"
 if(-not $Execute){Log 'Dry-run completed; no Wi-Fi, target or USB writes';exit 0}
 $started=$false;$restored=$false;$launched=$false;$preflight=$false;$temporaryAdbd=$false;$stockReturn=$false
 try{
@@ -136,6 +229,8 @@ try{
  if(-not (WaitWlan $TargetProfile $true 58)){throw 'Dongle Wi-Fi association failed'}
  Log 'Dongle Wi-Fi associated'
  if(-not (Port 80)){throw 'Dongle HTTP unreachable'}
+ if(-not (VerifyExactStockIdentity)){throw 'Stock firmware mismatch'}
+ Log 'Exact stock firmware identity verified by read-only version CGI'
  $server=RunAdb 'start-server' 10000
  if($server.code -ne 0){throw 'Windows ADB server failed to start'}
  if(-not (Port 5555)){
@@ -164,9 +259,9 @@ try{
  $preflight=$true
  Log 'Target preflight PASS: stock kernel, sole owner, tmpfs, single daemon and tools'
  VerifyUsbIpd
- # Remote script is launched by nohup into /tmp with its own independent
+ # Remote script is launched via absolute-path stock BusyBox setsid into /tmp
  # 38-second watchdog; host remains responsible for observing recovery.
- $launchArgs=('-s {0} shell "nohup sh {1} start >/tmp/catplay-g1-launch.log 2>{2} < /dev/null &' -f $device,$remote,'/tmp/catplay-g1-launch.err') + '"'
+ $launchArgs=('-s {0} shell "/usr/bin/setsid /bin/sh {1} start >/tmp/catplay-g1-launch.log 2>{2} < /dev/null &' -f $device,$remote,'/tmp/catplay-g1-launch.err') + '"'
  $launch=RunAdb $launchArgs 3000
  $launched=$true
  Log "Single target volatile trial launch attempted, adb-status=$($launch.code). This is not proof of execution"

@@ -2,6 +2,10 @@
 # Single, approved V851SE stock 4.9 volatile USB ADB test. NO MTD/NAND/FEL.
 # Only run on stock dongle after independent Windows host preflight.
 set -u
+# Stock firmware ADB shell is not a login shell and may not source /etc/profile.
+# Exact paths and applets are checked against the SHA-pinned SquashFS inventory.
+PATH=/bin:/usr/bin:/sbin:/usr/sbin
+export PATH
 U=4100000.udc-controller
 S=/sys/kernel/config/usb_gadget/sunxi
 G=/sys/kernel/config/usb_gadget/g1
@@ -12,7 +16,9 @@ mode=${1:-invalid}
 log() { printf '%s %s\n' "$(date +%H:%M:%S)" "$*" >> "$LOG"; }
 readattr() { cat "$1" 2>/dev/null; }
 preflight() {
- [ "$(id -u)" = 0 ] || return 11
+ # Exact stock rootfs does not provide an `id` applet. Use procfs,
+ # required for Linux, without executing a nonexistent utility.
+ grep -q '^Uid:[[:space:]]*0[[:space:]]' /proc/self/status || return 11
  [ "$(uname -r)" = 4.9.191 ] || return 12
  [ -d "$S" ] && [ -r "$S/UDC" ] || return 13
  [ "$(readattr "$S/UDC")" = "$U" ] || return 14
@@ -28,10 +34,10 @@ preflight() {
  [ "$count" -eq 1 ] || return 19
  grep -q ' /sys/kernel/config configfs ' /proc/mounts || return 20
  grep -q ' /tmp tmpfs ' /proc/mounts || return 21
- set -- $(pidof adbd 2>/dev/null)
+ set -- $(/bin/pidof adbd 2>/dev/null)
  [ "$#" -eq 1 ] || return 22
- command -v nohup >/dev/null 2>&1 || return 23
- command -v killall >/dev/null 2>&1 || return 24
+ [ -x /usr/bin/setsid ] || return 23
+ [ -x /usr/bin/killall ] || return 24
  [ -x /bin/adbd ] || return 25
  [ ! -e "$T" ] || return 26
  return 0
@@ -82,7 +88,7 @@ case "$mode" in
   sleep 38
   if [ ! -e "$T/restored" ]; then
    log INDEPENDENT_TARGET_WATCHDOG_FIRED
-   killall adbd 2>> "$LOG" || :
+   /usr/bin/killall adbd 2>> "$LOG" || :
    restore || log WATCHDOG_RESTORE_FAILED
   else
    log INDEPENDENT_WATCHDOG_OBSERVED_RESTORE
@@ -114,7 +120,7 @@ case "$mode" in
   [ "$(readattr "$G/UDC")" = '' ] || exit 64
   log PREPARED_UNBOUND
   # Arm separate target-process recovery before changing sole UDC ownership.
-  nohup sh "$0" restore > "$T/watchdog.log" 2>&1 < /dev/null &
+  /usr/bin/setsid /bin/sh "$0" restore > "$T/watchdog.log" 2>&1 < /dev/null &
   wpid=$!
   kill -0 "$wpid" 2>/dev/null || { log WATCHDOG_NOT_RUNNING; exit 65; }
   log WATCHDOG_ARMED
@@ -123,13 +129,13 @@ case "$mode" in
   # If we exit after this point, best effort target-local restore still runs.
   printf '\n' > "$S/UDC" || { log SUNXI_UNBIND_FAILED; exit 66; }
   log SUNXI_UNBOUND
-  killall adbd >> "$LOG" 2>&1 || :
+  /usr/bin/killall adbd >> "$LOG" 2>&1 || :
   log ADBD_STOPPED_ATTEMPTED
-  ADB_TRANSPORT_PORT=5555 nohup /bin/adbd -D > "$T/new-adbd.log" 2>&1 < /dev/null &
+  ADB_TRANSPORT_PORT=5555 /usr/bin/setsid /bin/adbd -D > "$T/new-adbd.log" 2>&1 < /dev/null &
   log ADBD_STARTED_ATTEMPTED
   sleep 25
   log TRIAL_WINDOW_ENDED
-  killall adbd >> "$LOG" 2>&1 || :
+  /usr/bin/killall adbd >> "$LOG" 2>&1 || :
   restore || { log MANUAL_REPLUG_NEEDED; exit 67; }
   cleanup || log OPTIONAL_CLEANUP_INCOMPLETE
   log FINISHED

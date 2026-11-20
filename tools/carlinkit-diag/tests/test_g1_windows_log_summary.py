@@ -63,8 +63,10 @@ class OfflineWindowsLogSummaryTests(unittest.TestCase):
     def test_exact_version_gate_before_adbd_cgi(self):
         s=(R/'windows-g1-volatile-once.ps1').read_text()
         self.assertIn('function VerifyExactStockIdentity',s)
-        for expected in ('202507291728CA','v851se-yunlian-cp',"$obj.custom -cne 'yunlian'"):
+        for expected in ('202507291728CA','v851se-yunlian-cp',"custom='yunlian'"):
             self.assertIn(expected,s)
+        self.assertNotIn('ConvertFrom-Json -ErrorAction Stop',s)
+        self.assertIn('Wrong identity key count',s)
         self.assertLess(s.index('if(-not (VerifyExactStockIdentity))'),s.index("$server=RunAdb 'start-server'"))
         self.assertLess(s.index('if(-not (VerifyExactStockIdentity))'),s.index('if(-not (Port 5555))'))
 

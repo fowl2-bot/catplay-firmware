@@ -12,9 +12,9 @@ class StockCommandCompatibility(unittest.TestCase):
         self.assertNotIn('command -v nohup',s)
         self.assertNotIn('nohup ',s)
         self.assertIn("grep -q '^Uid:[[:space:]]*0[[:space:]]' /proc/self/status",s)
-        self.assertIn('command -v setsid',s)
-        self.assertIn('setsid sh "$0" restore',s)
-        self.assertIn('setsid /bin/adbd -D',s)
+        self.assertIn('[ -x /usr/bin/setsid ]',s)
+        self.assertIn('/usr/bin/setsid /bin/sh "$0" restore',s)
+        self.assertIn('ADB_TRANSPORT_PORT=5555 /usr/bin/setsid /bin/adbd -D',s)
 
     def test_single_run_has_independent_target_restore(self):
         s=(ROOT/'ondevice-g1-volatile-once.sh').read_text()
@@ -30,7 +30,7 @@ class StockCommandCompatibility(unittest.TestCase):
 
     def test_windows_driver_has_detached_guard_and_compatible_launcher(self):
         s=(ROOT/'windows-g1-volatile-once.ps1').read_text()
-        self.assertIn('shell "setsid sh {1} start',s)
+        self.assertIn('shell "/usr/bin/setsid /bin/sh {1} start',s)
         self.assertNotIn('nohup sh',s)
         self.assertIn('-WifiGuard',s)
         self.assertIn('GuardDelaySeconds=165',s)

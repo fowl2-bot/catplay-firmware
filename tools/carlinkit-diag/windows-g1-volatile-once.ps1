@@ -106,14 +106,28 @@ function VerifyExactStockIdentity {
    $body=$reader.ReadToEnd()
   }finally{$reader.Dispose()}
   if($body.Length -gt 12000){throw 'Oversized version response'}
-  $obj=$body | ConvertFrom-Json -ErrorAction Stop
-  if($null -eq $obj){throw 'Missing version identity'}
-  if($null -ne $obj.data -and $obj.data -is [psobject] -and
-     $null -ne $obj.data.system_version){$obj=$obj.data}
-  if($obj.system_version -cne '202507291728CA' -or
-     $obj.product_Model -cne 'v851se-yunlian-cp' -or
-     $obj.platform -cne 'v851se' -or $obj.custom -cne 'yunlian'){
-   throw 'Version identity does not match exact stock target'
+  # Verified original vendor CGI returns plain text `key:value` lines,
+  # NOT JSON. Reject duplicate/missing/conflicting identity keys.
+  $expected=[ordered]@{
+   system_version='202507291728CA'
+   product_Model='v851se-yunlian-cp'
+   platform='v851se'
+   custom='yunlian'
+  }
+  $entries=[regex]::Matches($body,
+    '(?m)^[ \t]*(system_version|product_Model|platform|custom)[ \t]*:[ \t]*([^\r\n]*)$',
+    [System.Text.RegularExpressions.RegexOptions]::CultureInvariant)
+  if($entries.Count -ne $expected.Count){throw 'Wrong identity key count'}
+  $found=@{}
+  foreach($entry in $entries){
+   $key=$entry.Groups[1].Value
+   if($found.ContainsKey($key)){throw 'Duplicate version identity key'}
+   $found[$key]=$entry.Groups[2].Value.Trim()
+  }
+  foreach($key in $expected.Keys){
+   if(-not $found.ContainsKey($key) -or $found[$key] -cne $expected[$key]){
+    throw 'Stock identity mismatch'
+   }
   }
   return $true
  }catch{
@@ -198,7 +212,7 @@ try{
  VerifyUsbIpd
  # Remote script is launched by nohup into /tmp with its own independent
  # 38-second watchdog; host remains responsible for observing recovery.
- $launchArgs=('-s {0} shell "setsid sh {1} start >/tmp/catplay-g1-launch.log 2>{2} < /dev/null &' -f $device,$remote,'/tmp/catplay-g1-launch.err') + '"'
+ $launchArgs=('-s {0} shell "/usr/bin/setsid /bin/sh {1} start >/tmp/catplay-g1-launch.log 2>{2} < /dev/null &' -f $device,$remote,'/tmp/catplay-g1-launch.err') + '"'
  $launch=RunAdb $launchArgs 3000
  $launched=$true
  Log "Single target volatile trial launch attempted, adb-status=$($launch.code). This is not proof of execution"

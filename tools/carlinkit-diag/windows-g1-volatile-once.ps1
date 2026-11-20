@@ -91,21 +91,8 @@ function CgiStopTemporaryAdbd {
   $res=$req.GetResponse();try{return 'http-response'}finally{$res.Dispose()}
  }catch{return 'http-failed-or-timeout'}
 }
-function VerifyExactStockIdentity {
- # Read-only CGI. Never log its raw response (may include device UUID).
- $req=[System.Net.HttpWebRequest][System.Net.WebRequest]::Create("http://$ip/cgi-bin/getversion.cgi")
- $req.Method='GET';$req.Proxy=$null;$req.AllowAutoRedirect=$false
- $req.Timeout=2500;$req.ReadWriteTimeout=2500
- $res=$null
- try {
-  $res=[System.Net.HttpWebResponse]$req.GetResponse()
-  if([int]$res.StatusCode -ne 200){throw 'Version CGI did not return HTTP 200'}
-  if($res.ContentLength -gt 12000){throw 'Version response exceeds bounded size'}
-  $reader=[System.IO.StreamReader]::new($res.GetResponseStream())
-  try {
-   $body=$reader.ReadToEnd()
-  }finally{$reader.Dispose()}
-  if($body.Length -gt 12000){throw 'Oversized version response'}
+function TestExactStockVersionText([string]$body) {
+ if(-not $body -or $body.Length -gt 12000){throw 'Invalid version response size'}
   # Verified original vendor CGI returns plain text `key:value` lines,
   # NOT JSON. Reject duplicate/missing/conflicting identity keys.
   $expected=[ordered]@{
@@ -129,6 +116,23 @@ function VerifyExactStockIdentity {
     throw 'Stock identity mismatch'
    }
   }
+ return $true
+}
+function VerifyExactStockIdentity {
+ # Read-only CGI. Never log its raw response (may include device UUID).
+ $req=[System.Net.HttpWebRequest][System.Net.WebRequest]::Create("http://$ip/cgi-bin/getversion.cgi")
+ $req.Method='GET';$req.Proxy=$null;$req.AllowAutoRedirect=$false
+ $req.Timeout=2500;$req.ReadWriteTimeout=2500
+ $res=$null
+ try {
+  $res=[System.Net.HttpWebResponse]$req.GetResponse()
+  if([int]$res.StatusCode -ne 200){throw 'Version CGI did not return HTTP 200'}
+  if($res.ContentLength -gt 12000){throw 'Version response exceeds bounded size'}
+  $reader=[System.IO.StreamReader]::new($res.GetResponseStream())
+  try {
+   $body=$reader.ReadToEnd()
+  }finally{$reader.Dispose()}
+  if(-not (TestExactStockVersionText $body)){throw 'Stock version identity mismatch'}
   return $true
  }catch{
   # Explicitly remove network exception details; never leak raw body/UUID.
@@ -210,7 +214,7 @@ try{
  $preflight=$true
  Log 'Target preflight PASS: stock kernel, sole owner, tmpfs, single daemon and tools'
  VerifyUsbIpd
- # Remote script is launched by nohup into /tmp with its own independent
+ # Remote script is launched via absolute-path stock BusyBox setsid into /tmp
  # 38-second watchdog; host remains responsible for observing recovery.
  $launchArgs=('-s {0} shell "/usr/bin/setsid /bin/sh {1} start >/tmp/catplay-g1-launch.log 2>{2} < /dev/null &' -f $device,$remote,'/tmp/catplay-g1-launch.err') + '"'
  $launch=RunAdb $launchArgs 3000

@@ -45,6 +45,50 @@ class EffectiveMetadataTests(unittest.TestCase):
         with self.assertRaises(mod.ContractError):
             mod.inspect(self.valid(), data)
 
+    def media(self):
+        artifacts = ' '.join(f'/tmp/{source},v851se-yunlian{suffix},{enabled}' for source, suffix, enabled in (
+            ('fitImage', '.fitImage', 1),
+            ('c2a-initrd-image-v851se-yunlian.erofs-lz4hc', '.initrd.bin', 1),
+            ('rootfs.c2aflash', '.c2aflash', 0),
+            ('rootfs.c2aota', '.c2aota', 0),
+            ('rootfs.wic', '.wic', 0),
+        ))
+        return ({'C2A_SYSTEM_IMAGE': 'c2a-system-image', 'C2A_ROOTFS_FSTYPE': 'ubi',
+                 'UBI_VOLNAME': 'persist', 'IMAGE_FSTYPES': 'tar.gz ubi'},
+                {'IMAGE_FSTYPES': 'erofs-lz4hc tar.gz', 'INITRAMFS_IMAGE': ''},
+                {'C2A_USE_FITIMAGE': '1', 'C2A_WIC_INITRAMFS_EXT': 'erofs-lz4hc',
+                 'C2A_BUNDLE_ARTIFACTS': artifacts},
+                {'INITRAMFS_IMAGE': '', 'C2A_BOOTARGS': 'quiet'})
+
+    def test_media_contract_never_claims_mapped_boot(self):
+        report = mod.inspect_rootfs_artifacts(*self.media())
+        self.assertEqual(report['system_ubi_volume_name'], 'persist')
+        self.assertTrue(report['bundle_requires_separate_erofs'])
+        self.assertFalse(report['external_erofs_partition_map_verified'])
+        self.assertFalse(report['flashable'])
+
+    def test_media_contract_rejects_unreviewed_flash_or_false_fit_ramdisk(self):
+        for index, key, value in (
+            (0, 'C2A_ROOTFS_FSTYPE', 'erofs'),
+            (0, 'UBI_VOLNAME', 'root'),
+            (1, 'IMAGE_FSTYPES', 'tar.gz'),
+            (2, 'C2A_USE_FITIMAGE', '0'),
+            (2, 'C2A_FLASH_PARTITIONS', 'rootfs:0x100000'),
+            (3, 'INITRAMFS_IMAGE', 'c2a-initrd-image'),
+        ):
+            sources = self.media()
+            sources[index][key] = value
+            with self.subTest(key=key, value=value):
+                with self.assertRaises(mod.ContractError):
+                    mod.inspect_rootfs_artifacts(*sources)
+
+    def test_media_contract_rejects_claim_of_flashable_bundle(self):
+        sources = self.media()
+        sources[2]['C2A_BUNDLE_ARTIFACTS'] = sources[2]['C2A_BUNDLE_ARTIFACTS'].replace(
+            'v851se-yunlian.c2aflash,0', 'v851se-yunlian.c2aflash,1')
+        with self.assertRaises(mod.ContractError):
+            mod.inspect_rootfs_artifacts(*sources)
+
     def test_only_final_assignments_not_history_comments(self):
         content = '# C2A_BOOTARGS="root=/dev/initrd"\nC2A_BOOTARGS="quiet"\n'
         with tempfile.TemporaryDirectory() as d:

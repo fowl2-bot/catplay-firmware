@@ -20,7 +20,10 @@ class ContractError(ValueError):
 
 VARS = ('C2A_APPEND', 'C2A_BOOTARGS', 'INITRAMFS_IMAGE', 'MACHINE',
         'MACHINEOVERRIDES', 'PREFERRED_PROVIDER_virtual/kernel',
-        'LINUX_VERSION', 'C2A_ROOTFS_OFFSET')
+        'LINUX_VERSION', 'C2A_ROOTFS_OFFSET', 'C2A_ROOTFS_FSTYPE',
+        'UBI_VOLNAME', 'IMAGE_FSTYPES', 'C2A_SYSTEM_IMAGE',
+        'C2A_WIC_INITRAMFS_EXT', 'C2A_BUNDLE_ARTIFACTS',
+        'C2A_USE_FITIMAGE', 'C2A_FLASH_PARTITIONS', 'C2A_OTA_PARTITIONS')
 ASSIGNMENT = re.compile(r'^([A-Za-z][A-Za-z0-9_:/+.-]*)=(.*)$')
 
 
@@ -70,14 +73,79 @@ def inspect(dtb: dict[str, str], kernel: dict[str, str]) -> dict:
     }
 
 
+def inspect_rootfs_artifacts(system: dict[str, str], initrd: dict[str, str],
+                             bundle: dict[str, str], fit: dict[str, str]) -> dict:
+    """Check source/effective artifacts, not the existence of deployed images.
+
+    A standalone EROFS file and `persist` UBI volume are insufficient evidence
+    for a bootable root device. Refuse a silently activated flash layout.
+    """
+    if (system.get('C2A_SYSTEM_IMAGE') != 'c2a-system-image' or
+            system.get('C2A_ROOTFS_FSTYPE') != 'ubi' or
+            system.get('UBI_VOLNAME') != 'persist' or
+            'ubi' not in system.get('IMAGE_FSTYPES', '').split()):
+        raise ContractError('unexpected system image / UBI persistence type')
+    if ('erofs-lz4hc' not in initrd.get('IMAGE_FSTYPES', '').split() or
+            initrd.get('INITRAMFS_IMAGE') != ''):
+        raise ContractError('standalone EROFS image contract missing')
+    if (fit.get('INITRAMFS_IMAGE') != '' or
+            fit.get('C2A_BOOTARGS') != 'quiet'):
+        raise ContractError('FIT cannot claim EROFS initramfs or unverified root=')
+    if (bundle.get('C2A_USE_FITIMAGE') != '1' or
+            bundle.get('C2A_WIC_INITRAMFS_EXT') != 'erofs-lz4hc'):
+        raise ContractError('FIT / standalone EROFS bundling contract drift')
+    if any(x.get('C2A_FLASH_PARTITIONS') for x in (system, bundle)) or any(
+            x.get('C2A_OTA_PARTITIONS') for x in (system, bundle)):
+        raise ContractError('unexpected unreviewed NAND flash / OTA partition map')
+    artifacts: dict[str, tuple[str, str]] = {}
+    for item in bundle.get('C2A_BUNDLE_ARTIFACTS', '').split():
+        fields = item.split(',')
+        if len(fields) != 3:
+            raise ContractError('malformed artifact bundle entry')
+        source, name, needed = fields
+        if name in artifacts or needed not in ('0', '1'):
+            raise ContractError('duplicate or unexpected artifact inclusion flag')
+        artifacts[name] = (source, needed)
+    for suffix, enabled in (('.fitImage', '1'), ('.initrd.bin', '1'),
+                            ('.c2aflash', '0'), ('.c2aota', '0'), ('.wic', '0')):
+        matched = [(name, source, required) for name, (source, required) in artifacts.items()
+                   if name == 'v851se-yunlian' + suffix]
+        if len(matched) != 1 or matched[0][2] != enabled:
+            raise ContractError(f'unexpected artifact bundle requirement for {suffix}')
+        if suffix == '.initrd.bin' and not matched[0][1].endswith(
+                '/c2a-initrd-image-v851se-yunlian.erofs-lz4hc'):
+            raise ContractError('standalone EROFS bundle source mismatch')
+    return {'status': 'PASS_EFFECTIVE_IMAGE_LAYOUT_ONLY',
+            'system_image_type': 'ubi', 'system_ubi_volume_name': 'persist',
+            'separate_readonly_image_type': 'erofs-lz4hc',
+            'fit_contains_initramfs': False,
+            'bundle_requires_separate_erofs': True,
+            'flash_image_bundle_enabled': False,
+            'external_erofs_partition_map_verified': False,
+            'rootfs_storage_location_verified': False,
+            'rootfs_bootability_verified': False,
+            'target_image_generated': False, 'flashable': False}
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--dtb-env', required=True, type=Path)
     parser.add_argument('--kernel-env', required=True, type=Path)
     parser.add_argument('--report', required=True, type=Path)
+    parser.add_argument('--system-env', type=Path)
+    parser.add_argument('--initrd-env', type=Path)
+    parser.add_argument('--bundle-env', type=Path)
+    parser.add_argument('--fit-env', type=Path)
     args = parser.parse_args()
     try:
         result = inspect(read_effective(args.dtb_env), read_effective(args.kernel_env))
+        media = (args.system_env, args.initrd_env, args.bundle_env, args.fit_env)
+        if any(media):
+            if not all(media):
+                raise ContractError('all four optional effective image environments are required')
+            result['image_layout'] = inspect_rootfs_artifacts(
+                read_effective(args.system_env), read_effective(args.initrd_env),
+                read_effective(args.bundle_env), read_effective(args.fit_env))
     except (OSError, UnicodeError, ContractError) as error:
         # Never echo or serialize full environment values or secret-bearing files.
         print(f'V851SE effective BitBake metadata FAILED: {error}', file=sys.stderr)

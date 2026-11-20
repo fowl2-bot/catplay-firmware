@@ -79,6 +79,13 @@ def check() -> None:
         require(option(base, key) == inherited, f'Inherited CONFIG_{key} changed unexpectedly')
         require(machine_option(machine, key) == board, f'Board CONFIG_{key} must be {board}')
 
+    # Do not let a reference defconfig switch compiler/linker mode unnoticed:
+    # production must resolve all of these under the pinned Clang+LLD toolchain.
+    for key in ('CC_IS_CLANG', 'AS_IS_LLVM', 'LD_IS_LLD', 'LTO',
+                'LTO_CLANG', 'LTO_CLANG_FULL'):
+        require(option(base, key) == 'y',
+                f'Pinned Clang/LLD full-LTO baseline requires CONFIG_{key}=y')
+
     for key in ('ARCH_SUNXI', 'ARM', 'CPU_V7', 'ARM_THUMB', 'AEABI',
                 'VFP', 'VFPv3', 'NEON', 'SYSFS', 'DEVTMPFS', 'DEVTMPFS_MOUNT',
                 'EROFS_FS', 'IPV6', 'MTD_SPI_NAND', 'MTD_UBI', 'SPI_SUN6I',

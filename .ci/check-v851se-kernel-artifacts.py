@@ -27,6 +27,15 @@ CMA_SIZE = 16 * 1024 * 1024  # provisional; resolved config check below
 REQUIRED = {
     'ARCH_SUNXI': 'y',
     'ARM': 'y',
+    # These describe the *actual target compiler*, not only ARM Kconfig options.
+    # GCC-based host-only olddefconfig would otherwise pass all board features
+    # while silently dropping the required LLVM full-LTO kernel build policy.
+    'CC_IS_CLANG': 'y',
+    'AS_IS_LLVM': 'y',
+    'LD_IS_LLD': 'y',
+    'LTO': 'y',
+    'LTO_CLANG': 'y',
+    'LTO_CLANG_FULL': 'y',
     'CPU_V7': 'y',
     'ARM_THUMB': 'y',
     'AEABI': 'y',

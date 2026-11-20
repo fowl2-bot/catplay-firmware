@@ -58,6 +58,19 @@ class KernelArtifactTests(unittest.TestCase):
                     self.run_contract()
                 self.config.write_text(original)
 
+    def test_gcc_or_non_lto_build_cannot_masquerade_as_clang_target(self):
+        # A host GCC olddefconfig can retain the board features while pruning
+        # the full LTO policy. That output must not count as a target build.
+        for symbol in ('CC_IS_CLANG', 'AS_IS_LLVM', 'LD_IS_LLD', 'LTO',
+                       'LTO_CLANG', 'LTO_CLANG_FULL'):
+            with self.subTest(symbol=symbol):
+                original = self.config.read_text()
+                self.config.write_text(original.replace(f'CONFIG_{symbol}=y',
+                                                    f'# CONFIG_{symbol} is not set'))
+                with self.assertRaisesRegex(AssertionError, f'CONFIG_{symbol}'):
+                    self.run_contract()
+                self.config.write_text(original)
+
     def test_wrong_mmc_symbol_fails(self):
         self.config.write_text(self.config.read_text().replace('CONFIG_MMC_SUNXI=y',
                                                                'CONFIG_MMC_SUNXI=m'))

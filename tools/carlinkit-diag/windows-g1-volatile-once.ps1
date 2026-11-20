@@ -272,7 +272,7 @@ if(-not $original -or $original -eq $TargetProfile){throw 'Home profile unknown 
 if(-not ((netsh wlan show profiles | Out-String) -match [regex]::Escape($TargetProfile))){throw 'Saved dongle Wi-Fi profile missing'}
 VerifyUsbIpd
 Log "Validated home profile, dongle profile, target script and exact physical USB 1-2 identity/raw descriptors. mode=$(if($InspectOnly){'forensic-readonly'}elseif($Execute){'execute'}else{'dry-run'})"
-if(-not $Execute){Log 'Dry-run completed; no Wi-Fi, target or USB writes';exit 0}
+if(-not $Execute -and -not $InspectOnly){Log 'Dry-run completed; no Wi-Fi, target or USB writes';exit 0}
 $started=$false;$restored=$false;$launched=$false;$preflight=$false;$temporaryAdbd=$false;$stockReturn=$false
 try{
  $shell=(Get-Command pwsh.exe).Source

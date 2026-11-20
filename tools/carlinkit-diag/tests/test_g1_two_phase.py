@@ -24,6 +24,7 @@ class TwoPhaseUsbTest(unittest.TestCase):
         self.assertIn(' [switch]$InspectOnly,',ps)
         self.assertIn('READ_ONLY_TARGET_FORENSICS_COMPLETED_NO_GADGET_CHANGE',ps)
         self.assertIn('if($InspectOnly){',ps)
+        self.assertIn('if(-not $Execute -and -not $InspectOnly)',ps)
         self.assertLess(ps.index('if($InspectOnly){'),ps.index('TARGET_NATIVE_PROCESS_SUBMITTED'))
         self.assertIn('function CaptureTargetFailureTrace',ps)
         self.assertNotIn('if($proc.HasExited){return $false}',ps)

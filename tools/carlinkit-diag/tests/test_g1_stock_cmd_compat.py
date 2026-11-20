@@ -43,7 +43,7 @@ class StockCommandCompatibility(unittest.TestCase):
         self.assertIn('-WifiGuard',s)
         self.assertIn('GuardDelaySeconds=165',s)
         self.assertIn('RestoreHome $original',s)
-        self.assertIn("if(-not $Execute){Log 'Dry-run completed",s)
+        self.assertIn("if(-not $Execute -and -not $InspectOnly){Log 'Dry-run completed",s)
 
 
 if __name__ == '__main__':

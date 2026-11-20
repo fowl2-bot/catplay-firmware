@@ -164,3 +164,8 @@
 
 - From the actual pinned+patched Linux 7.2.13 source, disposable host GCC12 `ARCH=arm olddefconfig` **PASS** using private GNU Flex/Bison/M4. V851SE base config plus five known overrides resolved all **52/52 existing board features**, including CMA 16 MiB, SDIO, AIC BT, MUSB gadget, EROFS, NAND and I2C. **Not production target `.config`: host GCC intentionally sets `CC_IS_GCC=y`, `LTO_NONE=y`, removes Clang/LLD/full-LTO symbols.**
 - Discovered that previous target artifact checker would **incorrectly accept** this GCC/no-LTO config. Added six required actual Clang/LLVM/LLD/full-LTO Kconfig flags, plus source baseline and negative tests. The same host-generated config is now **correctly rejected**; all 6 configuration, 47 artifact, 23 gadget ABI, 8 DTB tests PASS. No target compile claim. This change protects integration's eventual ARM Clang ABI gate.
+
+## 2026-11-20 ~20:13 AEDT — incremental native LLVM run 728/2576 further steps
+
+- Guarded **`llvm-native 22.1.3:do_compile` still in progress**. Reused existing Ninja cache (no full restart), added **728/2,576** compilation steps during next 1,780s single-job session; expected duration cutoff 143, **no compiler errors, no leftover workers**. Build cache intact, scratch ~12 GiB, `/data` ~141 GiB free, MemAvailable ~5.5 GiB, swap ~1.6 GiB, PSI ~0%. Actual target `.config`, Image, System.map, `.ko`, FIT remain missing.
+- Host GCC Kconfig smoke PASS 52 board flags but drops Clang/LTO. New `026573b` target checker correctly fails closed on this GCC input; `6+47+23+8` host tests pass. Resume single-job compiler under guard; no staging, system, peer or device operations.

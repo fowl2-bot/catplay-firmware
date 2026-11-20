@@ -17,6 +17,8 @@ $attached='1-2    05ac:12a8    Apple Mobile Device USB Composite Device    Attac
 $shared='1-2    05ac:12a8    Apple Mobile Device USB Composite Device    Shared (forced)'
 $wrongbus='1-7    05ac:12a8    Apple Mobile Device USB Composite Device    Attached'
 $badstate='1-2    05ac:12a8    Apple Mobile Device USB Composite Device    Not shared'
+if(-not (TestUsbIpdTargetLine ($attached+"`r`n"))){throw 'Native CRLF Attached baseline rejected'}
+if(-not (TestUsbIpdTargetLine ($shared+"`r`n"))){throw 'Native CRLF Shared baseline rejected'}
 if(-not (TestUsbIpdTargetLine $attached)){throw 'Attached baseline rejected'}
 if(-not (TestUsbIpdTargetLine $shared)){throw 'Shared forced baseline rejected'}
 if(TestUsbIpdTargetLine $wrongbus){throw 'Wrong physical bus accepted'}

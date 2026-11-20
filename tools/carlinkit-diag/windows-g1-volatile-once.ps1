@@ -143,7 +143,7 @@ function VerifyExactStockIdentity {
 # `Attached` to `Shared (forced)` while the same dongle is still forwarded to
 # WSL. Fail closed unless native PnP AND WSL's actual raw bytes agree.
 function TestUsbIpdTargetLine([string]$text){
- $matches=[regex]::Matches($text,'(?m)^[ \t]*1-2[ \t]+05ac:12a8[ \t]+.+?[ \t]+(Attached|Shared \(forced\))[ \t]*$',
+ $matches=[regex]::Matches($text,'(?m)^[ \t]*1-2[ \t]+05ac:12a8[ \t]+.+?[ \t]+(Attached|Shared \(forced\))[ \t\r]*$',
    [System.Text.RegularExpressions.RegexOptions]::CultureInvariant)
  $total=[regex]::Matches($text,'(?m)^[ \t]*[^ \t\r\n]+[ \t]+05ac:12a8[ \t]+',
    [System.Text.RegularExpressions.RegexOptions]::CultureInvariant)

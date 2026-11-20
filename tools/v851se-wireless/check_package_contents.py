@@ -12,6 +12,7 @@ import argparse
 import hashlib
 import json
 from typing import Callable
+from elf32_allocated_sections import ElfSectionError, allocated_fingerprint
 from pathlib import Path
 import re
 import sys
@@ -151,6 +152,7 @@ def inspect_packages(
     root: Path,
     nvram_reference: Path | None = None,
     module_reader: Callable[[Path], tuple[str, str]] = module_elf_metadata,
+    fingerprint_reader: Callable[[Path], tuple] = allocated_fingerprint,
 ) -> dict:
     index = index_exports(root)
     if not index:
@@ -229,8 +231,15 @@ def inspect_packages(
         # loadable .ko may differ byte-for-byte from ${D} without indicating
         # corruption. Keep firmware/NVRAM exact-byte checks unchanged, but
         # require ELF32/ARM + identical vermagic/dependencies if stripped.
-        if before != after and module_reader(installed) != module_reader(packaged):
-            raise PackageError(f"module {name}: packaged ELF ABI differs from compiled install")
+        if before != after:
+            if module_reader(installed) != module_reader(packaged):
+                raise PackageError(f"module {name}: packaged ELF ABI differs from compiled install")
+            try:
+                same_loadable = fingerprint_reader(installed) == fingerprint_reader(packaged)
+            except (ElfSectionError, OSError) as exc:
+                raise PackageError(f"module {name}: cannot verify stripped ELF loadable sections: {exc}") from exc
+            if not same_loadable:
+                raise PackageError(f"module {name}: stripped package differs in allocated sections or runtime relocations")
         modules.append({
             "name": name,
             "bytes": packaged.stat().st_size,
@@ -238,6 +247,7 @@ def inspect_packages(
             "installed_sha256": before,
             "stripped_or_changed": before != after,
             "abi_compared": before != after,
+            "loadable_sections_compared": before != after,
         })
     return {
         "machine": "v851se-yunlian", "package_qa": "offline fileset and split contents",

@@ -4,6 +4,7 @@ import tempfile
 import unittest
 
 from check_package_contents import D80_FIRMWARE, D80_CONFIG, KERNEL_MODULES, PackageError, inspect_packages
+from test_elf32_allocated_sections import make_elf
 
 
 class PackageContentsTest(unittest.TestCase):
@@ -175,11 +176,13 @@ class PackageContentsTest(unittest.TestCase):
         def inspector(path):
             observed.append(path)
             return "7.2.13 ARMv7 p2v8", ""
-        report = inspect_packages(self.root, module_reader=inspector)
+        report = inspect_packages(self.root, module_reader=inspector,
+                                  fingerprint_reader=lambda _: (("identical-loadable-sections",), ()))
         self.assertEqual(2, len(observed))
         bsp = next(row for row in report["kernel_modules"] if row["name"] == "aic8800_bsp.ko")
         self.assertTrue(bsp["stripped_or_changed"])
         self.assertTrue(bsp["abi_compared"])
+        self.assertTrue(bsp["loadable_sections_compared"])
         self.assertNotEqual(bsp["sha256"], bsp["installed_sha256"])
 
     def test_module_debug_stripping_rejects_changed_modinfo(self):
@@ -189,6 +192,45 @@ class PackageContentsTest(unittest.TestCase):
             return ("7.2.13 ARMv7 p2v8", "") if path.name == "aic8800_bsp.ko" and "image" in path.parts else ("7.2.12 ARMv7 p2v8", "")
         with self.assertRaisesRegex(PackageError, "packaged ELF ABI differs"):
             inspect_packages(self.root, module_reader=inspector)
+
+    def test_module_debug_stripping_rejects_modified_code_or_relocations(self):
+        target = self.root / "tmp/work/v851se-linux/aic8800/git/packages-split/kernel-module-aic8800-bsp-7.2.13/lib/modules/7.2.13/extra/aic8800_bsp.ko"
+        target.write_bytes(b"synthetic-stripped-module")
+        with self.assertRaisesRegex(PackageError, "allocated sections or runtime relocations"):
+            inspect_packages(
+                self.root,
+                module_reader=lambda _: ("7.2.13 ARMv7 p2v8", ""),
+                fingerprint_reader=lambda p: (("modified",), ()) if p == target else (("original",), ()),
+            )
+
+    def test_actual_elf32_strip_debug_change_passes_section_identity(self):
+        base = self.root / "tmp/work/v851se-linux/aic8800/git"
+        original = base / "image/lib/modules/7.2.13/extra/aic8800_bsp.ko"
+        packaged = base / "packages-split/kernel-module-aic8800-bsp-7.2.13/lib/modules/7.2.13/extra/aic8800_bsp.ko"
+        original.write_bytes(make_elf(debug=b"realistic fake dwarf"))
+        packaged.write_bytes(make_elf(debug=None))
+        report = inspect_packages(self.root, module_reader=lambda _: ("7.2.13 ARMv7 p2v8", ""))
+        bsp = next(row for row in report["kernel_modules"] if row["name"] == "aic8800_bsp.ko")
+        self.assertTrue(bsp["stripped_or_changed"])
+        self.assertTrue(bsp["loadable_sections_compared"])
+
+    def test_actual_elf32_strip_debug_with_modified_code_fails(self):
+        base = self.root / "tmp/work/v851se-linux/aic8800/git"
+        original = base / "image/lib/modules/7.2.13/extra/aic8800_bsp.ko"
+        packaged = base / "packages-split/kernel-module-aic8800-bsp-7.2.13/lib/modules/7.2.13/extra/aic8800_bsp.ko"
+        original.write_bytes(make_elf(debug=b"private dwarf"))
+        packaged.write_bytes(make_elf(debug=None, text=b"ABCD"))
+        with self.assertRaisesRegex(PackageError, "allocated sections or runtime relocations"):
+            inspect_packages(self.root, module_reader=lambda _: ("7.2.13 ARMv7 p2v8", ""))
+
+    def test_actual_elf32_strip_debug_with_changed_relocation_fails(self):
+        base = self.root / "tmp/work/v851se-linux/aic8800/git"
+        original = base / "image/lib/modules/7.2.13/extra/aic8800_bsp.ko"
+        packaged = base / "packages-split/kernel-module-aic8800-bsp-7.2.13/lib/modules/7.2.13/extra/aic8800_bsp.ko"
+        original.write_bytes(make_elf(debug=b"private dwarf"))
+        packaged.write_bytes(make_elf(debug=None, symbol="different_symbol"))
+        with self.assertRaisesRegex(PackageError, "allocated sections or runtime relocations"):
+            inspect_packages(self.root, module_reader=lambda _: ("7.2.13 ARMv7 p2v8", ""))
 
     def test_module_debug_stripping_rejects_invalid_elf(self):
         target = self.root / "tmp/work/v851se-linux/aic8800/git/packages-split/kernel-module-aic8800-bsp-7.2.13/lib/modules/7.2.13/extra/aic8800_bsp.ko"

@@ -3,6 +3,7 @@
 # Host Wi-Fi guard is a separate Windows process. On-target watchdog is separate.
 param(
  [switch]$Execute,
+ [switch]$InspectOnly,
  [switch]$WifiGuard,
  [string]$RunId,
  [string]$HomeProfile,
@@ -70,6 +71,122 @@ function RunAdb([string]$arguments,[int]$timeoutMs=7000){
   $errorOutput=$p.StandardError.ReadToEnd()
   return @{code=$p.ExitCode;output=($output+$errorOutput)}
  }catch{return @{code=-2;output='execution-error'}}finally{$p.Dispose()}
+}
+function CaptureFailedStage([hashtable]$result) {
+ # Store exact ADB diagnostic privately on Windows. Never write its raw bytes
+ # to Git or main logs (device paths or identifiers may be present).
+ $code=[int]$result.code
+ $raw=[string]$result.output
+ if($raw.Length -gt 8192){$raw=$raw.Substring(0,8192)}
+ $private=Join-Path $root ("g1-$RunId-adb-push-error.private.txt")
+ [System.IO.File]::WriteAllText($private,$raw)
+ Log "RAM_STAGING_FAILED_ADB_CODE=$code`_OUTPUT_CHARS=$($raw.Length)`_WIN_SOURCE_PRESENT=$(Test-Path -LiteralPath $TargetScript)`_SOURCE_BYTES=$((Get-Item -LiteralPath $TargetScript).Length)"
+}
+function StartNativeTargetProcess {
+ # Windows-local tracked process, no shell background '&'/quoting ambiguity.
+ # Actual target start MUST be independently acknowledged by a RAM marker.
+ $proc=[System.Diagnostics.Process]::new()
+ $proc.StartInfo.FileName=$adb
+ $proc.StartInfo.UseShellExecute=$false
+ $proc.StartInfo.CreateNoWindow=$true
+ $proc.StartInfo.RedirectStandardOutput=$true
+ $proc.StartInfo.RedirectStandardError=$true
+ foreach($a in @('-s',$device,'shell','/usr/bin/setsid','/bin/sh',$remote,'start')){
+  $proc.StartInfo.ArgumentList.Add($a)
+ }
+ try { $null=$proc.Start(); return $proc }
+ catch { $proc.Dispose(); throw 'Native ADB target launch could not start' }
+}
+function CaptureNativeTargetProcessDiagnostic([System.Diagnostics.Process]$proc){
+ if($null -eq $proc){return}
+ try{
+  if($proc.HasExited){
+   $stdout=$proc.StandardOutput.ReadToEnd()
+   $stderr=$proc.StandardError.ReadToEnd()
+   if($stdout.Length -gt 8192){$stdout=$stdout.Substring(0,8192)}
+   if($stderr.Length -gt 8192){$stderr=$stderr.Substring(0,8192)}
+   [System.IO.File]::WriteAllText((Join-Path $root "g1-$RunId-native-target-stdout.private.txt"),$stdout)
+   [System.IO.File]::WriteAllText((Join-Path $root "g1-$RunId-native-target-stderr.private.txt"),$stderr)
+   Log "NATIVE_TARGET_PROCESS_EXIT=$($proc.ExitCode)_STDOUT_CHARS=$($stdout.Length)_STDERR_CHARS=$($stderr.Length)"
+  }else{
+   Log 'NATIVE_TARGET_PROCESS_STILL_RUNNING_UNVERIFIED'
+  }
+ }catch{Log 'NATIVE_TARGET_PROCESS_DIAGNOSTIC_UNAVAILABLE'}
+}
+function WaitForTargetArmed([System.Diagnostics.Process]$proc){
+ # `setsid` is a separate, stock BusyBox utility and may intentionally fork;
+ # the Windows adb launcher PID exiting does NOT imply its target child died.
+ # Confirm exact RAM marker over TCP ADB. Never treat a process exit as proof.
+ $deadline=[DateTime]::UtcNow.AddSeconds(30)
+ do{
+  $check=RunAdb "-s $device shell /bin/cat /tmp/catplay-volatile-g1-once/armed" 2200
+  if($check.code -eq 0 -and $check.output.Trim() -ceq 'ARMED'){
+   return $true
+  }
+  Start-Sleep -Milliseconds 500
+ }while([DateTime]::UtcNow -lt $deadline)
+ return $false
+}
+function CaptureTargetFailureTrace {
+ # Private Windows-only evidence; never print secrets from shell or device.
+ # Read-only on target. Small fixed whitelist, bounded timeouts and log size.
+ foreach($request in @(
+   @{name='target_runtime_log';path='/tmp/catplay-volatile-g1-once/log'},
+   @{name='target_watchdog_log';path='/tmp/catplay-volatile-g1-once/watchdog.log'},
+   @{name='target_arm_marker';path='/tmp/catplay-volatile-g1-once/armed'},
+   @{name='old_shell_launch_error';path='/tmp/catplay-g1-launch.err'}
+ )) {
+  $trace=RunAdb ("-s {0} shell /bin/cat {1}" -f $device,$request.path) 2500
+  $text=if($trace.output.Length -gt 8192){$trace.output.Substring(0,8192)}else{$trace.output}
+  $private=Join-Path $root ("g1-{0}-{1}.private.txt" -f $RunId,$request.name)
+  [System.IO.File]::WriteAllText($private,$text)
+  Log ("TARGET_FORENSIC_{0}_ADB_CODE={1}_BYTES={2}" -f $request.name,$trace.code,$text.Length)
+ }
+}
+function CaptureTargetMemorySnapshot {
+ # Read-only target stock-kernel diagnostics. Keep full procfs output PRIVATE
+ # on Windows; expose only fixed whitelist counters in the main run log.
+ # Avoid /proc/slabinfo and full dmesg here: large outputs may fill the
+ # Windows child-process pipe before its bounded WaitForExit completes.
+ $requests=@(
+  @{name='meminfo'; path='/proc/meminfo'},
+  @{name='buddyinfo'; path='/proc/buddyinfo'},
+  @{name='vmstat'; path='/proc/vmstat'},
+  @{name='zoneinfo'; path='/proc/zoneinfo'},
+  @{name='stock_udc'; path='/sys/kernel/config/usb_gadget/sunxi/UDC'},
+  @{name='vm_min_free_kbytes'; path='/proc/sys/vm/min_free_kbytes'},
+  @{name='proc_mounts'; path='/proc/mounts'}
+ )
+ foreach($request in $requests){
+  $probe=RunAdb ("-s {0} shell /bin/cat {1}" -f $device,$request.path) 3500
+  $raw=[string]$probe.output
+  if($raw.Length -gt 8192){$raw=$raw.Substring(0,8192)}
+  $private=Join-Path $root ("g1-{0}-kernel-{1}.private.txt" -f $RunId,$request.name)
+  [System.IO.File]::WriteAllText($private,$raw)
+  Log ("TARGET_KERNEL_{0}_ADB_CODE={1}_CHARS={2}" -f $request.name,$probe.code,$raw.Length)
+  if($request.name -eq 'meminfo' -and $probe.code -eq 0){
+   $map=@{}
+   foreach($line in ($raw -split "`n")){
+    if($line -match '^(MemTotal|MemFree|MemAvailable|Cached|Slab|SReclaimable|SUnreclaim|CmaTotal|CmaFree):\s*(\d+)\s+kB'){
+     $map[$Matches[1]]=[long]$Matches[2]
+    }
+   }
+   foreach($key in @('MemTotal','MemFree','MemAvailable','Cached','Slab','CmaTotal','CmaFree')){
+    if($map.ContainsKey($key)){Log ("TARGET_MEMORY_{0}_KB={1}" -f $key,$map[$key])}
+   }
+  }
+ }
+}
+function SendSingleGo {
+ # ADB push one ASCII token avoids remote sh quoting or applet dependencies.
+ $token=Join-Path $root "g1-$RunId-go.token"
+ try {
+  [System.IO.File]::WriteAllBytes($token,[System.Text.Encoding]::ASCII.GetBytes("GO`n"))
+  $result=RunAdb ("-s {0} push `"{1}`" /tmp/catplay-volatile-g1-once/go" -f $device,$token) 7500
+  return ($result.code -eq 0)
+ }finally{
+  Remove-Item -LiteralPath $token -Force -ErrorAction SilentlyContinue
+ }
 }
 function CgiStartAdbd {
  $uri="http://$ip/cgi-bin/submition.cgi?filename=a;adbd&"
@@ -215,8 +332,8 @@ $original=WlanProfile
 if(-not $original -or $original -eq $TargetProfile){throw 'Home profile unknown or already on dongle Wi-Fi'}
 if(-not ((netsh wlan show profiles | Out-String) -match [regex]::Escape($TargetProfile))){throw 'Saved dongle Wi-Fi profile missing'}
 VerifyUsbIpd
-Log "Validated home profile, dongle profile, target script and exact physical USB 1-2 identity/raw descriptors. mode=$(if($Execute){'execute'}else{'dry-run'})"
-if(-not $Execute){Log 'Dry-run completed; no Wi-Fi, target or USB writes';exit 0}
+Log "Validated home profile, dongle profile, target script and exact physical USB 1-2 identity/raw descriptors. mode=$(if($InspectOnly){'forensic-readonly'}elseif($Execute){'execute'}else{'dry-run'})"
+if(-not $Execute -and -not $InspectOnly){Log 'Dry-run completed; no Wi-Fi, target or USB writes';exit 0}
 $started=$false;$restored=$false;$launched=$false;$preflight=$false;$temporaryAdbd=$false;$stockReturn=$false
 try{
  $shell=(Get-Command pwsh.exe).Source
@@ -249,22 +366,52 @@ try{
  $state=RunAdb "-s $device get-state" 4500
  if($state.code -ne 0 -or $state.output.Trim() -ne 'device'){throw 'TCP ADB device state not ready'}
  Log 'TCP ADB device ready'
+ if($InspectOnly){
+  # Capture current stock memory/allocator state without creating a gadget.
+  CaptureTargetMemorySnapshot
+  # Previous run's RAM trace before any new start, cleanup, or UDC change.
+  CaptureTargetFailureTrace
+  Log 'READ_ONLY_TARGET_FORENSICS_COMPLETED_NO_GADGET_CHANGE'
+  $stockReturn=$true
+  $preflight=$true
+  return
+ }
  $push=RunAdb ("-s {0} push `"{1}`" {2}" -f $device,$TargetScript,$remote) 9000
- if($push.code -ne 0){throw 'Failed to stage RAM-only target script'}
+ if($push.code -ne 0){
+  CaptureFailedStage $push
+  throw 'Failed to stage RAM-only target script: no gadget/UDC changes'
+ }
  $chk=RunAdb "-s $device shell sh $remote preflight" 7000
  if($chk.output -notmatch 'V851SE_G1_PREFLIGHT_OK'){
   Log "Target preflight refused: $($chk.output.Trim() -replace '[^A-Za-z0-9_\-]','')"
+  CaptureTargetFailureTrace
   throw 'Target stock UDC/FFS/tmpfs/daemon preflight failed (no USB change)'
  }
  $preflight=$true
  Log 'Target preflight PASS: stock kernel, sole owner, tmpfs, single daemon and tools'
+ # This is still read-only: exercise exact target BusyBox setsid + ash as
+ # native Windows ADB would, before invoking the state-changing start mode.
+ $setsidChk=RunAdb "-s $device shell /usr/bin/setsid /bin/sh $remote preflight" 8500
+ Log "EXACT_STOCK_SETSID_PREFLIGHT_EXIT=$($setsidChk.code)_TOKEN_PRESENT=$($setsidChk.output -match 'V851SE_G1_PREFLIGHT_OK')"
+ if($setsidChk.code -ne 0 -or $setsidChk.output -notmatch 'V851SE_G1_PREFLIGHT_OK'){
+  throw 'Exact target setsid shell preflight failed: NO GADGET CHANGE'
+ }
  VerifyUsbIpd
- # Remote script is launched via absolute-path stock BusyBox setsid into /tmp
- # 38-second watchdog; host remains responsible for observing recovery.
- $launchArgs=('-s {0} shell "/usr/bin/setsid /bin/sh {1} start >/tmp/catplay-g1-launch.log 2>{2} < /dev/null &' -f $device,$remote,'/tmp/catplay-g1-launch.err') + '"'
- $launch=RunAdb $launchArgs 3000
+ # Launch directly through Windows ADB as a separately tracked native
+ # process. Keep it alive while target arms; do NOT infer from ADB exit code.
+ $targetProc=StartNativeTargetProcess
  $launched=$true
- Log "Single target volatile trial launch attempted, adb-status=$($launch.code). This is not proof of execution"
+ Log 'TARGET_NATIVE_PROCESS_SUBMITTED'
+ $armed=WaitForTargetArmed $targetProc
+ Log "TARGET_ARMED_MARKER_OBSERVED=$armed"
+ if(-not $armed){
+  CaptureNativeTargetProcessDiagnostic $targetProc
+  CaptureTargetFailureTrace
+  throw 'Target did not acknowledge armed state after bounded marker polling: NO GO/UDC handoff'
+ }
+ VerifyUsbIpd
+ if(-not (SendSingleGo)){throw 'Target GO token push failed: no confirmed UDC handoff'}
+ Log 'SINGLE_GO_TOKEN_PUSHED_AFTER_HOST_AND_TARGET_ACK'
  $begin=[DateTime]::UtcNow
  for($n=1;$n -le 9;$n++){
   Start-Sleep -Seconds 5

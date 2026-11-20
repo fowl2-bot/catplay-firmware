@@ -15,6 +15,16 @@ LOG=$T/log
 mode=${1:-invalid}
 log() { printf '%s %s\n' "$(date +%H:%M:%S)" "$*" >> "$LOG"; }
 readattr() { cat "$1" 2>/dev/null; }
+# Diagnostic-only snapshot in the same volatile private RAM log. A configfs
+# -ENOMEM may be either true RAM pressure or an allocation failure/limit;
+# use actual kernel counters rather than assuming the errno means low free RAM.
+mem_snapshot() {
+ log "MEMORY_SNAPSHOT_$1"
+ grep -E '^(MemTotal|MemFree|MemAvailable|Buffers|Cached|Slab|SReclaimable|SUnreclaim|CmaTotal|CmaFree):' /proc/meminfo >> "$LOG" 2>/dev/null || :
+ if [ -r /proc/buddyinfo ]; then
+  cat /proc/buddyinfo >> "$LOG" 2>/dev/null || :
+ fi
+}
 preflight() {
  # Exact stock rootfs does not provide an `id` applet. Use procfs,
  # required for Linux, without executing a nonexistent utility.
@@ -95,13 +105,28 @@ case "$mode" in
   fi
   exit 0 ;;
  start)
-  preflight || exit 51
-  (umask 077; mkdir "$T") || exit 52
+  preflight; code=$?
+  if [ "$code" -ne 0 ]; then
+   printf 'V851SE_G1_START_PREFLIGHT_FAIL_%s\n' "$code"
+   exit 51
+  fi
+  (umask 077; mkdir "$T") || { echo V851SE_G1_START_TMP_MKDIR_FAIL; exit 52; }
   log START
   # Abort or prepare failure: best effort restore and selective cleanup.
   trap 'code=$?; if [ "$code" -ne 0 ]; then log "ABORT_CODE_$code"; restore && cleanup || log MANUAL_REPLUG_MAY_BE_NEEDED; fi' EXIT
   # All changes below are in configfs, devtmpfs, or verified tmpfs /tmp.
-  mkdir "$G" || exit 53
+  mem_snapshot BEFORE_G1_MKDIR
+  mkdir "$G" || {
+   log G1_MKDIR_FAILED
+   mem_snapshot AFTER_G1_MKDIR_FAILURE
+   # Stock rootfs /bin/dmesg symlink was verified in the pinned SquashFS.
+   # Keep last kernel messages bounded (2 KiB), logged only in private RAM.
+   /bin/dmesg -s 2048 >> "$LOG" 2>&1 || log DMESG_UNAVAILABLE
+   # Native Windows ADB captures stdout privately; this survives a later
+   # TCP adbd disconnect even if the target RAM log becomes unreachable.
+   /bin/cat "$LOG"
+   exit 53
+  }
   printf '%s\n' 0x18d1 > "$G/idVendor" || exit 54
   printf '%s\n' 0xD002 > "$G/idProduct" || exit 55
   mkdir "$G/strings/0x409" || exit 56
@@ -119,6 +144,22 @@ case "$mode" in
   [ "$(readattr "$S/UDC")" = "$U" ] || exit 63
   [ "$(readattr "$G/UDC")" = '' ] || exit 64
   log PREPARED_UNBOUND
+  # Two-phase host/target agreement: no UDC unbind or daemon restart until
+  # Windows has observed the target process's armed marker and sent GO.
+  printf '%s\n' ARMED > "$T/armed" || exit 68
+  log TARGET_ARMED_WAIT_GO
+  go=0
+  n=0
+  while [ "$n" -lt 75 ]; do
+   if [ -r "$T/go" ] && [ "$(/bin/cat "$T/go")" = GO ]; then
+    go=1
+    break
+   fi
+   sleep 1
+   n=$((n+1))
+  done
+  if [ "$go" -ne 1 ]; then log GO_NOT_RECEIVED; exit 69; fi
+  log GO_ACCEPTED
   # Arm separate target-process recovery before changing sole UDC ownership.
   /usr/bin/setsid /bin/sh "$0" restore > "$T/watchdog.log" 2>&1 < /dev/null &
   wpid=$!

@@ -30,7 +30,7 @@ class StockCommandCompatibility(unittest.TestCase):
 
     def test_windows_driver_has_detached_guard_and_compatible_launcher(self):
         s=(ROOT/'windows-g1-volatile-once.ps1').read_text()
-        self.assertIn('shell "/usr/bin/setsid /bin/sh {1} start',s)
+        self.assertIn("'shell','/usr/bin/setsid','/bin/sh',$remote,'start'",s)
         self.assertNotIn('nohup sh',s)
         self.assertIn('function TestUsbIpdTargetLine',s)
         self.assertIn('function TestStockDescriptorBytesViaWsl',s)
@@ -43,7 +43,7 @@ class StockCommandCompatibility(unittest.TestCase):
         self.assertIn('-WifiGuard',s)
         self.assertIn('GuardDelaySeconds=165',s)
         self.assertIn('RestoreHome $original',s)
-        self.assertIn("if(-not $Execute){Log 'Dry-run completed",s)
+        self.assertIn("if(-not $Execute -and -not $InspectOnly){Log 'Dry-run completed",s)
 
 
 if __name__ == '__main__':

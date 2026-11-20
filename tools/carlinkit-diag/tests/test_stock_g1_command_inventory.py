@@ -69,7 +69,7 @@ class StockInventoryTests(unittest.TestCase):
         self.assertIn('/usr/bin/killall adbd',s)
         self.assertIn('/usr/bin/setsid /bin/sh "$0" restore',s)
         self.assertIn('ADB_TRANSPORT_PORT=5555 /usr/bin/setsid /bin/adbd -D',s)
-        self.assertIn('shell "/usr/bin/setsid /bin/sh {1} start',w)
+        self.assertIn("'shell','/usr/bin/setsid','/bin/sh',$remote,'start'",w)
         self.assertNotIn('command -v setsid',s)
 
 

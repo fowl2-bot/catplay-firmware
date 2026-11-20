@@ -1,0 +1,71 @@
+"""Assert safety gating for one target-acknowledged volatile USB handoff."""
+from pathlib import Path
+import unittest
+
+ROOT=Path(__file__).resolve().parents[1]
+
+class TwoPhaseUsbTest(unittest.TestCase):
+    def test_target_go_protects_sole_udc(self):
+        shell=(ROOT/'ondevice-g1-volatile-once.sh').read_text()
+        start=shell.index(' start)')
+        body=shell[start:]
+        self.assertLess(body.index('ARMED > "$T/armed"'),body.index('GO_ACCEPTED'))
+        self.assertLess(body.index('GO_ACCEPTED'),body.index('SUNXI_UNBOUND'))
+        self.assertLess(body.index('WATCHDOG_ARMED'),body.index('SUNXI_UNBOUND'))
+        self.assertIn('if [ "$go" -ne 1 ]; then log GO_NOT_RECEIVED; exit 69; fi',body)
+        self.assertIn('while [ "$n" -lt 75 ]; do',body)
+        self.assertIn('sleep 38',shell)
+        self.assertIn('mem_snapshot BEFORE_G1_MKDIR',shell)
+        self.assertIn('mem_snapshot AFTER_G1_MKDIR_FAILURE',shell)
+        self.assertIn('/bin/dmesg -s 2048',shell)
+        self.assertIn('/bin/cat "$LOG"',shell)
+        self.assertLess(shell.index('mem_snapshot AFTER_G1_MKDIR_FAILURE'),shell.index('/bin/cat "$LOG"'))
+        self.assertIn('/proc/meminfo',shell)
+        self.assertIn('/proc/buddyinfo',shell)
+        self.assertLess(shell.index('mem_snapshot BEFORE_G1_MKDIR'),shell.index('log G1_MKDIR_FAILED'))
+        self.assertNotIn('rm -rf',shell)
+
+    def test_windows_waits_for_real_ack_and_verified_usb_before_go(self):
+        ps=(ROOT/'windows-g1-volatile-once.ps1').read_text()
+        self.assertIn('function StartNativeTargetProcess',ps)
+        self.assertIn('function WaitForTargetArmed',ps)
+        self.assertIn(' [switch]$InspectOnly,',ps)
+        self.assertIn('READ_ONLY_TARGET_FORENSICS_COMPLETED_NO_GADGET_CHANGE',ps)
+        self.assertIn('if($InspectOnly){',ps)
+        self.assertIn('if(-not $Execute -and -not $InspectOnly)',ps)
+        self.assertLess(ps.index('if($InspectOnly){'),ps.index('TARGET_NATIVE_PROCESS_SUBMITTED'))
+        self.assertIn('function CaptureTargetMemorySnapshot',ps)
+        for name in ('meminfo','buddyinfo','vmstat','zoneinfo','stock_udc','vm_min_free_kbytes','proc_mounts'):
+            self.assertIn(f"name='{name}'",ps)
+        self.assertIn('TARGET_MEMORY_{0}_KB=',ps)
+        self.assertIn('CaptureTargetMemorySnapshot',ps)
+        self.assertIn('g1-{0}-kernel-{1}.private.txt',ps)
+        self.assertLess(ps.index('CaptureTargetMemorySnapshot\n  # Previous'), ps.index('TARGET_NATIVE_PROCESS_SUBMITTED'))
+        self.assertIn('function CaptureFailedStage',ps)
+        self.assertIn('g1-$RunId-adb-push-error.private.txt',ps)
+        self.assertIn('RAM_STAGING_FAILED_ADB_CODE=',ps)
+        self.assertIn('CaptureFailedStage $push',ps)
+        self.assertLess(ps.index('CaptureFailedStage $push'),ps.index('TARGET_NATIVE_PROCESS_SUBMITTED'))
+        self.assertIn('no gadget/UDC changes',ps)
+        self.assertIn('function CaptureNativeTargetProcessDiagnostic',ps)
+        self.assertIn('EXACT_STOCK_SETSID_PREFLIGHT_EXIT=',ps)
+        self.assertIn('NATIVE_TARGET_PROCESS_EXIT=',ps)
+        self.assertIn('AddSeconds(30)',ps)
+        self.assertIn('while([DateTime]::UtcNow -lt $deadline)',ps)
+        self.assertIn('V851SE_G1_START_PREFLIGHT_FAIL_', (ROOT/'ondevice-g1-volatile-once.sh').read_text())
+        self.assertLess(ps.index('EXACT_STOCK_SETSID_PREFLIGHT_EXIT='),ps.index('TARGET_NATIVE_PROCESS_SUBMITTED'))
+        self.assertIn('function CaptureTargetFailureTrace',ps)
+        self.assertNotIn('if($proc.HasExited){return $false}',ps)
+        self.assertIn('CaptureTargetFailureTrace',ps)
+        self.assertLess(ps.index('if(-not $armed){'),ps.index("throw 'Target did not acknowledge armed state"))
+        self.assertIn('function SendSingleGo',ps)
+        self.assertIn("$check.output.Trim() -ceq 'ARMED'",ps)
+        after=ps[ps.index("Log 'TARGET_NATIVE_PROCESS_SUBMITTED'"):]
+        self.assertLess(after.index('WaitForTargetArmed'),after.index('VerifyUsbIpd'))
+        self.assertLess(after.index('VerifyUsbIpd'),after.index('SendSingleGo'))
+        self.assertLess(after.index('SendSingleGo'),after.index('OBSERVE+'))
+        self.assertIn('GO`n',ps)
+        self.assertNotIn('shell "/usr/bin/setsid /bin/sh {1} start',ps)
+
+if __name__=='__main__':
+    unittest.main()

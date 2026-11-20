@@ -71,6 +71,43 @@ function RunAdb([string]$arguments,[int]$timeoutMs=7000){
   return @{code=$p.ExitCode;output=($output+$errorOutput)}
  }catch{return @{code=-2;output='execution-error'}}finally{$p.Dispose()}
 }
+function StartNativeTargetProcess {
+ # Windows-local tracked process, no shell background '&'/quoting ambiguity.
+ # Actual target start MUST be independently acknowledged by a RAM marker.
+ $proc=[System.Diagnostics.Process]::new()
+ $proc.StartInfo.FileName=$adb
+ $proc.StartInfo.UseShellExecute=$false
+ $proc.StartInfo.CreateNoWindow=$true
+ $proc.StartInfo.RedirectStandardOutput=$true
+ $proc.StartInfo.RedirectStandardError=$true
+ foreach($a in @('-s',$device,'shell','/usr/bin/setsid','/bin/sh',$remote,'start')){
+  $proc.StartInfo.ArgumentList.Add($a)
+ }
+ try { $null=$proc.Start(); return $proc }
+ catch { $proc.Dispose(); throw 'Native ADB target launch could not start' }
+}
+function WaitForTargetArmed([System.Diagnostics.Process]$proc){
+ for($i=0;$i -lt 23;$i++){
+  if($proc.HasExited){return $false}
+  $check=RunAdb "-s $device shell /bin/cat /tmp/catplay-volatile-g1-once/armed" 2200
+  if($check.code -eq 0 -and $check.output.Trim() -ceq 'ARMED'){
+   return $true
+  }
+  Start-Sleep -Seconds 1
+ }
+ return $false
+}
+function SendSingleGo {
+ # ADB push one ASCII token avoids remote sh quoting or applet dependencies.
+ $token=Join-Path $root "g1-$RunId-go.token"
+ try {
+  [System.IO.File]::WriteAllBytes($token,[System.Text.Encoding]::ASCII.GetBytes("GO`n"))
+  $result=RunAdb ("-s {0} push `"{1}`" /tmp/catplay-volatile-g1-once/go" -f $device,$token) 7500
+  return ($result.code -eq 0)
+ }finally{
+  Remove-Item -LiteralPath $token -Force -ErrorAction SilentlyContinue
+ }
+}
 function CgiStartAdbd {
  $uri="http://$ip/cgi-bin/submition.cgi?filename=a;adbd&"
  $req=[System.Net.HttpWebRequest][System.Net.WebRequest]::Create($uri)
@@ -259,12 +296,17 @@ try{
  $preflight=$true
  Log 'Target preflight PASS: stock kernel, sole owner, tmpfs, single daemon and tools'
  VerifyUsbIpd
- # Remote script is launched via absolute-path stock BusyBox setsid into /tmp
- # 38-second watchdog; host remains responsible for observing recovery.
- $launchArgs=('-s {0} shell "/usr/bin/setsid /bin/sh {1} start >/tmp/catplay-g1-launch.log 2>{2} < /dev/null &' -f $device,$remote,'/tmp/catplay-g1-launch.err') + '"'
- $launch=RunAdb $launchArgs 3000
+ # Launch directly through Windows ADB as a separately tracked native
+ # process. Keep it alive while target arms; do NOT infer from ADB exit code.
+ $targetProc=StartNativeTargetProcess
  $launched=$true
- Log "Single target volatile trial launch attempted, adb-status=$($launch.code). This is not proof of execution"
+ Log 'TARGET_NATIVE_PROCESS_SUBMITTED'
+ $armed=WaitForTargetArmed $targetProc
+ Log "TARGET_ARMED_MARKER_OBSERVED=$armed"
+ if(-not $armed){throw 'Target did not acknowledge armed state: NO GO/UDC handoff'}
+ VerifyUsbIpd
+ if(-not (SendSingleGo)){throw 'Target GO token push failed: no confirmed UDC handoff'}
+ Log 'SINGLE_GO_TOKEN_PUSHED_AFTER_HOST_AND_TARGET_ACK'
  $begin=[DateTime]::UtcNow
  for($n=1;$n -le 9;$n++){
   Start-Sleep -Seconds 5

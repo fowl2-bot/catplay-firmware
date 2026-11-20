@@ -119,6 +119,22 @@ case "$mode" in
   [ "$(readattr "$S/UDC")" = "$U" ] || exit 63
   [ "$(readattr "$G/UDC")" = '' ] || exit 64
   log PREPARED_UNBOUND
+  # Two-phase host/target agreement: no UDC unbind or daemon restart until
+  # Windows has observed the target process's armed marker and sent GO.
+  printf '%s\n' ARMED > "$T/armed" || exit 68
+  log TARGET_ARMED_WAIT_GO
+  go=0
+  n=0
+  while [ "$n" -lt 35 ]; do
+   if [ -r "$T/go" ] && [ "$(/bin/cat "$T/go")" = GO ]; then
+    go=1
+    break
+   fi
+   sleep 1
+   n=$((n+1))
+  done
+  if [ "$go" -ne 1 ]; then log GO_NOT_RECEIVED; exit 69; fi
+  log GO_ACCEPTED
   # Arm separate target-process recovery before changing sole UDC ownership.
   /usr/bin/setsid /bin/sh "$0" restore > "$T/watchdog.log" 2>&1 < /dev/null &
   wpid=$!

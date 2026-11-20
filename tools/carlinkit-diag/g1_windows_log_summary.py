@@ -15,6 +15,7 @@ import sys
 # events. The saved host log combines main + independent Wi-Fi guard messages.
 EVENTS = {
     'host_validation': 'Validated home profile, dongle profile, target script and physical USB 1-2 attachment.',
+    'host_validation_verified_descriptors': 'Validated home profile, dongle profile, target script and exact physical USB 1-2 identity/raw descriptors.',
     'home_wifi_guard_armed': 'Independent host Wi-Fi guard armed:',
     'dongle_wifi_associated': 'Dongle Wi-Fi associated',
     'tcp_adb_ready': 'TCP ADB device ready',
@@ -57,7 +58,7 @@ def summarise(text):
         stage = 'host_usbipd_gate_abort_after_target_preflight'
     elif events['target_preflight_pass']:
         stage = 'target_preflight_passed_launch_not_observed'
-    elif events['host_validation']:
+    elif events['host_validation'] or events['host_validation_verified_descriptors']:
         stage = 'host_runner_entered_target_stage_unknown'
     else:
         stage = 'no_recognised_run_events'

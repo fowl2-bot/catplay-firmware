@@ -14,6 +14,12 @@ spec.loader.exec_module(mod)
 
 
 class OfflineWindowsLogSummaryTests(unittest.TestCase):
+    def test_new_windows_usbipd_identity_marker_is_supported(self):
+        d=mod.summarise('Validated home profile, dongle profile, target script and exact physical USB 1-2 identity/raw descriptors.\n')
+        self.assertEqual(d['classification'],'host_runner_entered_target_stage_unknown')
+        self.assertTrue(d['events']['host_validation_verified_descriptors'])
+        self.assertFalse(d['verified_usb_adb_success'])
+
     def test_observed_preflight_fail_does_not_become_usb_trial(self):
         s=('Validated home profile, dongle profile, target script and physical USB 1-2 attachment.\n'
            'Target preflight refused: V851SE_G1_PREFLIGHT_FAIL_11\n'

@@ -174,3 +174,9 @@
 
 - **Real native LLVM 22.1.3 do_compile incomplete**: another **415 of the 1,848 outstanding Ninja steps** completed in a correctly resumed existing build cache, no compiler errors. `bitbake -c kernel_configme linux-sunxi` stopped only at scheduled 1,780s cutoff (exit 143/duration). `linux-sunxi:do_kernel_configme` still unexecuted; real Clang `.config`/Image/System.map/modules still absent.
 - **Safety verified:** no residual processes; ~12 GiB private scratch; 141 GiB free `/data`; 5.5 GiB available RAM, 1.5 GiB swap, PSI zero. No system/staging/peer/device changes. Four available CPU cores and low pressure suggest `-j2` might be worth a separately coordinator-reviewed guarded trial, but **no concurrency settings changed** here. Continue cached LLVM; full notes in `LOCAL-BUILDER-TRIAL-2026-11-20.md`.
+
+## 2026-11-21 ~10:01 AEDT — native LLVM incremental checkpoint, no target build yet
+
+- Coordinator `port/v851se-i2c@36f2b9f`: kernel retains own worker; stream consolidation remains only a proposal. Unchanged approved **one BitBake job, `-j1`, guarded 1,780s** private DawnHA build.
+- Genuine pinned LLVM 22.1.3 native `do_compile` resumed from cache at **1,433 outstanding Ninja steps** and compiled **548/1,433** further steps, no errors. Approximately **885 still outstanding** before native LLVM completion; genuine ARM/Clang `do_kernel_configme`, `.config`, `Image`, `System.map`, `.ko`, FIT still absent. Exit 143 was expected wall cutoff, not compiler failure.
+- Safety: ~12GiB private scratch, 126GiB free `/data`, ~5.4GiB available RAM, ~1.2GiB swap free, no leftover workers (verified after brief server exit). Non-owned tmux MCP Rust build caused transient competition; no intervention. Scratch-only future launcher gained timestamped log names; all approved guard settings unchanged. No system/staging/hardware or peer changes.

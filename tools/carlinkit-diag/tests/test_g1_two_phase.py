@@ -44,6 +44,10 @@ class TwoPhaseUsbTest(unittest.TestCase):
         for name in ('kallsyms_gadgets_make','kallsyms_configfs_mkdir','slab_configfs','tracing_dir','tracing_gadgets_make','previous_ram_trial_dir','g1_root_state'):
             self.assertIn(f"name='{name}'",ps)
         self.assertIn("$request.ContainsKey('command')",ps)
+        self.assertIn("TARGET_STATUS={3}",ps)
+        self.assertIn("'TARGET_ERROR'",ps)
+        self.assertIn("'OUTPUT_PRESENT'",ps)
+        self.assertIn("No such file or directory",ps)
         self.assertIn('/bin/grep gadgets_make /proc/kallsyms',ps)
         self.assertIn('/bin/ls -ld /tmp/catplay-volatile-g1-once',ps)
         self.assertNotIn('shell /bin/cat /proc/kallsyms',ps)

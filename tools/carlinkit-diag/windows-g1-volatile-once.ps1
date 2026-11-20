@@ -173,8 +173,15 @@ function CaptureTargetMemorySnapshot {
   if($raw.Length -gt 8192){$raw=$raw.Substring(0,8192)}
   $private=Join-Path $root ("g1-{0}-kernel-{1}.private.txt" -f $RunId,$request.name)
   [System.IO.File]::WriteAllText($private,$raw)
-  Log ("TARGET_KERNEL_{0}_ADB_CODE={1}_CHARS={2}" -f $request.name,$probe.code,$raw.Length)
-  if($request.name -eq 'meminfo' -and $probe.code -eq 0){
+  # adb shell transport can return code zero even when the remote BusyBox
+  # grep/ls/cat failed. Never mark a missing tracing/slab path as supported.
+  $targetStatus='UNKNOWN'
+  if($probe.code -ne 0){$targetStatus='ADB_FAILED'}
+  elseif($raw -match '(?i)(No such file or directory|not found|Permission denied|cannot open)'){$targetStatus='TARGET_ERROR'}
+  elseif([string]::IsNullOrWhiteSpace($raw)){$targetStatus='EMPTY'}
+  else{$targetStatus='OUTPUT_PRESENT'}
+  Log ("TARGET_KERNEL_{0}_ADB_CODE={1}_CHARS={2}_TARGET_STATUS={3}" -f $request.name,$probe.code,$raw.Length,$targetStatus)
+  if($request.name -eq 'meminfo' -and $targetStatus -eq 'OUTPUT_PRESENT'){
    $map=@{}
    foreach($line in ($raw -split "`n")){
     if($line -match '^(MemTotal|MemFree|MemAvailable|Cached|Slab|SReclaimable|SUnreclaim|CmaTotal|CmaFree):\s*(\d+)\s+kB'){

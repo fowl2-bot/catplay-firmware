@@ -41,6 +41,12 @@ class TwoPhaseUsbTest(unittest.TestCase):
             self.assertIn(f"name='{name}'",ps)
         self.assertIn('TARGET_MEMORY_{0}_KB=',ps)
         self.assertIn('CaptureTargetMemorySnapshot',ps)
+        for name in ('kallsyms_gadgets_make','kallsyms_configfs_mkdir','slab_configfs','tracing_dir','tracing_gadgets_make','previous_ram_trial_dir','g1_root_state'):
+            self.assertIn(f"name='{name}'",ps)
+        self.assertIn("$request.ContainsKey('command')",ps)
+        self.assertIn('/bin/grep gadgets_make /proc/kallsyms',ps)
+        self.assertIn('/bin/ls -ld /tmp/catplay-volatile-g1-once',ps)
+        self.assertNotIn('shell /bin/cat /proc/kallsyms',ps)
         self.assertIn('g1-{0}-kernel-{1}.private.txt',ps)
         self.assertLess(ps.index('CaptureTargetMemorySnapshot\n  # Previous'), ps.index('TARGET_NATIVE_PROCESS_SUBMITTED'))
         self.assertIn('function CaptureFailedStage',ps)

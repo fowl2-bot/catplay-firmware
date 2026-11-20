@@ -59,6 +59,27 @@ Linux USB gadget configfs documentation describes creation by `mkdir .../usb_gad
 
 These are **generic Linux sources**, not a verified reconstruction of Yunlian's stock Linux **4.9.191** implementation. Vendor source modifications, memory allocator state *at the syscall*, and the configfs core path could produce different behavior. **Do not assert** that the exact `kzalloc` failed, that only one gadget is possible, or that changing `ulimit`, `vm.min_free_kbytes`, CMA, or other global settings would help. The stock V851SE has one UDC, but multiple unbound configfs gadget definitions are normally possible; this failure occurred before attempting to bind the UDC.
 
+## Exact-version upstream source-path review — 2026-11-21 ~09:52 AEDT
+
+**Improvement over prior generic sources:** Retrieved **published `gregkh/linux` stable tag `v4.9.191`** *exactly matching `uname -r` of the stock Yunlian dongle* to an offline, temporary DawnHA scratch folder, without changing or copying firmware/kernel artifacts into Git. Reviewed these original C files and recorded verified hashes:
+
+- [`fs/configfs/dir.c` at v4.9.191](https://github.com/gregkh/linux/blob/v4.9.191/fs/configfs/dir.c): SHA-256 `5c2cf6d0d2a4f2ebd176ba7357b98a36356cd8e03e2582337667152b8c8093ba`.
+- [`drivers/usb/gadget/configfs.c` at v4.9.191](https://github.com/gregkh/linux/blob/v4.9.191/drivers/usb/gadget/configfs.c): SHA-256 `25307fe8a8881387d64f12d9c995663f7a281cae1e7f7b62c505b8b8dce2ae5d`.
+
+This is **exact-version upstream**, still **NOT validated vendor-modified Yunlian source**. In the exact-version upstream `mkdir` call graph, several distinct errors can appear indistinguishably as userspace `ENOMEM`:
+
+| Stage | Exact-version source evidence | How it can report ENOMEM |
+|---|---|---|
+| `configfs_mkdir` before gadget callback | `fs/configfs/dir.c:1309–1313` | `kmalloc(name_length+1, GFP_KERNEL)` returns null; `ret=-ENOMEM` |
+| Gadget `gadgets_make` | `drivers/usb/gadget/configfs.c:1416–1418,1455–1464` | `kzalloc(sizeof(*gi),GFP_KERNEL)` or `kstrdup(name,GFP_KERNEL)` fails; returns `ERR_PTR(-ENOMEM)` |
+| Group directory creation | `fs/configfs/dir.c:170–182,276–307` | `configfs_new_dirent()` calls `kmem_cache_zalloc(configfs_dir_cachep,GFP_KERNEL)`; `configfs_create`/inode allocation can also fail |
+| Group attach and default groups | `fs/configfs/dir.c:662–712,811–883` | `configfs_attach_group` may propagate failed `populate_attrs` or `populate_groups`; `create_default_group` explicitly initializes `ret=-ENOMEM` if `d_alloc_name` fails |
+| Nested gadget default groups | `drivers/usb/gadget/configfs.c:1420–1436` | Gadget creates default `functions`, `configs`, `strings`, `os_desc` groups; failure attaching any can propagate through `configfs_mkdir` as allocation failure |
+
+**Crucial correction:** Earlier notes spoke of *two* `gadgets_make` allocations as though they were the only likely root path. They are only two of **multiple** normal upstream v4.9.191 `mkdir g1` allocation sites, and actual stock Yunlian modifications remain unknown. The observed **14,308 KiB free + two order-10 blocks** at failure time rules out simple full-system exhaustion but does not distinguish slab `kmem_cache_zalloc`, dentry/inode allocation, memcg-specific limits, fault-injection, or vendor code.
+
+**Next diagnostic-first approach (no new gadget writes in this revision):** `-InspectOnly` now plans small target-filtered read-only checks: `/proc/kallsyms` grep for `gadgets_make` and `configfs_mkdir`; `/proc/slabinfo` grep for `configfs`; debug/tracing directory/available-filter-functions checks; and presence of old private `/tmp/catplay-volatile-g1-once` and `usb_gadget/g1` roots. All output is bounded to 8192 chars and retained only in private Windows reports. Distinguish a missing symbol from hidden `kallsyms` or absent CONFIG_KALLSYMS; **no tracing or kprobes are installed**, and no kernel allocation condition has been fixed. This is future-only code, 112 host tests and shell syntax PASS, not native Windows or device tested. Any future dynamic trace must be volatile, evidence-backed, cleanly reversible, and within the user's physical power-cycle recovery threshold.
+
 ## Next safe experiment contract
 
 1. Prior to any new user-approved attempt, verify original stock 385-byte host descriptor SHA/bytes, `sunxi/UDC`, home WLAN, exact firmware identity and no overlapping Windows or target trial; use only the detached Windows rollback supervisor.

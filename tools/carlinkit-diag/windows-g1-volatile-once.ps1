@@ -155,10 +155,20 @@ function CaptureTargetMemorySnapshot {
   @{name='zoneinfo'; path='/proc/zoneinfo'},
   @{name='stock_udc'; path='/sys/kernel/config/usb_gadget/sunxi/UDC'},
   @{name='vm_min_free_kbytes'; path='/proc/sys/vm/min_free_kbytes'},
-  @{name='proc_mounts'; path='/proc/mounts'}
+  @{name='proc_mounts'; path='/proc/mounts'},
+  # Target-filtered, read-only probes. Never cat unfiltered /proc/kallsyms,
+  # /proc/slabinfo or ftrace functions: Windows child pipes are bounded.
+  @{name='kallsyms_gadgets_make'; command='/bin/grep gadgets_make /proc/kallsyms'},
+  @{name='kallsyms_configfs_mkdir'; command='/bin/grep configfs_mkdir /proc/kallsyms'},
+  @{name='slab_configfs'; command='/bin/grep configfs /proc/slabinfo'},
+  @{name='tracing_dir'; command='/bin/ls -ld /sys/kernel/debug/tracing /sys/kernel/tracing'},
+  @{name='tracing_gadgets_make'; command='/bin/grep gadgets_make /sys/kernel/debug/tracing/available_filter_functions'},
+  @{name='previous_ram_trial_dir'; command='/bin/ls -ld /tmp/catplay-volatile-g1-once'},
+  @{name='g1_root_state'; command='/bin/ls -ld /sys/kernel/config/usb_gadget/g1'}
  )
  foreach($request in $requests){
-  $probe=RunAdb ("-s {0} shell /bin/cat {1}" -f $device,$request.path) 3500
+  $command=if($request.ContainsKey('command')){$request.command}else{"/bin/cat {0}" -f $request.path}
+  $probe=RunAdb ("-s {0} shell {1}" -f $device,$command) 3500
   $raw=[string]$probe.output
   if($raw.Length -gt 8192){$raw=$raw.Substring(0,8192)}
   $private=Join-Path $root ("g1-{0}-kernel-{1}.private.txt" -f $RunId,$request.name)

@@ -95,8 +95,12 @@ case "$mode" in
   fi
   exit 0 ;;
  start)
-  preflight || exit 51
-  (umask 077; mkdir "$T") || exit 52
+  preflight; code=$?
+  if [ "$code" -ne 0 ]; then
+   printf 'V851SE_G1_START_PREFLIGHT_FAIL_%s\n' "$code"
+   exit 51
+  fi
+  (umask 077; mkdir "$T") || { echo V851SE_G1_START_TMP_MKDIR_FAIL; exit 52; }
   log START
   # Abort or prepare failure: best effort restore and selective cleanup.
   trap 'code=$?; if [ "$code" -ne 0 ]; then log "ABORT_CODE_$code"; restore && cleanup || log MANUAL_REPLUG_MAY_BE_NEEDED; fi' EXIT

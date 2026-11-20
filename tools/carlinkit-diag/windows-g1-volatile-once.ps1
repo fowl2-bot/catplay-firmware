@@ -87,6 +87,22 @@ function StartNativeTargetProcess {
  try { $null=$proc.Start(); return $proc }
  catch { $proc.Dispose(); throw 'Native ADB target launch could not start' }
 }
+function CaptureNativeTargetProcessDiagnostic([System.Diagnostics.Process]$proc){
+ if($null -eq $proc){return}
+ try{
+  if($proc.HasExited){
+   $stdout=$proc.StandardOutput.ReadToEnd()
+   $stderr=$proc.StandardError.ReadToEnd()
+   if($stdout.Length -gt 8192){$stdout=$stdout.Substring(0,8192)}
+   if($stderr.Length -gt 8192){$stderr=$stderr.Substring(0,8192)}
+   [System.IO.File]::WriteAllText((Join-Path $root "g1-$RunId-native-target-stdout.private.txt"),$stdout)
+   [System.IO.File]::WriteAllText((Join-Path $root "g1-$RunId-native-target-stderr.private.txt"),$stderr)
+   Log "NATIVE_TARGET_PROCESS_EXIT=$($proc.ExitCode)_STDOUT_CHARS=$($stdout.Length)_STDERR_CHARS=$($stderr.Length)"
+  }else{
+   Log 'NATIVE_TARGET_PROCESS_STILL_RUNNING_UNVERIFIED'
+  }
+ }catch{Log 'NATIVE_TARGET_PROCESS_DIAGNOSTIC_UNAVAILABLE'}
+}
 function WaitForTargetArmed([System.Diagnostics.Process]$proc){
  # `setsid` is a separate, stock BusyBox utility and may intentionally fork;
  # the Windows adb launcher PID exiting does NOT imply its target child died.
@@ -323,6 +339,13 @@ try{
  }
  $preflight=$true
  Log 'Target preflight PASS: stock kernel, sole owner, tmpfs, single daemon and tools'
+ # This is still read-only: exercise exact target BusyBox setsid + ash as
+ # native Windows ADB would, before invoking the state-changing start mode.
+ $setsidChk=RunAdb "-s $device shell /usr/bin/setsid /bin/sh $remote preflight" 8500
+ Log "EXACT_STOCK_SETSID_PREFLIGHT_EXIT=$($setsidChk.code)_TOKEN_PRESENT=$($setsidChk.output -match 'V851SE_G1_PREFLIGHT_OK')"
+ if($setsidChk.code -ne 0 -or $setsidChk.output -notmatch 'V851SE_G1_PREFLIGHT_OK'){
+  throw 'Exact target setsid shell preflight failed: NO GADGET CHANGE'
+ }
  VerifyUsbIpd
  # Launch directly through Windows ADB as a separately tracked native
  # process. Keep it alive while target arms; do NOT infer from ADB exit code.
@@ -332,6 +355,7 @@ try{
  $armed=WaitForTargetArmed $targetProc
  Log "TARGET_ARMED_MARKER_OBSERVED=$armed"
  if(-not $armed){
+  CaptureNativeTargetProcessDiagnostic $targetProc
   CaptureTargetFailureTrace
   throw 'Target did not acknowledge armed state after bounded marker polling: NO GO/UDC handoff'
  }

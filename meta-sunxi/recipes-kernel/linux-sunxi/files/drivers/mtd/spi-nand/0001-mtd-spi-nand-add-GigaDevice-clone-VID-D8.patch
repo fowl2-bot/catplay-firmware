@@ -20,10 +20,10 @@ Upstream-Status: Inappropriate [V851S hardware-specific support]
  
  #define GD5FXGQ4XA_STATUS_ECC_1_7_BITFLIPS	(1 << 4)
  #define GD5FXGQ4XA_STATUS_ECC_8_BITFLIPS	(3 << 4)
-@@ -669,3 +670,10 @@
+@@ -669,2 +670,10 @@
  	.ops = &gigadevice_spinand_manuf_ops,
  };
- 
++
 +const struct spinand_manufacturer gigadevice_spinand_clone_manufacturer = {
 +	.id = SPINAND_MFR_GIGADEVICE_CLONE,
 +	.name = "GigaDevice Clone",

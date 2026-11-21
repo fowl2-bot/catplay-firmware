@@ -37,6 +37,14 @@ class TwoPhaseUsbTest(unittest.TestCase):
         self.assertLess(body.index('preflight; code=$?'),body.index('mkdir "$G"'))
         self.assertNotIn('rmdir /sys/class/android_usb',shell)
 
+    def test_readonly_sunxi_inventory_exposes_config_function_links(self):
+        shell=(ROOT/'ondevice-usb-readonly.sh').read_text()
+        self.assertIn('configuration names and function link targets:',shell)
+        self.assertIn('test -L "$link" || continue',shell)
+        self.assertIn('readlink "$link"',shell)
+        self.assertIn('unrecognised target',shell)
+        self.assertNotIn('cat "$p/serialnumber"',shell)
+
     def test_windows_waits_for_real_ack_and_verified_usb_before_go(self):
         ps=(ROOT/'windows-g1-volatile-once.ps1').read_text()
         self.assertIn('function StartNativeTargetProcess',ps)

@@ -31,6 +31,28 @@ for gadget in sunxi g1; do
    echo 'function instance names:'
    ls "$p/functions"
   fi
+  # Only enumerate names and link targets within the gadget; never print
+  # serial strings or arbitrary config attributes. The existing bound sunxi
+  # gadget may already provide an appropriate function without new roots.
+  if test -d "$p/configs"; then
+   echo 'configuration names and function link targets:'
+   for config in "$p"/configs/*; do
+    test -d "$config" || continue
+    printf 'config: %s\n' "${config##*/}"
+    for link in "$config"/*; do
+     test -L "$link" || continue
+     case "${link##*/}" in
+      *.*)
+       target=$(readlink "$link" 2>/dev/null) || target=unavailable
+       case "$target" in
+        ../*|../../functions/*|../../../functions/*)
+         printf 'function link: %s -> %s\n' "${link##*/}" "$target" ;;
+        *) printf 'function link: %s -> [unrecognised target]\n' "${link##*/}" ;;
+       esac ;;
+     esac
+    done
+   done
+  fi
   if test -r "$p/functions/ffs.adb/ready"; then
    echo 'FunctionFS adb readiness value (not USB handshake proof):'
    cat "$p/functions/ffs.adb/ready"

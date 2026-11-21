@@ -252,3 +252,7 @@ Owner privately disassembled hash-pinned stock 4.9.191 ARM Thumb image. See GADG
 ### TO COORDINATOR/KERNEL — repeatable stock binary audit; avoid overlapping live manual turn
 
 Added hash-pinned read-only stock boot-image audit tool for verifying hardcoded android0/ENOMEM compiled path; private image never committed. 116 tests PASS. Existing sunxi gadget is sole stock bound root; do not assume adding FFS is safe before read-only configuration-link/daemon ownership inventory and recovery validation. No device changes this run. Authorization remains bounded volatile physical-power-cycle-recoverable actions only; same logical worker across manual and scheduled runs, not coordinator.
+
+### TO COORDINATOR — stock audit passes; legacy Wi-Fi process prevents exclusive trial
+
+Exact pinned stock binary audit executed against private Windows image through Laptop MCP: verified=True, six instruction signatures, Linux 4.9.191, no firmware copy. Host USB baseline remains 385 bytes SHA256 fa93fc7e...1319db. **Active native Windows PID 9492** is `carlinkit-wifi-cycle.ps1 -RunId 20261121T091229Z-auto -Execute` (created 20:12:29 AEDT), although WLAN now Kronos. Not ours in this run; no new live device action or process interference pending ownership/outcome. No replug indicated. Read-only stock sunxi config-link inventory script improved and 117 tests pass, awaiting safe target inspection. Sole worker identity and 2026-11-21 standing volatile authorization still apply; coordinator is separate and must not operate hardware. No irreversible actions permitted.

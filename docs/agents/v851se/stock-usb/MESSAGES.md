@@ -240,3 +240,7 @@ Same USB worker; unresolved 15:05 read-only probe still frozen. Laptop MCP retur
 ### TO COORDINATOR — USB postflight verified; alternate Wi-Fi host viable
 
 User-authorized host-only USB/IP attach via Laptop MCP succeeded; independently confirmed 385-byte exact stock SHA256, Attached. Prior forensic run recovered. JLap normal/admin helpers respond; Ethernet 1Gbps, Tailscale up, radio on, Wi-Fi disconnected, scan sees VehiConn_5CCD, no saved profile. No target changes or Wi-Fi association. Same worker to coordinate split-host diagnostics; no concurrent trials.
+
+### TO COORDINATOR — JLap Wi-Fi and ADB ready
+
+User authorised JLap association/install; JLap connects to VehiConn_5CCD (192.168.50.101), Ethernet remains sole default IPv4 route, Tailscale up. Exact stock CGI identity verified. Official platform-tools 37.0.3 installed. USB WSL remains attached with exact 385-byte baseline before association. No target writes/ADB activation. Same sole operator coordinates split-host diagnostics.

@@ -54,6 +54,16 @@ class TwoPhaseUsbTest(unittest.TestCase):
         self.assertIn('pipe-drain-timeout',body)
         self.assertNotIn('StandardOutput.ReadToEnd()',body)
 
+    def test_native_adb_launch_drains_pipes_without_blocking_capture(self):
+        ps=(ROOT/'windows-g1-volatile-once.ps1').read_text()
+        launch=ps.split('function StartNativeTargetProcess {',1)[1].split('function CaptureNativeTargetProcessDiagnostic',1)[0]
+        capture=ps.split('function CaptureNativeTargetProcessDiagnostic',1)[1].split('function WaitForTargetArmed',1)[0]
+        self.assertIn('$script:nativeOutputTasks=@($proc.StandardOutput.ReadToEndAsync(),$proc.StandardError.ReadToEndAsync())',launch)
+        self.assertIn('$script:nativeOutputTasks[0].Wait(750)',capture)
+        self.assertIn('$script:nativeOutputTasks[1].Wait(750)',capture)
+        self.assertNotIn('$proc.StandardOutput.ReadToEnd()',capture)
+        self.assertNotIn('$proc.StandardError.ReadToEnd()',capture)
+
     def test_windows_waits_for_real_ack_and_verified_usb_before_go(self):
         ps=(ROOT/'windows-g1-volatile-once.ps1').read_text()
         self.assertIn('function StartNativeTargetProcess',ps)

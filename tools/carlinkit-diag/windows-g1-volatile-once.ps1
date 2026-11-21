@@ -101,15 +101,25 @@ function StartNativeTargetProcess {
  foreach($a in @('-s',$device,'shell','/usr/bin/setsid','/bin/sh',$remote,'start')){
   $proc.StartInfo.ArgumentList.Add($a)
  }
- try { $null=$proc.Start(); return $proc }
- catch { $proc.Dispose(); throw 'Native ADB target launch could not start' }
+ try {
+  $null=$proc.Start()
+  # Drain immediately: even a short-lived ADB child can fill redirected
+  # pipes and block its own exit, preventing the target-armed handshake.
+  $script:nativeOutputTasks=@($proc.StandardOutput.ReadToEndAsync(),$proc.StandardError.ReadToEndAsync())
+  return $proc
+ }catch { $proc.Dispose(); throw 'Native ADB target launch could not start' }
 }
 function CaptureNativeTargetProcessDiagnostic([System.Diagnostics.Process]$proc){
  if($null -eq $proc){return}
  try{
   if($proc.HasExited){
-   $stdout=$proc.StandardOutput.ReadToEnd()
-   $stderr=$proc.StandardError.ReadToEnd()
+   if($null -eq $script:nativeOutputTasks -or $script:nativeOutputTasks.Count -ne 2){throw 'Native pipe drains missing'}
+   if(-not $script:nativeOutputTasks[0].Wait(750) -or -not $script:nativeOutputTasks[1].Wait(750)){
+    Log 'NATIVE_TARGET_PROCESS_PIPE_DRAIN_TIMEOUT'
+    return
+   }
+   $stdout=$script:nativeOutputTasks[0].Result
+   $stderr=$script:nativeOutputTasks[1].Result
    if($stdout.Length -gt 8192){$stdout=$stdout.Substring(0,8192)}
    if($stderr.Length -gt 8192){$stderr=$stderr.Substring(0,8192)}
    [System.IO.File]::WriteAllText((Join-Path $root "g1-$RunId-native-target-stdout.private.txt"),$stdout)

@@ -1,5 +1,12 @@
 # Kernel & board status
 
+## 2026-11-22 ~09:00 AEDT — recovered compiled DTB test toolchain
+
+- Reused existing private `cpp` `/data/workspace/v851se-kernel-target-trial-20261120/bin/cpp` and existing executable `dtc` `/data/workspace/v851se-six-stream-local-artifacts-20261119/v851-main/scripts/dtc/dtc` (DTC 1.7.2-g52f07dcc). No host package installation, app restart or modification of the LLVM cache.
+- Re-ran `.ci/check-v851se-kernel-dtb-contract-test.py --cpp <private cpp> --dtc <existing dtc>`: **8/8 PASS**, including real compiled board invariants. Combined with prior current-run 6 config + 51 artifacts + 23 gadget ABI = **88/88 offline tests PASS**. These are standalone fixtures, not target kernel/Image proof.
+- Rechecked ISSUE-3 Rhizome context: **open/not ready**, so did not claim or launch compilation even though RAM/swap floors currently pass. `/data` 108 GiB free; no restart or schedule change. Next: coordinator to make ISSUE-3 ready after process/lock/resource approval; then claim atomically and run original guarded `-j1` launcher.
+
+
 ## 2026-11-22 ~08:50 AEDT — memory recovery and offline regression checkpoint
 
 - Re-fetched own branch and coordinator `port/v851se-i2c@f0c21792549d1dcad2fa01690ac9da9ba9665394`, read STATUS/MESSAGES/outbox and Rhizome. `ISSUE-2` remains **review** after completed attempt; `ISSUE-3` remains **open, not ready**, so no claim or heavy build. Existing paused automation **not re-enabled**.

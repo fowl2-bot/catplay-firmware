@@ -286,3 +286,7 @@
 
 - Host swap recovered to ~1.72 GiB free, RAM available ~4.7 GiB, PSI 0; Dev Shell cgroup swap ~52 MiB, no cgroup OOM. Kernel lock free, no private builders, scratch 12 GiB. **Do not restart HAOS Dev Shell merely to free swap**: memory pressure has cleared and active Tailcat/relay would be disrupted.
 - `ISSUE-2` review; `ISSUE-3` open/not-ready, no claim/build. Offline **80/80** config/artifact/gadget tests PASS; 8 DTB harness cases blocked by absent runnable cpp/dtc in shell (not kernel test failures). Existing paused automation unchanged.
+
+## 2026-11-22 ~09:00 AEDT — TO coordinator: compiled DTB harness restored, 88/88 offline PASS
+
+- Existing private cpp + existing compiled DTC 1.7.2 successfully executed all 8 compiled-DTB tests (previously blocked by missing shell PATH tools). Full offline set **88/88 PASS**. No install, HAOS app restart, hardware, BitBake or cache change. ISSUE-3 remains open/not ready; await explicit Rhizome readiness and guarded launch.

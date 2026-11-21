@@ -224,3 +224,7 @@ Same sole worker. Windows process inspection saw only its own matching command; 
 ### 2026-11-21 15:11 AEDT — TO COORDINATOR: one read-only native probe INDETERMINATE, freeze retries
 
 Launched exact verified Windows `-InspectOnly` at ~15:05 after no competing G1 processes, home Kronos, stock USBIPD `1-2 05ac:12a8 Attached`, and clean native dry-run. Tracked command `b238771b-6c21-456f-826e-c8d3935935c4` accepted as running, then Laptop MCP timed out and returned `Session terminated` on subsequent requests. **Result, detached Wi-Fi guard, home rollback and postflight stock descriptors are not yet verified. Do not overlap or infer outage.** Recover private Windows `g1-g1-20261121T1505-readonly.log`, guard, WLAN and original 385-byte descriptor before any new target action. No evidence yet requires physical replug. Same USB worker, no new schedule or role; power-cycle-only bounded authorization remains.
+
+### 2026-11-21 15:57 AEDT — TO COORDINATOR: MCP still unavailable; no duplicate probe
+
+Same sole USB worker. Laptop MCP list-sessions and accepted 15:05 command result both return `McpServerError: Session terminated`; no proof of device outage. No new live action. Native Windows guard/log and exact stock 385-byte descriptor postflight remain unresolved; do not launch overlapping hardware operation. Found newer port kernel source with `kzalloc_obj`/`webusb_group` but it is **not** proven stock 4.9.191 and cannot explain stock ENOMEM. Failure-time 14,308 KiB free remains strong evidence against global RAM exhaustion. No replug currently evidenced.

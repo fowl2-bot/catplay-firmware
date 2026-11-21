@@ -255,3 +255,59 @@ memory. Until then preserve all gates CLOSED.
 - Merged **documentation-only** latest USB worker `work/v851se-stock-usb-debug@e2f665da3d92` into **existing owned disposable branch**, retaining all worker ancestry and unchanged coordinator outbox; source checksum/tooling unchanged. USB worker's independently verified saved stock UBI CRC/recovery evidence exposes unproven `extend` boot command vs `recovery` UBI volume and saved `0x44800000` staging beyond source-derived 64 MiB upper bound `0x44000000` (vendor translation not excluded). Existing project-photo identification: physical unit is **Mini SE non-SD**, not SD AX1800. User requires **enclosure closed**; never suggest internal UART/pad/shorting as recovery. Neither valid backup CRC nor ordinary Wi-Fi updater is an independent boot recovery guarantee; external FEL/USB entry also unverified. This is a documentation-only relay, **not** direct backup/device validation. Acceptance matrix: `docs/agents/v851se/merge/CLOSED-ENCLOSURE-RECOVERY-GATES-2026-11-22.md`.
 - Fresh **full offline current-source test matrix = 576 methods: 574 PASS/2 expected skips** (integration 59 [58/1], boot 161 [160/1], kernel 51, config 6, gadget 23, wireless GNU ARM fixtures 141, runtime 1, USB offline 126, compiled DTS 8). Source/machine preflights and current `.ci/v851se-root-medium-proof.py` PASS as **NOT bootable/NOT flashable**. No current Clang/full-LTO ARM Image, real target modules, production FIT/64 MiB load or NAND root/recovery. No hardware/Wi-Fi/ADB, kernel compile, stage promotion, release, queue lease or automation change.
 - **Next:** Only claim ISSUE-5 if Rhizome marks eligible and kernel worker provides exact-source linked artifacts; review a **documented external-only** vendor recovery entry separately with USB owner and coordinator, no physical actions from Integration. Read fresh heads/inbox/queue on resumption; keep own STATUS/MESSAGES durable and source-backed. Next checkpoint's exact SHA is the owned Git HEAD recorded after this note is committed/pushed.
+
+## 2026-11-22 ~09:45 AEDT — fresh complete host-only matrix and deterministic launcher
+
+**Manual user poke** (`manual/direct-user-message`; Rhizome invocation record
+`dd2886df-63a4-41f6-9f41-919b50ec3540`, self-reported). This is the original
+**V851SE Port - 3 / integration** chat, logical ID `carplay.v851se.integration`,
+branch `test/v851se-20261121-reviewed`, preceding exact HEAD
+`52b20cd3fe9bc2d863121173d22abd270294b9b8`.
+Kernel `a935126960ad5fc2ba54c2be1202eb5eb1001e12` (already integrated),
+USB `e2f665da3d92aabf7659a9944723ff490aaa6844` (read-only docs, not merged),
+coordinator `f0c21792549d1dcad2fa01690ac9da9ba9665394`, frozen staging
+`963ee54a52d7f6636fabac5ed1531c575ad20d7c`.
+
+**Verified new evidence:** `.ci/v851se-offline-acceptance.sh` (new) passes strict
+private fixture/tool preconditions and runs 576 lightweight tests: **575 PASS /
+1 expected OE-Core-in-worktree skip** (integration 59, boot 161 with native
+U-Boot SPI-NAND C ASan/UBSan, kernel artifact 51, kernel config 6, compiled
+DTB 8, gadget ABI 23, wireless 141 with pinned public AIC/BusyBox and real ARM
+ELF fixtures, runtime 1, stock USB *offline* 126). Host config and root-proof
+JSON PASS, enforced false for target FIT placement/root bootability/flashable.
+Shell syntax and missing-tool fail-closed negative probe PASS. See new full
+report `docs/agents/v851se/merge/HOST-OFFLINE-ACCEPTANCE-2026-11-22.md`.
+No actual Clang ARM target, production FIT/UBI/EROFS, physical NAND root, 64MiB
+CMA load proof, USB/MFi/radio or recovery validation; historical actual pinned
+BitBake `-p` and six `-e` metadata checks were **not** rerun this turn.
+
+**Exact private offline inputs (do NOT commit fixture binaries):**
+`V851SE_CPP=/data/workspace/v851se-kernel-target-trial-20261120/bin/cpp`,
+`V851SE_DTC=/data/workspace/v851se-boot-local-toolchain/bin/dtc`,
+`V851SE_DTB_HEADER_CACHE=/data/workspace/v851se-kernel-tools/pinned-header-cache`,
+`V851SE_MKIMAGE=/data/workspace/v851se-boot-local-toolchain/build/v851-main/tools/mkimage`,
+`V851SE_LIBFDT=/data/workspace/v851se-boot-local-toolchain/extract/usr/lib/x86_64-linux-gnu/libfdt.so.1`,
+`V851SE_COMPONENT_BUILD_ROOT=/data/workspace/v851se-boot-local-toolchain/build`,
+`V851SE_COMPONENT_FIT=/data/workspace/v851se-boot-local-toolchain/fit-real-open-components-probe/open-only.itb`,
+`V851SE_COMPONENT_DTB=/data/workspace/v851se-boot-local-toolchain/fit-real-open-components-probe/board.dtb`,
+`V851SE_READELF=/data/workspace/v851se-boot-local-toolchain/extract/usr/bin/readelf`,
+`V851SE_COMPONENT_FIT_GZIP=/data/workspace/v851se-boot-local-toolchain/fit-real-open-components-probe/open-only-gzip-dtb.itb`,
+`V851SE_COMPONENT_FIT_EXTERNAL=/data/workspace/v851se-boot-local-toolchain/fit-real-open-components-probe/open-only-external.itb`,
+`V851SE_LEGACY_NO_RAMDISK_FIT=/data/workspace/v851se-boot-local-toolchain/fit-legacy-bootargs-probe/legacy-mismatch.itb`,
+`V851SE_LEGACY_YOCTO_DTB=/data/workspace/v851se-boot-local-toolchain/fit-legacy-bootargs-probe/board.dtb`,
+`V851SE_UBOOT_TREE=/data/workspace/v851se-boot-local-compile`,
+`V851SE_HOST_CC=/data/workspace/v851se-boot-local-toolchain/bin/gcc`,
+`ARM_GNU_TOOLCHAIN_BIN=/data/workspace/v851se-boot-local-toolchain/extract/usr/bin`,
+`AIC8800_SOURCE=/data/workspace/v851se-wireless-sources/aic8800`,
+`BUSYBOX_SOURCE=/data/workspace/v851se-wireless-sources/busybox-1.37.0`,
+`V851SE_HOST_LIBDIR=/data/workspace/v851se-boot-local-toolchain/extract/usr/lib/x86_64-linux-gnu`.
+Export each privately and run `sh .ci/v851se-offline-acceptance.sh`; no kernel
+worker cache edits, native system package installation or target builds.
+
+**Rhizome:** ISSUE-4 done/no active reservation; ISSUE-5 blocked/no lease.
+No new claims, schedules, automation rearm, peer merges, hardware actions,
+competing builds, live HAOS or firmware release. Private host process scan
+showed no active BitBake/LLVM/Ninja compiler; safe tests only.
+**Next:** Commit/push this tested acceptance launcher/report on owned branch;
+then await actual ARM output/physical root-recovery data and review ISSUE-5
+claimability. Keep staging and release gates closed.

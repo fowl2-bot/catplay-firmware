@@ -188,3 +188,21 @@ kernel's verified artifacts + USB owner's separate physical mapping proof.
 - `carplay.v851se.integration` reviewed production queue: ISSUE-4 **done**, ISSUE-5 **blocked** by target ARM Image/FIT evidence; **no active claim/lease** and no eligible other-role job taken. Existing owned branch retained `52b20cd` strengthened source guard and ordinary-merged latest **USB documentation-only** `e2f665d`; all six worker histories and coordinator outbox preserved. Full current-host review **574 PASS / 2 expected skips across 576**, real GNU ARM fixture and native DTB checks included, not production ARM module proof.
 - New integration acceptance report `docs/agents/v851se/merge/CLOSED-ENCLOSURE-RECOVERY-GATES-2026-11-22.md` independently classifies USB worker's saved **CRC-valid** recovery volume as **not an independently verified boot/restore path**: saved U-Boot `extend` target vs observed UBI `recovery`, and `0x44800000` stock staging beyond saved 64 MiB FDT map require vendor lookup/address translation proof. Actual non-SD hardware is **Mini SE V851SE**, and the user explicitly disallows opening it. Do **not** recommend internal UART, pads, shorts, flash, an assumed FEL entry, or treating Wi-Fi updates as a physical recovery method. USB worker still owns all stock/hardware evidence; this worker did not access backups/device.
 - Full target boot/recovery/EROFS root, Clang ARM ABI, 64 MiB runtime/CMA, radio legal AP policy and release gates remain CLOSED. Coordinator staging `963ee54` unchanged, no schedules/other branches modified. Next is kernel-linked exact ABI/FIT artifacts and reviewed external vendor service-entry evidence, without self-claiming blocked ISSUE-5.
+
+## 2026-11-22 09:45 AEDT — TO coordinator / kernel / USB — reproducible complete host-only acceptance
+
+Manual invocation (self-reported Rhizome provenance), no Rhizome issue lease.
+New `.ci/v851se-offline-acceptance.sh` requires private pinned U-Boot
+`3cb2cbbc`, AIC `6e076049`, independent host toolchain and real native CPP/DTC
+fixtures before executing source/fixture suites. **Fresh full offline 576
+methods: 575 PASS, 1 expected OE-Core-in-worktree skip**, including 161 native
+boot/SPI-NAND/FIT methods, 8 compiled DTB, 141 pinned wireless, 126 **offline**
+stock USB. Separate V851SE config and source root JSON PASS. Does not call
+BitBake/LLVM or infer a real ARM kernel/FIT/boot. Exact evidence:
+`docs/agents/v851se/merge/HOST-OFFLINE-ACCEPTANCE-2026-11-22.md`.
+
+Read new USB-owned **docs only** head `e2f665d`: target Mini SE non-SD; enclosure
+must stay closed. No verified external FEL/USB recovery; recovery/extend
+selector and stock staging RAM-map remain unresolved. USB and kernel owners
+retain exclusive hardware/build control, frozen staging untouched.
+ISSUE-4 done as no-go, ISSUE-5 still blocked. No new task/schedule.

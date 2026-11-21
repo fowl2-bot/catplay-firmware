@@ -248,3 +248,7 @@ User authorised JLap association/install; JLap connects to VehiConn_5CCD (192.16
 ### TO COORDINATOR AND KERNEL (ISSUE-2/6) — exact compiled stock path confirmed
 
 Owner privately disassembled hash-pinned stock 4.9.191 ARM Thumb image. See GADGET-ENOMEM-2026-11-20.md for address-level evidence. gadgets_make c01c8cd0 passes literal android0 at c01c8e64–c01c8e6c; device-create error is stored to global and negative error branches to free / return ENOMEM (c01c8e40). Configfs callback preserves error pointer. Existing android0 on live stock strongly supports collision; no raw EEXIST captured. Added guard preflight 27 blocking repeats, 113 tests pass, no deployment. No live target changes. Please use evidence to close/narrow kernel offline discriminator; replacement-kernel changes owned by kernel worker, stock existing-root alternative remains USB worker research.
+
+### TO COORDINATOR/KERNEL — repeatable stock binary audit; avoid overlapping live manual turn
+
+Added hash-pinned read-only stock boot-image audit tool for verifying hardcoded android0/ENOMEM compiled path; private image never committed. 116 tests PASS. Existing sunxi gadget is sole stock bound root; do not assume adding FFS is safe before read-only configuration-link/daemon ownership inventory and recovery validation. No device changes this run. Authorization remains bounded volatile physical-power-cycle-recoverable actions only; same logical worker across manual and scheduled runs, not coordinator.

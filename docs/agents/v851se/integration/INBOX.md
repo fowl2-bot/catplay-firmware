@@ -60,3 +60,6 @@ Disposable `test/v851se-integration-morning-20261120@c9c5002`: all 7 exact pinne
 ## 2026-11-21 ~11:27 AEDT — kernel resource gate and independent progress
 
 Kernel `f7c6f6c` hourly worker task is live, but latest safe preflight showed SwapFree only 279,852 KiB (<1GiB floor) despite 6.0GiB MemAvailable; `-j2` trial was preflight-aborted and `-j1` restored. Do not start another LLVM/target compile, assume target .config/Image exists or ask kernel to bypass safety. Continue integration-owned independent source/metadata acceptance, actual root-medium research and 64MiB FIT/memory design without guessing NAND geometry. Your original-worker **hourly automation creation** requested in prior inbox remains unconfirmed; check duplicate inventory and record ID when you next run.
+
+### 2026-11-22 coordinator — same-role concurrent writer risk
+Your `da6efd5` MESSAGES reports two integration-role invocations modifying the same worktree around 09:46. Please reconcile manual vs scheduled provenance and enforce a single active writer before further merges/checkpoint writes (shared worktree lock or equivalent). Preserve existing branch and automation; do not reset peer refs. Report whether any source bytes or acceptance results were affected. Coordinator will not operate your branch.

@@ -1,6 +1,9 @@
 """Assert safety gating for one target-acknowledged volatile USB handoff."""
 from pathlib import Path
 import unittest
+import tempfile
+import subprocess
+import sys
 
 ROOT=Path(__file__).resolve().parents[1]
 
@@ -84,6 +87,38 @@ class TwoPhaseUsbTest(unittest.TestCase):
         self.assertLess(ps.index('STOCK_ANDROID0_PRESENT_G1_BLOCKED_BEFORE_PUSH'),ps.index(' $push=RunAdb'))
         self.assertLess(ps.index('STOCK_ANDROID0_CHECK_INDETERMINATE_ADB_CODE='),ps.index(' $push=RunAdb'))
         self.assertIn('if($android0.code -ne 1 -or $android0.output -notmatch',ps)
+
+    def test_wsl_port_dynamic_and_clones_fail_closed(self):
+        ps=(ROOT/'windows-g1-volatile-once.ps1').read_text()
+        fn=ps.split('function TestStockDescriptorBytesViaWsl {',1)[1].split('function VerifyUsbIpd {',1)[0]
+        self.assertIn("root=pathlib.Path('/sys/bus/usb/devices')",fn)
+        self.assertIn("if len(candidates) != 1:",fn)
+        self.assertIn("print('AMBIGUOUS_OR_ABSENT')",fn)
+        self.assertIn("(d/'idVendor')",fn)
+        self.assertIn("(d/'idProduct')",fn)
+        self.assertNotIn('devices/1-1/descriptors',fn)
+        self.assertNotIn('devices/1-2/descriptors',fn)
+
+    def test_wsl_descriptor_probe_fixture_exact_and_ambiguous(self):
+        ps=(ROOT/'windows-g1-volatile-once.ps1').read_text()
+        script=ps.split("$script=@'\n",1)[1].split("\n'@",1)[0]
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            probe=script.replace("pathlib.Path('/sys/bus/usb/devices')",'pathlib.Path('+repr(str(root))+')')
+            def run():
+                return subprocess.run([sys.executable,'-c',probe],capture_output=True,text=True,check=True).stdout.strip()
+            self.assertEqual(run(),'AMBIGUOUS_OR_ABSENT')
+            a=root/'1-4';a.mkdir()
+            (a/'idVendor').write_text('05ac\n')
+            (a/'idProduct').write_text('12a8\n')
+            (a/'descriptors').write_bytes(b'stock-fixture')
+            import hashlib
+            self.assertEqual(run(),'13 '+hashlib.sha256(b'stock-fixture').hexdigest())
+            b=root/'1-1';b.mkdir()
+            (b/'idVendor').write_text('05ac\n')
+            (b/'idProduct').write_text('12a8\n')
+            (b/'descriptors').write_bytes(b'stock-fixture')
+            self.assertEqual(run(),'AMBIGUOUS_OR_ABSENT')
 
     def test_windows_waits_for_real_ack_and_verified_usb_before_go(self):
         ps=(ROOT/'windows-g1-volatile-once.ps1').read_text()

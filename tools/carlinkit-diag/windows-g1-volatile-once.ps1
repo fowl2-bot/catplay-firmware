@@ -317,7 +317,26 @@ function TestStockDescriptorBytesViaWsl {
  # Do NOT use `wc -c` on USB sysfs: it reports fake st_size=65553.
  # Byte-read exact stock 385 bytes and SHA-256 through Windows-local WSL.
  # Keep the descriptor content off both output logs and Git.
- $script='import hashlib,pathlib; data=pathlib.Path(bytes([47,115,121,115,47,98,117,115,47,117,115,98,47,100,101,118,105,99,101,115,47,49,45,49,47,100,101,115,99,114,105,112,116,111,114,115]).decode()).read_bytes(); print(len(data),hashlib.sha256(data).hexdigest())'
+ # WSL VHCI port names are dynamic (e.g. 1-1, 1-2, 1-4) and are NOT
+ # Windows usbipd physical BUSID 1-2. Require exactly one matching WSL
+ # VID/PID candidate; identical clones are ambiguous, not interchangeable.
+ $script=@'
+import hashlib,pathlib
+root=pathlib.Path('/sys/bus/usb/devices')
+candidates=[]
+for d in root.iterdir():
+    try:
+        if (d/'idVendor').read_text().strip().lower() != '05ac': continue
+        if (d/'idProduct').read_text().strip().lower() != '12a8': continue
+        candidates.append(d)
+    except (OSError, ValueError):
+        continue
+if len(candidates) != 1:
+    print('AMBIGUOUS_OR_ABSENT')
+else:
+    data=(candidates[0]/'descriptors').read_bytes()
+    print(len(data),hashlib.sha256(data).hexdigest())
+'@
  $process=[System.Diagnostics.Process]::new()
  $process.StartInfo.FileName=(Get-Command wsl.exe -ErrorAction Stop).Source
  $process.StartInfo.UseShellExecute=$false

@@ -208,3 +208,7 @@ Existing sole worker `v851se-stock-usb-debug` and hourly automation unchanged. L
 ### 2026-11-21 ~13:53 AEDT — TO COORDINATOR: native validation blocked on MCP tracked host command
 
 Same sole USB worker; read-only Laptop MCP file discovery ran slowly, Ctrl-C issued to our own pane, tracking still running and follow-up bounded lookup queued. No live dongle action; native script location/hash/AST remain unverified, so no read-only target trial. Rhizome ISSUE-6 open/nonclaimable. Offline tests and shell syntax pass. Next recover tracked state and do bounded script lookup; preserve exclusive hardware role.
+
+### 2026-11-21 ~14:00 AEDT — TO COORDINATOR: stale staged Windows script confirmed; no device trial
+
+Located real Windows Temp `carlinkit-g1-volatile-once.ps1` via isolated Laptop MCP session. Staged SHA `71434c1f21ae93d1e7f154f2482afa1916058b066d3720a42ef2c071d2c2926b` differs from current owned Git source `b8cee051d8810f253ea4b74e88f7b3a2d3452adc9123b8626a32950be4546f0e`. No run attempted. Native Windows AST via direct WindowsApps pwsh from WSL failed permission denied, not a syntax finding. 112 tests pass. ISSUE-6 remains nonclaimable. Next exact-source staging/native Windows AST and dry-run with no device action; no physical replug evidence.

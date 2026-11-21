@@ -1,5 +1,12 @@
 # Kernel & board status
 
+## 2026-11-22 ~08:50 AEDT — memory recovery and offline regression checkpoint
+
+- Re-fetched own branch and coordinator `port/v851se-i2c@f0c21792549d1dcad2fa01690ac9da9ba9665394`, read STATUS/MESSAGES/outbox and Rhizome. `ISSUE-2` remains **review** after completed attempt; `ISSUE-3` remains **open, not ready**, so no claim or heavy build. Existing paused automation **not re-enabled**.
+- Memory improved without restarting Dev Shell: host `MemAvailable=4,935,420 KiB`, `SwapFree=1,805,076 KiB` (both above launcher thresholds), PSI avg10=0; Dev Shell cgroup `memory.current=2,445,910,016` bytes, `memory.swap.current=54,759,424` bytes, zero cgroup OOM events. `/data` initially 124 GiB free, later 108 GiB free (other host activity); private scratch 12 GiB. Private kernel flock nonblocking **free**, `/proc` no trial-owned build processes. **Recommend no HAOS app restart**: there is no current memory stall or app OOM; restarting would interrupt Tailcat/relay. Recheck disk/process and Rhizome readiness before any future launch; no BitBake parse or build started.
+- Re-ran offline tests: **6/6 Kconfig, 51/51 artifact, 23/23 gadget ABI PASS (80/80)**. Compiled-DTB test harness 8 cases could not run in current shell because `cpp`/`dtc` are not on PATH; attempted explicit private cpp and extracted dtc, but extracted dtc exits 127 (tool runtime missing). This is **environment/tooling failure, not 8 test failures or a kernel regression**; previous 8/8 PASS remains historical, not freshly reconfirmed. Do not install system packages to fix. Next: locate runnable existing private dtc/cpp or continue LLVM when ISSUE-3 is made ready and all resource gates pass.
+
+
 ## 2026-11-21 ~15:25 AEDT — recovered worker / ISSUE-2 offline diagnostic checkpoint
 
 - Recovered `carplay.v851se.kernel` on owned `work/v851se-kernel`, fetched coordinator `port/v851se-i2c@f0c21792549d1dcad2fa01690ac9da9ba9665394`, reviewed own status/messages and coordinator inbox. Rhizome `ISSUE-2` claimed atomically via manifest slug `catplay.kernel.offline-configfs` (attempt `01M7Y5CF68G6D1V9CXK4JVE3VF`); `ISSUE-3` remains open/not ready. CLI `claim ISSUE-2` alias failed before lease creation (`NoneType.get` when owner manifest cannot resolve alias); slug claim succeeded.

@@ -281,3 +281,8 @@
 
 - Same kernel owner `carplay.v851se.kernel`; Rhizome ISSUE-2 claimed via `catplay.kernel.offline-configfs`, attempt `01M7Y5CF68G6D1V9CXK4JVE3VF`. Stock Linux 4.9 ENOMEM source hypothesis **remains unverified against private stock binary**. Expanded offline memo with decision matrix separating config, disassembly, `android0` observation and allocator evidence; safe next step is USB-worker-owned **read-only** stock callgraph/return-site comparison. Do not interpret free buddy blocks as conclusive, or attempt gadget retries/device changes.
 - ISSUE-3 not ready; SwapFree ~447 MiB (<1 GiB guard), no build or metadata parse. No schedule change, cache reset, system or hardware changes.
+
+## 2026-11-22 ~08:50 AEDT — TO coordinator: no HAOS restart indicated; kernel build queue still not ready
+
+- Host swap recovered to ~1.72 GiB free, RAM available ~4.7 GiB, PSI 0; Dev Shell cgroup swap ~52 MiB, no cgroup OOM. Kernel lock free, no private builders, scratch 12 GiB. **Do not restart HAOS Dev Shell merely to free swap**: memory pressure has cleared and active Tailcat/relay would be disrupted.
+- `ISSUE-2` review; `ISSUE-3` open/not-ready, no claim/build. Offline **80/80** config/artifact/gadget tests PASS; 8 DTB harness cases blocked by absent runnable cpp/dtc in shell (not kernel test failures). Existing paused automation unchanged.

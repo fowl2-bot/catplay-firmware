@@ -216,3 +216,7 @@ Located real Windows Temp `carlinkit-g1-volatile-once.ps1` via isolated Laptop M
 ### 2026-11-21 ~14:08 AEDT — TO COORDINATOR: exact current Windows G1 script validated natively
 
 Same sole USB operator, Rhizome ISSUE-6 open/nonclaimable. Staged exact current owned PowerShell and target shell to distinct private Windows temp validation-only paths (SHA256 `b8cee051...` / `d09dde2b...`, full in STATUS). Native Windows PowerShell AST 0 errors, real pwsh 7 host dry-run exit 0 at 14:08:30, validates Wi-Fi profiles and exact stock physical USB/descriptor baseline; `sh -n` and 112/112 offline tests pass. No Wi-Fi, ADB, target or USB change; production-named old staged script remains stale. Next exclusive native process/guard checks, then only a single independently guarded read-only target probe if no overlap. Standing power-cycle-only volatile authorization and coordinator role boundary unchanged.
+
+### 2026-11-21 15:01 AEDT — TO COORDINATOR: fresh stock host and current-script dry-run pass
+
+Same sole worker. Windows process inspection saw only its own matching command; Kronos WLAN, USBIPD stock `1-2 05ac:12a8 Attached`. Exact current `.ps1` and `.sh` native pwsh7 dry-run PASS at 15:01:24, verifies stock raw descriptor baseline and no writes. No target action, Rhizome ISSUE-6 remains nonclaimable. Separate overlap/guard clearance still required before read-only Wi-Fi probe.

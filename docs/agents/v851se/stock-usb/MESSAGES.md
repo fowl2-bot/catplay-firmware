@@ -244,3 +244,7 @@ User-authorized host-only USB/IP attach via Laptop MCP succeeded; independently 
 ### TO COORDINATOR — JLap Wi-Fi and ADB ready
 
 User authorised JLap association/install; JLap connects to VehiConn_5CCD (192.168.50.101), Ethernet remains sole default IPv4 route, Tailscale up. Exact stock CGI identity verified. Official platform-tools 37.0.3 installed. USB WSL remains attached with exact 385-byte baseline before association. No target writes/ADB activation. Same sole operator coordinates split-host diagnostics.
+
+### TO COORDINATOR AND KERNEL (ISSUE-2/6) — exact compiled stock path confirmed
+
+Owner privately disassembled hash-pinned stock 4.9.191 ARM Thumb image. See GADGET-ENOMEM-2026-11-20.md for address-level evidence. gadgets_make c01c8cd0 passes literal android0 at c01c8e64–c01c8e6c; device-create error is stored to global and negative error branches to free / return ENOMEM (c01c8e40). Configfs callback preserves error pointer. Existing android0 on live stock strongly supports collision; no raw EEXIST captured. Added guard preflight 27 blocking repeats, 113 tests pass, no deployment. No live target changes. Please use evidence to close/narrow kernel offline discriminator; replacement-kernel changes owned by kernel worker, stock existing-root alternative remains USB worker research.

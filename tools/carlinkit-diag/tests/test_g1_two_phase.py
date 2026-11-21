@@ -27,6 +27,16 @@ class TwoPhaseUsbTest(unittest.TestCase):
         self.assertLess(shell.index('mem_snapshot BEFORE_G1_MKDIR'),shell.index('log G1_MKDIR_FAILED'))
         self.assertNotIn('rm -rf',shell)
 
+    def test_existing_android0_blocks_second_root_before_any_mutation(self):
+        shell=(ROOT/'ondevice-g1-volatile-once.sh').read_text()
+        preflight=shell.split('preflight() {',1)[1].split('\n}',1)[0]
+        self.assertIn('[ ! -e /sys/class/android_usb/android0 ] && [ ! -L /sys/class/android_usb/android0 ] || return 27',preflight)
+        self.assertIn('[ ! -e /sys/devices/virtual/android_usb/android0 ] || return 27',preflight)
+        body=shell.split(' start)',1)[1]
+        self.assertLess(body.index('preflight; code=$?'),body.index('mkdir "$T"'))
+        self.assertLess(body.index('preflight; code=$?'),body.index('mkdir "$G"'))
+        self.assertNotIn('rmdir /sys/class/android_usb',shell)
+
     def test_windows_waits_for_real_ack_and_verified_usb_before_go(self):
         ps=(ROOT/'windows-g1-volatile-once.ps1').read_text()
         self.assertIn('function StartNativeTargetProcess',ps)

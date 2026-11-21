@@ -87,3 +87,27 @@ This is **exact-version upstream**, still **NOT validated vendor-modified Yunlia
 3. If `mkdir g1` still fails with considerable free pages and no page-allocation warning, prioritize exact stock vendor configfs implementation and policy/limit diagnostics. If allocation warnings or sudden low-zone exhaustion appear, investigate allocator pressure from that time with the kernel owner. **No automatic repeat, global VM knob adjustment, stock gadget destruction, UDC unbind or flashing as a workaround.**
 
 Keep the next attempt's full stdout, target memory capture, kernel log tail and Windows restore marker PRIVATE. Communicate only de-identified measurements and error classifications through worker STATUS/MESSAGES.
+
+## 2026-11-21 evening — exact stock binary confirms vendor ENOMEM remapping
+
+**Provenance:** private Windows stock-kernel Android boot image, SHA256 `d25a9b16ce32c67cb0d94488bbd5739a8d548baa1f09806d6f9a14f9e81239c7`. The embedded gzip stream begins at image offset 14991; decompressed in memory (gzip EOF verified), length 4,638,016 bytes, SHA256 `1771cbc3f196443a283505f4b3a051ac4ede91893effafa312817a91677972f6`, version banner Linux 4.9.191. Capstone 5.0.7 (Ubuntu package extracted privately, not installed system-wide), ARM Thumb mode, virtual base `0xc0008000`. Base corroborated by valid function prologues at both live kallsyms addresses and exact `android0` ASCII string pointer `0xc03a8eb0` referenced at `0xc01c8f10`. No private firmware bytes copied to DawnHA/Git.
+
+**Exact compiled path, derived instruction addresses only:**
+
+| Address | Interpretation |
+|---|---|
+| `c01c8cd0` | `gadgets_make` entry, live kallsyms-confirmed |
+| `c01c8cdc` / `c01c8ce4` | initial allocation call; NULL branches to ENOMEM |
+| `c01c8e2c` / `c01c8e38` | second allocation (matches name duplication in source analogue); NULL branches to common free/error |
+| `c01c8e64` / `c01c8e66` | loads literal pointer to `android0`, places fifth argument on stack |
+| `c01c8e68`–`c01c8e6c` | first arg is class pointer, other args zero, calls `c0165e0a` (variadic device-creation wrapper, matching vendor source signature) |
+| `c01c8e70` / `c01c8e74` / `c01c8e76` | returned pointer checked against ERR_PTR range; stored in shared global **even on error** |
+| `c01c8e78`–`c01c8e7c` | negative return branches to common failure `c01c8e3a` |
+| `c01c8e92`–`c01c8eb0` | attribute creation loop; nonzero result similarly reaches error handling |
+| `c01c8e3a`–`c01c8e44` | free gadget; return register r7 becomes `~0xb` = `0xfffffff4` (−12, ENOMEM) |
+| `c00bcf06` | `configfs_mkdir` entry, live kallsyms-confirmed |
+| `c00bcff0`–`c00bd006` | make-group indirect callback, returned ERR_PTR preserved in error register, branch into failure path |
+
+The exact stock binary therefore **contains the hardcoded android0 registration and error-remapping path previously hypothesized from TinyVision source**. Existing stock `/sys/class/android_usb/android0` and `/sys/devices/virtual/android_usb/android0` confirmed by 15:06 private live snapshot; original failed mkdir had 14,308 KiB MemFree and order-9/10 buddy blocks. Together this is strong specific evidence for a duplicate device-name registration failure. We have not observed the original device-create errno or complete failure-time dmesg; cannot formally prove EEXIST versus a failing allocation/attribute. Private prior logs searched for duplicate-registration diagnostics: no matching lines (truncation caveat). No new target run. Existing global-pointer store before error means repeated g1 attempts are especially unjustified; a different g1 directory name does not change the fixed android0 literal. Do not remove the class device or delete stock sunxi as an unreviewed workaround.
+
+**Mitigation implemented offline:** target preflight now returns 27 if either Android class/sysfs device exists (including dangling class symlink); both start and preflight reject before mutation. This is a safety fix, not a functional USB ADB solution. Old staged Windows copies are not current and must not be used for further g1 execution. `sh -n` and 113/113 host regressions pass. No deployment. Next: inspect existing sunxi gadget's configurations/functions and stock rollback requirements using strictly read-only snapshot; investigate non-destructive alternatives with kernel peer. A stock-root edit requires a separate verified watchdog/recovery plan. The dedicated kernel worker owns replacement-kernel changes.

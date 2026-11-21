@@ -50,6 +50,11 @@ preflight() {
  [ -x /usr/bin/killall ] || return 24
  [ -x /bin/adbd ] || return 25
  [ ! -e "$T" ] || return 26
+ # Exact stock 4.9.191 gadgets_make registers a fixed android0 name for
+ # every gadget and maps registration failure to ENOMEM. Do not retry a
+ # second root creation when that singleton device is already registered.
+ [ ! -e /sys/class/android_usb/android0 ] && [ ! -L /sys/class/android_usb/android0 ] || return 27
+ [ ! -e /sys/devices/virtual/android_usb/android0 ] || return 27
  return 0
 }
 # Can be invoked even after main process terminates. Never unbind unknown owner.

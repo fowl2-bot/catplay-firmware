@@ -137,20 +137,23 @@ def check_image(image: Path, map_text: str) -> tuple[int, int, int]:
     require(struct.unpack_from('<I', header, 0x24)[0] != 0x016f2818,
             'Expected uncompressed ARM Image; supplied ARM32 zImage header')
     symbols = mapped_symbols(map_text)
-    # When both aliases are present, a stale/concatenated map must not hide
-    # conflicting kernel boundaries behind the preferred symbol name.
-    for primary, alias in (('_text', '_stext'), ('__bss_stop', '__bss_end')):
-        if primary in symbols and alias in symbols:
-            require(symbols[primary] == symbols[alias],
-                    f'conflicting System.map aliases {primary} and {alias}')
-    image_text = symbols.get('_text', symbols.get('_stext'))
+    # ARM's linker puts _text in .head.text and _stext in the later .text
+    # section. The raw Image starts at _text and includes the entry code.
+    image_text = symbols.get('_text')
+    code_text = symbols.get('_stext')
     bss_start = symbols.get('__bss_start')
     bss_stop = symbols.get('__bss_stop', symbols.get('__bss_end'))
     mapped_end = symbols.get('_end', bss_stop)
     require(image_text is not None and bss_start is not None and bss_stop is not None,
-            'System.map needs _text (or _stext), __bss_start and __bss_stop (or __bss_end)')
+            'System.map needs _text, __bss_start and __bss_stop (or __bss_end)')
+    if '__bss_stop' in symbols and '__bss_end' in symbols:
+        require(symbols['__bss_stop'] == symbols['__bss_end'],
+                'conflicting System.map aliases __bss_stop and __bss_end')
     require(image_text <= bss_start <= bss_stop <= mapped_end,
             'System.map section symbols are not in expected ARM link order')
+    if code_text is not None:
+        require(image_text <= code_text < bss_start,
+                'System.map _stext falls outside the ARM text and data span')
     require(mapped_end - image_text < SIZE,
             'Kernel linked image plus BSS exceeds physical 64 MiB DRAM')
     image_end = ENTRY + image.stat().st_size

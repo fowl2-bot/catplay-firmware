@@ -1,5 +1,18 @@
 # Kernel & board status
 
+## 2026-11-22 09:44 AEDT — LLVM cache dry-run verified
+
+- Invocation: manual (direct user message, self-reported). Read current kernel and coordinator refs, inbox and ISSUE-2/3. ISSUE-2 remains in review, ISSUE-3 is open with zero leases. Prior readiness request remains outstanding.
+- With the private kernel lock held, ran the existing sysroot Ninja with `-n -j1 all` against the cached LLVM 22.1.3 tree. It reports **885 pending tasks**, starting at LLVMDWP and ending at llvm-strip. The build graph and Ninja log/deps timestamps are unchanged. No LLVM compile stamp and no trial PIDs after the probe. Private configuration still selects one BitBake worker and `-j1`.
+- DawnHA reported 4,552,140 KiB available RAM, 1,730,280 KiB free swap, 108 GiB disk available and memory PSI avg10 0.00. Pre-probe HEAD `f264d2034810d00833d0270c3acf9f129a629956` contains the tested ARM map correction. Resume cached serial LLVM only once ISSUE-3 is ready and launch preflight passes.
+
+## 2026-11-22 AEDT — ARM Image map correction and ISSUE-3 readiness
+
+- Invocation: manual (direct user message, self-reported). Kernel chat title was already recorded at `a935126960ad5fc2ba54c2be1202eb5eb1001e12`. Worker `carplay.v851se.kernel` owns `work/v851se-kernel`. Coordinator checkpoint fetched at `f0c21792549d1dcad2fa01690ac9da9ba9665394`.
+- Implementation `f4a223a9e420feefbc0c3027200655d5949cf345` corrects the raw ARM Image validator. Pinned Linux 7.2.13's linker script assigns `_text` in `.head.text` and `_stext` in the later `.text` section. Require `_text` for the payload/BSS origin, allow distinct ordered `_stext`, and preserve BSS alias consistency. This supersedes the older text-alias rule below.
+- GNU ARM Binutils 2.40 linked an offline smoke fixture with `_text=c0008000`, `_stext=c0200000`. Old checker rejected the map. Fixed checker passed the binary and nm-generated map with physical footprint ending at `0x40201004`. All 90 offline tests passed (53 artifact, 6 config, 23 gadget ABI, 8 compiled DTB), plus `git diff --check`. Production ARM kernel, ELF modules and FIT remain pending.
+- ISSUE-2 is in review after completed source-path handoff. ISSUE-3 is open with zero reservations. Host samples passed nominal start thresholds (MemAvailable 4,715,816 KiB, SwapFree 1,730,944 KiB, 108 GiB disk available, memory PSI avg10 0.00). Trial lock was free and process scan found no trial PIDs. No BitBake launch, pending ISSUE-3 readiness. Resume existing serial guarded LLVM cache after readiness and a fresh resource/process/lock preflight. Existing paused automation retained.
+
 ## Conversation naming — 2026-11-22
 
 - **Preferred original conversation title:** `V851SE Port - 3 / kernel`, matching the `V851SE Port - 3 / usb debug`, `integration`, and `coordinator` thread naming convention. This is a recorded naming preference, **not a verified ChatGPT UI rename**.

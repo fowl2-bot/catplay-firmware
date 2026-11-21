@@ -91,23 +91,30 @@ class KernelArtifactTests(unittest.TestCase):
         with self.assertRaisesRegex(AssertionError, 'duplicate kernel symbol __bss_stop'):
             self.run_contract()
 
-    def test_conflicting_system_map_aliases_rejected(self):
-        for alias, line, primary in (
-            ('_stext', 'c0009000 T _stext\n', '_text'),
-            ('__bss_end', 'c0500000 B __bss_end\n', '__bss_stop'),
-        ):
-            with self.subTest(alias=alias):
-                self.sysmap.write_text(self.sysmap.read_text() + line)
-                with self.assertRaisesRegex(AssertionError,
-                                            f'conflicting System.map aliases {primary} and {alias}'):
-                    self.run_contract()
-                self.sysmap.write_text('c0008000 T _text\nc0300000 B __bss_start\n'
-                                       'c0400000 B __bss_stop\n')
-
-    def test_consistent_system_map_aliases_accepted(self):
+    def test_distinct_arm_head_and_text_use_head_for_image_base(self):
         with self.sysmap.open('a') as file:
-            file.write('c0008000 T _stext\nc0400000 B __bss_end\n')
-        self.run_contract()
+            file.write('c0200000 T _stext\nc0400000 B __bss_end\n')
+        result = self.run_contract()
+        self.assertEqual('0x40400000', result['footprint_end'])
+
+    def test_system_map_without_arm_head_rejected(self):
+        self.sysmap.write_text(self.sysmap.read_text().replace('_text', '_stext'))
+        with self.assertRaisesRegex(AssertionError, 'System.map needs _text,'):
+            self.run_contract()
+
+    def test_system_map_text_outside_loaded_sections_rejected(self):
+        original = self.sysmap.read_text()
+        for address in ('c0007000', 'c0300000'):
+            with self.subTest(address=address):
+                self.sysmap.write_text(original + f'{address} T _stext\n')
+                with self.assertRaisesRegex(AssertionError, '_stext falls outside'):
+                    self.run_contract()
+
+    def test_conflicting_system_map_bss_aliases_rejected(self):
+        with self.sysmap.open('a') as file:
+            file.write('c0500000 B __bss_end\n')
+        with self.assertRaisesRegex(AssertionError, 'aliases __bss_stop and __bss_end'):
+            self.run_contract()
 
     def test_system_map_reversed_bss_rejected(self):
         self.sysmap.write_text('c0008000 T _text\nc0400000 B __bss_start\n'

@@ -294,3 +294,8 @@
 ## 2026-11-22 — TO coordinator: preferred conversation name
 
 - Record original kernel worker chat as **`V851SE Port - 3 / kernel`**, matching other V851SE Port - 3 threads. Stable logical worker remains `carplay.v851se.kernel`; branch and automation unchanged. This Git record does not itself rename the ChatGPT conversation UI.
+
+## 2026-11-22 AEDT — TO coordinator and integration: ARM Image checker correction, build readiness requested
+
+- Kernel commit `f4a223a9e420feefbc0c3027200655d5949cf345` uses ARM `_text` as the raw Image origin and admits later `_stext`. The pinned linker script and ARM-linked fixture confirm distinct symbols are valid. 90 offline checks pass. Use this revision when verifying the first real raw Image and System.map.
+- ISSUE-3 remains open. Latest DawnHA host preflight passes resource floors and found a free trial lock and no trial processes. Request readiness review for existing cached serial LLVM launcher. Recheck guards at launch, keep current automation paused, and preserve device and staging boundaries.

@@ -206,3 +206,18 @@ must stay closed. No verified external FEL/USB recovery; recovery/extend
 selector and stock staging RAM-map remain unresolved. USB and kernel owners
 retain exclusive hardware/build control, frozen staging untouched.
 ISSUE-4 done as no-go, ISSUE-5 still blocked. No new task/schedule.
+
+## 2026-11-22 ~09:46 AEDT — TO coordinator: overlapping integration-role Git writer observed
+
+During this manual integration session another integration-role execution
+merged USB **docs-only** head at `72bf92b` and wrote recovery checkpoint
+`8a18a1a` in the SAME owner worktree. Our accepted 576 source/host tests ran
+against byte-identical non-doc source; launcher commit `3676738` includes that
+ancestry and cleanly pushed. We have **not verified** the other invocation's
+manual/scheduled provenance; please reconcile original-chat/scheduler overlap
+and enforce one active writer per branch. Rhizome ISSUE-5 comment carries
+full details; no Rhizome lease or new automation requested.
+
+Kernel owner advanced to `f264d203` with raw Image `_text` vs `_stext` fix,
+not yet merged; revisit only with safe single-writer access. ISSUE-5 stays
+blocked on real target image/FIT/physical root. Hardware and release closed.

@@ -63,13 +63,20 @@ function RunAdb([string]$arguments,[int]$timeoutMs=7000){
  $p.StartInfo.RedirectStandardOutput=$true;$p.StartInfo.RedirectStandardError=$true
  try{
   $null=$p.Start()
+  # Drain both redirected pipes concurrently BEFORE waiting for the child.
+  # ADB diagnostics can exceed a Windows pipe buffer and otherwise deadlock
+  # WaitForExit, defeating the independent rollback window.
+  $stdoutTask=$p.StandardOutput.ReadToEndAsync()
+  $stderrTask=$p.StandardError.ReadToEndAsync()
   if(-not $p.WaitForExit($timeoutMs)){
    try{$p.Kill($true)}catch{}
    return @{code=-1;output='timeout'}
   }
-  $output=$p.StandardOutput.ReadToEnd()
-  $errorOutput=$p.StandardError.ReadToEnd()
-  return @{code=$p.ExitCode;output=($output+$errorOutput)}
+  # Do not wait forever if a descendant inherited an output handle.
+  if(-not $stdoutTask.Wait(750) -or -not $stderrTask.Wait(750)){
+   return @{code=-2;output='pipe-drain-timeout'}
+  }
+  return @{code=$p.ExitCode;output=($stdoutTask.Result+$stderrTask.Result)}
  }catch{return @{code=-2;output='execution-error'}}finally{$p.Dispose()}
 }
 function CaptureFailedStage([hashtable]$result) {
@@ -94,15 +101,25 @@ function StartNativeTargetProcess {
  foreach($a in @('-s',$device,'shell','/usr/bin/setsid','/bin/sh',$remote,'start')){
   $proc.StartInfo.ArgumentList.Add($a)
  }
- try { $null=$proc.Start(); return $proc }
- catch { $proc.Dispose(); throw 'Native ADB target launch could not start' }
+ try {
+  $null=$proc.Start()
+  # Drain immediately: even a short-lived ADB child can fill redirected
+  # pipes and block its own exit, preventing the target-armed handshake.
+  $script:nativeOutputTasks=@($proc.StandardOutput.ReadToEndAsync(),$proc.StandardError.ReadToEndAsync())
+  return $proc
+ }catch { $proc.Dispose(); throw 'Native ADB target launch could not start' }
 }
 function CaptureNativeTargetProcessDiagnostic([System.Diagnostics.Process]$proc){
  if($null -eq $proc){return}
  try{
   if($proc.HasExited){
-   $stdout=$proc.StandardOutput.ReadToEnd()
-   $stderr=$proc.StandardError.ReadToEnd()
+   if($null -eq $script:nativeOutputTasks -or $script:nativeOutputTasks.Count -ne 2){throw 'Native pipe drains missing'}
+   if(-not $script:nativeOutputTasks[0].Wait(750) -or -not $script:nativeOutputTasks[1].Wait(750)){
+    Log 'NATIVE_TARGET_PROCESS_PIPE_DRAIN_TIMEOUT'
+    return
+   }
+   $stdout=$script:nativeOutputTasks[0].Result
+   $stderr=$script:nativeOutputTasks[1].Result
    if($stdout.Length -gt 8192){$stdout=$stdout.Substring(0,8192)}
    if($stderr.Length -gt 8192){$stderr=$stderr.Substring(0,8192)}
    [System.IO.File]::WriteAllText((Join-Path $root "g1-$RunId-native-target-stdout.private.txt"),$stdout)
@@ -155,16 +172,46 @@ function CaptureTargetMemorySnapshot {
   @{name='zoneinfo'; path='/proc/zoneinfo'},
   @{name='stock_udc'; path='/sys/kernel/config/usb_gadget/sunxi/UDC'},
   @{name='vm_min_free_kbytes'; path='/proc/sys/vm/min_free_kbytes'},
-  @{name='proc_mounts'; path='/proc/mounts'}
+  @{name='proc_mounts'; path='/proc/mounts'},
+  # Target-filtered, read-only probes. Never cat unfiltered /proc/kallsyms,
+  # /proc/slabinfo or ftrace functions: Windows child pipes are bounded.
+  @{name='kallsyms_gadgets_make'; command='/bin/grep gadgets_make /proc/kallsyms'},
+  @{name='kallsyms_configfs_mkdir'; command='/bin/grep configfs_mkdir /proc/kallsyms'},
+  @{name='slab_configfs'; command='/bin/grep configfs /proc/slabinfo'},
+  @{name='tracing_dir'; command='/bin/ls -ld /sys/kernel/debug/tracing /sys/kernel/tracing'},
+  @{name='tracing_gadgets_make'; command='/bin/grep gadgets_make /sys/kernel/debug/tracing/available_filter_functions'},
+  @{name='previous_ram_trial_dir'; command='/bin/ls -ld /tmp/catplay-volatile-g1-once'},
+  @{name='g1_root_state'; command='/bin/ls -ld /sys/kernel/config/usb_gadget/g1'},
+  # TinyVision's optional CONFIG_USB_CONFIGFS_UEVENT Android path can
+  # misreport class-device creation failures as ENOMEM. These are only
+  # read-only existence checks, NOT proof that stock enabled the option.
+  @{name='android_class'; command='/bin/ls -ld /sys/class/android_usb'},
+  @{name='android0_class'; command='/bin/ls -ld /sys/class/android_usb/android0'},
+  @{name='android0_devices'; command='/bin/ls -ld /sys/devices/virtual/android_usb/android0'},
+  @{name='kernel_config_gz'; command='/bin/ls -l /proc/config.gz'}
+  # Read-only existing-gadget inventory. Never expose descriptor strings or modify the bound root.
+  @{name='sunxi_functions'; command='/bin/ls -l /sys/kernel/config/usb_gadget/sunxi/functions'},
+  @{name='sunxi_configs'; command='/bin/ls -l /sys/kernel/config/usb_gadget/sunxi/configs'},
+  @{name='sunxi_config_links'; command='/bin/ls -l /sys/kernel/config/usb_gadget/sunxi/configs/*'},
+  @{name='sunxi_ffs_adb_ready'; command='/bin/cat /sys/kernel/config/usb_gadget/sunxi/functions/ffs.adb/ready'},
+  @{name='adb_functionfs_mountpoint'; command='/bin/ls -ld /dev/usb-ffs/adb'}
  )
  foreach($request in $requests){
-  $probe=RunAdb ("-s {0} shell /bin/cat {1}" -f $device,$request.path) 3500
+  $command=if($request.ContainsKey('command')){$request.command}else{"/bin/cat {0}" -f $request.path}
+  $probe=RunAdb ("-s {0} shell {1}" -f $device,$command) 3500
   $raw=[string]$probe.output
   if($raw.Length -gt 8192){$raw=$raw.Substring(0,8192)}
   $private=Join-Path $root ("g1-{0}-kernel-{1}.private.txt" -f $RunId,$request.name)
   [System.IO.File]::WriteAllText($private,$raw)
-  Log ("TARGET_KERNEL_{0}_ADB_CODE={1}_CHARS={2}" -f $request.name,$probe.code,$raw.Length)
-  if($request.name -eq 'meminfo' -and $probe.code -eq 0){
+  # adb shell transport can return code zero even when the remote BusyBox
+  # grep/ls/cat failed. Never mark a missing tracing/slab path as supported.
+  $targetStatus='UNKNOWN'
+  if($probe.code -ne 0){$targetStatus='ADB_FAILED'}
+  elseif($raw -match '(?i)(No such file or directory|not found|Permission denied|cannot open)'){$targetStatus='TARGET_ERROR'}
+  elseif([string]::IsNullOrWhiteSpace($raw)){$targetStatus='EMPTY'}
+  else{$targetStatus='OUTPUT_PRESENT'}
+  Log ("TARGET_KERNEL_{0}_ADB_CODE={1}_CHARS={2}_TARGET_STATUS={3}" -f $request.name,$probe.code,$raw.Length,$targetStatus)
+  if($request.name -eq 'meminfo' -and $targetStatus -eq 'OUTPUT_PRESENT'){
    $map=@{}
    foreach($line in ($raw -split "`n")){
     if($line -match '^(MemTotal|MemFree|MemAvailable|Cached|Slab|SReclaimable|SUnreclaim|CmaTotal|CmaFree):\s*(\d+)\s+kB'){
@@ -270,7 +317,26 @@ function TestStockDescriptorBytesViaWsl {
  # Do NOT use `wc -c` on USB sysfs: it reports fake st_size=65553.
  # Byte-read exact stock 385 bytes and SHA-256 through Windows-local WSL.
  # Keep the descriptor content off both output logs and Git.
- $script='import hashlib,pathlib; data=pathlib.Path(bytes([47,115,121,115,47,98,117,115,47,117,115,98,47,100,101,118,105,99,101,115,47,49,45,49,47,100,101,115,99,114,105,112,116,111,114,115]).decode()).read_bytes(); print(len(data),hashlib.sha256(data).hexdigest())'
+ # WSL VHCI port names are dynamic (e.g. 1-1, 1-2, 1-4) and are NOT
+ # Windows usbipd physical BUSID 1-2. Require exactly one matching WSL
+ # VID/PID candidate; identical clones are ambiguous, not interchangeable.
+ $script=@'
+import hashlib,pathlib
+root=pathlib.Path('/sys/bus/usb/devices')
+candidates=[]
+for d in root.iterdir():
+    try:
+        if (d/'idVendor').read_text().strip().lower() != '05ac': continue
+        if (d/'idProduct').read_text().strip().lower() != '12a8': continue
+        candidates.append(d)
+    except (OSError, ValueError):
+        continue
+if len(candidates) != 1:
+    print('AMBIGUOUS_OR_ABSENT')
+else:
+    data=(candidates[0]/'descriptors').read_bytes()
+    print(len(data),hashlib.sha256(data).hexdigest())
+'@
  $process=[System.Diagnostics.Process]::new()
  $process.StartInfo.FileName=(Get-Command wsl.exe -ErrorAction Stop).Source
  $process.StartInfo.UseShellExecute=$false
@@ -283,12 +349,19 @@ function TestStockDescriptorBytesViaWsl {
  $process.StartInfo.ArgumentList.Add($script)
  try {
   $null=$process.Start()
+  # Drain both pipes while waiting: synchronous post-exit reads can deadlock
+  # if the WSL process fills stderr before it exits.
+  $stdoutTask=$process.StandardOutput.ReadToEndAsync()
+  $stderrTask=$process.StandardError.ReadToEndAsync()
   if(-not $process.WaitForExit(12000)){
    try{$process.Kill($true)}catch{}
    throw 'WSL raw descriptor check timed out'
   }
-  $out=$process.StandardOutput.ReadToEnd().Trim()
-  $null=$process.StandardError.ReadToEnd()
+  if(-not [System.Threading.Tasks.Task]::WaitAll(@($stdoutTask,$stderrTask),2000)){
+   throw 'WSL raw descriptor output drain timed out'
+  }
+  $out=$stdoutTask.Result.Trim()
+  $null=$stderrTask.Result
   if($process.ExitCode -ne 0){return $false}
   return ($out -ceq '385 fa93fc7eae44a864341b60927565204844a9489fab1d59e205cf29b1ed1319db')
  }catch{
@@ -376,9 +449,32 @@ try{
   $preflight=$true
   return
  }
+ # The exact stock gadgets_make hardcodes android0 and maps device_create
+ # failures to ENOMEM. Refuse a second root before any RAM staging: avoid
+ # known futile ADB push/EOF and repeated potential vendor error-path leaks.
+ # A missing path is signalled by nonzero exit; unknown/timeout is fail closed.
+ foreach($androidPath in @('/sys/class/android_usb/android0','/sys/devices/virtual/android_usb/android0')){
+  # The class entry may be a symlink. Check both the class and canonical
+  # virtual-device path; a disappearing/unknown path must fail closed.
+  $android0=RunAdb "-s $device shell /bin/ls -ld $androidPath" 4000
+  if($android0.code -eq 0){
+   Log 'STOCK_ANDROID0_PRESENT_G1_BLOCKED_BEFORE_PUSH'
+   throw 'Existing stock android0 prevents second gadget root: no gadget/UDC changes'
+  }
+  if($android0.code -ne 1 -or $android0.output -notmatch '(?i)(No such file or directory|not found)'){
+   Log "STOCK_ANDROID0_CHECK_INDETERMINATE_ADB_CODE=$($android0.code)"
+   throw 'Cannot prove android0 absence: no gadget/UDC changes'
+  }
+ }
  $push=RunAdb ("-s {0} push `"{1}`" {2}" -f $device,$TargetScript,$remote) 9000
  if($push.code -ne 0){
   CaptureFailedStage $push
+  # ADB may report "1 file pushed" yet fail its final copy-response with
+  # EOF. The remote file might exist, but it is NOT verified. Never infer
+  # successful staging from that text or retry a potentially unstable adbd.
+  if($push.output -match 'failed to read copy response: EOF'){
+   Log 'RAM_STAGING_AMBIGUOUS_EOF_ABORT_NO_RETRY'
+  }
   throw 'Failed to stage RAM-only target script: no gadget/UDC changes'
  }
  $chk=RunAdb "-s $device shell sh $remote preflight" 7000

@@ -43,6 +43,19 @@ class OfflineProbeParserTests(unittest.TestCase):
         self.assertFalse(r["network_reachability_proven"])
         self.assertNotIn("SERIAL_PRIVATE_NEVER_PRINT", str(r))
 
+    def test_sunxi_config_links_are_allowlisted_without_target_leak(self):
+        raw = fixture().replace("gadget: g1", "configuration names and function link targets:\nconfig: c.1\nfunction link: hid_sd.usb0 -> ../../functions/hid_sd.usb0\nfunction link: ffs.adb -> /private/SERIAL_NEVER_PRINT\ngadget: g1")
+        r = mod.parse_report(raw)
+        self.assertEqual(r["gadget_function_inventory"]["sunxi"]["configs"]["c.1"], ["hid_sd.usb0"])
+        self.assertFalse(r["sunxi_ffs_adb_instance_seen"])
+        self.assertNotIn("SERIAL_NEVER_PRINT", str(r))
+
+    def test_ffs_instance_is_inventory_not_handoff_permission(self):
+        raw = fixture().replace("ptp_sd.usb0", "ptp_sd.usb0\nffs.adb")
+        r = mod.parse_report(raw)
+        self.assertTrue(r["sunxi_ffs_adb_instance_seen"])
+        self.assertFalse(r["usb_change_approved"])
+
     def test_real_shell_same_line_udc_format(self):
         report = fixture().replace("bound UDC:\n4100000.udc-controller",
                                    "bound UDC: 4100000.udc-controller")

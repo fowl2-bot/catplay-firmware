@@ -19,6 +19,7 @@ Updated: 2026-11-21 ~09:30 Australia/Melbourne
 
 ## Last verified substantive state
 
+- **Updated 2026-11-21 09:44:** same worker user-invoked scheduled run reproduced target `mkdir .../usb_gadget/g1` ENOMEM with **MemFree=14,308 KiB, MemAvailable=32,196 KiB and two order-10 normal-zone blocks free in the failure second**. Exact Windows trial `g1-20261120T223447Z-enomem-capture-g1` completed; no ARMED/GO/UDC handoff; independent WLAN guard and 385-byte stock USB descriptor recovery confirmed. No in-progress USB attempt known. Native capture was truncated at 8 KiB; next source-only filter not live deployed. Coordinator request is offline exact stock vendor configfs allocation path; see `GADGET-ENOMEM-2026-11-20.md` and STATUS.
 - 2026-11-20 21:03 AEDT target `mkdir /sys/kernel/config/usb_gadget/g1` returned **`ENOMEM`**, no ARMED, GO, UDC handoff or USB ADB. 23:15 AEDT read-only snapshot: target `MemFree=17,424 KiB`, `MemAvailable=32,500 KiB`, normal-zone free=4,347 pages versus 244-page minimum; snapshot is **later**, does not disprove transient 21:03 allocation failure. Stock `sunxi/UDC=4100000.udc-controller` and 385-byte stock host USB baseline confirmed, Windows Kronos restored.
 - Latest original USB worker commit before scheduling: `95f41a4`. Future-only diagnostic captures before/after kernel memory/buddy state and bounded `dmesg` at failed mkdir; **not yet live tested**. See `GADGET-ENOMEM-2026-11-20.md`.
 

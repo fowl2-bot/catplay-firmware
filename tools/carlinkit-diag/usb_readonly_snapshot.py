@@ -21,6 +21,8 @@ HEADERS = {
 }
 VERSION = re.compile(r"^4\.9\.191$")
 UDC = re.compile(r"^[A-Za-z0-9_.-]{3,80}$")
+NAME = re.compile(r"^[A-Za-z0-9_.-]{1,80}$")
+LINK = re.compile(r"^function link: ([A-Za-z0-9_.-]{1,80}) -> (.+)$")
 
 
 def parse_report(text):
@@ -51,6 +53,9 @@ def parse_report(text):
     current = None
     awaiting_binding = False
     awaiting_ffs = False
+    inventory = {}
+    current_config = None
+    section = None
     for line in parts["gadgets"]:
         if line in ("gadget: sunxi", "gadget: g1"):
             current = line.split(": ")[1]
@@ -58,6 +63,9 @@ def parse_report(text):
                 raise ValueError("duplicate gadget heading")
             bindings[current] = None
             awaiting_binding = False
+            inventory[current] = {"functions": [], "configs": {}}
+            current_config = None
+            section = None
         elif line in ("gadget absent: sunxi", "gadget absent: g1"):
             gadget = line.split(": ")[1]
             if gadget in bindings:
@@ -65,6 +73,26 @@ def parse_report(text):
             bindings[gadget] = None
             current = None
             awaiting_binding = False
+            current_config = None
+            section = None
+        elif line == "function instance names:":
+            section = "functions"
+        elif line == "configuration names and function link targets:":
+            section = "configs"
+        elif line.startswith("config: "):
+            name = line[8:]
+            current_config = name if section == "configs" and NAME.fullmatch(name) else None
+            if current_config and current and current_config not in inventory[current]["configs"]:
+                inventory[current]["configs"][current_config] = []
+        elif line.startswith("function link: "):
+            m = LINK.fullmatch(line)
+            if m and current and current_config and m.group(2) != "[unrecognised target]":
+                target = m.group(2)
+                # The actual symlink must stay inside the same gadget functions dir.
+                if re.fullmatch(r"(?:\.\./){1,3}functions/[A-Za-z0-9_.-]{1,80}", target):
+                    inventory[current]["configs"][current_config].append(m.group(1))
+        elif section == "functions" and current and NAME.fullmatch(line):
+            inventory[current]["functions"].append(line)
         elif line == "bound UDC:":
             if current:
                 awaiting_binding = True
@@ -101,6 +129,8 @@ def parse_report(text):
                                                 and bindings.get("sunxi") == udcs[0]
                                                 and bindings.get("g1") == ""),
             "functionfs_ep0_name_present": found_ep0,
+            "gadget_function_inventory": inventory,
+            "sunxi_ffs_adb_instance_seen": "ffs.adb" in inventory.get("sunxi", {}).get("functions", []),
             "ffs_adb_ready_attribute": ready,
             "adbd_process_count": count,
             "adbd_functionfs_ep0_fd_count": ep0_fd_count,

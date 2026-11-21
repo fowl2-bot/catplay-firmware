@@ -6,6 +6,15 @@ set -eu
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$ROOT"
 
+# A second integration ChatGPT run once moved this worktree's HEAD during a
+# fixture run. Fail instead of claiming an exact-source pass on a moving tree.
+START_HEAD=$(git rev-parse HEAD)
+START_BRANCH=$(git symbolic-ref --quiet --short HEAD)
+if ! git diff --quiet HEAD --; then
+    echo 'V851SE offline acceptance: tracked source dirty before tests' >&2
+    exit 2
+fi
+
 # Every optional/native fixture must be supplied explicitly. An absent fixture
 # must fail this wrapper, not silently turn production evidence into a skip.
 for var in V851SE_CPP V851SE_DTC V851SE_DTB_HEADER_CACHE \
@@ -69,3 +78,10 @@ assert j['flashable'] is False
 assert j['production_fit_placements_verified'] is False
 print('V851SE HOST-only matrix PASS; root, target ABI, production FIT and release remain UNVERIFIED')
 PY
+if [ "$(git rev-parse HEAD)" != "$START_HEAD" ] ||
+   [ "$(git symbolic-ref --quiet --short HEAD)" != "$START_BRANCH" ] ||
+   ! git diff --quiet HEAD --; then
+    echo 'V851SE offline acceptance: worktree changed during tests; discard results' >&2
+    exit 3
+fi
+printf 'V851SE host source unchanged throughout: %s\n' "$START_HEAD"

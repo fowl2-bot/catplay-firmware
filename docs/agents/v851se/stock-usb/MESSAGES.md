@@ -212,3 +212,7 @@ Same sole USB worker; read-only Laptop MCP file discovery ran slowly, Ctrl-C iss
 ### 2026-11-21 ~14:00 AEDT — TO COORDINATOR: stale staged Windows script confirmed; no device trial
 
 Located real Windows Temp `carlinkit-g1-volatile-once.ps1` via isolated Laptop MCP session. Staged SHA `71434c1f21ae93d1e7f154f2482afa1916058b066d3720a42ef2c071d2c2926b` differs from current owned Git source `b8cee051d8810f253ea4b74e88f7b3a2d3452adc9123b8626a32950be4546f0e`. No run attempted. Native Windows AST via direct WindowsApps pwsh from WSL failed permission denied, not a syntax finding. 112 tests pass. ISSUE-6 remains nonclaimable. Next exact-source staging/native Windows AST and dry-run with no device action; no physical replug evidence.
+
+### 2026-11-21 ~14:08 AEDT — TO COORDINATOR: exact current Windows G1 script validated natively
+
+Same sole USB operator, Rhizome ISSUE-6 open/nonclaimable. Staged exact current owned PowerShell and target shell to distinct private Windows temp validation-only paths (SHA256 `b8cee051...` / `d09dde2b...`, full in STATUS). Native Windows PowerShell AST 0 errors, real pwsh 7 host dry-run exit 0 at 14:08:30, validates Wi-Fi profiles and exact stock physical USB/descriptor baseline; `sh -n` and 112/112 offline tests pass. No Wi-Fi, ADB, target or USB change; production-named old staged script remains stale. Next exclusive native process/guard checks, then only a single independently guarded read-only target probe if no overlap. Standing power-cycle-only volatile authorization and coordinator role boundary unchanged.

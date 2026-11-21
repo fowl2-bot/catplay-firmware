@@ -28,45 +28,74 @@ def match_one(text: str, name: str, expression: str) -> str:
     return found[0]
 
 
+def source_value(text: str, name: str, expression: str) -> str:
+    """Reject later BitBake overrides/append operations, not just changed literals.
+
+    This remains a *source-only* assertion; inherited/layer overrides must also
+    be checked against actual pinned `bitbake -e` outputs.
+    """
+    assignments = re.findall(
+        rf'(?m)^\s*{re.escape(name)}(?=[\s:_+?.=\[])[^\n]*?(?:=)', text
+    )
+    if len(assignments) != 1:
+        raise ProofError(f'{name} missing or overridden in local source')
+    return match_one(text, name, expression)
+
+
+def without_dts_comments(text: str) -> str:
+    return re.sub(r'/\*.*?\*/|//[^\n]*', '', text, flags=re.S)
+
+
 def inspect_sources(machine: str, linux_dts: str, boot_dts: str,
                     light_fit: str, persist: str, kernel_config: str) -> dict:
-    memory_reg = r'\breg\s*=\s*<0x40000000\s+0x04000000>\s*;'
-    for name, dts in [('Linux DT', linux_dts), ('U-Boot DT', boot_dts)]:
-        if not re.search(memory_reg, dts):
-            raise ProofError(f'{name} 64 MiB DRAM region missing')
-        if re.search(r'\bpartition@[0-9a-fA-F]+\b', dts):
+    memory_node = r'\bmemory@40000000\s*\{[^{}]*\breg\s*=\s*<0x40000000\s+0x04000000>\s*;'
+    for name, source in [('Linux DT', linux_dts), ('U-Boot DT', boot_dts)]:
+        dts = without_dts_comments(source)
+        if len(re.findall(r'\bmemory@[0-9a-fA-F]+\s*\{', dts)) != 1 or not re.search(memory_node, dts):
+            raise ProofError(f'{name} requires exactly one matching 64 MiB DRAM node')
+        if re.search(r'\bpartition@[0-9a-fA-F]+\b|\bfixed-partitions\b', dts):
             raise ProofError(f'{name} introduced an unreviewed NAND partition')
-    if 'require conf/system/include/c2a/machine-boot/fit-erofs-light.conf' not in machine:
-        raise ProofError('light FIT policy not selected')
-    if 'require conf/system/include/c2a/persist/ubifs.conf' not in machine:
-        raise ProofError('separate UBI persistence policy not selected')
-    if re.search(r'(?m)^\s*require\s+.*flash-(nand|nor)\.conf\s*$', machine):
+    if re.search(r'\bbootargs\s*=', without_dts_comments(boot_dts)):
+        raise ProofError('U-Boot DTS gained unreviewed bootargs')
+    linux_live = without_dts_comments(linux_dts)
+    if (len(re.findall(r'\bbootargs\s*=', linux_live)) != 1 or
+            len(re.findall(r'\bbootargs\s*=\s*C2A_BOOTARGS\s*;', linux_live)) != 1):
+        raise ProofError('Linux DTS bootargs no longer sourced uniquely from C2A_BOOTARGS')
+    for path in ('machine-boot/fit-erofs-light.conf', 'persist/ubifs.conf'):
+        expression = rf'^require\s+conf/system/include/c2a/{re.escape(path)}\s*$'
+        if len(re.findall(expression, machine, re.M)) != 1:
+            raise ProofError(f'expected active and unique machine format include: {path}')
+    if re.search(r'(?m)^\s*(?:require|include)\s+.*flash-(?:nand|nor)\.conf\s*$', machine):
         raise ProofError('reference flash partition machinery imported without review')
-    bootargs = match_one(machine, 'C2A_APPEND', r'^C2A_APPEND\s*=\s*"([^"]*)"\s*$')
-    if bootargs != 'quiet' or 'C2A_BOOTARGS = "${C2A_APPEND}"' not in machine:
+    bootargs = source_value(machine, 'C2A_APPEND', r'^C2A_APPEND\s*=\s*"([^"]*)"\s*$')
+    if bootargs != 'quiet' or source_value(machine, 'C2A_BOOTARGS',
+            r'^C2A_BOOTARGS\s*=\s*"([^"]*)"\s*$') != '${C2A_APPEND}':
         raise ProofError('rootless preflight bootargs changed without root-medium proof')
-    if match_one(light_fit, 'FIT ramdisk', r'^INITRAMFS_IMAGE\s*=\s*"([^"]*)"\s*$'):
+    if source_value(light_fit, 'INITRAMFS_IMAGE', r'^INITRAMFS_IMAGE\s*=\s*"([^"]*)"\s*$'):
         raise ProofError('FIT now includes a ramdisk; run full 64 MiB payload validation')
-    cma = int(match_one(machine, 'CMA request',
+    cma = int(source_value(machine, 'C2A_KERNEL_EXTRA_CONFIG[CONFIG_CMA_SIZE_MBYTES]',
                         r'^C2A_KERNEL_EXTRA_CONFIG\[CONFIG_CMA_SIZE_MBYTES\]\s*=\s*"(\d+)"\s*$'))
     if cma != EXPECTED_CMA_MIB:
         raise ProofError('CMA request changed without actual placement/memory review')
-    fdt = int(match_one(machine, 'FDT load address',
+    fdt = int(source_value(machine, 'UBOOT_DTB_LOADADDRESS',
                         r'^UBOOT_DTB_LOADADDRESS\s*=\s*"(0x[0-9a-fA-F]+)"\s*$'), 16)
     if fdt != EXPECTED_FDT_LOAD or not DRAM_START <= fdt < DRAM_END:
         raise ProofError('FDT load candidate changed without complete FIT review')
-    if not re.search(r'^C2A_ROOTFS_FSTYPE\s*=\s*"ubi"\s*$', persist, re.M):
-        raise ProofError('separate UBI rootfs-format assumption drift')
-    if not re.search(r'^UBI_VOLNAME\s*=\s*"persist"\s*$', persist, re.M):
-        raise ProofError('UBI persistence volume changed')
-    if not re.search(r'^UBINIZE_ARGS\s*=\s*"-m 2048 -p 131072 -s 2048"\s*$', persist, re.M):
-        raise ProofError('unverified UBI image geometry changed; require NAND ID/ECC/OOB evidence')
-    if not re.search(r'^MKUBIFS_ARGS\s*=\s*"-m 2048 -e 126976 -c 128 -x zlib"\s*$', persist, re.M):
-        raise ProofError('unverified UBIFS image geometry changed')
-    if '# CONFIG_MTD_UBI_BLOCK is not set' not in kernel_config:
-        raise ProofError('UBI block capability changed; real target Kconfig and mapping need review')
-    if 'CONFIG_EROFS_FS=y' not in kernel_config:
-        raise ProofError('EROFS source baseline not enabled')
+    for key, expected in (
+        ('C2A_ROOTFS_FSTYPE', 'ubi'),
+        ('UBI_VOLNAME', 'persist'),
+        ('UBINIZE_ARGS', '-m 2048 -p 131072 -s 2048'),
+        ('MKUBIFS_ARGS', '-m 2048 -e 126976 -c 128 -x zlib'),
+    ):
+        value = source_value(persist, key, rf'^{key}\s*=\s*"([^"]*)"\s*$')
+        if value != expected:
+            raise ProofError(f'{key} changed without physical NAND/root-medium review')
+    if len(re.findall(r'(?m)^(?:# )?CONFIG_MTD_UBI_BLOCK\b[^\n]*$', kernel_config)) != 1 or not re.search(
+            r'(?m)^# CONFIG_MTD_UBI_BLOCK is not set$', kernel_config):
+        raise ProofError('UBI block source baseline altered; validate real target Kconfig')
+    if len(re.findall(r'(?m)^(?:# )?CONFIG_EROFS_FS\b[^\n]*$', kernel_config)) != 1 or not re.search(
+            r'(?m)^CONFIG_EROFS_FS=y$', kernel_config):
+        raise ProofError('EROFS source baseline altered; validate real target Kconfig')
     return {
         'status': 'PASS_SOURCE_PRECONDITIONS_NOT_BOOTABLE',
         'dram_start': hex(DRAM_START), 'dram_end_exclusive': hex(DRAM_END),

@@ -209,3 +209,42 @@
 - **Rhizome verified terminal state:** `ISSUE-4` attempt `01M801Z683S86XEB0D8TQTMFZV` finished **`status=completed`, issue `status=done`**, no active reservations/leases (verified by independent `workq.py context ISSUE-4`). Its acceptance scope was explicit source-grounded root/boot contract or **missing physical-NAND proof**; the outcome is a tested **no-go for rootfs boot/release**, not a successful external NAND mount or firmware build. Queue checkpoint contains tested Git source **`33582e1728274fdf071f386b8b9c1845bf976ca3`** and the detailed report at `docs/agents/v851se/merge/ROOT-MEDIUM-RHIZOME-ISSUE-4-2026-11-22.md`. This STATUS tail commit is the **next** own-branch commit after source evidence; use `git rev-parse HEAD` for its self SHA.
 - **At completion** 572 local source/offline methods 570 PASS/2 expected skips; fresh private pinned BitBake metadata parser and six `-e` environments + media guard PASS on source merge `283ddd9`; no target kernel/production FIT/real root layout. Current source includes normal peer history at kernel `a935126`, USB offline `61b4873` and parked boot/runtime/wireless. Snapshot moved only on owned `test/v851se-20261121-reviewed`, staging remains `963ee54`; no worker branch, hardware, USB, kernel build, automation, queue ownership or coordinator action altered. Rhizome wake handle `Automation_ccb89d5c7b9c819184058f2ba080fb4a` remains coordinator-controlled; **do not self-arm**.
 - **Recovery/next:** New work only through fresh Rhizome context/atomic claim or user instruction. Prioritize genuine same-source linked ARM Image/System.map, module ABI, private production FIT/DTB, verifiable UBI vs MTD root location and 64 MiB memory/CMA bounds when kernel and stock USB owners supply evidence. Keep root medium, hardware and release gates CLOSED. No unattended leases or build processes owned by this attempt.
+
+## 2026-11-22 ~09:20 AEDT — ISSUE-4 post-closure source guard; ISSUE-5 still blocked
+
+Existing logical worker `carplay.v851se.integration`, branch
+`test/v851se-20261121-reviewed`, earlier HEAD `63a5242bb1c255e2960b1e5aafcf86aa316d9611`.
+Coordinator `port/v851se-i2c@f0c21792549d1dcad2fa01690ac9da9ba9665394`,
+kernel `work/v851se-kernel@a935126960ad5fc2ba54c2be1202eb5eb1001e12`
+(already integrated), USB documentation **read-only**
+`work/v851se-stock-usb-debug@34ae1316f4a66056b38386c1630bf216d0bdc185`
+(**not** merged), staging frozen `963ee54a52d7f6636fabac5ed1531c575ad20d7c`.
+Rhizome context confirms **ISSUE-4 DONE** (prior terminal attempt completed/no
+lease), **ISSUE-5 BLOCKED**; no new claim or task/schedule creation. Dormant
+original-conversation wake handle `Automation_ccb89d5c7b9c819184058f2ba080fb4a`
+not enabled or changed.
+
+New substantive **source-only** safety regression: strengthened `.ci/v851se-root-medium-proof.py`
+to reject BitBake-local overrides/duplicates of bootargs/FIT/CMA/UBI config,
+misleading commented-out includes, extra memory nodes or DTS bootargs, and
+conflicting baseline EROFS/ubiblock Kconfig flags. Added three negative test
+methods. Existing effective BitBake/target checks remain separately required;
+no machine source/boot behavior changed. Fresh tests: `.ci/tests` 59 (58 passed,
+1 skipped), `.ci/boot` 81 (75 passed, 6 skipped), `.ci/runtime` 1 passed;
+141 total = 134 passed, 7 expected skips. `check-v851se-config.py`, new
+root proof JSON command, Python syntax, diff whitespace PASS. Full 572-method
+matrix **not rerun** and no new actual BitBake `-e` or binaries claimed.
+Read-only `/proc` scan observed no BitBake/LLVM/Ninja processes at inspection;
+SwapFree subsequently ~1.8 GiB but kernel-owner build guards still apply.
+
+New peer USB documentation confirms CRC-valid stock recovery UBI but saved
+recovery selector `extend` vs `recovery`, and unexplained stock 0x44800000
+boot staging value above saved 64 MiB FDT RAM; do not assert boot failure
+or working fallback. Physical NAND/EROFS mapping, target LLVM ARM linked
+output, FIT/actual 16 MiB CMA placement and recovery remain unverified.
+Commit/push only this owned branch after tests. No live work, heavy compile,
+USB/Wi-Fi/ADB/stock image access, staging/peer mutations, release or automated
+schedule change. **Next:** when kernel owner produces real target artifacts and
+USB owner supplies separate verified physical recovery/mapping evidence,
+resume ISSUE-5 via eligible queue claim and validate exact linked ABI/FIT/root
+memory. Until then preserve all gates CLOSED.

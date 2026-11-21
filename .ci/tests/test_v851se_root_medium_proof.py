@@ -45,6 +45,59 @@ class RootMediumProofTests(unittest.TestCase):
                 with self.assertRaises(proof.ProofError):
                     proof.inspect_sources(*src)
 
+    def test_later_overrides_cannot_hide_unreviewed_root_or_ramdisk(self):
+        for index, extra in (
+            (0, '\nC2A_APPEND:append = " root=/dev/mtdblock4"\n'),
+            (0, '\nC2A_BOOTARGS:append = " root=/dev/ubiblock0_0"\n'),
+            (0, '\nUBOOT_DTB_LOADADDRESS:append = "0x44000000"\n'),
+            (0, '\nC2A_KERNEL_EXTRA_CONFIG[CONFIG_CMA_SIZE_MBYTES]:append = "32"\n'),
+            (3, '\nINITRAMFS_IMAGE:append = "c2a-initrd-image"\n'),
+            (4, '\nUBI_VOLNAME:append = "rootfs"\n'),
+            (4, '\nUBINIZE_ARGS += "-p 262144"\n'),
+        ):
+            with self.subTest(index=index, extra=extra):
+                src = self.sources()
+                src[index] += extra
+                with self.assertRaises(proof.ProofError):
+                    proof.inspect_sources(*src)
+
+    def test_duplicate_dram_and_literal_bootargs_cannot_hide(self):
+        for index, extra in (
+            (1, '\n/ { memory@40000000 { reg = <0x40000000 0x08000000>; }; };\n'),
+            (2, '\n/ { chosen { bootargs = "root=/dev/mtdblock0"; }; };\n'),
+            (1, '\n/ { fixed-partitions { }; };\n'),
+            (1, '\n/ { chosen { bootargs = "root=/dev/mtdblock2"; }; };\n'),
+        ):
+            with self.subTest(index=index, extra=extra):
+                src = self.sources()
+                src[index] += extra
+                with self.assertRaises(proof.ProofError):
+                    proof.inspect_sources(*src)
+
+    def test_format_include_must_be_active_and_unique(self):
+        for before, after in (
+            ('require conf/system/include/c2a/machine-boot/fit-erofs-light.conf',
+             '# require conf/system/include/c2a/machine-boot/fit-erofs-light.conf'),
+            ('require conf/system/include/c2a/persist/ubifs.conf',
+             '# require conf/system/include/c2a/persist/ubifs.conf'),
+            ('require conf/system/include/c2a/persist/ubifs.conf',
+             'include conf/system/include/v851s3/flash-nand.conf'),
+        ):
+            with self.subTest(before=before, after=after):
+                src = self.sources()
+                self.assertIn(before, src[0])
+                src[0] = src[0].replace(before, after, 1)
+                with self.assertRaises(proof.ProofError):
+                    proof.inspect_sources(*src)
+
+    def test_duplicate_kernel_source_flags_rejected(self):
+        for extra in ('\nCONFIG_MTD_UBI_BLOCK=y\n', '\n# CONFIG_EROFS_FS is not set\n'):
+            with self.subTest(extra=extra):
+                src = self.sources()
+                src[5] += extra
+                with self.assertRaises(proof.ProofError):
+                    proof.inspect_sources(*src)
+
     def test_64m_memory_or_cma_change_fails(self):
         for index, before, after in (
             (0, 'UBOOT_DTB_LOADADDRESS = "0x43000000"',

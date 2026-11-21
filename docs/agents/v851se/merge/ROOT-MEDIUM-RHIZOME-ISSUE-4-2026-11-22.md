@@ -33,3 +33,40 @@ New `.ci/v851se-root-medium-proof.py` reads **only six tracked source files**, r
 At this issue's combined source snapshot, **572 methods = 570 PASS, 2 expected skips**: integration 55 (54/1), boot 161 (160/1, with pinned native C SPI-NAND source harness and private synthetic FIT), kernel artifacts 51, machine config 6, gadget ABI fixtures 23, wireless real GNU ARM object tests 141, runtime source 1, stock USB **offline only** 126, actual DTC board fixtures 8. No live USB/ADB, kernel target compile, rootfs build, flash, staging or release action. Tests and exact source SHA make this a **completed offline evidence/no-go contract**, but all genuine root-medium/production ARM image/physical boot gates remain blocking. Detailed existing reports: `EXACT-HEAD-REVIEW-2026-11-21.md` and `PINNED-YOCTO-METADATA-2026-11-20.md`.
 
 **Next dependency:** Kernel owner provides real source-matched Clang/LTO `.config`, Image/System.map, Module.symvers and module packages under its resource guards; stock USB owner supplies safe, separate *verified* NAND/partition evidence if available and permitted; coordinator selects a concrete root-medium design only after physical/provenance evidence. Integration must rerun the checker and effective BitBake/FIT after **any** authorised root/memory changes and must not turn this issue completion into a staging/release go-ahead.
+
+## 09:20 AEDT integration-owned post-closure hardening (no new root proof)
+
+The source-only checker previously accepted its expected direct assignments even if
+later local BitBake `:append`/duplicate operations changed `C2A_APPEND`,
+`C2A_BOOTARGS`, FDT load, FIT ramdisk, CMA or UBI image parameters. This is a
+preflight bypass, **not** proof that any current image actually had those overrides.
+The checker now requires one active unmodified local assignment for each
+root-sensitive variable, exactly one valid DRAM memory node in each reviewed DTS,
+unique Linux DTS bootargs sourced from `C2A_BOOTARGS`, no U-Boot DTS bootargs,
+no unnoticed `fixed-partitions`, and unique baseline EROFS/UBI-block Kconfig
+flags. Explicit tests reject duplicate DRAM nodes, extra DTS rootargs, absent
+or commented-out machine includes, local override/append and duplicate flags.
+
+Executed on unchanged machine/FIT/kernel source: integration 59 methods (58 PASS,
+1 expected skip); boot 81 (75 PASS, 6 external-tool skips), runtime 1 PASS,
+V851SE configuration checker PASS, Python compile PASS, `git diff --check`
+PASS, new JSON preflight PASS. These are **141 source/host methods (134 PASS,
+7 skips)**, not a rerun or replacement of the historical 572-method exact-head
+matrix or private pinned six `bitbake -e` dumps. Inherited BitBake metadata
+may still change independently; real target proof requires fresh source-matched
+BitBake expansion and linked ARM artifacts. Physical and release gates unchanged.
+
+Read-only review of newer USB-owned `work/v851se-stock-usb-debug@34ae1316f4a66056b38386c1630bf216d0bdc185`
+(docs-only, not merged): two independent CRC-valid stock backups establish a
+recovery UBI volume and legacy ARM recovery image, while the saved recovery
+boot command refers to `extend` rather than that volume. Its 0x44800000 staging
+value is not justified by the saved 0x40000000..0x44000000 Linux DRAM range;
+bootloader translation and runtime RAM map remain unknown. Neither this stock
+recovery evidence nor its ~8.8 MB reserved volume establishes a CatPlay
+external EROFS root, verified NAND/ECC partition scheme, safe RAM recovery
+load, or physical BootROM/USB entry. USB owner alone handles hardware.
+
+Rhizome ISSUE-4 remains **done as a no-go source proof**, no new lease;
+ISSUE-5 remains blocked by missing exact ARM target Image/.config/System.map,
+modules, actual FIT/DTB/rootfs and 64 MiB placement. No hardware, compiler,
+staging, peer branch or scheduling changes.

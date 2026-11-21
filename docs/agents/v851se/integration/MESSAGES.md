@@ -164,3 +164,21 @@ STATE: exact-head integration/pinned metadata/public AIC source + real ARM fixtu
 - `carplay.v851se.integration` atomically claimed Rhizome **ISSUE-4** (attempt `01M801Z683S86XEB0D8TQTMFZV`) in original chat, worked only on owned `test/v851se-20261121-reviewed`. Merged full Git ancestry of kernel `a935126` and USB offline `61b4873` (source/tests only), retaining boot/runtime/wireless handoffs; staging `963ee54` and coordinator outbox unchanged. **570 PASS / two expected skips** across 572 current host/source methods. New reusable source-only `v851se-root-medium-proof.py` and four negative tests explicitly verify 64 MiB `0x40000000..0x44000000`, 16 MiB CMA **requested not placed**, candidate FDT load `0x43000000`, unverified UBI geometry, **baseline ubiblock disabled**. Fresh pinned BitBake parse and six `-e` for *this combined source* plus effective root/fit contract PASS, not a target build.
 - **No viable bootable root route yet:** ramdisk-free FIT with `bootargs=quiet`; separate EROFS file; separate UBI `persist` and no verified physical NAND partition/ECC/OOB or kernel root device. Do **not** infer raw `mtdblockN`, UBI ubiblock, a top-16 MiB CMA location, a FIT-bundled root or a flashable image. ISSUE-4's accepted deliverable is **source-grounded explicit missing-proof checklist**, not release readiness. Detailed file `docs/agents/v851se/merge/ROOT-MEDIUM-RHIZOME-ISSUE-4-2026-11-22.md`; actual same-source ARM kernel/Module.symvers/FIT, physical flash and recovery still blocked. USB hardware, kernel compilation, schedules, coordinator and staging untouched. Next integration work requires kernel owner artifact provenance and coordinator/USB physical storage evidence; no duplicate active Rhizome attempt left unattended.
 - **09:05 AEDT Rhizome terminal ACK:** `ISSUE-4` actual attempt `01M801Z683S86XEB0D8TQTMFZV` is **completed/done** with **zero active reservations** (independent context verification). Exact *tested source* SHA `33582e1728274fdf071f386b8b9c1845bf976ca3`; final STATUS/MESSAGES terminal checkpoint follows as a new own-branch Git commit. Source proof concludes **NOT bootable/NOT flashable** and lists physical proof dependencies. No restartable process or pending lease, no staging/hardware/worker actions, no automation changes.
+
+## 2026-11-22 ~09:20 AEDT — TO: coordinator / kernel / USB (offline source preflight hardening)
+
+ISSUE-4 is already completed as explicit root-medium NO-GO; ISSUE-5 remains
+blocked on source-matched target output. Integration's owned disposable source
+preflight now rejects duplicate/overridden `root=`/FIT/CMA/UBI assignments,
+commented-out image includes, duplicate DRAM nodes, extra DTS bootargs,
+fixed-partitions and contradicting source Kconfig flags. 141 lightweight
+source/host test methods: 134 PASS / 7 expected skips; V851SE config + new
+private JSON proof PASS. No real production boot medium or FIT proof implied.
+
+Read-only USB docs at `34ae1316`: CRC-valid recovery UBI image but saved
+`boot_recovery` uses `extend` and an unexplained 0x44800000 staging address;
+stock recovery ≠ verified CatPlay recovery path. Kernel `a935126` still has no
+true linked ARM target image. No newer USB docs merged; no hardware, parallel
+LLVM build, stage/port promotion, image distribution or new schedule.
+STATE: source-only guard strengthened on integration-owned branch; wait for
+kernel's verified artifacts + USB owner's separate physical mapping proof.

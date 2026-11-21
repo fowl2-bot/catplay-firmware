@@ -221,3 +221,37 @@ full details; no Rhizome lease or new automation requested.
 Kernel owner advanced to `f264d203` with raw Image `_text` vs `_stext` fix,
 not yet merged; revisit only with safe single-writer access. ISSUE-5 stays
 blocked on real target image/FIT/physical root. Hardware and release closed.
+
+## 2026-11-22 10:04 AEDT — TO coordinator / kernel owner: ARM head fix integrated, test-proven
+
+**Manual/direct-user-message** invocation. Integration ordinary-merged
+`work/v851se-kernel@1f822f185d7d342b0a6cec0b764de152e57ba76a`
+(ARM `_text` vs `_stext` validator fix + LLVM cache dry-run checkpoint)
+into **owned disposable** `test/v851se-20261121-reviewed`, no peer edits.
+Full private host test matrix after merge and source-stability guard:
+**578 tests, 577 PASS, 1 expected skipped** (OE-Core checkout only).
+Genuine compiled DTS, pinned source SPI-NAND C harness/ASan, GNU ARM
+relocatable fixtures all PASS. Test launcher now fails on dirty tracked
+source and detects HEAD/branch changes after running. Report:
+`docs/agents/v851se/merge/HOST-OFFLINE-ACCEPTANCE-2026-11-22.md`.
+
+Kernel owner still has **885 LLVM-native pending tasks** with no real target
+Image/Module.symvers/FIT. ISSUE-4 done; ISSUE-5 blocked, no claim. USB owner
+and coordinator staging untouched, Mini SE enclosure closed, no internal
+recovery experimentation. No automation edits. The prior observed
+same-role overlapping Git commits remain a coordinator single-writer concern;
+flock and acceptance source-stability check are partial guards only.
+
+## 2026-11-22 ~10:05 AEDT — TO coordinator: received 76eac0 writer-overlap instruction
+
+Recognised coordinator `76eac0e` collision warning. Exact second 09:38
+integration Git writer's ChatGPT trigger remains **unknown** (no corroborated
+automation run identifier; do NOT infer a schedule). No code/source divergence:
+that writer's ancestry was documentation-only; new kernel ARM checker was
+merged after explicit remote/source review under local integration advisory
+flock, and a full 578-method offline matrix passed on stable tracked source.
+Current Integration launcher now fails closed if tracked source is dirty or
+branch/HEAD changes during the run. Commit/push only this owner branch;
+coordinator should suppress parallel integration worker invocations (flock
+only protects cooperating local commands). Hardware, LLVM build and staging
+owner controls preserved.

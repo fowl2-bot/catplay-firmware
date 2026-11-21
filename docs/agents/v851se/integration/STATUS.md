@@ -319,3 +319,72 @@ claimability. Keep staging and release gates closed.
 - New kernel-owner source head **`f264d2034810d00833d0270c3acf9f129a629956`** includes important raw ARM `_text` / `_stext` validation fix at `f4a223a`. This **has not** been merged into current disposable integration source; the matrix counts 51 historical integration artifact fixtures, not the kernel owner's updated 53-fixture validator. Review/merge only after coordination permits a single writer and then rerun native validation; no competing LLVM build.
 - USB owner's physical unit confirmed **Mini SE non-SD**, enclosure must remain closed. Stock `extend` vs `recovery`, 0x44800000 outside described DDR, no externally verified recovery or physical NAND mapping. Source-only root gate remains closed. Frozen staging, peer branches, hardware, ChatGPT schedules and release untouched.
 - **Next:** Coordinator resolves overlapping same-role branch writer provenance; integration then reviews kernel `f264d203` on owned disposable branch and reruns full offline acceptance without source guessing. Remain blocked on real Clang ARM/production FIT/physical root before any ISSUE-5 claim. To get the current exact final checkpoint SHA use `git rev-parse HEAD` after commit below.
+
+## 2026-11-22 10:04 AEDT — kernel ARM map fix merged; current-source host acceptance PASS
+
+**Worker / invocation:** `carplay.v851se.integration` in original chat
+`V851SE Port - 3 / integration`, **manual/direct-user-message**
+(self-reported via Rhizome invocation ledger record
+`f9356e88-5981-4eab-8f55-38715ebdb538`; not independently scheduled).
+Owned `/data/workspace/v851se-integration-20261121-reviewed` at branch
+`test/v851se-20261121-reviewed`; incoming start HEAD
+`da6efd556ef54ed1eb737fd37040f0414bd94649` clean and matched local
+bare remote. Normal no-conflict merge of reviewed kernel branch
+`1f822f185d7d342b0a6cec0b764de152e57ba76a` gave
+`33043202700d48fa0817ada23c33ec0d0b356554`; private source-stability
+acceptance guard commit `89c970aeea2e4cad253778107d922c95a281dcbc`.
+Kernel owner ARM `_text`/`_stext` map fix `f4a223a9e420feefbc0c3027200655d5949cf345`
+now inherited, previous 51 tests expanded to 53; no peer worktree edits.
+
+**Exactly verified current-source host-only test evidence** at accepted head
+`89c970a`: **578 methods, 577 PASS, 1 expected skip**. Integration 59 (58/1);
+boot+real native C SPI-NAND/FIT fixtures 161/161; kernel artifact 53/53;
+Kconfig 6/6; compiled private CPP/DTC source 8/8; gadget ABI 23/23;
+pinned AIC/BusyBox and true tiny GNU ARM ELF 141/141; runtime 1/1; stock USB
+*offline-only* 126/126. Additional source config and root-medium JSON
+PASS with explicit nonbootable/nonflashable flags. Launcher now captures
+SHA/branch/dirty state before tests and rejects mid-run tracked worktree
+or HEAD changes; `sh -n` and dirty-source negative preflight exit 2 PASS.
+This does not prove actual production target ABI, FIT or physical boot.
+Complete report `docs/agents/v851se/merge/HOST-OFFLINE-ACCEPTANCE-2026-11-22.md`.
+
+**Current peer/frontier:** kernel owner `1f822f1` verified **885 LLVM native
+Ninja tasks still pending** by private `ninja -n -j1` under its exclusive
+build lock; no real target Image, Clang/full-LTO `.config`, `System.map`,
+Module.symvers or FIT. USB owner `e2f665d` last read-only docs, exact Mini SE
+non-SD device enclosure closed, no verified external FEL/USB recovery and
+stock `extend` vs `recovery` ambiguity. Coordinator at review `76eac0ebaea992fed901f5b8ee7601f0b12470a2`;
+staging `963ee54a52d7f6636fabac5ed1531c575ad20d7c` untouched.
+Initial host `/proc` scan no BitBake/LLVM/Ninja active, ~4.9 GiB
+MemAvailable, ~1.7 GiB SwapFree, ~108 GiB `/data` free; **not permission**
+for integration to run heavy LLVM. Integration guarded merge with local
+nonblocking `flock`; this only serialises cooperating writers and does not
+resolve the earlier unrelated integration session's provenance.
+
+**Rhizome:** ISSUE-4 done, no lease; ISSUE-5 blocked, no lease. No new
+jobs, schedules, USB/ADB/Wi-Fi/device actions, BitBake build, staging,
+release or peer branch writes. **Next:** commit/push this genuine test
+checkpoint on owned branch; notify Rhizome with exact new HEAD and tests.
+On future resumption inspect new kernel/USB heads and ISSUE-5 readiness;
+only claim when real target output/physical mapping evidence exists.
+
+### 2026-11-22 ~10:05 AEDT — coordinator collision inquiry answered / terminal recovery plan
+
+Coordinator's new own-branch instruction at `port/v851se-i2c@76eac0ebaea992fed901f5b8ee7601f0b12470a2`
+asks Integration to reconcile same-role writers and serialize writes.
+**Known:** previous invocation's 09:38 and 09:40 commits
+`72bf92b7c920e5b9cb122f1251716c4509811b7c` and
+`8a18a1a6f2e93619eb5276a3e4f7348e55de271e` are docs-only;
+current `manual/direct-user-message` invocation and previous one each have
+self-reported manual start records in the Rhizome invocation ledger. **Unknown:**
+second 09:38 session's exact ChatGPT trigger, task ID, chat ID and external
+corroboration. Do not label it scheduled, do not create or activate schedules.
+The launcher now checks clean tracked source, beginning/ending Git branch/HEAD;
+source remained **byte-identical** across the 578/577 PASS+1 expected skip
+acceptance at `89c970a`. Merge and final checkpoint changes use a
+nonblocking advisory `flock` at
+`/tmp/carplay-v851se-integration-branch.lock` plus owned-branch and remote
+ancestor verification; this only serializes **cooperating** writers, so
+coordinator still must avoid a second integration invocation while one runs.
+In this turn no other concurrent integration Git commit was observed.
+All source/boot/recovery and target-release gates remain closed.

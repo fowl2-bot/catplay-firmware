@@ -97,3 +97,52 @@ artifacts and the USB owner separately establishes non-invasive external
 recovery/mapping evidence, atomically claim only eligible ISSUE-5 and execute
 production ABI/FIT/64 MiB/root acceptance. Until then all physical/boot/release
 gates stay closed.
+
+## 2026-11-22 10:04 AEDT — kernel owner ARM Image mapping fix accepted
+
+Integration ordinary-merged kernel **`work/v851se-kernel@1f822f185d7d342b0a6cec0b764de152e57ba76a`**
+into **only** the owned disposable review branch (merge commit
+`33043202700d48fa0817ada23c33ec0d0b356554`). The peer fix
+`f4a223a9e420feefbc0c3027200655d5949cf345` derives ARM kernel Image
+base from `_text` in `.head.text` and permits `_stext` later in `.text`;
+rejects missing `_text`, out-of-range `_stext`, and conflicting BSS aliases.
+Its native link smoke was completed **by the kernel owner**, not repeated
+as a new production target here. Inheritance also includes kernel owner's
+read-only Ninja `-n` checkpoint: **885 LLVM22 native tasks pending**,
+no target Clang Image, `.config`, `System.map`, modules or production FIT.
+
+### New complete current-source host-only acceptance
+
+After ordinary merge, all private pinned fixtures and toolpaths were
+reused with `sh .ci/v851se-offline-acceptance.sh`, with **578 total methods:
+577 PASS, 1 expected skip**. The only additional two methods are the
+kernel owner's new ARM link-boundary regression methods: kernel artifacts
+**53/53**, compared with prior integrated 51/51. All other suite counts
+remain 59 integration (58/1 expected skip), 161 boot, 6 Kconfig, 8 real
+compiled DTS, 23 gadget ABI fixtures, 141 AIC/BusyBox/ARM ELF fixtures,
+1 runtime, and 126 offline stock USB. Current-source V851SE config checker
+and private root-medium JSON PASS, explicitly **not bootable/not flashable**.
+
+Because a previous overlapping Integration invocation committed while
+another host suite was running, the acceptance script now rejects dirty
+tracked inputs at start and verifies Git **HEAD, branch and tracked diff**
+unchanged at completion; these checks are **not** an exclusive cross-session
+lock, but prevent a silent passing report when a concurrent writer changes
+the reviewed tree. Syntax check and dirty-source negative probe (exit 2)
+PASS; successful current-source suite printed exact unchanged
+`89c970aeea2e4cad253778107d922c95a281dcbc`. A local nonblocking
+`flock` was used for merge; another writer must cooperate with it for
+exclusive protection. This source-guard change was committed at `89c970a`;
+the new report/checkpoint commit is an additional descendant.
+
+**Issue state and restrictions unchanged:** Rhizome ISSUE-4 DONE as source
+no-go, ISSUE-5 BLOCKED/no lease. Hardware enclosure stays closed, no
+internal UART/pads; no real USB recovery entry, NAND root location or
+production memory/CMA range proof. USB owner `e2f665d` remained unchanged
+at review; coordinator-only staging `963ee54` unchanged. No target LLVM
+build, device operation, new schedule/automation, peer branch mutation,
+firmware release or staging promotion. Next required producer evidence is
+real exact-source ARM `.config`, Image/System.map/Module.symvers, gadget/
+wireless packages, production FIT/DTB and a separate externally verified
+safe root/recovery mechanism. Rerun production contracts only after those
+artifacts materialise and ISSUE-5 becomes eligible.

@@ -1,3 +1,7 @@
+## 2026-11-22 00:18 AEDT — validation checkpoint; legacy host process still active
+
+Rechecked the owned branch at `2730c45b0fcc39efd7e2dd78908561f61803c6ed` (clean at entry). The 121-test offline suite passes and `git diff --check` is clean. Windows PID 9492 remains active as `carlinkit-wifi-cycle.ps1 -RunId 20261121T091229Z-auto -Execute`; no process termination or device action performed. Important validation correction: the existing Windows temp validation script parsed with zero AST errors, but its SHA256 `b8cee051d8810f253ea4b74e88f7b3a2d3452adc9123b8626a32950be4546f0e` does **not** match current owned source SHA256 `6c949009d273c17a8daa556f71b584ce39ae473798b6291d17aa32a5b3ac9941`. Therefore native PowerShell syntax validation for current HEAD is still pending; the earlier AST result applies only to the older staged file. Next safely stage the exact current source and rerun AST/dry-run only. ISSUE-6 remains deliberately open pending coordinator/process reconciliation. No USB, ADB, Wi-Fi, target or firmware interaction this turn.
+
 # V851SE stock USB-debug stream — CURRENT status (2026-11-21 AEDT)
 
 ## 2026-11-22 00:04 AEDT — legacy peer still unresolved; native ADB output-drain fix

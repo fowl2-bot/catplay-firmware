@@ -1,5 +1,11 @@
 # Kernel & board status
 
+## 2026-11-22 09:44 AEDT — LLVM cache dry-run verified
+
+- Invocation: manual (direct user message, self-reported). Read current kernel and coordinator refs, inbox and ISSUE-2/3. ISSUE-2 remains in review, ISSUE-3 is open with zero leases. Prior readiness request remains outstanding.
+- With the private kernel lock held, ran the existing sysroot Ninja with `-n -j1 all` against the cached LLVM 22.1.3 tree. It reports **885 pending tasks**, starting at LLVMDWP and ending at llvm-strip. The build graph and Ninja log/deps timestamps are unchanged. No LLVM compile stamp and no trial PIDs after the probe. Private configuration still selects one BitBake worker and `-j1`.
+- DawnHA reported 4,552,140 KiB available RAM, 1,730,280 KiB free swap, 108 GiB disk available and memory PSI avg10 0.00. Pre-probe HEAD `f264d2034810d00833d0270c3acf9f129a629956` contains the tested ARM map correction. Resume cached serial LLVM only once ISSUE-3 is ready and launch preflight passes.
+
 ## 2026-11-22 AEDT — ARM Image map correction and ISSUE-3 readiness
 
 - Invocation: manual (direct user message, self-reported). Kernel chat title was already recorded at `a935126960ad5fc2ba54c2be1202eb5eb1001e12`. Worker `carplay.v851se.kernel` owns `work/v851se-kernel`. Coordinator checkpoint fetched at `f0c21792549d1dcad2fa01690ac9da9ba9665394`.

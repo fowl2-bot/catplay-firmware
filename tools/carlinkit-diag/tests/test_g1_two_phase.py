@@ -45,6 +45,15 @@ class TwoPhaseUsbTest(unittest.TestCase):
         self.assertIn('unrecognised target',shell)
         self.assertNotIn('cat "$p/serialnumber"',shell)
 
+    def test_windows_adb_drains_both_pipes_before_bounded_wait(self):
+        ps=(ROOT/'windows-g1-volatile-once.ps1').read_text()
+        body=ps.split('function RunAdb(',1)[1].split('\nfunction CaptureFailedStage(',1)[0]
+        self.assertLess(body.index('StandardOutput.ReadToEndAsync()'),body.index('WaitForExit($timeoutMs)'))
+        self.assertLess(body.index('StandardError.ReadToEndAsync()'),body.index('WaitForExit($timeoutMs)'))
+        self.assertIn('$p.Kill($true)',body)
+        self.assertIn('pipe-drain-timeout',body)
+        self.assertNotIn('StandardOutput.ReadToEnd()',body)
+
     def test_windows_waits_for_real_ack_and_verified_usb_before_go(self):
         ps=(ROOT/'windows-g1-volatile-once.ps1').read_text()
         self.assertIn('function StartNativeTargetProcess',ps)

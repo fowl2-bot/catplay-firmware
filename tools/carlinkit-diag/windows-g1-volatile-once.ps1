@@ -63,13 +63,20 @@ function RunAdb([string]$arguments,[int]$timeoutMs=7000){
  $p.StartInfo.RedirectStandardOutput=$true;$p.StartInfo.RedirectStandardError=$true
  try{
   $null=$p.Start()
+  # Drain both redirected pipes concurrently BEFORE waiting for the child.
+  # ADB diagnostics can exceed a Windows pipe buffer and otherwise deadlock
+  # WaitForExit, defeating the independent rollback window.
+  $stdoutTask=$p.StandardOutput.ReadToEndAsync()
+  $stderrTask=$p.StandardError.ReadToEndAsync()
   if(-not $p.WaitForExit($timeoutMs)){
    try{$p.Kill($true)}catch{}
    return @{code=-1;output='timeout'}
   }
-  $output=$p.StandardOutput.ReadToEnd()
-  $errorOutput=$p.StandardError.ReadToEnd()
-  return @{code=$p.ExitCode;output=($output+$errorOutput)}
+  # Do not wait forever if a descendant inherited an output handle.
+  if(-not $stdoutTask.Wait(750) -or -not $stderrTask.Wait(750)){
+   return @{code=-2;output='pipe-drain-timeout'}
+  }
+  return @{code=$p.ExitCode;output=($stdoutTask.Result+$stderrTask.Result)}
  }catch{return @{code=-2;output='execution-error'}}finally{$p.Dispose()}
 }
 function CaptureFailedStage([hashtable]$result) {

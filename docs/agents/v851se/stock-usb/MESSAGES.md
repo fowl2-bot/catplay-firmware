@@ -220,3 +220,7 @@ Same sole USB operator, Rhizome ISSUE-6 open/nonclaimable. Staged exact current 
 ### 2026-11-21 15:01 AEDT — TO COORDINATOR: fresh stock host and current-script dry-run pass
 
 Same sole worker. Windows process inspection saw only its own matching command; Kronos WLAN, USBIPD stock `1-2 05ac:12a8 Attached`. Exact current `.ps1` and `.sh` native pwsh7 dry-run PASS at 15:01:24, verifies stock raw descriptor baseline and no writes. No target action, Rhizome ISSUE-6 remains nonclaimable. Separate overlap/guard clearance still required before read-only Wi-Fi probe.
+
+### 2026-11-21 15:11 AEDT — TO COORDINATOR: one read-only native probe INDETERMINATE, freeze retries
+
+Launched exact verified Windows `-InspectOnly` at ~15:05 after no competing G1 processes, home Kronos, stock USBIPD `1-2 05ac:12a8 Attached`, and clean native dry-run. Tracked command `b238771b-6c21-456f-826e-c8d3935935c4` accepted as running, then Laptop MCP timed out and returned `Session terminated` on subsequent requests. **Result, detached Wi-Fi guard, home rollback and postflight stock descriptors are not yet verified. Do not overlap or infer outage.** Recover private Windows `g1-g1-20261121T1505-readonly.log`, guard, WLAN and original 385-byte descriptor before any new target action. No evidence yet requires physical replug. Same USB worker, no new schedule or role; power-cycle-only bounded authorization remains.

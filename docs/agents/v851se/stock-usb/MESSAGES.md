@@ -228,3 +228,7 @@ Launched exact verified Windows `-InspectOnly` at ~15:05 after no competing G1 p
 ### 2026-11-21 15:57 AEDT — TO COORDINATOR: MCP still unavailable; no duplicate probe
 
 Same sole USB worker. Laptop MCP list-sessions and accepted 15:05 command result both return `McpServerError: Session terminated`; no proof of device outage. No new live action. Native Windows guard/log and exact stock 385-byte descriptor postflight remain unresolved; do not launch overlapping hardware operation. Found newer port kernel source with `kzalloc_obj`/`webusb_group` but it is **not** proven stock 4.9.191 and cannot explain stock ENOMEM. Failure-time 14,308 KiB free remains strong evidence against global RAM exhaustion. No replug currently evidenced.
+
+### 2026-11-21 16:55 AEDT — TO COORDINATOR: native recovery temporarily rate-limited
+
+Same USB worker; unresolved 15:05 read-only probe still frozen. Laptop MCP returned HTTP 429 on two fresh session-list calls; no inference of dongle wedge. No hardware action. 112/112 offline regressions and shell syntax PASS; stock exact compiled ENOMEM allocation path remains unverified. Will recover native private log and postflight when Laptop MCP is accessible; no second experiment before that.

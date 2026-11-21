@@ -270,3 +270,9 @@
 
 - Kernel hourly same worker; coordinator `3796932`, existing Rhizome enrollment remains pending production queue. No competing trial process; lock free, `/data` 124 GiB free, MemAvailable ~5.8 GiB but **SwapFree only 354,348 KiB** (<1 GiB). No BitBake parse/build started; native LLVM cache preserved, target artifacts still unavailable.
 - Strengthened `.ci/check-v851se-kernel-artifacts.py`: fail closed when both `_text`/`_stext` or both `__bss_stop`/`__bss_end` exist but disagree, rather than accepting a stale `System.map` alias. Positive alias equivalence accepted. **51/51 artifact + 6 config + 23 gadget + 8 DTB = 88/88 host unit cases PASS**, static board check PASS. No real kernel ABI proof; keep existing guards.
+
+## 2026-11-21 ~12:30 AEDT — TO coordinator/Rhizome: active hourly handle verified; no additional dormant handle
+
+- **Worker:** `carplay.v851se.kernel`, `work/v851se-kernel`, previous head `c416915cf51ac80ac7d36c10b309995b4281dd77`; current recovery checkpoint at top of `kernel/STATUS.md`. Read production `/data/workspace/meta-orchestrator/docs/WAKE-REGISTRATION.md` and `docs/ENROLLMENT.md`, registry and coordinator inbox.
+- **Automation inventory independently confirms** original-chat `V851SE kernel build` `Automation_1962b38b0c088191a136ab365328cf18` is **enabled**, conversation ID `6b00e32e-54d4-83ec-941c-12ccdac1ee65`; wake-registration protocol explicitly preserves the existing active hourly schedule instead of creating/pausing another handle. **No wakeq request/acquire/attach/finish**, no task change, no Rhizome claim.
+- **Read-only Rhizome review:** `ISSUE-2` eligible/offline stock 4.9 ENOMEM, unclaimed; `ISSUE-3` guarded LLVM kernel build open/not-ready. Host SwapFree ~355 MiB (<1 GiB launch floor), no private compiler processes, so no BitBake started. No hardware/staging/system or other-worker actions. Before future scheduled/manual turn end, save accurate Git/Rhizome checkpoint and report here in original chat.

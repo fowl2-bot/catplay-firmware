@@ -50,6 +50,9 @@ class TwoPhaseUsbTest(unittest.TestCase):
         self.assertIn("No such file or directory",ps)
         self.assertIn('/bin/grep gadgets_make /proc/kallsyms',ps)
         self.assertIn('/bin/ls -ld /tmp/catplay-volatile-g1-once',ps)
+        for name in ('android_class','android0_class','android0_devices','kernel_config_gz'):
+            self.assertIn(f"name='{name}'",ps)
+        self.assertNotIn('/bin/mkdir /sys/class/android_usb',ps)
         self.assertNotIn('shell /bin/cat /proc/kallsyms',ps)
         self.assertIn('g1-{0}-kernel-{1}.private.txt',ps)
         self.assertLess(ps.index('CaptureTargetMemorySnapshot\n  # Previous'), ps.index('TARGET_NATIVE_PROCESS_SUBMITTED'))

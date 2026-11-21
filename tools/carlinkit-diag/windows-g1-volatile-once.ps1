@@ -164,7 +164,14 @@ function CaptureTargetMemorySnapshot {
   @{name='tracing_dir'; command='/bin/ls -ld /sys/kernel/debug/tracing /sys/kernel/tracing'},
   @{name='tracing_gadgets_make'; command='/bin/grep gadgets_make /sys/kernel/debug/tracing/available_filter_functions'},
   @{name='previous_ram_trial_dir'; command='/bin/ls -ld /tmp/catplay-volatile-g1-once'},
-  @{name='g1_root_state'; command='/bin/ls -ld /sys/kernel/config/usb_gadget/g1'}
+  @{name='g1_root_state'; command='/bin/ls -ld /sys/kernel/config/usb_gadget/g1'},
+  # TinyVision's optional CONFIG_USB_CONFIGFS_UEVENT Android path can
+  # misreport class-device creation failures as ENOMEM. These are only
+  # read-only existence checks, NOT proof that stock enabled the option.
+  @{name='android_class'; command='/bin/ls -ld /sys/class/android_usb'},
+  @{name='android0_class'; command='/bin/ls -ld /sys/class/android_usb/android0'},
+  @{name='android0_devices'; command='/bin/ls -ld /sys/devices/virtual/android_usb/android0'},
+  @{name='kernel_config_gz'; command='/bin/ls -l /proc/config.gz'}
  )
  foreach($request in $requests){
   $command=if($request.ContainsKey('command')){$request.command}else{"/bin/cat {0}" -f $request.path}

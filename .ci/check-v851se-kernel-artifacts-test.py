@@ -91,6 +91,24 @@ class KernelArtifactTests(unittest.TestCase):
         with self.assertRaisesRegex(AssertionError, 'duplicate kernel symbol __bss_stop'):
             self.run_contract()
 
+    def test_conflicting_system_map_aliases_rejected(self):
+        for alias, line, primary in (
+            ('_stext', 'c0009000 T _stext\n', '_text'),
+            ('__bss_end', 'c0500000 B __bss_end\n', '__bss_stop'),
+        ):
+            with self.subTest(alias=alias):
+                self.sysmap.write_text(self.sysmap.read_text() + line)
+                with self.assertRaisesRegex(AssertionError,
+                                            f'conflicting System.map aliases {primary} and {alias}'):
+                    self.run_contract()
+                self.sysmap.write_text('c0008000 T _text\nc0300000 B __bss_start\n'
+                                       'c0400000 B __bss_stop\n')
+
+    def test_consistent_system_map_aliases_accepted(self):
+        with self.sysmap.open('a') as file:
+            file.write('c0008000 T _stext\nc0400000 B __bss_end\n')
+        self.run_contract()
+
     def test_system_map_reversed_bss_rejected(self):
         self.sysmap.write_text('c0008000 T _text\nc0400000 B __bss_start\n'
                                'c0300000 B __bss_stop\n')

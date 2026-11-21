@@ -137,6 +137,12 @@ def check_image(image: Path, map_text: str) -> tuple[int, int, int]:
     require(struct.unpack_from('<I', header, 0x24)[0] != 0x016f2818,
             'Expected uncompressed ARM Image; supplied ARM32 zImage header')
     symbols = mapped_symbols(map_text)
+    # When both aliases are present, a stale/concatenated map must not hide
+    # conflicting kernel boundaries behind the preferred symbol name.
+    for primary, alias in (('_text', '_stext'), ('__bss_stop', '__bss_end')):
+        if primary in symbols and alias in symbols:
+            require(symbols[primary] == symbols[alias],
+                    f'conflicting System.map aliases {primary} and {alias}')
     image_text = symbols.get('_text', symbols.get('_stext'))
     bss_start = symbols.get('__bss_start')
     bss_stop = symbols.get('__bss_stop', symbols.get('__bss_end'))

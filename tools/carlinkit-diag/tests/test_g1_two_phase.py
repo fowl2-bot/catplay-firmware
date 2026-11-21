@@ -64,6 +64,16 @@ class TwoPhaseUsbTest(unittest.TestCase):
         self.assertNotIn('$proc.StandardOutput.ReadToEnd()',capture)
         self.assertNotIn('$proc.StandardError.ReadToEnd()',capture)
 
+    def test_adb_push_eof_is_ambiguous_and_never_retried(self):
+        ps=(ROOT/'windows-g1-volatile-once.ps1').read_text()
+        self.assertIn("RAM_STAGING_AMBIGUOUS_EOF_ABORT_NO_RETRY",ps)
+        self.assertIn("failed to read copy response: EOF",ps)
+        block=ps.split('$push=RunAdb (',1)[1].split('$chk=RunAdb',1)[0]
+        self.assertIn('if($push.code -ne 0)',block)
+        self.assertIn('CaptureFailedStage $push',block)
+        self.assertIn("throw 'Failed to stage RAM-only target script",block)
+        self.assertEqual(block.count('push `"'),1)
+
     def test_windows_waits_for_real_ack_and_verified_usb_before_go(self):
         ps=(ROOT/'windows-g1-volatile-once.ps1').read_text()
         self.assertIn('function StartNativeTargetProcess',ps)

@@ -189,6 +189,12 @@ function CaptureTargetMemorySnapshot {
   @{name='android0_class'; command='/bin/ls -ld /sys/class/android_usb/android0'},
   @{name='android0_devices'; command='/bin/ls -ld /sys/devices/virtual/android_usb/android0'},
   @{name='kernel_config_gz'; command='/bin/ls -l /proc/config.gz'}
+  # Read-only existing-gadget inventory. Never expose descriptor strings or modify the bound root.
+  @{name='sunxi_functions'; command='/bin/ls -l /sys/kernel/config/usb_gadget/sunxi/functions'},
+  @{name='sunxi_configs'; command='/bin/ls -l /sys/kernel/config/usb_gadget/sunxi/configs'},
+  @{name='sunxi_config_links'; command='/bin/ls -l /sys/kernel/config/usb_gadget/sunxi/configs/*'},
+  @{name='sunxi_ffs_adb_ready'; command='/bin/cat /sys/kernel/config/usb_gadget/sunxi/functions/ffs.adb/ready'},
+  @{name='adb_functionfs_mountpoint'; command='/bin/ls -ld /dev/usb-ffs/adb'}
  )
  foreach($request in $requests){
   $command=if($request.ContainsKey('command')){$request.command}else{"/bin/cat {0}" -f $request.path}
@@ -420,6 +426,12 @@ try{
  $push=RunAdb ("-s {0} push `"{1}`" {2}" -f $device,$TargetScript,$remote) 9000
  if($push.code -ne 0){
   CaptureFailedStage $push
+  # ADB may report "1 file pushed" yet fail its final copy-response with
+  # EOF. The remote file might exist, but it is NOT verified. Never infer
+  # successful staging from that text or retry a potentially unstable adbd.
+  if($push.output -match 'failed to read copy response: EOF'){
+   Log 'RAM_STAGING_AMBIGUOUS_EOF_ABORT_NO_RETRY'
+  }
   throw 'Failed to stage RAM-only target script: no gadget/UDC changes'
  }
  $chk=RunAdb "-s $device shell sh $remote preflight" 7000

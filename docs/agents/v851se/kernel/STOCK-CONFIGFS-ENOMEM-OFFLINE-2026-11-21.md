@@ -20,3 +20,15 @@ Date: 2026-11-21 AEDT. Scope: **offline/source-only** assistance to the separate
 ## Evidence and status
 
 Offline `git show` static assertions validated the conditional Android `device_create` call, its error handling, gadget allocation/`goto err` mapping to `ERR_PTR(-ENOMEM)`, and generic configfs mkdir attach/alloc paths. Source commit and blob IDs above make this independently repeatable. Neither the public TinyVision code nor unverified `android0` state establishes the true stock failure origin. **Live hardware operations belong exclusively to `work/v851se-stock-usb-debug`.**
+
+## 2026-11-21 recovery: discriminating evidence matrix (no device operations)
+
+| Offline or USB-owner-provided evidence | What it establishes | What it does **not** establish |
+| --- | --- | --- |
+| Stock `.config` confirms `CONFIG_USB_CONFIGFS_UEVENT=y` | The optional Android registration code may be compiled | That the stock vendor implementation has the same error mapping or that `device_create` failed |
+| Stock `gadgets_make` disassembly has a call to `android_device_create` followed by a shared `-ENOMEM` return | Strong binary-specific support for errno translation, subject to call-target identification | Which original errno or which `mkdir` invocation took that branch |
+| Existing `android0` class-device entry plus matching hardcoded name in stock disassembly | Plausible registration collision (possibly `-EEXIST`) | Definitive collision or allocator exclusion; an existing entry could be legitimate |
+| No Android class/device and no corresponding call in verified stock disassembly | Weakens/eliminates this **particular** Android registration hypothesis | Generic `configfs_mkdir` or `gadgets_make` allocation failures |
+| Buddy allocator reports free high-order blocks | Makes blanket physical exhaustion an incomplete explanation | Successful `GFP_KERNEL` allocation in the relevant slab, zone, cgroup, or path |
+
+**Decision gate:** Do not prescribe gadget retries, memory tuning or `android0` removal from this evidence. The only safe next discriminant is a **read-only** stock-image callgraph/return-site comparison owned by the USB worker, or its already-authorised read-only observation of class names. If the stock binary cannot be matched, classify the ENOMEM cause as **unresolved**, not as a confirmed allocator failure or confirmed name collision.

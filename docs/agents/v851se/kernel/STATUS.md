@@ -1,5 +1,12 @@
 # Kernel & board status
 
+## 2026-11-21 ~15:25 AEDT — recovered worker / ISSUE-2 offline diagnostic checkpoint
+
+- Recovered `carplay.v851se.kernel` on owned `work/v851se-kernel`, fetched coordinator `port/v851se-i2c@f0c21792549d1dcad2fa01690ac9da9ba9665394`, reviewed own status/messages and coordinator inbox. Rhizome `ISSUE-2` claimed atomically via manifest slug `catplay.kernel.offline-configfs` (attempt `01M7Y5CF68G6D1V9CXK4JVE3VF`); `ISSUE-3` remains open/not ready. CLI `claim ISSUE-2` alias failed before lease creation (`NoneType.get` when owner manifest cannot resolve alias); slug claim succeeded.
+- **Guarded build skipped:** MemAvailable 5,791,048 KiB, SwapFree 446,732 KiB (<1 GiB floor), `/data` 124 GiB free, memory PSI avg10 0.00. No BitBake parse, build, cache change or hardware access. Existing hourly automation must remain paused if user paused it; do not reactivate.
+- Added source-grounded ENOMEM discriminator matrix to `STOCK-CONFIGFS-ENOMEM-OFFLINE-2026-11-21.md`: precise evidentiary value and limits of stock config, Android callgraph, class-name collision, and buddy counters. **Cause still unresolved without verified stock disassembly.** USB worker retains all target access. Next: USB worker may independently provide read-only binary callgraph; LLVM only after all launch guards and coordinator approval.
+
+
 ## 2026-11-21 ~12:30 AEDT — wake-registration protocol checkpoint (ACTIVE SCHEDULE PRESERVED)
 
 - **Logical identity:** `carplay.v851se.kernel` (CarPlay V851SE kernel), worktree `/data/workspace/v851se-stream-kernel`; exclusive branch `work/v851se-kernel` / remote `dawnha`. Pre-checkpoint Git HEAD `c416915cf51ac80ac7d36c10b309995b4281dd77`, clean; coordinator `port/v851se-i2c@3796932d352a83da96410ec660a56957b604488e` fetched and kernel INBOX reviewed.

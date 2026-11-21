@@ -74,6 +74,15 @@ class TwoPhaseUsbTest(unittest.TestCase):
         self.assertIn("throw 'Failed to stage RAM-only target script",block)
         self.assertEqual(block.count('push `"'),1)
 
+    def test_windows_fails_closed_before_push_on_stock_android0(self):
+        ps=(ROOT/'windows-g1-volatile-once.ps1').read_text()
+        self.assertIn('STOCK_ANDROID0_PRESENT_G1_BLOCKED_BEFORE_PUSH',ps)
+        self.assertIn('STOCK_ANDROID0_CHECK_INDETERMINATE_ADB_CODE=',ps)
+        self.assertIn('shell /bin/ls -ld /sys/class/android_usb/android0',ps)
+        self.assertLess(ps.index('STOCK_ANDROID0_PRESENT_G1_BLOCKED_BEFORE_PUSH'),ps.index(' $push=RunAdb'))
+        self.assertLess(ps.index('STOCK_ANDROID0_CHECK_INDETERMINATE_ADB_CODE='),ps.index(' $push=RunAdb'))
+        self.assertIn('if($android0.code -ne 1 -or $android0.output -notmatch',ps)
+
     def test_windows_waits_for_real_ack_and_verified_usb_before_go(self):
         ps=(ROOT/'windows-g1-volatile-once.ps1').read_text()
         self.assertIn('function StartNativeTargetProcess',ps)

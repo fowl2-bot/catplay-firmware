@@ -423,6 +423,19 @@ try{
   $preflight=$true
   return
  }
+ # The exact stock gadgets_make hardcodes android0 and maps device_create
+ # failures to ENOMEM. Refuse a second root before any RAM staging: avoid
+ # known futile ADB push/EOF and repeated potential vendor error-path leaks.
+ # A missing path is signalled by nonzero exit; unknown/timeout is fail closed.
+ $android0=RunAdb "-s $device shell /bin/ls -ld /sys/class/android_usb/android0" 4000
+ if($android0.code -eq 0){
+  Log 'STOCK_ANDROID0_PRESENT_G1_BLOCKED_BEFORE_PUSH'
+  throw 'Existing stock android0 prevents second gadget root: no gadget/UDC changes'
+ }
+ if($android0.code -ne 1 -or $android0.output -notmatch '(?i)(No such file or directory|not found)'){
+  Log "STOCK_ANDROID0_CHECK_INDETERMINATE_ADB_CODE=$($android0.code)"
+  throw 'Cannot prove android0 absence: no gadget/UDC changes'
+ }
  $push=RunAdb ("-s {0} push `"{1}`" {2}" -f $device,$TargetScript,$remote) 9000
  if($push.code -ne 0){
   CaptureFailedStage $push

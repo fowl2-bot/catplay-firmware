@@ -349,12 +349,19 @@ else:
  $process.StartInfo.ArgumentList.Add($script)
  try {
   $null=$process.Start()
+  # Drain both pipes while waiting: synchronous post-exit reads can deadlock
+  # if the WSL process fills stderr before it exits.
+  $stdoutTask=$process.StandardOutput.ReadToEndAsync()
+  $stderrTask=$process.StandardError.ReadToEndAsync()
   if(-not $process.WaitForExit(12000)){
    try{$process.Kill($true)}catch{}
    throw 'WSL raw descriptor check timed out'
   }
-  $out=$process.StandardOutput.ReadToEnd().Trim()
-  $null=$process.StandardError.ReadToEnd()
+  if(-not [System.Threading.Tasks.Task]::WaitAll(@($stdoutTask,$stderrTask),2000)){
+   throw 'WSL raw descriptor output drain timed out'
+  }
+  $out=$stdoutTask.Result.Trim()
+  $null=$stderrTask.Result
   if($process.ExitCode -ne 0){return $false}
   return ($out -ceq '385 fa93fc7eae44a864341b60927565204844a9489fab1d59e205cf29b1ed1319db')
  }catch{

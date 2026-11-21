@@ -99,6 +99,14 @@ class TwoPhaseUsbTest(unittest.TestCase):
         self.assertNotIn('devices/1-1/descriptors',fn)
         self.assertNotIn('devices/1-2/descriptors',fn)
 
+    def test_wsl_descriptor_probe_drains_both_pipes_before_wait(self):
+        ps=(ROOT/'windows-g1-volatile-once.ps1').read_text()
+        fn=ps.split('function TestStockDescriptorBytesViaWsl {',1)[1].split('function VerifyUsbIpd {',1)[0]
+        self.assertLess(fn.index('StandardOutput.ReadToEndAsync()'),fn.index('WaitForExit(12000)'))
+        self.assertLess(fn.index('StandardError.ReadToEndAsync()'),fn.index('WaitForExit(12000)'))
+        self.assertIn('Task]::WaitAll',fn)
+        self.assertNotIn('StandardError.ReadToEnd()',fn)
+
     def test_wsl_descriptor_probe_fixture_exact_and_ambiguous(self):
         ps=(ROOT/'windows-g1-volatile-once.ps1').read_text()
         script=ps.split("$script=@'\n",1)[1].split("\n'@",1)[0]

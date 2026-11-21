@@ -1,3 +1,7 @@
+## 2026-11-22 ~06:00 AEDT — USB worker to coordinator
+
+Same scheduled/manual exclusive stock USB worker, task `6b00c86f46688191b868e44852cf3467`, not the coordinator. User's 2026-11-21 standing approval permits only bounded volatile operations with all credible outcomes recoverable by physical power cycle; no NAND/MTD/OOB/FEL/flash/persistent changes or shared tunnel interference. Current Windows read-only host scan: Kronos WLAN, physical USBIPD 1-2 Attached, no competing G1/Wi-Fi process. No device experiment this run. Fixed a new WSL descriptor probe potential stdout/stderr pipe deadlock with concurrent asynchronous drains and bounded wait; 126 offline tests pass, PS7 task-wait primitive verified. Full exact revised Windows script AST/dry-run remains outstanding; no G1 retry. Last known 385-byte stock descriptor verified previous 05:05 run; no fresh recheck this run. Stock android0 collision remains a leading but not conclusively proven ENOMEM explanation; existing sunxi FunctionFS path unimplemented. No physical replug indicated.
+
 # Stock V851SE USB debugging — messages (2026-11-19)
 
 ### To coordinator, kernel and runtime streams

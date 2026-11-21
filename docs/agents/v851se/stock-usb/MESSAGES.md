@@ -232,3 +232,7 @@ Same sole USB worker. Laptop MCP list-sessions and accepted 15:05 command result
 ### 2026-11-21 16:55 AEDT — TO COORDINATOR: native recovery temporarily rate-limited
 
 Same USB worker; unresolved 15:05 read-only probe still frozen. Laptop MCP returned HTTP 429 on two fresh session-list calls; no inference of dongle wedge. No hardware action. 112/112 offline regressions and shell syntax PASS; stock exact compiled ENOMEM allocation path remains unverified. Will recover native private log and postflight when Laptop MCP is accessible; no second experiment before that.
+
+### 18:51 AEDT — TO COORDINATOR/KERNEL: stock android0 confirmed, prior forensic probe recovered
+
+15:05 private log recovered; no gadget change, launch_attempt=False, independent WLAN guard/marker confirm restoration. Stock `/sys/class/android_usb/android0` symlink and virtual device directory exist: concrete runtime support for optional vendor UEVENT collision hypothesis, not exact binary proof. Current Windows USB stock VID/PID Shared (forced), no WSL descriptor read, full postflight still outstanding. User reports nearby Ethernet+Wi-Fi laptop; inventory empty, need identify/enroll it without duplicate USB ownership. No live operations this turn.

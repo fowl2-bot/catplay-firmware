@@ -1,0 +1,34 @@
+# Stock V851SE Linux 4.9.191 gadget mkdir ENOMEM — offline source-path investigation
+
+Date: 2026-11-21 AEDT. Scope: **offline/source-only** assistance to the separate stock USB worker. No target, laptop/WSL, ADB, configfs, USB device, HAOS system, UDC, NAND/FEL or hardware access. **Hypotheses only**, not a verified reconstruction of the exact closed stock binary.
+
+## Sources and grounded mechanics
+
+- Public community/vendor-derived TinyVision tree `YuzukiHD/TinyVision@356b94946a4887b721423f41711c7bc94fe74a18`, **not proven identical to the stock Yunlian Linux 4.9.191 kernel**. Exact tree blobs: `kernel/linux-4.9/drivers/usb/gadget/configfs.c` `ef87748db1e2c8f01e7f1a7a1c0ce766ff33d123`; `kernel/linux-4.9/fs/configfs/dir.c` `a1985a9ad2d640f07c4663de421c36aff3fab8f2`. Examined by `git show` without changing source or copying private images.
+- In this tree, `fs/configfs/dir.c:configfs_mkdir` (~line 1252) may return `-ENOMEM` from `kmalloc(dentry->d_name.len + 1, GFP_KERNEL)` (~1309), from `make_group()` returning `NULL` or `ERR_PTR(-ENOMEM)` (~1318–1326), or after `configfs_attach_group()` (~1382) due to lower-level directory/dentry/inode/attrs allocation. The `mkdir` errno alone **does not pinpoint which** failure path.
+- In `drivers/usb/gadget/configfs.c:gadgets_make` (~1757–1816), `gi = kzalloc(sizeof(*gi), GFP_KERNEL)` (~1763) and `kstrdup(name, GFP_KERNEL)` (~1802) are real allocation-failure candidates. **Additional diagnostic possibility specific to this tree:** `if (android_device_create(gi) < 0) goto err;` (~1808) unconditionally reaches `return ERR_PTR(-ENOMEM)` (~1815), even when `android_device_create()` failed with a **different errno**. Therefore observed `mkdir g1` `ENOMEM` need not prove an allocation failure.
+- That extra path exists only when `CONFIG_USB_CONFIGFS_UEVENT` is enabled. With that setting, `android_device_create()` (~1708) tries `device_create(android_class, NULL, MKDEV(0,0), NULL, "android0")` and `device_create_file(..., state)`; errors (such as a pre-existing `android0` name/device or sysfs attribute failure) propagate into `gadgets_make`, where the original error is replaced by `-ENOMEM`. The module's `gadget_cfs_init()` (~1854) creates the `android_usb` class in the same conditional. **Do not assert this feature is enabled in the private stock kernel until corroborated** by stock `.config`, class paths, kallsyms or disassembly.
+- **Secondary caution:** this TinyVision `gadgets_make` error label frees `gi` but does **not** free the already `kstrdup`'d `gi->composite.gadget_driver.function` if the *later* `android_device_create()` fails. If the private binary has the same path, repeated failed `mkdir` calls could leak small objects. No verified memory leak on stock is claimed; avoid repeated probing until root cause is clearer.
+
+## Low-risk discriminators for the exclusive USB worker to consider
+
+1. During its existing authorised read-only TCP ADB snapshot, inspect **only paths**, not create anything: whether `/sys/class/android_usb` exists, whether `/sys/class/android_usb/android0` exists, and the **names** of already present `/sys/kernel/config/usb_gadget/*` groups. If the class exists, the Android uevent extension may be compiled; if `android0` already exists, a second gadget's hardcoded `android0` registration collision becomes a specific explanation worth testing offline. If absent, class/feature equivalence remains unproven; do not rule out alternative paths.
+2. Match the closed stock `gadgets_make @ c01c8cd0` / `configfs_mkdir @ c00bcf06` **disassembly or private zImage signature** to the TinyVision conditional call sequence and error mapping if accessible to the USB worker. A class path alone is circumstantial. Do not publish private executable bytes, stock firmware or device identifiers in Git.
+3. Compare exact failure-time `slab`/zone counters if exposed and any existing kernel rate-limited `page allocation failure`/`kmalloc` lines. The USB worker's observed **14,308 KiB MemFree, 32,196 KiB MemAvailable**, and order-9/order-10 buddy blocks **do not prove** a particular slab alloc can succeed; they do make a simplistic assertion of total free-memory exhaustion unjustified.
+4. If binary/source equivalence is confirmed, distinguish `CONFIG_USB_CONFIGFS_UEVENT`-enabled Android registration failure from ordinary configfs allocator/attach errors *before* trying any workaround. No live tracing, kernel instrumentation, alloc-fault injection, module reload, gadget creation or UDC handoff is proposed here.
+
+## Evidence and status
+
+Offline `git show` static assertions validated the conditional Android `device_create` call, its error handling, gadget allocation/`goto err` mapping to `ERR_PTR(-ENOMEM)`, and generic configfs mkdir attach/alloc paths. Source commit and blob IDs above make this independently repeatable. Neither the public TinyVision code nor unverified `android0` state establishes the true stock failure origin. **Live hardware operations belong exclusively to `work/v851se-stock-usb-debug`.**
+
+## 2026-11-21 recovery: discriminating evidence matrix (no device operations)
+
+| Offline or USB-owner-provided evidence | What it establishes | What it does **not** establish |
+| --- | --- | --- |
+| Stock `.config` confirms `CONFIG_USB_CONFIGFS_UEVENT=y` | The optional Android registration code may be compiled | That the stock vendor implementation has the same error mapping or that `device_create` failed |
+| Stock `gadgets_make` disassembly has a call to `android_device_create` followed by a shared `-ENOMEM` return | Strong binary-specific support for errno translation, subject to call-target identification | Which original errno or which `mkdir` invocation took that branch |
+| Existing `android0` class-device entry plus matching hardcoded name in stock disassembly | Plausible registration collision (possibly `-EEXIST`) | Definitive collision or allocator exclusion; an existing entry could be legitimate |
+| No Android class/device and no corresponding call in verified stock disassembly | Weakens/eliminates this **particular** Android registration hypothesis | Generic `configfs_mkdir` or `gadgets_make` allocation failures |
+| Buddy allocator reports free high-order blocks | Makes blanket physical exhaustion an incomplete explanation | Successful `GFP_KERNEL` allocation in the relevant slab, zone, cgroup, or path |
+
+**Decision gate:** Do not prescribe gadget retries, memory tuning or `android0` removal from this evidence. The only safe next discriminant is a **read-only** stock-image callgraph/return-site comparison owned by the USB worker, or its already-authorised read-only observation of class names. If the stock binary cannot be matched, classify the ENOMEM cause as **unresolved**, not as a confirmed allocator failure or confirmed name collision.

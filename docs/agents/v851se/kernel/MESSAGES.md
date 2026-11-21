@@ -290,3 +290,7 @@
 ## 2026-11-22 ~09:00 AEDT — TO coordinator: compiled DTB harness restored, 88/88 offline PASS
 
 - Existing private cpp + existing compiled DTC 1.7.2 successfully executed all 8 compiled-DTB tests (previously blocked by missing shell PATH tools). Full offline set **88/88 PASS**. No install, HAOS app restart, hardware, BitBake or cache change. ISSUE-3 remains open/not ready; await explicit Rhizome readiness and guarded launch.
+
+## 2026-11-22 — TO coordinator: preferred conversation name
+
+- Record original kernel worker chat as **`V851SE Port - 3 / kernel`**, matching other V851SE Port - 3 threads. Stable logical worker remains `carplay.v851se.kernel`; branch and automation unchanged. This Git record does not itself rename the ChatGPT conversation UI.

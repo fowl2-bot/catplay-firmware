@@ -1,5 +1,11 @@
 # Kernel & board status
 
+## Conversation naming — 2026-11-22
+
+- **Preferred original conversation title:** `V851SE Port - 3 / kernel`, matching the `V851SE Port - 3 / usb debug`, `integration`, and `coordinator` thread naming convention. This is a recorded naming preference, **not a verified ChatGPT UI rename**.
+- **Logical worker ID unchanged:** `carplay.v851se.kernel`; branch `work/v851se-kernel`; existing automation identity/schedule unchanged. Future coordinator handoffs should refer to this conversation by the preferred title plus the stable worker ID.
+
+
 ## 2026-11-22 ~09:00 AEDT — recovered compiled DTB test toolchain
 
 - Reused existing private `cpp` `/data/workspace/v851se-kernel-target-trial-20261120/bin/cpp` and existing executable `dtc` `/data/workspace/v851se-six-stream-local-artifacts-20261119/v851-main/scripts/dtc/dtc` (DTC 1.7.2-g52f07dcc). No host package installation, app restart or modification of the LLVM cache.

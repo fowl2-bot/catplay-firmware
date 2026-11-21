@@ -236,3 +236,7 @@ Same USB worker; unresolved 15:05 read-only probe still frozen. Laptop MCP retur
 ### 18:51 AEDT — TO COORDINATOR/KERNEL: stock android0 confirmed, prior forensic probe recovered
 
 15:05 private log recovered; no gadget change, launch_attempt=False, independent WLAN guard/marker confirm restoration. Stock `/sys/class/android_usb/android0` symlink and virtual device directory exist: concrete runtime support for optional vendor UEVENT collision hypothesis, not exact binary proof. Current Windows USB stock VID/PID Shared (forced), no WSL descriptor read, full postflight still outstanding. User reports nearby Ethernet+Wi-Fi laptop; inventory empty, need identify/enroll it without duplicate USB ownership. No live operations this turn.
+
+### TO COORDINATOR — USB postflight verified; alternate Wi-Fi host viable
+
+User-authorized host-only USB/IP attach via Laptop MCP succeeded; independently confirmed 385-byte exact stock SHA256, Attached. Prior forensic run recovered. JLap normal/admin helpers respond; Ethernet 1Gbps, Tailscale up, radio on, Wi-Fi disconnected, scan sees VehiConn_5CCD, no saved profile. No target changes or Wi-Fi association. Same worker to coordinate split-host diagnostics; no concurrent trials.

@@ -1,5 +1,12 @@
 # Kernel & board status
 
+## 2026-11-22 ~19:40 AEDT — supervised build progress, no restart
+
+- Manual follow-up resumed verified Kernel 3 agent turn `a90c22df-937d-465f-a3a4-bb31384a563c`; no pending blocking coordinator messages. Rhizome ISSUE-3 current attempt `01M81644FR3E5P189FWKJSM4E0` still active; renewed through approximately 20:20 AEDT, checkpoint `01M816KGZ2BRMTYJBDJGA090E8`.
+- Existing bounded window `sh-0a3172e769d2`, launcher PID `1328131`, BitBake PID `1328142`, Ninja PID `1328306`, OS lock held by the correct launcher. Genuine native Clang 22.1.3 do_compile log `build/tmp/work/x86_64-linux/clang-native/22.1.3/temp/log.do_compile.1328303` advanced from Ninja `[4/1016]` to **`[41/1016]`** by 19:39. Yocto task is still `421/455`, since native LLVM must finish first. No error or target Image/System.map/config yet. No second build launched.
+- Host at 19:39: MemAvailable 4,741,460 KiB, SwapFree 443,356 KiB (approved threshold >=307,200 KiB), PSI avg10 zero and /data approximately 106GiB free. Private 1780s guard continues; check exact exit and orphan-process state before next launch. No device, firmware, release or HAOS changes.
+
+
 ## 2026-11-22 ~19:33 AEDT — Kernel 3 sole-owner Rhizome claim; guarded build restarted
 
 - This original ChatGPT Kernel 3 chat verified registered identity `6b00e32e-54d4-83ec-941c-12ccdac1ee65` / `carplay.v851se.kernel` using agent_session turn `a90c22df-937d-465f-a3a4-bb31384a563c`. User explicitly overrode original transfer to Kernel 4 after that successor exhausted credits. Superseded blocking mailbox acknowledged, and STOP sent to Kernel 4 chat `6b021d36-c88c-83ec-9630-bbfc0b9c8087` (message `548a2a7c-2c7f-4f84-8458-c17e0cb3e586`); coordinator message `fa7ded3c-0cfc-44e7-8755-265daa687064` queued.

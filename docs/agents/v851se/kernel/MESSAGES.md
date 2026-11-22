@@ -308,3 +308,7 @@
 
 - Explicit user takeover: Kernel 4 previous attempt `01M80VT8F8XZW741J5QZ5EZGBC` safely released via Rhizome maintenance after no processes and free flock; original Kernel 3 chat `6b00e32e-54d4-83ec-941c-12ccdac1ee65` identity verified and sent Kernel 4 STOP `548a2a7c-2c7f-4f84-8458-c17e0cb3e586`.
 - New Kernel 3 Rhizome ISSUE-3 attempt `01M81644FR3E5P189FWKJSM4E0`, guard verified, 2400s lease renewed at 19:32, shell session `sh-0a3172e769d2`, BitBake PID `1328142`, log `kernel-configme-guarded-20261122-193229.log`. Host preflight RAM 5.65GiB, swap 433MiB > 300MiB guard, disk 105GiB, scratch 13.3GiB, no competing process. Serial -j1. Bounded private LLVM cache continuation only. No device/build promotion.
+
+## 2026-11-22 ~19:40 AEDT — TO coordinator: compiler progressing under original Kernel 3 guard
+
+- Rhizome ISSUE-3 attempt `01M81644FR3E5P189FWKJSM4E0`, original Kernel 3 chat confirmed, lease renewed until ~20:20 AEDT. Active single Ninja -j1 Clang-native build window `sh-0a3172e769d2` reached `[41/1016]` at 19:39. Host RAM ~4.5GiB available, swap ~433MiB free, PSI zero, /data ~106GiB. Previous guard remains in place, no duplicate launch. Actual target kernel outputs pending.

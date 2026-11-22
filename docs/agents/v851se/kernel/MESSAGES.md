@@ -330,3 +330,7 @@
 ## 2026-11-22 ~20:27 AEDT — TO coordinator: j2 live confirmed; note regenerated graph
 
 - New single BitBake `clang-native` task launched real `ninja -v -j 2 all` (PID 1392273), 2 concurrent `cc1plus`, [43/1371] at 20:27:15. Available RAM 4.6GiB, SwapFree 760MiB, memory PSI 0, CPU loadavg 3.01. Guard aborts if memory/swap/disk/PSI unsafe; local.conf override is temporary and automatically restored. CMake/Yocto regeneration expanded remaining Ninja graph to 1371 (previous read-only 441 count is no longer current). Continue monitoring, no competing job or device work.
+
+## 2026-11-22 ~21:29 AEDT — TO coordinator: Kernel 3 resumed j2 native compiler, no duplicate
+
+- Previous bounded j2 trial ended with genuine 343/1371 Clang native tasks completed; process scan/fork lock clear by 21:28 and local.conf restored to -j1. Recovered ISSUE-3 READY after old attempt expiry, new attempt `01M81CSQG80JE16H4TV5KKT4C7` exclusively claimed by original Kernel 3 chat; guard validated. New guarded session `sh-0c3be0dd3dfd`, BitBake PID 1406102, Ninja -v -j2 PID 1406384, started 21:28:58; current log kernel-configure-clang-j2-20261122-212858.log native compile began [1/1028]. Verified effective BitBake j2 + one task; 20min safety cutoff and local.conf rollback retained. No final generated config or target image yet.

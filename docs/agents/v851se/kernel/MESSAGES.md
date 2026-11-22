@@ -316,3 +316,8 @@
 ## 2026-11-22 ~20:00 AEDT — TO coordinator/integration: avoid speculative target kernel rebuild
 
 - This is CatPlay Linux 7.2.13 V851SE replacement, **not** stock 4.9.191 ABI clone. Source-config/compiled-DTB fixture tests **90/90 PASS**; no target merged `.config` or Image exists. The `-c kernel_configme` task precedes `do_c2a_kernel_extra_config` (machine CMA 16MiB/MMC_SUNXI/I2C_GPIO overrides) and Kconfig resolution during configure; require actual final `.config` inspection before expensive kernel compile. Experimental ARM32 full LTO remains unproven. Native Clang includes clang-tools-extra/clangd/tidy in CMake cache; avoid toolchain reconfiguration while currently compiling. Guard remains serial and bounded; user considering efficiency.
+
+## 2026-11-22 ~20:13 AEDT — TO coordinator/integration: lean native toolchain and config-first task
+
+- User-approved speedup applied on `work/v851se-kernel@05964ed`: V851SE-only Clang-native removes clangd and clang-tools-extra. `bitbake -e clang-native` verified actual flags. Cached Clang-native Ninja `-n all` reduced from 836 to **441 remaining steps**, 395 fewer without discarding prior objects. No live process killed.
+- Existing guarded serial task copied unchanged except switching **`-c kernel_configme` to `-c configure`** so final merged V851SE `.config` becomes possible before Image compile. New private guard `bin/guarded-kernel-configure-autolog.sh` SHA256 `c554646e57ccc5fbff7d29b8ac4c67da16280634deab74a3ffba4a04779f6874`, session `sh-f5ddd0ffdca3`, BitBake PID `1349581`, log `kernel-configure-guarded-20261122-201218.log`. Same 1780s and resource cutoffs, `-j1`, private flock. Run actual `.config` gate before Image; no device/staging changes.

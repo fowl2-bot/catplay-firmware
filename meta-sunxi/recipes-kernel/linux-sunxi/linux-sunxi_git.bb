@@ -140,6 +140,12 @@ inherit kernel-firmware-conflicts-c2a
 inherit kernel-extra-config-c2a
 inherit kernel-broken-version-c2a
 
+# Kconfig string values require embedded quotes. The shared class's unquoted
+# -c2a suffix was silently reset to "" by olddefconfig, producing a release
+# of 7.2.13 instead of 7.2.13-c2a and risking out-of-tree module vermagic.
+# Correct this here after the class inherit without changing other recipes.
+C2A_KERNEL_EXTRA_CONFIG[CONFIG_LOCALVERSION] = "\"-c2a\""
+
 DEPENDS:append = " u-boot-tools-native"
 
 # Keep the ARM32 LTO unlock last in the patch series.

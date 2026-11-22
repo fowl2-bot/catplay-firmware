@@ -69,6 +69,8 @@ def check() -> None:
     )
     role_patch, aic_patch = ROLE_PATCH.read_text(), AIC_PATCH.read_text()
     check_machine_overrides(machine)
+    require(r'C2A_KERNEL_EXTRA_CONFIG[CONFIG_LOCALVERSION] = "\"-c2a\""' in recipe,
+            'Keep Kconfig-quoted -c2a localversion for module vermagic')
     # The shared V851S3 config is reference hardware, never patch its global
     # defconfig to force a change on one unrelated Yunlian PCB.
     for key, inherited, board in (

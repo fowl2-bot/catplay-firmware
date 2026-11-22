@@ -71,6 +71,15 @@ class KernelArtifactTests(unittest.TestCase):
                     self.run_contract()
                 self.config.write_text(original)
 
+    def test_unquoted_or_missing_localversion_rejected_for_module_vermagic(self):
+        original = self.config.read_text()
+        for broken in ('CONFIG_LOCALVERSION=-c2a', 'CONFIG_LOCALVERSION=""'):
+            with self.subTest(broken=broken):
+                self.config.write_text(original.replace('CONFIG_LOCALVERSION="-c2a"', broken))
+                with self.assertRaisesRegex(AssertionError, 'CONFIG_LOCALVERSION'):
+                    self.run_contract()
+        self.config.write_text(original)
+
     def test_wrong_mmc_symbol_fails(self):
         self.config.write_text(self.config.read_text().replace('CONFIG_MMC_SUNXI=y',
                                                                'CONFIG_MMC_SUNXI=m'))

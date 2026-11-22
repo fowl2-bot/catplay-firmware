@@ -1,5 +1,11 @@
 # Kernel & board status
 
+## 2026-11-22 ~20:27 AEDT — j2 real compiler concurrency proven, guard stable
+
+- **Direct `/proc` proof:** the current single-task native Clang build runs `ninja -v -j 2 all` PID `1392273`, and two simultaneous `cc1plus` processes were observed. Actual `log.do_compile.1392254` advanced to **`[43/1371]`** by 20:27:15 AEDT; this is *real compile progress*. At that instant MemAvailable 4,832,788 KiB (~4.61GiB), SwapFree 777,852 KiB (~760MiB), memory PSI avg10 zero, CPU loadavg1 ~3.01; sampled C++ compiler RSS ~282MiB and 187MiB. Host is using previously idle cores with good memory headroom. The private `-j2` trial guard remains active and will restore normal `-j1` on exit.
+- **Important count correction:** after Yocto `do_configure` re-generated CMake/Ninja, current full graph shows **1371 tasks** (earlier isolated `ninja -n` showed 441 remaining just after manual reconfigure). Do not promise the 441 figure as the final runtime frontier: task graph regeneration invalidated some cached outputs. `-j2` is proven effective; actual time saving is still under measurement. No compiler error or final target `.config` yet.
+
+
 ## 2026-11-22 ~20:27 AEDT — user-authorized native Clang -j2 guarded trial
 
 - User explicitly asked to go to `-j2` if resources permit. DawnHA i3-8100 has **4 online cores**, initial loadavg ~0.91, MemAvailable ~5.1GiB, SwapFree ~760MiB, memory PSI avg10 zero, /data ~105GiB free. Prior `-j1` guarded configure reached Yocto `clang-native do_compile` task 594/803, without a target `.config`. The original BitBake process group `1349581` was **deliberately SIGTERM'd at 20:22:44** to begin the faster trial before wasting the remaining 30-minute serial window; after BitBake shutdown fully settled at ~20:23:33, independent `/proc` full scan found **no compiler/BitBake processes** and the exclusive kernel flock **FREE**. Only native Clang partly compiled; Ninja object cache retained.

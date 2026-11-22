@@ -326,3 +326,7 @@
 
 - Resource review: DawnHA four i3-8100 cores, load ~0.9, MemAvailable ~5GiB, SwapFree ~760MiB, memory PSI zero, /data ~105GiB. User authorizes j2. Original `-j1` BitBake stopped via TERM; after shutdown and `/proc`/flock validation zero build processes remained. Cache intact.
 - New script in private kernel scratch `bin/guarded-kernel-configure-clang-j2-trial.sh` SHA256 `65987bd7632d52ad880f1c6388a4c5155a86d2ea667c3f44c3148210d00c532e`; uses OS lock, temporary `PARALLEL_MAKE:pn-clang-native=-j2`, one BitBake task, conf rollback, 20min bound, stricter RAM/swap/PSI cutoffs. **BitBake effective-env verified j2/one task.** Launched guarded `-c configure linux-sunxi` at 20:26:11, PID `1391980`, persistent session `sh-5269d9e2da1f`, log `kernel-configure-clang-j2-20261122-202611.log`. Next confirm actual Ninja uses -j2, monitor headroom, only then claim speed improvement. No target image or hardware operations.
+
+## 2026-11-22 ~20:27 AEDT — TO coordinator: j2 live confirmed; note regenerated graph
+
+- New single BitBake `clang-native` task launched real `ninja -v -j 2 all` (PID 1392273), 2 concurrent `cc1plus`, [43/1371] at 20:27:15. Available RAM 4.6GiB, SwapFree 760MiB, memory PSI 0, CPU loadavg 3.01. Guard aborts if memory/swap/disk/PSI unsafe; local.conf override is temporary and automatically restored. CMake/Yocto regeneration expanded remaining Ninja graph to 1371 (previous read-only 441 count is no longer current). Continue monitoring, no competing job or device work.

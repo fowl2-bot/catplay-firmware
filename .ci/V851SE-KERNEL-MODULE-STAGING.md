@@ -12,6 +12,24 @@ Verified 7,838-line generated `Module.symvers` SHA-256: `33f56a3941fc323c4407b14
 
 `CONFIG_MODVERSIONS` is disabled, so CRC fields are zero; that alone is not an error. The generated table does **not** contain exports from the three configured but unbuilt in-tree modules (`BT_RTL`, `BT_HCIUART`, `CRC_CCITT`).
 
+## CatPlay USB source API compatibility preflight
+
+The external five-gadget-module source uses the upstream USB API and ships a
+private copy of `libcomposite/composite.c`. Its `EXPORT_SYMBOL_GPL(...)`
+lines in that copied file are **commented out**; therefore they do not by
+themselves prove a duplicate-export build failure. Crucially,
+`usb_gadget_register_driver()` is **a kernel header macro** in Linux 7.2,
+expanding to `usb_gadget_register_driver_owner(driver, THIS_MODULE,
+KBUILD_MODNAME)`. The actual exported symbol is `*_owner`, not
+`usb_gadget_register_driver`.
+
+The strict export preflight now checks 16 relevant kernel link symbols from the
+real built-in Kbuild symbol table and the resolved device USB/role Kconfig
+flags. This is a **source/API availability audit only**; C structure-layout,
+module linking, live UDC binding, and runtime USB role switching are not yet
+verified. In particular, `/sys/class/usb_role` presence is not guaranteed by
+CONFIG_USB_ROLE_SWITCH=y alone.
+
 ## Minimal offline staging preflight
 
 `stage-v851se-kernel-exports-offline.py` copies the **existing real** Kconfig, `kernel.release`, generated ARM headers, `System.map`, actual recovered `Module.symvers`, and Kbuild's `scripts/basic` into an explicitly **non-Yocto** directory under this role's authorised worktree. It also derives `scripts/module.lds` from the pinned kernel `scripts/module.lds.S` using Debian GCC12 `cpp-12` and the real kernel config. Its manifest is named `OFFLINE_STAGE_NOT_OFFICIAL.json` and records the source paths and SHA-256 hashes. A staged bundle is small (about 3 MiB).

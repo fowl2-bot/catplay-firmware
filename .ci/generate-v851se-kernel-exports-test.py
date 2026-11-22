@@ -22,7 +22,7 @@ class ExportTableTests(unittest.TestCase):
         )
 
     def test_valid_kernel_table(self):
-        self.assertEqual(mod.verify_symbols(self.entries.encode()), 1005)
+        self.assertEqual(mod.verify_symbols(self.entries.encode()), 1000 + len(mod.REQUIRED))
 
     def test_missing_expected_export(self):
         with self.assertRaisesRegex(ValueError, 'usb_ep_queue'):

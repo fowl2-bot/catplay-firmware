@@ -17,12 +17,21 @@ import sys
 
 EXPECTED_RELEASE = '7.2.13-c2a'
 # Real EXPORT_SYMBOL_GPL names present in the pinned CatPlay 7.2.13 tree.
+# Direct external module imports verified against the pinned 7.2.13-c2a
+# Kbuild exports. In the actual kernel usb_gadget_register_driver() is a
+# header macro forwarding to usb_gadget_register_driver_owner(), so check
+# the real link name rather than wrongly requiring a macro in Module.symvers.
 REQUIRED_EXPORTS = frozenset({
-    'usb_ep_alloc_request',
-    'usb_ep_queue',
-    'usb_gadget_unregister_driver',
-    'usb_ep_autoconfig',
-    'class_create',
+    'class_create', 'sysfs_emit', 'sysfs_create_link',
+    'usb_ep_alloc_request', 'usb_ep_autoconfig', 'usb_ep_disable',
+    'usb_ep_free_request', 'usb_ep_queue',
+    'usb_gadget_register_driver_owner', 'usb_gadget_unregister_driver',
+    'usb_get_dev', 'usb_put_dev', 'usb_submit_urb', 'usb_kill_urb',
+    'usb_role_switch_get', 'usb_role_switch_set_role',
+})
+REQUIRED_CONFIG = frozenset({
+    'CONFIG_MODULES=y', 'CONFIG_USB_GADGET=y',
+    'CONFIG_USB_ROLE_SWITCH=y', 'CONFIG_USB_MUSB_SUNXI=y',
 })
 
 
@@ -39,8 +48,11 @@ def required_file(path: Path) -> bytes:
 def validate(build: Path, staging: Path, release: str = EXPECTED_RELEASE) -> dict:
     config = required_file(build / '.config')
     text = config.decode('utf-8')
-    if 'CONFIG_MODULES=y\n' not in text or f'CONFIG_LOCALVERSION="-{release.split("-", 1)[1]}"\n' not in text:
-        raise PreflightError('resolved kernel config lacks modules or expected C2A localversion')
+    if f'CONFIG_LOCALVERSION="-{release.split("-", 1)[1]}"\n' not in text:
+        raise PreflightError('resolved kernel config lacks expected C2A localversion')
+    missing_config = sorted(REQUIRED_CONFIG - set(text.splitlines()))
+    if missing_config:
+        raise PreflightError(f'resolved kernel config lacks required gadget/role flags: {missing_config}')
     if required_file(build / 'include/config/kernel.release').decode().strip() != release:
         raise PreflightError('real kernel.release does not match required gadget-module ABI')
     if required_file(build / 'include/generated/utsrelease.h').decode().strip() != f'#define UTS_RELEASE "{release}"':

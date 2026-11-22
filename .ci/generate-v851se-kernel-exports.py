@@ -15,9 +15,15 @@ import subprocess
 import tempfile
 
 EXPECTED_RELEASE = '7.2.13-c2a'
+# Actual expected built-in API exports. Some sources invoke the header macro
+# usb_gadget_register_driver(), whose *link* symbol is *_owner on Linux 7.2.
 REQUIRED = {
-    'usb_ep_alloc_request', 'usb_ep_queue', 'usb_gadget_unregister_driver',
-    'usb_ep_autoconfig', 'class_create',
+    'class_create', 'sysfs_emit', 'sysfs_create_link',
+    'usb_ep_alloc_request', 'usb_ep_autoconfig', 'usb_ep_disable',
+    'usb_ep_free_request', 'usb_ep_queue',
+    'usb_gadget_register_driver_owner', 'usb_gadget_unregister_driver',
+    'usb_get_dev', 'usb_put_dev', 'usb_submit_urb', 'usb_kill_urb',
+    'usb_role_switch_get', 'usb_role_switch_set_role',
 }
 
 

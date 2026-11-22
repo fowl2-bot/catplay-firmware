@@ -17,7 +17,9 @@ class ModuleExportsTests(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.build = Path(self.tmp.name) / 'build'
         self.staged = Path(self.tmp.name) / 'staged'
-        self.config = b'CONFIG_MODULES=y\nCONFIG_LOCALVERSION="-c2a"\n'
+        self.config = (b'CONFIG_MODULES=y\nCONFIG_LOCALVERSION="-c2a"\n'
+                       b'CONFIG_USB_GADGET=y\nCONFIG_USB_ROLE_SWITCH=y\n'
+                       b'CONFIG_USB_MUSB_SUNXI=y\n')
         self.symvers = ''.join(
             f'0x00000000\t{name}\tvmlinux\tEXPORT_SYMBOL_GPL\t\n'
             for name in sorted(mod.REQUIRED_EXPORTS)
@@ -37,7 +39,22 @@ class ModuleExportsTests(unittest.TestCase):
         path.write_bytes(content)
 
     def test_real_staged_exports_pass(self):
-        self.assertEqual(mod.validate(self.build, self.staged)['real_exported_symbol_count'], 5)
+        self.assertEqual(mod.validate(self.build, self.staged)['real_exported_symbol_count'], len(mod.REQUIRED_EXPORTS))
+
+    def test_macro_target_missing_fails(self):
+        broken = self.symvers.replace(b'usb_gadget_register_driver_owner',
+                                      b'usb_gadget_register_driver_missing')
+        self.write(self.build / 'Module.symvers', broken)
+        self.write(self.staged / 'Module.symvers', broken)
+        with self.assertRaisesRegex(mod.PreflightError, 'usb_gadget_register_driver_owner'):
+            mod.validate(self.build, self.staged)
+
+    def test_disabled_usb_role_switch_fails(self):
+        broken = self.config.replace(b'CONFIG_USB_ROLE_SWITCH=y\n', b'# CONFIG_USB_ROLE_SWITCH is not set\n')
+        self.write(self.build / '.config', broken)
+        self.write(self.staged / '.config', broken)
+        with self.assertRaisesRegex(mod.PreflightError, 'CONFIG_USB_ROLE_SWITCH=y'):
+            mod.validate(self.build, self.staged)
 
     def test_missing_kernel_symvers_fails(self):
         (self.build / 'Module.symvers').unlink()

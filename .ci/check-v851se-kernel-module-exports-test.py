@@ -39,7 +39,9 @@ class ModuleExportsTests(unittest.TestCase):
         path.write_bytes(content)
 
     def test_real_staged_exports_pass(self):
-        self.assertEqual(mod.validate(self.build, self.staged)['real_exported_symbol_count'], len(mod.REQUIRED_EXPORTS))
+        result = mod.validate(self.build, self.staged)
+        self.assertEqual(result['real_exported_symbol_count'], len(mod.REQUIRED_EXPORTS))
+        self.assertIn('external CatPlay gadget .ko not verified', result['result'])
 
     def test_macro_target_missing_fails(self):
         broken = self.symvers.replace(b'usb_gadget_register_driver_owner',

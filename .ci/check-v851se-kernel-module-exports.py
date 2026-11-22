@@ -89,7 +89,7 @@ def validate(build: Path, staging: Path, release: str = EXPECTED_RELEASE) -> dic
         'required_gadget_exports': sorted(REQUIRED_EXPORTS),
         'module_symvers_sha256': hashlib.sha256(original_symvers).hexdigest(),
         'staged_config_sha256': hashlib.sha256(config).hexdigest(),
-        'result': 'PASS: real generated Kbuild symbols and Yocto staged headers ready; no .ko proof',
+        'result': 'PASS: real Kbuild exports and Yocto staged kernel headers ready; external CatPlay gadget .ko not verified',
     }
 
 

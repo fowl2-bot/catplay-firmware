@@ -120,3 +120,39 @@ compiled Image+matching board DTB 64MiB artifact gate PASS; actual isolated
 checker deliberately returns `BLOCKED: offline replica is not official Yocto
 staged kernel artifacts` on the old 3 MiB preflight bundle. This protects
 against accidental acceptance based solely on file-copy lookalikes.
+
+## 2026-11-23 04:30 AEDT: **Authoritative Yocto staging achieved**
+
+The meta Rhizome queue coordinator registered the exact private build scratch
+write path and heavy-host resource for a **fresh** ISSUE-90 attempt. Under
+Rhizome guard and kernel-bitbake OS flock, kernel worker ran the actual
+`bitbake -c compile_kernelmodules linux-sunxi` target, NOT a file-copy
+simulation. Yocto reported **808/808 tasks successful** including authentic
+`do_shared_workdir` and `do_compile_kernelmodules` (task log
+`/data/workspace/v851se-kernel-target-trial-20261120/logs/kernel-modules-j2-2h-psi60-20261123-042858.log`).
+
+The **authoritative kernel staging directory** is now:
+
+`/data/workspace/v851se-kernel-target-trial-20261120/build/tmp/work-shared/v851se-yunlian/kernel-build-artifacts`
+
+The real `.ci/check-v851se-kernel-module-exports.py` gate returns **PASS**:
+original/staged `.config` SHA `10f39d0d...` identical, `kernel-abiversion`
+and `kernel.release` exactly `7.2.13-c2a`, all 16 required kernel exports
+and 4 USB/MUSB/role Kconfig flags present, and full 7,852-export
+`Module.symvers` byte-identical in original B, official staging and the
+independently compiled isolated Kbuild reference (SHA-256
+`4b2ca735531767419dde992fdae3b70866e67734c7263a5f2d1b8e90bc0a9a48`).
+Actual Kbuild linker scripts all SHA `7876684ad54a70efb9d4bb4eadf6ccabbd84574449e72495036f04c2227f073a`.
+
+The genuine Yocto in-tree `.ko` have matching `7.2.13-c2a` vermagic:
+`btrtl.ko` SHA `daf2a50e...`, `hci_uart.ko` SHA `cfb727e7...`,
+`crc-ccitt.ko` SHA `9f660e2b...`. Original Image/DTB 64MiB static gate
+still PASS. All build processes exited, OS lock FREE and private `local.conf`
+restored to default `PARALLEL_MAKE=-j1`, `BB_NUMBER_THREADS=1`.
+
+The earlier isolated/non-Yocto output still exists as **independent
+reproducibility evidence**, but is no longer needed to approximate the staged
+ABI. For the official kernel module dependencies, use only the new real
+`${STAGING_KERNEL_BUILDDIR}`. The **five external CatPlay gadget modules**
+remain separately unbuilt under integration ISSUE-87; runtime USB gadget,
+FIT/root/UBI/CMA boot and flash approval remain unverified and prohibited.

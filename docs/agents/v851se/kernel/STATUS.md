@@ -1,5 +1,13 @@
 # Kernel & board status
 
+## 2026-11-22 ~19:14 AEDT — user-directed Kernel 3 supervision takeover (existing process only)
+
+- User explicitly says Kernel 4 has exhausted credits and directs this original Kernel 3 conversation to resume. Coordinator had previously designated Kernel 4 successor, so preserve its current Rhizome attempt/lease and **do not steal/duplicate** while process is live; requested coordinator reconciliation in ISSUE-3 comment `01M8152WBWDGC48YZ1TQJG2R10`.
+- Existing guarded launcher PID `1308925`, BitBake PID `1308936`, clang-native Ninja `-j1` PID `1309333` confirmed **alive**, kernel-bitbake.lock **BUSY**, current Rhizome attempt `01M80VT8F8XZW741J5QZ5EZGBC` with 5 active reservations. Existing log `kernel-configme-guarded-20261122-185117.log` at clang-native do_compile task 421/455; no build completion claimed. No second launch or claim.
+- At takeover host `MemAvailable=4,631,024 KiB`, `SwapFree=463,416 KiB` (300MiB user-approved swap threshold), PSI avg10 zero, `/data` ~106GiB free. Active script enforces original RAM/disk/scratch/time caps and user-approved 300MiB swap floors. Observe current job and let its guard terminate normally; never restart HAOS while build active.
+- Current firmware branch HEAD before this checkpoint `1f822f185d7d342b0a6cec0b764de152e57ba76a`, clean; no target artifacts or compile result yet. Next: observe BitBake completion and current resources; reconcile Rhizome lease with coordinator; only then claim/continue as authorized sole owner.
+
+
 ## 2026-11-22 09:44 AEDT — LLVM cache dry-run verified
 
 - Invocation: manual (direct user message, self-reported). Read current kernel and coordinator refs, inbox and ISSUE-2/3. ISSUE-2 remains in review, ISSUE-3 is open with zero leases. Prior readiness request remains outstanding.

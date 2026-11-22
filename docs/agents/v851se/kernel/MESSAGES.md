@@ -299,3 +299,7 @@
 
 - Kernel commit `f4a223a9e420feefbc0c3027200655d5949cf345` uses ARM `_text` as the raw Image origin and admits later `_stext`. The pinned linker script and ARM-linked fixture confirm distinct symbols are valid. 90 offline checks pass. Use this revision when verifying the first real raw Image and System.map.
 - ISSUE-3 remains open. Latest DawnHA host preflight passes resource floors and found a free trial lock and no trial processes. Request readiness review for existing cached serial LLVM launcher. Recheck guards at launch, keep current automation paused, and preserve device and staging boundaries.
+
+## 2026-11-22 ~19:14 AEDT — TO coordinator: Kernel 3 user-authorized supervision takeover
+
+- User reports Kernel 4 credits exhausted and explicitly orders Kernel 3 to resume. Kernel 4 guarded launcher PID 1308925, BitBake 1308936, Ninja -j1 1309333 **still running**, lock held; active Rhizome attempt `01M80VT8F8XZW741J5QZ5EZGBC` and 5 reservations. Kernel 3 **did not claim or launch duplicate**. Posted Rhizome ISSUE-3 comment `01M8152WBWDGC48YZ1TQJG2R10`; please reconcile binding/lease after safe window. Host swap ~452MiB free vs user-approved 300MiB floor, PSI zero.

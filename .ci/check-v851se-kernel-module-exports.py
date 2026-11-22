@@ -46,6 +46,10 @@ def required_file(path: Path) -> bytes:
 
 
 def validate(build: Path, staging: Path, release: str = EXPECTED_RELEASE) -> dict:
+    # The independent, read-only-input preflight stage is deliberately not
+    # produced by Yocto. Never accept it as authoritative kernel staging.
+    if (staging / 'OFFLINE_STAGE_NOT_OFFICIAL.json').exists():
+        raise PreflightError('offline replica is not official Yocto staged kernel artifacts')
     config = required_file(build / '.config')
     text = config.decode('utf-8')
     if f'CONFIG_LOCALVERSION="-{release.split("-", 1)[1]}"\n' not in text:

@@ -72,6 +72,11 @@ class ModuleExportsTests(unittest.TestCase):
         with self.assertRaisesRegex(mod.PreflightError, 'usb_ep_queue'):
             mod.validate(self.build, self.staged)
 
+    def test_offline_replica_never_passes_official_yocto_check(self):
+        self.write(self.staged / 'OFFLINE_STAGE_NOT_OFFICIAL.json', b'{"kind":"OFFLINE"}\n')
+        with self.assertRaisesRegex(mod.PreflightError, 'not official Yocto'):
+            mod.validate(self.build, self.staged)
+
     def test_mismatched_release_fails(self):
         self.write(self.staged / 'kernel-abiversion', b'7.2.13\n')
         with self.assertRaisesRegex(mod.PreflightError, 'ABI release mismatch'):

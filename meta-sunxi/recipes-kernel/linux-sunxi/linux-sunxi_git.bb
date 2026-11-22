@@ -144,7 +144,9 @@ inherit kernel-broken-version-c2a
 # -c2a suffix was silently reset to "" by olddefconfig, producing a release
 # of 7.2.13 instead of 7.2.13-c2a and risking out-of-tree module vermagic.
 # Correct this here after the class inherit without changing other recipes.
-C2A_KERNEL_EXTRA_CONFIG[CONFIG_LOCALVERSION] = "\"-c2a\""
+# Use a single-quoted BitBake RHS: escaped quotes inside a double-quoted RHS
+# remain backslash-escaped in the generated .config, which Kconfig rejects.
+C2A_KERNEL_EXTRA_CONFIG[CONFIG_LOCALVERSION] = '"-c2a"'
 
 DEPENDS:append = " u-boot-tools-native"
 

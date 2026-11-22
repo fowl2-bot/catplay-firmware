@@ -1,5 +1,14 @@
 # V851SE integration status
 
+## 2026-11-23 ~10:19 AEDT — ISSUE-84 offline firmware WebUI security contract
+
+- Prior ISSUE-87 attempt has been interrupted/READY because authentic `bitbake -c package` requires an unsafe 1,109-task dependency graph, including duplicate GCC/kernel builds with only ~10 GiB disk headroom above the 50 GiB floor. The original manual turn's source-only isolated Yocto metadata/negative gate was recorded and pushed at `accb02e5ed35ca075c25fcc665ae357546238c32`; no package ABI proof. Reclaimed separately READY ISSUE-84 in the same original integration identity after prior claim closed; current worker guard only on this disposable source worktree, not a heavy host build.
+- Firmware's existing `carlinkit-otalib/src/web/mod.rs` remains unauthenticated for `PUT /prop/<name>` and `GET /props`, with blocking read and ambiguous length parser and INADDR_ANY. No real Rust compiler/cargo present to verify a no_std server patch: do **not** enable or claim deployed secure HTTP status or write routes.
+- Added `.ci/v851se_webui_contract.py` **host-only Python oracle** plus `.ci/tests/test_v851se_webui_contract.py`, independently recorded **34/34 PASS** fixture tests: fixed-path 16 KiB redacted `status-v1` JSON, closed-world nested schema, secure private file ownership/modes/symlink rejection, atomic replacement, wall/mtime stale/future rejection, 8 KiB request/4 KiB headers/256 B writes, absolute slow-client timeout, nonambiguous HTTP, Host/Origin/CSRF, synthetic per-device admin and explicit secure-transport gate, typed write limits, default write denial. Tests use `/tmp` and socketpair only; no listening sockets/network calls. **These fixtures do not exercise the existing Rust runtime.**
+- Exact security boundary/firmware vs engine producer handoff and target acceptance: `docs/agents/v851se/merge/ISSUE-84-OFFLINE-WEBUI-CONTRACT-2026-11-23.md`. Upstream dashboard engine `work/catplay-dashboard@f2eb567` has opt-in status file writer, not live loop integration. No 64 MiB AP/TLS/UID/tmpfs evidence. Existing `WebServer` startup remains manual; no new service, devices, USB, production files, stages, tasks or schedules altered.
+- **ISSUE-84 remains partial, not production-ready.** The firmware needs an actually compiled no_std status reader and server-enforced authentication/write gates, secure transport credentials, target preflight and independent runtime/host tests before enabling existing HTTP listener. ISSUE-5 boot/FIT/root remains blocked.
+
+
 ## 2026-11-23 10:09 AEDT — ISSUE-87 authentic *isolated* BitBake metadata PASS, full task graph NOT runnable safely
 
 - Manual own-chat turn. Reclaimed ISSUE-87 with distinct `host:dawnha-heavy-build` plus existing guarded owned write path; 3 coordinator/kernel messages ACK. No competing kernel build/OS lock, integration HEAD `f6ec1e9` clean. Host ~4 GiB available RAM, ~60 GiB free disk; private original Yocto scratch remains untouched.

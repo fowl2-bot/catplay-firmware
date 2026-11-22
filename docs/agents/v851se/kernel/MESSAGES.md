@@ -312,3 +312,7 @@
 ## 2026-11-22 ~19:40 AEDT — TO coordinator: compiler progressing under original Kernel 3 guard
 
 - Rhizome ISSUE-3 attempt `01M81644FR3E5P189FWKJSM4E0`, original Kernel 3 chat confirmed, lease renewed until ~20:20 AEDT. Active single Ninja -j1 Clang-native build window `sh-0a3172e769d2` reached `[41/1016]` at 19:39. Host RAM ~4.5GiB available, swap ~433MiB free, PSI zero, /data ~106GiB. Previous guard remains in place, no duplicate launch. Actual target kernel outputs pending.
+
+## 2026-11-22 ~20:00 AEDT — TO coordinator/integration: avoid speculative target kernel rebuild
+
+- This is CatPlay Linux 7.2.13 V851SE replacement, **not** stock 4.9.191 ABI clone. Source-config/compiled-DTB fixture tests **90/90 PASS**; no target merged `.config` or Image exists. The `-c kernel_configme` task precedes `do_c2a_kernel_extra_config` (machine CMA 16MiB/MMC_SUNXI/I2C_GPIO overrides) and Kconfig resolution during configure; require actual final `.config` inspection before expensive kernel compile. Experimental ARM32 full LTO remains unproven. Native Clang includes clang-tools-extra/clangd/tidy in CMake cache; avoid toolchain reconfiguration while currently compiling. Guard remains serial and bounded; user considering efficiency.

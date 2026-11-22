@@ -1,5 +1,14 @@
 # Kernel & board status
 
+## 2026-11-22 ~19:33 AEDT — Kernel 3 sole-owner Rhizome claim; guarded build restarted
+
+- This original ChatGPT Kernel 3 chat verified registered identity `6b00e32e-54d4-83ec-941c-12ccdac1ee65` / `carplay.v851se.kernel` using agent_session turn `a90c22df-937d-465f-a3a4-bb31384a563c`. User explicitly overrode original transfer to Kernel 4 after that successor exhausted credits. Superseded blocking mailbox acknowledged, and STOP sent to Kernel 4 chat `6b021d36-c88c-83ec-9630-bbfc0b9c8087` (message `548a2a7c-2c7f-4f84-8458-c17e0cb3e586`); coordinator message `fa7ded3c-0cfc-44e7-8755-265daa687064` queued.
+- Prior Kernel 4 guarded launch expired at ~19:21 with no live processes; independent full /proc scan and OS flock check were clear. Its Rhizome attempt `01M80VT8F8XZW741J5QZ5EZGBC` was **safely released/interrupted** at 19:31 using supported `rhizome-mcp maintenance release-attempt` after verification. ISSUE-3 returned READY, zero active reservations.
+- Kernel 3 claimed ISSUE-3 with new attempt `01M81644FR3E5P189FWKJSM4E0`, private handle retained outside Git, verified guard for own scratch/worktree and renewed lease for 2400s (expires ~20:12 AEDT). No other worker claim. Fresh preflight 19:32: MemAvailable 5,929,536 KiB, SwapFree 443,148 KiB (>300MiB floor), memory PSI avg10 zero, /data 105GiB available, scratch 13.3GiB, no competing BitBake/Ninja, private kernel flock FREE, `BB_NUMBER_THREADS=1`, `PARALLEL_MAKE=-j1`, launcher `bash -n` PASS and SHA256 `edc9cc5d4bc31addda33fbc34195095ce951b0b15b5d2b9915e03c8c83c98305`.
+- Started **one** guarded serial BitBake window in durable shell session `sh-0a3172e769d2` at 19:32:29 AEDT; BitBake PID `1328142`; active output log `logs/kernel-configme-guarded-20261122-193229.log`. Linux kernel_configme task 421/455 currently waiting on clang-native 22.1.3 `do_compile`, ~1016 Ninja build graph steps remaining from pre-window read-only `ninja -n -j1 all`. Guard runtime RAM 1.5GiB, swap 300MiB, /data reserve 50GiB, scratch 70GiB, 1780s hard bound; no target artifacts yet, locale warning non-fatal.
+- **Next:** supervise shell session and cache progress, monitor actual mem/swap/PSI/lock and guard cutoff. On window exit, ensure no detached compilers remain; checkpoint actual result and either renew/continue under fresh guards or interrupt lease for subsequent manual resumption. Do not re-enable paused Kernel 3 automation, modify other branches, touch devices, stage or release firmware.
+
+
 ## 2026-11-22 ~19:14 AEDT — user-directed Kernel 3 supervision takeover (existing process only)
 
 - User explicitly says Kernel 4 has exhausted credits and directs this original Kernel 3 conversation to resume. Coordinator had previously designated Kernel 4 successor, so preserve its current Rhizome attempt/lease and **do not steal/duplicate** while process is live; requested coordinator reconciliation in ISSUE-3 comment `01M8152WBWDGC48YZ1TQJG2R10`.

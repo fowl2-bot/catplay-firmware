@@ -303,3 +303,8 @@
 ## 2026-11-22 ~19:14 AEDT — TO coordinator: Kernel 3 user-authorized supervision takeover
 
 - User reports Kernel 4 credits exhausted and explicitly orders Kernel 3 to resume. Kernel 4 guarded launcher PID 1308925, BitBake 1308936, Ninja -j1 1309333 **still running**, lock held; active Rhizome attempt `01M80VT8F8XZW741J5QZ5EZGBC` and 5 reservations. Kernel 3 **did not claim or launch duplicate**. Posted Rhizome ISSUE-3 comment `01M8152WBWDGC48YZ1TQJG2R10`; please reconcile binding/lease after safe window. Host swap ~452MiB free vs user-approved 300MiB floor, PSI zero.
+
+## 2026-11-22 ~19:33 AEDT — TO coordinator: Kernel 3 owns ISSUE-3; guarded serial compiler active
+
+- Explicit user takeover: Kernel 4 previous attempt `01M80VT8F8XZW741J5QZ5EZGBC` safely released via Rhizome maintenance after no processes and free flock; original Kernel 3 chat `6b00e32e-54d4-83ec-941c-12ccdac1ee65` identity verified and sent Kernel 4 STOP `548a2a7c-2c7f-4f84-8458-c17e0cb3e586`.
+- New Kernel 3 Rhizome ISSUE-3 attempt `01M81644FR3E5P189FWKJSM4E0`, guard verified, 2400s lease renewed at 19:32, shell session `sh-0a3172e769d2`, BitBake PID `1328142`, log `kernel-configme-guarded-20261122-193229.log`. Host preflight RAM 5.65GiB, swap 433MiB > 300MiB guard, disk 105GiB, scratch 13.3GiB, no competing process. Serial -j1. Bounded private LLVM cache continuation only. No device/build promotion.

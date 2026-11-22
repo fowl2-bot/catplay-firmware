@@ -1,5 +1,12 @@
 # V851SE integration status
 
+## 2026-11-23 10:09 AEDT — ISSUE-87 authentic *isolated* BitBake metadata PASS, full task graph NOT runnable safely
+
+- Manual own-chat turn. Reclaimed ISSUE-87 with distinct `host:dawnha-heavy-build` plus existing guarded owned write path; 3 coordinator/kernel messages ACK. No competing kernel build/OS lock, integration HEAD `f6ec1e9` clean. Host ~4 GiB available RAM, ~60 GiB free disk; private original Yocto scratch remains untouched.
+- Set up exclusively ignored owned `build/issue87-yocto/` BBLAYERS/local.conf/TMPDIR/DL_DIR/SSTATE_DIR/cache, source-only kernel-layer symlinks and own patched gadget recipe; `BB_NO_NETWORK=1`, `-j1`, disk floor 50 GiB. Exact actual `bitbake -e catplay-g-iphone` **PASS**, confirms patch and own TMP paths. Real `bitbake -n -c package catplay-g-iphone` **PASS as dry-run only**: **1,109 tasks, five marked not requiring rerun**; fresh cross-GCC15 and Linux `do_compile` + `do_compile_kernelmodules` required. Actual `KERNEL_CC` resolves GCC/bfd, while previously built real gadget `.ko` were Clang22. Authentic tracked source prerequisite from kernel owner is present as an SHA-verified 2.3MiB read-only copy in owned scratch; its existence does NOT satisfy Yocto dependency tasks.
+- **Stopped before actual compile**: with only ~10 GiB between free disk and approved 50 GiB minimum, a duplicate kernel/toolchain build is not safe or authorized. The official `catplay-g-iphone` BitBake `do_install/do_package/packages-split` remains UNVERIFIED, unlike the five already compiled and verified private Kbuild `.ko`. Independent exact metadata/graph test PASS. Full evidence in `docs/agents/v851se/merge/ISSUE-87-FIVE-GADGET-KBUILD-2026-11-23.md`. Next: coordinate safe task reuse/isolated sysroots without rerunning kernel; no fabricated package evidence or live device/release.
+
+
 ## 2026-11-23 ~04:43 AEDT — ISSUE-87: all five actual ARM gadget modules compiled in isolated guarded Kbuild
 
 - Reclaimed READY ISSUE-87 in original chat/role with own guarded disposable branch `test/v851se-20261121-reviewed`; 16 pending Rhizome messages acknowledged. Kernel ISSUE-90 completed authoritative Linux `7.2.13-c2a` headers/7852-symbol `Module.symvers` SHA `4b2ca735...`, and private kernel OS lock was free before our compile. Kernel peer `0a4ce8f`, USB peer `6e4350f`; frozen staging and all hardware unchanged.

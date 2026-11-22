@@ -82,6 +82,64 @@ and `issue87-five-real-kbuild-installed-arm-ko-abi` both **PASS**. Full module
 SHA/vermagic outputs live in their private test evidence; binary artifacts
 are untracked, ignored and **not** published in Git.
 
+
+## 2026-11-23 10:09 AEDT: first authentic isolated Yocto metadata and task-graph preflight
+
+Under a **fresh** claimed Rhizome ISSUE-87 attempt with separate
+`host:dawnha-heavy-build` logical resource and only our integration worktree
+write path, inspected host process/OS locks and built an independent BitBake
+workspace **entirely under** the existing gitignored
+`build/issue87-yocto/`. The only layer changed from the peer kernel's
+read-only source overlay is `meta-catplay` (this owned branch with the tested
+Clang22 two-declaration patch); all other upstream layers are referenced
+read-only. Private configuration has separate `TMPDIR`, `DL_DIR`, `SSTATE_DIR`,
+hash equivalence database and BitBake socket. The previous kernel worker's
+sstate is specified as a **read-only** mirror, never as a writable cache.
+`BB_NO_NETWORK=1`, `BB_FETCH_PREMIRRORONLY=1`, serial BitBake, `-j1`,
+`RM_WORK_EXCLUDE` and 50-GiB `BB_DISKMON` floor remain. An authenticated
+2.3-MiB *copy* of the kernel's published `7.2.13-c2a` staging headers,
+`Module.symvers` and config exists in this private TMPDIR, with original SHA
+and version verified; **copying does not mark dependent Yocto kernel tasks
+complete** and is not being represented as a producer-side task.
+
+Actual BitBake **`-e catplay-g-iphone` PASS** and resolves the **real gadget**
+recipe, with source `catplay-g-iphone.tar.gz` plus
+`0001-v851se-clang22-strict-prototypes.patch`, correct owned TMPDIR and
+`STAGING_KERNEL_BUILDDIR`, and no kernel-only BBMASK. The recipe's effective
+`KERNEL_CC` selects **`arm-oe-linux-musleabi-gcc`/GNU bfd**, rather than the
+previous manual Kbuild's actual Clang22; a full compiler path/ABI still
+needs real recipe testing, not extrapolation from our Clang-built ELF proof.
+
+An independently guarded actual **`bitbake -n -c package catplay-g-iphone`**
+no-execution graph finished successfully and exposed **1,109 dependencies,
+only five marked not requiring rerun**. It schedules `gcc-cross_15.3:do_compile`,
+`linux-sunxi:do_configure`, `linux-sunxi:do_compile` and
+`linux-sunxi:do_compile_kernelmodules` before the target's genuine
+`do_compile`, `do_install`, `do_package`. The complete task-graph log,
+effective `-e` metadata and kernel-stage SHA inputs are retained only in
+`build/issue87-yocto/logs/` (not committed). An independent Rhizome
+`issue87-isolated-bitbake-package-dryrun-expected-duplicate-kernel-block`
+recorded test **PASS** verifies these exact inputs and hard dependency edges.
+
+**No real recipe task was executed.** Repeating the already completed huge
+LLVM kernel and cross-toolchain build under a new 60-GiB-free filesystem with
+an existing 50-GiB disk abort floor would be a redundant, risky build and
+violate the no-competing/duplicated-heavy-build constraint. BitBake's `-n`
+"succeeded" means its **dry-run only**, not that 1,109 tasks executed or
+that a complete runtime package exists. In particular, the strict actual
+`--validate-package-split` acceptance gate remains **OPEN**. Do not enable
+live USB/flash or assume `KERNEL_CC=GCC` is interchangeable with the
+Clang22-proven target module build.
+
+**Safe next dependency:** Review a narrow, legitimate local Yocto build plan
+that consumes the already-authenticated producer kernel staging and existing
+read-only compiler/sysroot content **without rerunning `linux-sunxi:do_compile`**,
+under an independent resource/OS lock and within disk limits. A forced
+`bitbake -b` recipe task skipping dependencies, copied/fabricated package
+payloads, or symlink writes into the kernel owner's scratch must not be
+mistaken for normal Yocto package evidence. Until then preserve ISSUE-87
+as partially complete, not DONE, and keep ISSUE-5 blocked.
+
 ## Gates remaining closed
 
 **No authentic `catplay-g-iphone` Yocto recipe `do_install`, `do_package`

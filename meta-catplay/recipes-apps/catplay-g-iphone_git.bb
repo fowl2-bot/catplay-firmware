@@ -9,6 +9,10 @@ inherit catplay-src-bundle-local
 
 inherit module
 
+# Correct pinned CatPlay source declarations for Clang 22 strict prototypes.
+# Scope to this gadget recipe; no global compiler warning relaxation.
+SRC_URI:append = " file://0001-v851se-clang22-strict-prototypes.patch"
+
 MODULE_NAME = "g_iphone"
 EXTRA_OEMAKE += "-C ${STAGING_KERNEL_DIR} M=${S} KCFLAGS=-O2"
 

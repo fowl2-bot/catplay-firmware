@@ -1,5 +1,13 @@
 # V851SE integration status
 
+## 2026-11-23 ~04:43 AEDT — ISSUE-87: all five actual ARM gadget modules compiled in isolated guarded Kbuild
+
+- Reclaimed READY ISSUE-87 in original chat/role with own guarded disposable branch `test/v851se-20261121-reviewed`; 16 pending Rhizome messages acknowledged. Kernel ISSUE-90 completed authoritative Linux `7.2.13-c2a` headers/7852-symbol `Module.symvers` SHA `4b2ca735...`, and private kernel OS lock was free before our compile. Kernel peer `0a4ce8f`, USB peer `6e4350f`; frozen staging and all hardware unchanged.
+- Verified ignored 65,855-byte `catplay-g-iphone.tar.gz` SHA `304ff8ed...`, extracted into **owned ignored** `build/issue87-private`, cloned actual 225 MiB final target Kbuild output there and adjusted only private `KBUILD_OUTPUT`. Guarded `-j2` direct Clang 22 ARM Kbuild using real Yocto kernel exports, kernel OS flock and bounded RAM/PSI/disk/time checks. **First attempt failed** Clang `-Werror=strict-prototypes` on exactly two empty-list declarations in `gadget/iphone_class.c`. Changed isolated source to `(void)` and subsequent genuine Kbuild **PASSED all five real ELF32 ARM `.ko`**, `.modinfo` `7.2.13-c2a ARMv7 p2v8`. Real Kbuild private `modules_install` also **PASSED 5/5**, installed into own `build/issue87-private/installed/lib/modules/7.2.13-c2a/updates/`; no host depmod/device mutation. Rhizome recorded actual five-module compile ABI and installed-ABI acceptance tests rc0.
+- Added **recipe-local** two-line compatibility patch + strict pinned-tar applicability test (3/3 PASS), not a global compiler warning workaround. Report with all five exact SHA, source pin, and verification: `docs/agents/v851se/merge/ISSUE-87-FIVE-GADGET-KBUILD-2026-11-23.md`.
+- **CRITICAL remaining:** these are authentic **standalone Kbuild** outputs, NOT Yocto `catplay-g-iphone` recipe `do_install`/`do_package`/`packages-split`. Existing package ABI checker `--validate-package-split` remains unproven. Need separately guarded **integration-owned isolated Yocto** build or legitimate shared-scratch permission; never use kernel owner's scratch or fabricate package metadata. ISSUE-87 completion and ISSUE-5 boot/release gates stay CLOSED pending true package validation, FIT/root/UBI, 64 MiB runtime CMA/FDT and USB/recovery verification. No firmware images/releases or schedules changed.
+
+
 2026-11-19 | Branch: work/v851se-integration
 
 - Created distinct worktree at /data/workspace/v851se-stream-integration.

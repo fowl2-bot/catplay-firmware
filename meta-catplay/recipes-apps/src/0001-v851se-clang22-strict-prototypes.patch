@@ -1,0 +1,13 @@
+Subject: [PATCH] gadget: declare zero-argument class hooks with void
+
+Linux 7.2/Clang 22 treats empty C parameter lists as old-style
+non-prototypes, fatal under Kbuild -Werror. Match existing header prototypes.
+
+--- a/gadget/iphone_class.c
++++ b/gadget/iphone_class.c
+@@ -353 +353 @@
+-int iphone_class_register()
++int iphone_class_register(void)
+@@ -380 +380 @@
+-void iphone_class_unregister()
++void iphone_class_unregister(void)

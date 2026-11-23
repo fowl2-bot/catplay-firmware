@@ -28,12 +28,29 @@ class GadgetClang22PatchTests(unittest.TestCase):
         if not ARCHIVE.is_file():
             raise RuntimeError('pinned generated CatPlay gadget source bundle absent')
         cls.patch_bin = os.environ.get('V851SE_PATCH_BIN') or shutil.which('patch')
-        if not cls.patch_bin:
-            raise RuntimeError('GNU patch executable required for source applicability evidence')
+        cls.git_bin = shutil.which('git')
+        if not cls.patch_bin and not cls.git_bin:
+            raise RuntimeError('GNU patch or Git apply required for strict source applicability evidence')
         cls.scratch = ROOT / 'build'
         cls.scratch.mkdir(exist_ok=True)
         with tarfile.open(ARCHIVE, 'r:gz') as archive:
             cls.original = archive.extractfile(SOURCE_MEMBER).read()
+
+    def strict_apply(self, temp: str, dry_run: bool) -> subprocess.CompletedProcess:
+        if self.patch_bin:
+            cmd = [self.patch_bin, '--batch', '--forward', '--fuzz=0', '-p1', '-d', temp, '-i', str(PATCH)]
+            if dry_run:
+                cmd.append('--dry-run')
+        else:
+            # This pinned patch intentionally has zero context lines; git apply
+            # requires --unidiff-zero for those hunks. Source SHA and exact
+            # unique old tokens are checked separately, and --check rejects
+            # offsets with mismatched source. Never allow a three-way merge.
+            cmd = [self.git_bin, '-C', temp, 'apply', '--unidiff-zero']
+            if dry_run:
+                cmd.append('--check')
+            cmd.append(str(PATCH))
+        return subprocess.run(cmd, capture_output=True, text=True, timeout=15)
 
     def test_source_pin_and_recipe_locality(self):
         self.assertEqual(hashlib.sha256(ARCHIVE.read_bytes()).hexdigest(), ARCHIVE_SHA)
@@ -51,9 +68,8 @@ class GadgetClang22PatchTests(unittest.TestCase):
             target = Path(temp) / 'gadget/iphone_class.c'
             target.parent.mkdir(parents=True)
             target.write_bytes(self.original)
-            command = [self.patch_bin, '--batch', '--forward', '--fuzz=0', '-p1', '-d', temp, '-i', str(PATCH)]
-            for opts in (['--dry-run'], []):
-                proc = subprocess.run(command + opts, capture_output=True, text=True, timeout=15)
+            for dry_run in (True, False):
+                proc = self.strict_apply(temp, dry_run)
                 self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
             expected = original.replace('int iphone_class_register()', 'int iphone_class_register(void)').replace(
                 'void iphone_class_unregister()', 'void iphone_class_unregister(void)')
@@ -64,8 +80,7 @@ class GadgetClang22PatchTests(unittest.TestCase):
             target = Path(temp) / 'gadget/iphone_class.c'
             target.parent.mkdir(parents=True)
             target.write_bytes(self.original.replace(b'int iphone_class_register()', b'int renamed_register(void)'))
-            proc = subprocess.run([self.patch_bin, '--batch', '--forward', '--fuzz=0', '-p1', '-d', temp,
-                                   '-i', str(PATCH), '--dry-run'], capture_output=True, text=True, timeout=15)
+            proc = self.strict_apply(temp, True)
             self.assertNotEqual(proc.returncode, 0, 'source drift must make patch fail closed')
 
 

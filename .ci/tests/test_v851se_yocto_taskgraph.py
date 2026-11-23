@@ -49,6 +49,20 @@ class TaskGraphTests(unittest.TestCase):
         result = MOD.analyze(complete.replace('NOTE: Running task 4 of 4', 'NOT PRESENT'), self.root/'stamps', self.root/'sstate')
         self.assertFalse(result['safe_to_execute_without_rebuild'])
         self.assertEqual(result['unlisted_task_count'], 1)
+        self.assertEqual(result['unexplained_task_count'], 1)
+
+    def test_noexec_and_already_current_tasks_are_accounted_not_unknown(self):
+        additional = [('quilt-native_0.69', 'do_fetch'), ('gnu-config_git', 'do_compile')]
+        text = graph(self.target + additional).replace(
+            'NOTE: Running task 5 of 5', 'NOTE: Running noexec task 5 of 5')
+        # One omitted task is accounted by BitBake's summary as pre-current.
+        text = text.replace('NOTE: Running task 4 of 5', 'NOTE: Task already current 4 of 5')
+        text = text.replace("which 0 didn't need to be rerun", "which 1 didn't need to be rerun")
+        report = MOD.analyze(text, self.root/'stamps', self.root/'sstate')
+        self.assertEqual(report['noexec_task_count'], 1)
+        self.assertEqual(report['already_current_unlisted_tasks'], 1)
+        self.assertEqual(report['unexplained_task_count'], 0)
+        self.assertTrue(report['safe_to_execute_without_rebuild'])
 
     def test_missing_actual_recipe_stage_is_rejected(self):
         with self.assertRaises(ValueError):

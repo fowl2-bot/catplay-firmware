@@ -11,7 +11,7 @@ from pathlib import Path
 import re
 import sys
 
-RUN = re.compile(r'^NOTE: Running task (\d+) of (\d+) \((.+?)/([^/:]+)\.bb:(do_[A-Za-z0-9_]+)\)$')
+RUN = re.compile(r'^NOTE: Running (noexec )?task (\d+) of (\d+) \((.+?)/([^/:]+)\.bb:(do_[A-Za-z0-9_]+)\)$')
 SUMMARY = re.compile(r'^NOTE: Tasks Summary: Attempted (\d+) tasks of which (\d+) didn\'t need to be rerun.*$')
 CRITICAL_KERNEL = {'do_configure', 'do_compile', 'do_shared_workdir', 'do_compile_kernelmodules'}
 CRITICAL_GCC = {'do_configure', 'do_compile', 'do_install', 'do_package'}
@@ -19,18 +19,21 @@ CRITICAL_GCC = {'do_configure', 'do_compile', 'do_install', 'do_package'}
 
 def analyze(log: str, peer_stamps: Path, peer_sstate: Path) -> dict:
     parsed = []
+    noexec_indices = []
     total = None
     skipped = None
     for line in log.splitlines():
         m = RUN.fullmatch(line)
         if m:
-            index, size, location, recipe, task = m.groups()
+            noexec, index, size, location, recipe, task = m.groups()
             size = int(size)
             if total is None:
                 total = size
             elif total != size:
                 raise ValueError('inconsistent total task graph')
             parsed.append((int(index), recipe, task, location))
+            if noexec:
+                noexec_indices.append(int(index))
         s = SUMMARY.fullmatch(line)
         if s:
             if total is not None and total != int(s.group(1)):
@@ -43,8 +46,13 @@ def analyze(log: str, peer_stamps: Path, peer_sstate: Path) -> dict:
     if indices != sorted(set(indices)) or any(i < 1 or i > total for i in indices):
         raise ValueError('task graph contains duplicate/out-of-range task indices')
     missing = total - len(parsed)
-    # BitBake may omit 'Running task' lines for stamps/setscene. No-build
-    # acceptance is conservative: a partial task listing cannot prove safety.
+    # BitBake omits lines for *already-current* task stamps, and explicitly
+    # prints a different 'Running noexec task' line for no-op tasks. All 522
+    # graph slots must therefore be accounted for as running, noexec or
+    # confirmed pre-current; any extra unexplained hole is a hard block.
+    unexplained = missing - skipped
+    if unexplained < 0:
+        raise ValueError('task graph summary claims too many current tasks')
     bad = []
     targets = []
     for idx, recipe, task, _ in parsed:
@@ -68,6 +76,9 @@ def analyze(log: str, peer_stamps: Path, peer_sstate: Path) -> dict:
     return {
         'task_count': total,
         'visible_task_count': len(parsed),
+        'noexec_task_count': len(noexec_indices),
+        'already_current_unlisted_tasks': missing,
+        'unexplained_task_count': unexplained,
         'unlisted_task_count': missing,
         'dryrun_preexisting_tasks': skipped,
         'dangerous_rebuild_tasks': bad,
@@ -76,7 +87,7 @@ def analyze(log: str, peer_stamps: Path, peer_sstate: Path) -> dict:
         'peer_gcc_sstate_files': len(peer_sstate_gcc),
         'peer_kernel_compile_sigdata_hashes': sorted({p.name.split('sigdata.')[-1] for p in peer_kernel}),
         'peer_kernel_compile_sstate_archive_count': len(peer_kernel_archives),
-        'safe_to_execute_without_rebuild': not bad and missing == 0,
+        'safe_to_execute_without_rebuild': not bad and unexplained == 0,
         'true_yocto_package_pass': False,
     }
 

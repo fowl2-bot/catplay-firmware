@@ -68,6 +68,10 @@ python catplay_verify_offline_kernel () {
     }
     if (output / 'include/config/kernel.release').read_text().strip() != '7.2.13-c2a':
         bb.fatal('catplay offline Kbuild kernel.release does not match verified 7.2.13-c2a')
+    if (output / 'kernel-abiversion').read_text().strip() != '7.2.13-c2a':
+        bb.fatal('catplay offline Kbuild kernel-abiversion missing or incorrect')
+    if (output / 'kernel-localversion').read_bytes() not in (b'\n', b''):
+        bb.fatal('catplay offline Kbuild localversion must match empty vendor staging')
     for relpath, expected_sha in pins.items():
         actual = hashlib.sha256((output / relpath).read_bytes()).hexdigest()
         if actual != expected_sha:

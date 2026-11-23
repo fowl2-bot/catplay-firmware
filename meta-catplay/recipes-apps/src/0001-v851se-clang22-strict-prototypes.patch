@@ -1,4 +1,5 @@
 Subject: [PATCH] gadget: declare zero-argument class hooks with void
+Upstream-Status: Pending
 
 Linux 7.2/Clang 22 treats empty C parameter lists as old-style
 non-prototypes, fatal under Kbuild -Werror. Match existing header prototypes.

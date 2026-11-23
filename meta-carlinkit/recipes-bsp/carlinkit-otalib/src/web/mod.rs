@@ -1,12 +1,12 @@
 extern crate alloc;
 extern crate libc;
 
-use alloc::format;
+use alloc::{format, vec::Vec};
 use core::mem::{MaybeUninit, size_of};
 
 mod props;
+mod status;
 
-use props::{PropStore, props_to_json};
 
 #[derive(Copy, Clone, Debug)]
 pub struct Errno(pub i32);
@@ -29,13 +29,13 @@ impl Drop for SocketFd {
 
 pub struct WebServer {
     listen_fd: SocketFd,
-    props: PropStore,
 }
 
 struct HttpRequest<'a> {
     method: &'a str,
     path: &'a str,
     body: &'a [u8],
+    host: &'a str,
 }
 
 impl WebServer {
@@ -76,7 +76,6 @@ impl WebServer {
 
             Ok(Self {
                 listen_fd: SocketFd::new(fd),
-                props: PropStore::load(),
             })
         }
     }
@@ -135,102 +134,159 @@ impl WebServer {
             }
         };
 
-        if req.method == "GET" && req.path == "/" {
-            let _ = write_response(cfd, "200 OK", "text/html; charset=utf-8", GUI_HTML.as_bytes());
+        // Resolve Host against the local interface actually used for this
+        // accepted IPv4 connection. An arbitrary DNS Host must not bypass the
+        // explicit local-AP trust boundary, including DNS rebinding.
+        if !host_matches_local_socket(cfd, req.host) {
+            let _ = write_response(cfd, "403 Forbidden", "application/json; charset=utf-8", b"{\"error\":\"forbidden\"}");
             return;
         }
+        let (code, kind, body) = route_request(&req);
+        let _ = write_response(cfd, code, kind, &body);
+    }
+}
 
-        if req.method == "GET" && req.path == "/props" {
-            let body = props_to_json(self.props.all());
-            let _ = write_response(cfd, "200 OK", "application/json; charset=utf-8", body.as_bytes());
-            return;
+const MAX_HEADERS: usize = 4096;
+const MAX_BODY: usize = 256;
+const DEADLINE_MS: i64 = 3000;
+
+struct HeaderFields<'a> {
+    method: &'a str,
+    path: &'a str,
+    host: &'a str,
+    content_length: Option<usize>,
+}
+
+fn parse_headers(raw: &[u8]) -> Option<HeaderFields<'_>> {
+    if raw.len() > MAX_HEADERS { return None; }
+    let text = core::str::from_utf8(raw).ok()?;
+    if !text.is_ascii() || text.contains('\0') { return None; }
+    let mut lines = text.split("\r\n");
+    let mut words = lines.next()?.split(' ');
+    let method = words.next()?;
+    let path = words.next()?;
+    if words.next()? != "HTTP/1.1" || words.next().is_some() { return None; }
+    if method.is_empty() || method.len() > 12 || !method.bytes().all(|b| b.is_ascii_uppercase()) {
+        return None;
+    }
+    if !path.starts_with('/') || path.len() > 256 || path.bytes().any(|b| {
+        !(33..=126).contains(&b) || b == b'%' || b == b'?' || b == b'#' || b == b'\\'
+    }) { return None; }
+    let mut host = None;
+    let mut content_length = None;
+    for line in lines {
+        if line.is_empty() || line.starts_with(' ') || line.starts_with('\t') { return None; }
+        let (name, value) = line.split_once(':')?;
+        if name.is_empty() || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b)) {
+            return None;
         }
+        let value = value.trim_matches(' ');
+        if value.len() > 512 || value.bytes().any(|b| b < 32 || b == 127) { return None; }
+        if name.eq_ignore_ascii_case("host") {
+            if host.is_some() || value.is_empty() { return None; }
+            host = Some(value);
+        } else if name.eq_ignore_ascii_case("content-length") {
+            if content_length.is_some() || value.is_empty() || value.len() > 3
+                || !value.bytes().all(|b| b.is_ascii_digit())
+                || (value.len() > 1 && value.starts_with('0')) { return None; }
+            let parsed = value.parse::<usize>().ok()?;
+            if parsed > MAX_BODY { return None; }
+            content_length = Some(parsed);
+        } else if name.eq_ignore_ascii_case("transfer-encoding") { return None; }
+    }
+    let host = host?;
+    if method == "PUT" && content_length.is_none() { return None; }
+    if method != "PUT" && content_length.unwrap_or(0) != 0 { return None; }
+    Some(HeaderFields { method, path, host, content_length })
+}
 
-        if let Some(name) = req.path.strip_prefix("/prop/") {
-            if req.method == "GET" {
-                match self.props.get(name) {
-                    Some(value) => {
-                        let _ = write_response(cfd, "200 OK", "text/plain; charset=utf-8", value.as_bytes());
-                    }
-                    None => {
-                        let _ = write_response(cfd, "404 Not Found", "text/plain; charset=utf-8", b"unknown prop");
-                    }
-                }
-                return;
-            }
+fn monotonic_ms() -> Option<i64> {
+    let mut now = MaybeUninit::<libc::timespec>::uninit();
+    if unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, now.as_mut_ptr()) } != 0 { return None; }
+    let now = unsafe { now.assume_init() };
+    (now.tv_sec as i64).checked_mul(1000)?.checked_add(now.tv_nsec as i64 / 1_000_000)
+}
 
-            if req.method == "PUT" {
-                let value = match core::str::from_utf8(req.body) {
-                    Ok(v) => v.trim_end_matches(['\r', '\n']),
-                    Err(_) => {
-                        let _ = write_response(cfd, "400 Bad Request", "text/plain; charset=utf-8", b"value is not utf8");
-                        return;
-                    }
-                };
-
-                match self.props.set(name, value) {
-                    Ok(new_value) => {
-                        let _ = write_response(cfd, "200 OK", "text/plain; charset=utf-8", new_value.as_bytes());
-                    }
-                    Err(msg) => {
-                        let _ = write_response(cfd, "400 Bad Request", "text/plain; charset=utf-8", msg.as_bytes());
-                    }
-                }
-                return;
-            }
-        }
-
-        let _ = write_response(cfd, "404 Not Found", "text/plain; charset=utf-8", b"not found");
+fn set_client_timeouts(fd: libc::c_int) -> bool {
+    let limit = libc::timeval { tv_sec: 0, tv_usec: 500_000 };
+    let ptr = (&limit as *const libc::timeval).cast::<libc::c_void>();
+    let size = size_of::<libc::timeval>() as libc::socklen_t;
+    unsafe {
+        libc::setsockopt(fd, libc::SOL_SOCKET, libc::SO_RCVTIMEO, ptr, size) == 0
+            && libc::setsockopt(fd, libc::SOL_SOCKET, libc::SO_SNDTIMEO, ptr, size) == 0
     }
 }
 
 fn read_request(fd: libc::c_int, out: &mut [u8]) -> Option<usize> {
+    if !set_client_timeouts(fd) { return None; }
+    let start = monotonic_ms()?;
     let mut off = 0usize;
-    let mut expected_total = None;
-
+    let mut expected = None;
     while off < out.len() {
-        let n = unsafe { libc::read(fd, out[off..].as_mut_ptr() as *mut _, out.len() - off) };
-        if n <= 0 {
-            return None;
-        }
+        if monotonic_ms()?.checked_sub(start)? >= DEADLINE_MS { return None; }
+        let n = unsafe { libc::read(fd, out[off..].as_mut_ptr().cast(), out.len() - off) };
+        if n <= 0 { return None; }
         off += n as usize;
-
-        if expected_total.is_none() {
+        if expected.is_none() {
             if let Some(h_end) = find_header_terminator(&out[..off]) {
-                let body_len = parse_content_length(&out[..h_end]).unwrap_or(0);
-                expected_total = Some(h_end + 4 + body_len);
-            }
+                let header = parse_headers(&out[..h_end])?;
+                expected = Some(h_end.checked_add(4)?.checked_add(header.content_length.unwrap_or(0))?);
+            } else if off > MAX_HEADERS + 4 { return None; }
         }
-
-        if let Some(total) = expected_total {
-            if off >= total {
-                return Some(total);
-            }
+        if let Some(total) = expected {
+            if off == total { return Some(off); }
+            if off > total { return None; } // reject pipelined/request-smuggled trailing bytes
         }
     }
-
     None
 }
 
 fn parse_http_request(buf: &[u8]) -> Option<HttpRequest<'_>> {
+    if buf.len() > 8192 { return None; }
     let header_end = find_header_terminator(buf)?;
-    let line_end = find_crlf(buf)?;
-
-    let line = core::str::from_utf8(&buf[..line_end]).ok()?;
-    let mut parts = line.splitn(3, ' ');
-    let method = parts.next()?;
-    let path = parts.next()?;
-    let version = parts.next()?;
-
-    if !version.starts_with("HTTP/1.") {
-        return None;
-    }
-    if !path.starts_with('/') {
-        return None;
-    }
-
+    let header = parse_headers(&buf[..header_end])?;
     let body = &buf[header_end + 4..];
-    Some(HttpRequest { method, path, body })
+    if body.len() != header.content_length.unwrap_or(0) { return None; }
+    Some(HttpRequest { method: header.method, path: header.path, body, host: header.host })
+}
+
+/// The local IPv4 socket address, not an arbitrary user-supplied DNS name,
+/// determines which Host header is accepted. Binding INADDR_ANY must NOT be
+/// treated as proof that the listener is restricted to the CarPlay AP.
+fn host_matches_local_socket(fd: libc::c_int, host: &str) -> bool {
+    let mut addr = MaybeUninit::<libc::sockaddr_in>::zeroed();
+    let mut len = size_of::<libc::sockaddr_in>() as libc::socklen_t;
+    if unsafe { libc::getsockname(fd, addr.as_mut_ptr().cast(), &mut len) } != 0
+        || len as usize != size_of::<libc::sockaddr_in>() { return false; }
+    let addr = unsafe { addr.assume_init() };
+    if addr.sin_family as i32 != libc::AF_INET { return false; }
+    let octets = addr.sin_addr.s_addr.to_ne_bytes();
+    let expected = format!("{}.{}.{}.{}:{}", octets[0], octets[1], octets[2], octets[3], u16::from_be(addr.sin_port));
+    host == expected
+}
+
+/// This opt-in firmware server has NO vetted administrator enrollment or TLS.
+/// Therefore no property values or write operations are exposed, even to an
+/// apparently local client. A future authenticated implementation must add
+/// server-side credentials, typed validation, Origin/CSRF, and secure transport.
+fn route_request(req: &HttpRequest<'_>) -> (&'static str, &'static str, Vec<u8>) {
+    let json = "application/json; charset=utf-8";
+    if req.path == "/api/v1/status" {
+        if req.method != "GET" {
+            return ("405 Method Not Allowed", json, b"{\"error\":\"method_not_allowed\"}".to_vec());
+        }
+        return match status::read_status() {
+            Ok(bytes) => ("200 OK", json, bytes),
+            Err(()) => ("503 Service Unavailable", json, b"{\"error\":\"unavailable\"}".to_vec()),
+        };
+    }
+    if req.path == "/props" || req.path.starts_with("/prop/") {
+        return ("403 Forbidden", json, b"{\"error\":\"forbidden\"}".to_vec());
+    }
+    if req.method == "GET" && req.path == "/" {
+        return ("200 OK", "text/html; charset=utf-8", GUI_HTML.as_bytes().to_vec());
+    }
+    ("404 Not Found", json, b"{\"error\":\"not_found\"}".to_vec())
 }
 
 fn find_header_terminator(buf: &[u8]) -> Option<usize> {
@@ -248,32 +304,11 @@ fn find_header_terminator(buf: &[u8]) -> Option<usize> {
     None
 }
 
-fn parse_content_length(header: &[u8]) -> Option<usize> {
-    let header = core::str::from_utf8(header).ok()?;
-    for line in header.lines() {
-        let line = line.trim();
-        if line.len() >= 15 && line[..15].eq_ignore_ascii_case("content-length:") {
-            let value = line[15..].trim();
-            return value.parse::<usize>().ok();
-        }
-    }
-    None
-}
-
-fn find_crlf(buf: &[u8]) -> Option<usize> {
-    let mut i = 0usize;
-    while i + 2 <= buf.len() {
-        if &buf[i..i + 2] == b"\r\n" {
-            return Some(i);
-        }
-        i += 1;
-    }
-    None
-}
-
 fn write_all(fd: libc::c_int, data: &[u8]) -> Result<(), Errno> {
     let mut off = 0usize;
+    let start = monotonic_ms().ok_or(Errno(libc::EIO))?;
     while off < data.len() {
+        if monotonic_ms().ok_or(Errno(libc::EIO))?.saturating_sub(start) >= DEADLINE_MS { return Err(Errno(libc::ETIMEDOUT)); }
         let n = unsafe { libc::write(fd, data[off..].as_ptr() as *const _, data.len() - off) };
         if n < 0 {
             return Err(Errno(unsafe { *libc::__errno_location() }));
@@ -287,113 +322,143 @@ fn write_all(fd: libc::c_int, data: &[u8]) -> Result<(), Errno> {
 }
 
 fn write_response(fd: libc::c_int, status: &str, content_type: &str, body: &[u8]) -> Result<(), Errno> {
+    let allow = if status.starts_with("405 ") { "Allow: GET\r\n" } else { "" };
     let header = format!(
-        "HTTP/1.1 {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nContent-Security-Policy: default-src 'none'; base-uri 'none'; frame-ancestors 'none'\r\n{}Connection: close\r\n\r\n",
         status,
         content_type,
-        body.len()
+        body.len(),
+        allow
     );
     write_all(fd, header.as_bytes())?;
     write_all(fd, body)
 }
 
 const GUI_HTML: &str = r#"<!doctype html>
-<html lang="en">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Props</title>
-  <style>
-    body { font-family: sans-serif; margin: 20px; max-width: 700px; }
-    h1 { margin-bottom: 12px; }
-    .row { display: grid; grid-template-columns: 220px 1fr; gap: 12px; align-items: center; margin: 8px 0; }
-    .name { font-family: monospace; }
-    .hint { color: #666; font-size: 12px; margin-top: 2px; }
-    input[type=text], input[type=number], select { width: 100%; padding: 6px; box-sizing: border-box; }
-  </style>
-</head>
-<body>
-  <h1>Device Properties</h1>
-  <div id="props"></div>
-  <script>
-    async function loadProps() {
-      const res = await fetch('/props');
-      const props = await res.json();
-      render(props);
-    }
-
-    async function setProp(name, value) {
-      const res = await fetch('/prop/' + encodeURIComponent(name), { method: 'PUT', body: value });
-      if (!res.ok) {
-        const msg = await res.text();
-        alert(name + ': ' + msg);
-        await loadProps();
-      }
-    }
-
-    function render(props) {
-      const root = document.getElementById('props');
-      root.innerHTML = '';
-      for (const p of props) {
-        const row = document.createElement('div');
-        row.className = 'row';
-
-        const left = document.createElement('div');
-        left.innerHTML = '<div class="name">' + p.name + '</div><div class="hint">' + p.type + '</div>';
-        row.appendChild(left);
-
-        let input;
-        if (p.type === 'bool') {
-          input = document.createElement('input');
-          input.type = 'checkbox';
-          input.checked = (p.value === 'true');
-          input.onchange = () => setProp(p.name, input.checked ? 'true' : 'false');
-        } else if (p.type === 'enum') {
-          input = document.createElement('select');
-          for (const v of p.values) {
-            const o = document.createElement('option');
-            o.value = v;
-            o.textContent = v;
-            o.selected = (v === p.value);
-            input.appendChild(o);
-          }
-          input.onchange = () => setProp(p.name, input.value);
-        } else if (p.type === 'int') {
-          input = document.createElement('input');
-          input.type = 'number';
-          input.min = String(p.min);
-          input.max = String(p.max);
-          input.value = p.value;
-          input.onchange = () => setProp(p.name, input.value);
-        } else {
-          input = document.createElement('input');
-          input.type = 'text';
-          input.minLength = p.min_len;
-          input.maxLength = p.max_len;
-          input.value = p.value;
-          input.onchange = () => setProp(p.name, input.value);
-        }
-
-        row.appendChild(input);
-        root.appendChild(row);
-      }
-    }
-
-    loadProps();
-  </script>
-</body>
-</html>
-"#;
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CatPlay Diagnostics</title></head>
+<body><h1>CatPlay Diagnostics</h1>
+<p>Read-only status endpoint: /api/v1/status</p>
+<p>Property settings are unavailable until secure device-administrator enrollment and encrypted transport are verified.</p>
+</body></html>"#;
 
 #[cfg(test)]
 mod tests {
-    use super::parse_http_request;
+    use super::{parse_http_request, read_request, route_request, write_response};
+    use std::{io::{Read, Write}, os::{fd::AsRawFd, unix::net::UnixStream}, vec::Vec};
+
+    fn get(path: &str) -> Vec<u8> {
+        std::format!("GET {path} HTTP/1.1\r\nHost: 192.168.50.2:8080\r\n\r\n").into_bytes()
+    }
 
     #[test]
     fn parse_chrome_like_get() {
-        let req = b"GET /props HTTP/1.1\r\nHost: 192.168.50.2\r\nConnection: keep-alive\r\n\r\n";
+        let req = b"GET /props HTTP/1.1\r\nHost: 192.168.50.2:8080\r\nConnection: keep-alive\r\n\r\n";
         let parsed = parse_http_request(req).unwrap();
         assert_eq!(parsed.method, "GET");
         assert_eq!(parsed.path, "/props");
+        assert_eq!(parsed.host, "192.168.50.2:8080");
+        assert!(parsed.body.is_empty());
+    }
+
+    #[test]
+    fn unauthorized_property_reads_and_writes_are_always_denied() {
+        for request in [
+            get("/props"),
+            get("/prop/personal-data"),
+            b"PUT /prop/volume HTTP/1.1\r\nHost: 192.168.50.2:8080\r\nOrigin: http://192.168.50.2:8080\r\nX-Admin-Token: fake\r\nContent-Length: 2\r\n\r\n42".to_vec(),
+        ] {
+            let parsed = parse_http_request(&request).expect("valid HTTP fixture");
+            let (code, typ, body) = route_request(&parsed);
+            assert_eq!(code, "403 Forbidden");
+            assert_eq!(typ, "application/json; charset=utf-8");
+            assert_eq!(body, b"{\"error\":\"forbidden\"}");
+        }
+    }
+
+    #[test]
+    fn status_is_only_get_and_homepage_has_no_write_ui() {
+        let post = b"POST /api/v1/status HTTP/1.1\r\nHost: 192.168.50.2:8080\r\n\r\n";
+        assert_eq!(route_request(&parse_http_request(post).unwrap()).0, "405 Method Not Allowed");
+        let home = get("/");
+        let (_, kind, body) = route_request(&parse_http_request(&home).unwrap());
+        assert!(kind.starts_with("text/html"));
+        let html = core::str::from_utf8(&body).unwrap();
+        assert!(html.contains("unavailable until secure"));
+        assert!(!html.contains("innerHTML"));
+        assert!(!html.contains("PUT /prop/"));
+    }
+
+    #[test]
+    fn malformed_and_smuggled_requests_fail_closed() {
+        let bad: &[&[u8]] = &[
+            b"GET / HTTP/1.0\r\nHost: local\r\n\r\n",
+            b"GET / HTTP/1.1\r\n\r\n",
+            b"GET / HTTP/1.1\r\nHost: local\r\nHost: evil\r\n\r\n",
+            b"GET / HTTP/1.1\r\nHost: local\r\nContent-Length: 1\r\n\r\nx",
+            b"GET / HTTP/1.1\r\nHost: local\r\nTransfer-Encoding: chunked\r\n\r\n",
+            b"PUT /prop/volume HTTP/1.1\r\nHost: local\r\n\r\n",
+            b"PUT /prop/volume HTTP/1.1\r\nHost: local\r\nContent-Length: 257\r\n\r\n",
+            b"PUT /prop/volume HTTP/1.1\r\nHost: local\r\nContent-Length: 1\r\nContent-Length: 1\r\n\r\na",
+            b"PUT /prop/volume HTTP/1.1\r\nHost: local\r\nContent-Length: 01\r\n\r\na",
+            b"PUT /prop/volume HTTP/1.1\r\nHost: local\r\nContent-Length: 1\r\n\r\n",
+            b"GET /api%2fv1/status HTTP/1.1\r\nHost: local\r\n\r\n",
+            b"GET / HTTP/1.1\r\nHost: \xff\r\n\r\n",
+            b"GET / HTTP/1.1\r\n Host: local\r\n\r\n",
+            b"GET / HTTP/1.1\r\nHost: local\r\n\r\nGET / HTTP/1.1\r\nHost: local\r\n\r\n",
+        ];
+        for &raw in bad {
+            assert!(parse_http_request(raw).is_none(), "unexpected accept: {:?}", raw);
+        }
+    }
+
+    #[test]
+    fn unicode_byte_boundary_is_not_indexed_as_utf8() {
+        assert!(parse_http_request(b"GET / HTTP/1.1\r\nHost: local\r\ncontent-length\xe9: 1\r\n\r\nx").is_none());
+        assert!(parse_http_request(b"GET / HTTP/1.1\r\nHost: local\r\nContent-Length: 18446744073709551616\r\n\r\n").is_none());
+    }
+
+    #[test]
+    fn unix_socketpair_request_reader_no_network_listener() {
+        let (socket, mut client) = UnixStream::pair().unwrap();
+        let req = get("/api/v1/status");
+        client.write_all(&req).unwrap();
+        let mut out = [0u8; 8192];
+        let len = read_request(socket.as_raw_fd(), &mut out).unwrap();
+        assert_eq!(&out[..len], req);
+    }
+
+    #[test]
+    fn unix_socketpair_partial_header_has_bounded_timeout() {
+        let (socket, mut client) = UnixStream::pair().unwrap();
+        client.write_all(b"GET /api/v1/status HTTP/1.1\r\nHost:").unwrap();
+        let mut out = [0u8; 8192];
+        let start = std::time::Instant::now();
+        assert!(read_request(socket.as_raw_fd(), &mut out).is_none());
+        assert!(start.elapsed().as_secs() < 2);
+    }
+
+    #[test]
+    fn socketpair_response_includes_security_headers() {
+        let (mut out, mut peer) = UnixStream::pair().unwrap();
+        write_response(out.as_raw_fd(), "503 Service Unavailable", "application/json; charset=utf-8", b"{}").unwrap();
+        out.shutdown(std::net::Shutdown::Write).unwrap();
+        let mut body = std::string::String::new();
+        peer.read_to_string(&mut body).unwrap();
+        assert!(body.starts_with("HTTP/1.1 503 Service Unavailable\r\n"));
+        assert!(body.contains("Content-Length: 2\r\n"));
+        assert!(body.contains("Cache-Control: no-store\r\n"));
+        assert!(body.contains("X-Content-Type-Options: nosniff\r\n"));
+        assert!(body.contains("default-src 'none'"));
+        assert!(!body.contains("Access-Control-Allow-Origin"));
+        assert!(body.ends_with("\r\n\r\n{}"));
+
+        let (mut out, mut peer) = UnixStream::pair().unwrap();
+        write_response(out.as_raw_fd(), "405 Method Not Allowed", "application/json; charset=utf-8", b"{}").unwrap();
+        out.shutdown(std::net::Shutdown::Write).unwrap();
+        let mut body = std::string::String::new();
+        peer.read_to_string(&mut body).unwrap();
+        assert!(body.contains("Allow: GET\r\n"));
     }
 }

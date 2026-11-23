@@ -21,6 +21,10 @@ heapless = "0.9.1"
 libc = "1.0.0-alpha.4"
 md5hash = "0.1.1"
 miniz_oxide = "0.8.9"
+# Bounded no_std status-v1 IPC consumer; server remains manual/opt-in.
+serde = { version = "1.0.228", default-features = false, features = ["alloc", "derive"] }
+serde_json = { version = "1.0.149", default-features = false, features = ["alloc"] }
+time = { version = "0.3.55", default-features = false, features = ["parsing"] }
 
 [features]
 ota_packer = []

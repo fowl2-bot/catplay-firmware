@@ -42,7 +42,7 @@ var hwid/layout/radio - dump HWID, flash layout type or radio ID for bash script
 Carlinkit Mini Ultra commands:
 mini_pack <outfile> <xImage> <rootfs.squashfs> - create OTA binary
 mini_unpack <infile> <outfolder> - split OTA file into sections 
-web [port] - run property HTTP server in background (GUI: /, API: GET /props, GET/PUT /prop/<name>)
+web [port] - experimental read-only status HTTP server; property reads/writes disabled pending secure admin enrollment
 ";
 
 #[unsafe(no_mangle)]

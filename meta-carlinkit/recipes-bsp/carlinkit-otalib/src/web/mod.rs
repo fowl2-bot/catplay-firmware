@@ -3,6 +3,9 @@ extern crate libc;
 
 use alloc::{borrow::Cow, format, vec::Vec};
 use core::mem::{MaybeUninit, size_of};
+use hmac::{Hmac, Mac};
+use sha2::Sha256;
+use subtle::ConstantTimeEq;
 
 mod assets;
 mod props;
@@ -38,6 +41,10 @@ struct HttpRequest<'a> {
     body: &'a [u8],
     host: &'a str,
     accept_encoding: Option<&'a str>,
+    origin: Option<&'a str>,
+    admin_token: Option<&'a str>,
+    csrf_token: Option<&'a str>,
+    content_type: Option<&'a str>,
 }
 
 impl WebServer {
@@ -158,6 +165,10 @@ struct HeaderFields<'a> {
     host: &'a str,
     content_length: Option<usize>,
     accept_encoding: Option<&'a str>,
+    origin: Option<&'a str>,
+    admin_token: Option<&'a str>,
+    csrf_token: Option<&'a str>,
+    content_type: Option<&'a str>,
 }
 
 fn parse_headers(raw: &[u8]) -> Option<HeaderFields<'_>> {
@@ -178,6 +189,10 @@ fn parse_headers(raw: &[u8]) -> Option<HeaderFields<'_>> {
     let mut host = None;
     let mut content_length = None;
     let mut accept_encoding = None;
+    let mut origin = None;
+    let mut admin_token = None;
+    let mut csrf_token = None;
+    let mut content_type = None;
     for line in lines {
         if line.is_empty() || line.starts_with(' ') || line.starts_with('\t') { return None; }
         let (name, value) = line.split_once(':')?;
@@ -198,12 +213,21 @@ fn parse_headers(raw: &[u8]) -> Option<HeaderFields<'_>> {
             content_length = Some(parsed);
         } else if name.eq_ignore_ascii_case("accept-encoding") {
             if accept_encoding.replace(value).is_some() { return None; }
+        } else if name.eq_ignore_ascii_case("origin") {
+            if origin.replace(value).is_some() { return None; }
+        } else if name.eq_ignore_ascii_case("x-admin-token") {
+            if admin_token.replace(value).is_some() { return None; }
+        } else if name.eq_ignore_ascii_case("x-csrf-token") {
+            if csrf_token.replace(value).is_some() { return None; }
+        } else if name.eq_ignore_ascii_case("content-type") {
+            if content_type.replace(value).is_some() { return None; }
         } else if name.eq_ignore_ascii_case("transfer-encoding") { return None; }
     }
     let host = host?;
     if method == "PUT" && content_length.is_none() { return None; }
     if method != "PUT" && content_length.unwrap_or(0) != 0 { return None; }
-    Some(HeaderFields { method, path, host, content_length, accept_encoding })
+    Some(HeaderFields { method, path, host, content_length, accept_encoding,
+        origin, admin_token, csrf_token, content_type })
 }
 
 fn monotonic_ms() -> Option<i64> {
@@ -253,7 +277,10 @@ fn parse_http_request(buf: &[u8]) -> Option<HttpRequest<'_>> {
     let header = parse_headers(&buf[..header_end])?;
     let body = &buf[header_end + 4..];
     if body.len() != header.content_length.unwrap_or(0) { return None; }
-    Some(HttpRequest { method: header.method, path: header.path, body, host: header.host, accept_encoding: header.accept_encoding })
+    Some(HttpRequest { method: header.method, path: header.path, body, host: header.host,
+        accept_encoding: header.accept_encoding, origin: header.origin,
+        admin_token: header.admin_token, csrf_token: header.csrf_token,
+        content_type: header.content_type })
 }
 
 /// The local IPv4 socket address, not an arbitrary user-supplied DNS name,
@@ -280,41 +307,149 @@ struct RouteResponse {
     content_encoding: Option<&'static str>,
     is_static_asset: bool,
     is_html: bool,
+    allowed_methods: &'static str,
 }
 
 impl RouteResponse {
     fn json(code: &'static str, body: &'static [u8]) -> Self {
         Self { code, mime: "application/json; charset=utf-8", body: Cow::Borrowed(body),
-               content_encoding: None, is_static_asset: false, is_html: false }
+               content_encoding: None, is_static_asset: false, is_html: false, allowed_methods: "" }
+    }
+
+    fn method_not_allowed(allowed_methods: &'static str) -> Self {
+        let mut response = Self::json("405 Method Not Allowed", b"{\"error\":\"method_not_allowed\"}");
+        response.allowed_methods = allowed_methods;
+        response
     }
 }
 
-/// Serving read-only admin HTML is NOT administrator authentication. Legacy
-/// properties remain denied by default until credentials + secure transport.
+/// An authority is supplied only by a future independently audited TLS
+/// endpoint after per-device secret provisioning. The existing plaintext
+/// `handle_client` NEVER creates or passes one. Browser headers alone cannot
+/// attest transport security. Test-only construction uses synthetic secrets.
+#[allow(dead_code)]
+struct AdminAuthority<'a> {
+    device_secret: &'a [u8],
+    expected_host: &'a str,
+    expected_origin: &'a str,
+    independently_secure_transport: bool,
+}
+
+fn decode_hex_32(raw: Option<&str>) -> Option<[u8; 32]> {
+    let raw = raw?.as_bytes();
+    if raw.len() != 64 { return None; }
+    let mut out = [0u8; 32];
+    for (idx, pair) in raw.chunks_exact(2).enumerate() {
+        let nybble = |b: u8| match b {
+            b'0'..=b'9' => Some(b - b'0'),
+            b'a'..=b'f' => Some(b - b'a' + 10),
+            _ => None,
+        };
+        out[idx] = (nybble(pair[0])? << 4) | nybble(pair[1])?;
+    }
+    Some(out)
+}
+
+impl AdminAuthority<'_> {
+    fn authorizes(&self, req: &HttpRequest<'_>) -> bool {
+        // Only exactly one HTTPS origin matching the supplied local authority.
+        // No default password, proxy assertion header or AP-password shortcut.
+        if !self.independently_secure_transport || self.device_secret.len() != 32
+            || self.expected_origin != format!("https://{}", self.expected_host)
+            || req.host != self.expected_host || req.origin != Some(self.expected_origin) {
+            return false;
+        }
+        let Some(token) = decode_hex_32(req.admin_token) else { return false; };
+        let Some(csrf) = decode_hex_32(req.csrf_token) else { return false; };
+        if !bool::from(token.ct_eq(self.device_secret)) { return false; }
+        let Ok(mut mac) = Hmac::<Sha256>::new_from_slice(self.device_secret) else { return false; };
+        mac.update(b"catplay-admin-csrf-v1:");
+        mac.update(self.expected_origin.as_bytes());
+        mac.verify_slice(&csrf).is_ok()
+    }
+}
+
+// Bound the admin listing separately from the 16-KiB status IPC payload.
+const MAX_PROPS_RESPONSE: usize = 32 * 1024;
+
+#[allow(dead_code)]
+fn properties_response(props: &[props::Prop]) -> RouteResponse {
+    let body = props::props_to_json(props).into_bytes();
+    if body.len() > MAX_PROPS_RESPONSE {
+        return RouteResponse::json("503 Service Unavailable", b"{\"error\":\"unavailable\"}");
+    }
+    RouteResponse {
+        code: "200 OK", mime: "application/json; charset=utf-8", body: Cow::Owned(body),
+        content_encoding: None, is_static_asset: false, is_html: false, allowed_methods: "",
+    }
+}
+
+/// All production manual server requests enter with no administrator authority.
 fn route_request(req: &HttpRequest<'_>) -> RouteResponse {
+    route_request_with_admin(req, None)
+}
+
+/// Host-testable typed firmware route, deliberately unreachable from the
+/// unencrypted manual WebServer. The future TLS/identity owner must provide
+/// an independently authenticated authority before opting into writes.
+#[allow(dead_code)]
+fn route_request_with_admin(req: &HttpRequest<'_>, admin: Option<(&AdminAuthority<'_>, &mut props::PropStore)>) -> RouteResponse {
     if req.path == "/api/v1/status" {
         if req.method != "GET" {
-            return RouteResponse::json("405 Method Not Allowed", b"{\"error\":\"method_not_allowed\"}");
+            return RouteResponse::method_not_allowed("GET");
         }
         return match status::read_status() {
             Ok(body) => RouteResponse {
                 code: "200 OK", mime: "application/json; charset=utf-8", body: Cow::Owned(body),
-                content_encoding: None, is_static_asset: false, is_html: false,
+                content_encoding: None, is_static_asset: false, is_html: false, allowed_methods: "",
             },
             Err(()) => RouteResponse::json("503 Service Unavailable", b"{\"error\":\"unavailable\"}"),
         };
     }
     if req.path == "/props" || req.path.starts_with("/prop/") {
-        return RouteResponse::json("403 Forbidden", b"{\"error\":\"forbidden\"}");
+        let Some((authority, store)) = admin else {
+            return RouteResponse::json("403 Forbidden", b"{\"error\":\"forbidden\"}");
+        };
+        if !authority.authorizes(req) {
+            return RouteResponse::json("403 Forbidden", b"{\"error\":\"forbidden\"}");
+        }
+        if req.path == "/props" && req.method == "GET" {
+            return properties_response(store.all());
+        }
+        if let Some(name) = req.path.strip_prefix("/prop/") {
+            if req.method == "GET" {
+                let Some(prop) = store.all().iter().find(|prop| prop.name == name) else {
+                    return RouteResponse::json("404 Not Found", b"{\"error\":\"not_found\"}");
+                };
+                return properties_response(core::slice::from_ref(prop));
+            }
+            if req.method == "PUT" {
+                if req.content_type != Some("text/plain") {
+                    return RouteResponse::json("415 Unsupported Media Type", b"{\"error\":\"unsupported_media_type\"}");
+                }
+                let Ok(value) = core::str::from_utf8(req.body) else {
+                    return RouteResponse::json("400 Bad Request", b"{\"error\":\"invalid_value\"}");
+                };
+                return match store.set(name, value) {
+                    Ok(value) => RouteResponse {
+                        code: "200 OK", mime: "application/json; charset=utf-8",
+                        body: Cow::Owned(serde_json::to_vec(&serde_json::json!({"normalized": value})).unwrap_or_default()),
+                        content_encoding: None, is_static_asset: false, is_html: false, allowed_methods: "",
+                    },
+                    Err(_) => RouteResponse::json("400 Bad Request", b"{\"error\":\"invalid_value\"}"),
+                };
+            }
+        }
+        return RouteResponse::method_not_allowed(if req.path == "/props" { "GET" } else { "GET, PUT" });
     }
     if let Some(selection) = assets::select(req.path, req.accept_encoding) {
         if req.method != "GET" {
-            return RouteResponse::json("405 Method Not Allowed", b"{\"error\":\"method_not_allowed\"}");
+            return RouteResponse::method_not_allowed("GET");
         }
         return match selection {
             Ok(asset) => RouteResponse {
                 code: "200 OK", mime: asset.mime, body: Cow::Borrowed(asset.bytes),
-                content_encoding: asset.encoding, is_static_asset: true, is_html: asset.is_html,
+                content_encoding: asset.encoding, is_static_asset: true, is_html: asset.is_html, allowed_methods: "",
             },
             Err(()) => RouteResponse::json("406 Not Acceptable", b"{\"error\":\"not_acceptable\"}"),
         };
@@ -368,7 +503,11 @@ fn write_response_internal(fd: libc::c_int, resp: &RouteResponse) -> Result<(), 
     } else {
         "default-src 'none'; base-uri 'none'; frame-ancestors 'none'"
     };
-    let allow = if resp.code.starts_with("405 ") { "Allow: GET\r\n" } else { "" };
+    let allow = match resp.allowed_methods {
+        "GET" => "Allow: GET\r\n",
+        "GET, PUT" => "Allow: GET, PUT\r\n",
+        _ => "",
+    };
     // Cache only the content-hashed immutable JS: HTML and status can change,
     // must be revalidated, and must never be accidentally reused as stale UI.
     let cache = if resp.is_static_asset && !resp.is_html {
@@ -384,7 +523,7 @@ fn write_response_internal(fd: libc::c_int, resp: &RouteResponse) -> Result<(), 
 
 fn write_response(fd: libc::c_int, status: &'static str, content_type: &'static str, body: &'static [u8]) -> Result<(), Errno> {
     let resp = RouteResponse { code: status, mime: content_type, body: Cow::Borrowed(body),
-        content_encoding: None, is_static_asset: false, is_html: false };
+        content_encoding: None, is_static_asset: false, is_html: false, allowed_methods: "" };
     write_response_internal(fd, &resp)
 }
 
@@ -437,6 +576,132 @@ mod tests {
         assert!(html.contains("./assets/admin-C3KPgVqj.js"));
         assert!(!html.contains("innerHTML"));
         assert!(!html.contains("PUT /prop/"));
+    }
+
+    fn fixture_admin_store() -> (std::path::PathBuf, super::props::PropStore) {
+        use std::os::unix::fs::PermissionsExt;
+        let id = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let dir = std::env::temp_dir().join(std::format!("catplay-admin-route-{}-{id}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let defs = dir.join("definitions.tsv");
+        std::fs::write(&defs, "volume\tint\t0:10\t5\nactive\tbool\t-\ttrue\n").unwrap();
+        let private_values = dir.join("props.tsv");
+        let private_path = std::boxed::Box::leak(private_values.to_string_lossy().into_owned().into_boxed_str());
+        let store = super::props::PropStore::load_with_paths(defs.to_str().unwrap(), private_path);
+        (dir, store)
+    }
+
+    fn admin_request(method: &str, path: &str, body: &[u8], origin: &str,
+        secret_hex: &str, csrf_hex: &str, content_type: &str) -> Vec<u8> {
+        let prefix = std::format!("{method} {path} HTTP/1.1\r\nHost: 192.168.50.2:8080\r\nOrigin: {origin}\r\nX-Admin-Token: {secret_hex}\r\nX-CSRF-Token: {csrf_hex}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\n\r\n", body.len());
+        let mut req = prefix.into_bytes();
+        req.extend_from_slice(body);
+        req
+    }
+
+    fn test_csrf_hex(secret: &[u8], origin: &str) -> std::string::String {
+        use hmac::Mac;
+        let mut mac = <hmac::Hmac<sha2::Sha256> as Mac>::new_from_slice(secret).unwrap();
+        mac.update(b"catplay-admin-csrf-v1:");
+        mac.update(origin.as_bytes());
+        mac.finalize().into_bytes().iter().map(|b| std::format!("{b:02x}")).collect()
+    }
+
+    #[test]
+    fn oversized_authenticated_property_json_response_is_unavailable() {
+        let oversized = super::props::Prop { name: "x".into(),
+            ty: super::props::PropType::String { min_len: 0, max_len: 32768 },
+            value: "A".repeat(32768) };
+        let response = super::properties_response(&[oversized]);
+        assert_eq!(response.code, "503 Service Unavailable");
+        assert_eq!(response.body.as_ref(), b"{\"error\":\"unavailable\"}");
+    }
+
+    #[test]
+    fn dormant_admin_route_requires_injected_secure_authority_and_persists_typed_writes() {
+        let (dir, mut store) = fixture_admin_store();
+        let secret = [0xa5u8; 32];
+        let origin = "https://192.168.50.2:8080";
+        let token = "a5".repeat(32);
+        let csrf = test_csrf_hex(&secret, origin);
+        let authority = super::AdminAuthority { device_secret: &secret,
+            expected_host: "192.168.50.2:8080", expected_origin: origin,
+            independently_secure_transport: true };
+        let raw = admin_request("PUT", "/prop/volume", b"8", origin, &token, &csrf, "text/plain");
+        let req = parse_http_request(&raw).unwrap();
+        // The real plaintext listener always passes None, even when headers
+        // happen to match a future test authority.
+        assert_eq!(route_request(&req).code, "403 Forbidden");
+        assert_eq!(store.get("volume"), Some("5"));
+        let saved = super::route_request_with_admin(&req, Some((&authority, &mut store)));
+        assert_eq!(saved.code, "200 OK");
+        assert_eq!(saved.body.as_ref(), b"{\"normalized\":\"8\"}");
+        assert_eq!(store.get("volume"), Some("8"));
+        let private_snapshot = std::fs::read_to_string(dir.join("props.tsv")).unwrap();
+        assert!(private_snapshot.contains("volume\tint\t0:10\t8"));
+        let all_req = admin_request("GET", "/props", b"", origin, &token, &csrf, "text/plain");
+        let all = super::route_request_with_admin(&parse_http_request(&all_req).unwrap(), Some((&authority, &mut store)));
+        assert_eq!(all.code, "200 OK");
+        assert!(std::str::from_utf8(all.body.as_ref()).unwrap().contains("\"name\":\"volume\""));
+        let one_req = admin_request("GET", "/prop/volume", b"", origin, &token, &csrf, "text/plain");
+        let one = super::route_request_with_admin(&parse_http_request(&one_req).unwrap(), Some((&authority, &mut store)));
+        assert_eq!(one.code, "200 OK");
+        assert!(std::str::from_utf8(one.body.as_ref()).unwrap().contains("\"value\":\"8\""));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn dormant_admin_route_denies_missing_transport_origin_token_csrf_and_invalid_values() {
+        let (dir, mut store) = fixture_admin_store();
+        let secret = [0xa5u8; 32];
+        let origin = "https://192.168.50.2:8080";
+        let token = "a5".repeat(32);
+        let csrf = test_csrf_hex(&secret, origin);
+        for (this_origin, this_token, this_csrf, secure, expected) in [
+            (origin, token.as_str(), csrf.as_str(), false, "403 Forbidden"),
+            ("http://192.168.50.2:8080", token.as_str(), csrf.as_str(), true, "403 Forbidden"),
+            (origin, "00", csrf.as_str(), true, "403 Forbidden"),
+            (origin, token.as_str(), "00", true, "403 Forbidden"),
+            (origin, token.as_str(), csrf.as_str(), true, "200 OK"),
+        ] {
+            let req_raw = admin_request("PUT", "/prop/volume", b"8", this_origin, this_token, this_csrf, "text/plain");
+            let req = parse_http_request(&req_raw).unwrap();
+            let authority = super::AdminAuthority { device_secret: &secret,
+                expected_host: "192.168.50.2:8080", expected_origin: origin,
+                independently_secure_transport: secure };
+            let result = super::route_request_with_admin(&req, Some((&authority, &mut store)));
+            assert_eq!(result.code, expected);
+        }
+        // Even with the synthetic secure authority, typed constraints and
+        // MIME checks are applied before persistent mutation.
+        let authority = super::AdminAuthority { device_secret: &secret,
+            expected_host: "192.168.50.2:8080", expected_origin: origin,
+            independently_secure_transport: true };
+        for (path, data, mime, status) in [
+            ("/prop/volume", b"999".as_slice(), "text/plain", "400 Bad Request"),
+            ("/prop/not-allowed", b"2".as_slice(), "text/plain", "400 Bad Request"),
+            ("/prop/volume", b"2".as_slice(), "application/json", "415 Unsupported Media Type"),
+            ("/prop/volume", b"\xff".as_slice(), "text/plain", "400 Bad Request"),
+        ] {
+            let raw = admin_request("PUT", path, data, origin, &token, &csrf, mime);
+            let req = parse_http_request(&raw).unwrap();
+            assert_eq!(super::route_request_with_admin(&req, Some((&authority, &mut store))).code, status);
+        }
+        assert_eq!(store.get("volume"), Some("8"));
+        assert!(parse_http_request(b"GET /props HTTP/1.1\r\nHost: local\r\nOrigin: https://local\r\nOrigin: https://local\r\n\r\n").is_none());
+        assert!(parse_http_request(b"GET /props HTTP/1.1\r\nHost: local\r\nX-Admin-Token: a\r\nX-Admin-Token: a\r\n\r\n").is_none());
+        assert!(parse_http_request(b"GET /props HTTP/1.1\r\nHost: local\r\nX-CSRF-Token: a\r\nX-CSRF-Token: a\r\n\r\n").is_none());
+        assert!(parse_http_request(b"PUT /prop/volume HTTP/1.1\r\nHost: local\r\nContent-Type: text/plain\r\nContent-Type: text/plain\r\nContent-Length: 1\r\n\r\n2").is_none());
+        let raw = admin_request("POST", "/prop/volume", b"", origin, &token, &csrf, "text/plain");
+        let method = super::route_request_with_admin(&parse_http_request(&raw).unwrap(), Some((&authority, &mut store)));
+        assert_eq!(method.code, "405 Method Not Allowed");
+        assert_eq!(method.allowed_methods, "GET, PUT");
+        let raw = admin_request("POST", "/props", b"", origin, &token, &csrf, "text/plain");
+        let method = super::route_request_with_admin(&parse_http_request(&raw).unwrap(), Some((&authority, &mut store)));
+        assert_eq!(method.code, "405 Method Not Allowed");
+        assert_eq!(method.allowed_methods, "GET");
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -546,7 +811,7 @@ mod tests {
         assert!(body.ends_with("\r\n\r\n{}"));
 
         let (mut out, mut peer) = UnixStream::pair().unwrap();
-        write_response(out.as_raw_fd(), "405 Method Not Allowed", "application/json; charset=utf-8", b"{}").unwrap();
+        write_response_internal(out.as_raw_fd(), &super::RouteResponse::method_not_allowed("GET")).unwrap();
         out.shutdown(std::net::Shutdown::Write).unwrap();
         let mut body = std::string::String::new();
         peer.read_to_string(&mut body).unwrap();

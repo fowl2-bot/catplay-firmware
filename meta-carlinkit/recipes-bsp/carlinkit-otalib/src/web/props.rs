@@ -8,8 +8,6 @@ use alloc::{
 };
 use core::{fmt::Write, mem::MaybeUninit};
 
-use crate::nostd::SmallFd;
-
 pub const PROP_DEFS_PATH: &str = "/etc/carlinkit/props.tsv";
 // Never use a direct-write file in world-writable /tmp. The private parent
 // must be explicitly provisioned as mode 0700, owned by this process's UID.
@@ -51,7 +49,7 @@ impl PropStore {
         Self::load_with_paths(PROP_DEFS_PATH, PROP_VALUES_PATH)
     }
 
-    fn load_with_paths(def_path: &str, persist_path: &'static str) -> Self {
+    pub(super) fn load_with_paths(def_path: &str, persist_path: &'static str) -> Self {
         let defs_text = read_file_text(def_path).unwrap_or_else(|_| BUILTIN_PROP_DEFS.to_string());
         let mut props = parse_props_file(&defs_text).unwrap_or_else(|_| parse_props_file(BUILTIN_PROP_DEFS).unwrap_or_else(|_| vec![]));
 
@@ -470,28 +468,33 @@ fn write_props_file(path: &str, props: &[Prop]) -> Result<(), (&'static str, boo
     result.map_err(|err| (err, committed))
 }
 
+/// Property definitions need not be private, but must be a bounded,
+/// non-symlink, non-writable-by-others regular file. Do not block on FIFOs.
 fn read_file_text(path: &str) -> Result<String, &'static str> {
-    let fd = SmallFd::open_readonly(path)?;
-    let st = fd.stat()?;
+    private_path(path)?; // absolute path, bounded simple final name
+    let c_path = format!("{path}\0");
+    let raw = unsafe { libc::open(c_path.as_ptr().cast(), libc::O_RDONLY | libc::O_NOFOLLOW
+        | libc::O_NONBLOCK | libc::O_CLOEXEC) };
+    if raw < 0 { return Err("property definitions unavailable"); }
+    let fd = OwnedFd(raw);
+    let mut st = MaybeUninit::<libc::stat>::uninit();
+    if unsafe { libc::fstat(fd.0, st.as_mut_ptr()) } != 0 { return Err("definition stat failed"); }
+    let st = unsafe { st.assume_init() };
+    if (st.st_mode & libc::S_IFMT) != libc::S_IFREG || st.st_nlink != 1
+        || (st.st_mode & 0o022) != 0
+        || (st.st_uid != 0 && st.st_uid != unsafe { libc::geteuid() }) {
+        return Err("unsafe property definitions");
+    }
     let size = usize::try_from(st.st_size).map_err(|_| "invalid property file size")?;
     if size > MAX_PROPS_FILE_BYTES { return Err("oversized property file"); }
-
-    if size == 0 {
-        return Ok(String::new());
-    }
-
     let mut buf = vec![0u8; size];
     let mut off = 0usize;
     while off < size {
-        let n = fd.read(&mut buf[off..])?;
-        if n == 0 {
-            break;
-        }
-        off += n;
+        let n = unsafe { libc::read(fd.0, buf[off..].as_mut_ptr().cast(), size - off) };
+        if n <= 0 { return Err("short property definition read"); }
+        off += n as usize;
     }
-    buf.truncate(off);
-
-    core::str::from_utf8(&buf).map(ToString::to_string).map_err(|_| "props file is not utf8")
+    String::from_utf8(buf).map_err(|_| "property definitions not utf8")
 }
 
 fn push_json_escaped(out: &mut String, input: &str) {
@@ -549,6 +552,26 @@ mod tests {
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
         let file = dir.join("props.tsv");
         (dir, file)
+    }
+
+    #[test]
+    fn property_definition_reader_rejects_symlinks_fifos_and_writable_files() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let (dir, file) = private_fixture();
+        std::fs::write(&file, "flag\tbool\t-\ttrue\n").unwrap();
+        assert!(super::read_file_text(file.to_str().unwrap()).is_ok());
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o666)).unwrap();
+        assert!(super::read_file_text(file.to_str().unwrap()).is_err());
+        std::fs::remove_file(&file).unwrap();
+        let victim = dir.join("victim");
+        std::fs::write(&victim, "secret").unwrap();
+        symlink(&victim, &file).unwrap();
+        assert!(super::read_file_text(file.to_str().unwrap()).is_err());
+        std::fs::remove_file(&file).unwrap();
+        let c_path = std::ffi::CString::new(file.to_str().unwrap()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) }, 0);
+        assert!(super::read_file_text(file.to_str().unwrap()).is_err());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

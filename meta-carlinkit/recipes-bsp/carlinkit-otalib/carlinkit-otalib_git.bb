@@ -63,6 +63,7 @@ SRC_URI += "\
     file://src/web/mod.rs \
     file://src/web/props.rs \
     file://src/web/status.rs \
+    file://src/web/tools.rs \
     file://src/web/assets.rs \
     file://src/web/assets/asset-manifest.json \
     file://src/web/assets/admin.html \

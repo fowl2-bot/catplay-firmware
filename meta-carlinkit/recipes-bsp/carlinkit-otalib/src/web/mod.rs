@@ -1,7 +1,7 @@
 extern crate alloc;
 extern crate libc;
 
-use alloc::{borrow::Cow, format, vec::Vec};
+use alloc::{borrow::Cow, format};
 use core::mem::{MaybeUninit, size_of};
 use hmac::{Hmac, Mac};
 use sha2::Sha256;
@@ -10,6 +10,7 @@ use subtle::ConstantTimeEq;
 mod assets;
 mod props;
 mod status;
+mod tools;
 
 
 #[derive(Copy, Clone, Debug)]
@@ -44,6 +45,7 @@ struct HttpRequest<'a> {
     origin: Option<&'a str>,
     admin_token: Option<&'a str>,
     csrf_token: Option<&'a str>,
+    action_header: Option<&'a str>,
     content_type: Option<&'a str>,
 }
 
@@ -168,6 +170,7 @@ struct HeaderFields<'a> {
     origin: Option<&'a str>,
     admin_token: Option<&'a str>,
     csrf_token: Option<&'a str>,
+    action_header: Option<&'a str>,
     content_type: Option<&'a str>,
 }
 
@@ -192,6 +195,7 @@ fn parse_headers(raw: &[u8]) -> Option<HeaderFields<'_>> {
     let mut origin = None;
     let mut admin_token = None;
     let mut csrf_token = None;
+    let mut action_header = None;
     let mut content_type = None;
     for line in lines {
         if line.is_empty() || line.starts_with(' ') || line.starts_with('\t') { return None; }
@@ -219,15 +223,17 @@ fn parse_headers(raw: &[u8]) -> Option<HeaderFields<'_>> {
             if admin_token.replace(value).is_some() { return None; }
         } else if name.eq_ignore_ascii_case("x-csrf-token") {
             if csrf_token.replace(value).is_some() { return None; }
+        } else if name.eq_ignore_ascii_case("x-catplay-action") {
+            if action_header.replace(value).is_some() { return None; }
         } else if name.eq_ignore_ascii_case("content-type") {
             if content_type.replace(value).is_some() { return None; }
         } else if name.eq_ignore_ascii_case("transfer-encoding") { return None; }
     }
     let host = host?;
     if method == "PUT" && content_length.is_none() { return None; }
-    if method != "PUT" && content_length.unwrap_or(0) != 0 { return None; }
+    if !matches!(method, "PUT" | "POST") && content_length.unwrap_or(0) != 0 { return None; }
     Some(HeaderFields { method, path, host, content_length, accept_encoding,
-        origin, admin_token, csrf_token, content_type })
+        origin, admin_token, csrf_token, action_header, content_type })
 }
 
 fn monotonic_ms() -> Option<i64> {
@@ -280,7 +286,7 @@ fn parse_http_request(buf: &[u8]) -> Option<HttpRequest<'_>> {
     Some(HttpRequest { method: header.method, path: header.path, body, host: header.host,
         accept_encoding: header.accept_encoding, origin: header.origin,
         admin_token: header.admin_token, csrf_token: header.csrf_token,
-        content_type: header.content_type })
+        action_header: header.action_header, content_type: header.content_type })
 }
 
 /// The local IPv4 socket address, not an arbitrary user-supplied DNS name,
@@ -386,14 +392,30 @@ fn properties_response(props: &[props::Prop]) -> RouteResponse {
 
 /// All production manual server requests enter with no administrator authority.
 fn route_request(req: &HttpRequest<'_>) -> RouteResponse {
-    route_request_with_admin(req, None)
+    route_request_with_context(req, None, None)
+}
+
+#[allow(dead_code)]
+fn route_request_with_admin(req: &HttpRequest<'_>, admin: Option<(&AdminAuthority<'_>, &mut props::PropStore)>) -> RouteResponse {
+    route_request_with_context(req, admin, None)
+}
+
+/// Host-testable device-tools router. Unwired manual listeners pass `None`
+/// and fail closed on optional endpoints and quick actions.
+#[allow(dead_code)]
+fn route_request_with_tools(req: &HttpRequest<'_>, tools: Option<&mut tools::DeviceToolsContext<'_>>) -> RouteResponse {
+    route_request_with_context(req, None, tools)
 }
 
 /// Host-testable typed firmware route, deliberately unreachable from the
 /// unencrypted manual WebServer. The future TLS/identity owner must provide
 /// an independently authenticated authority before opting into writes.
 #[allow(dead_code)]
-fn route_request_with_admin(req: &HttpRequest<'_>, admin: Option<(&AdminAuthority<'_>, &mut props::PropStore)>) -> RouteResponse {
+fn route_request_with_context(
+    req: &HttpRequest<'_>,
+    admin: Option<(&AdminAuthority<'_>, &mut props::PropStore)>,
+    tools: Option<&mut tools::DeviceToolsContext<'_>>,
+) -> RouteResponse {
     if req.path == "/api/v1/status" {
         if req.method != "GET" {
             return RouteResponse::method_not_allowed("GET");
@@ -454,6 +476,9 @@ fn route_request_with_admin(req: &HttpRequest<'_>, admin: Option<(&AdminAuthorit
             Err(()) => RouteResponse::json("406 Not Acceptable", b"{\"error\":\"not_acceptable\"}"),
         };
     }
+    if let Some(tools_response) = tools::route(req, tools) {
+        return tools_response;
+    }
     RouteResponse::json("404 Not Found", b"{\"error\":\"not_found\"}")
 }
 
@@ -505,6 +530,7 @@ fn write_response_internal(fd: libc::c_int, resp: &RouteResponse) -> Result<(), 
     };
     let allow = match resp.allowed_methods {
         "GET" => "Allow: GET\r\n",
+        "POST" => "Allow: POST\r\n",
         "GET, PUT" => "Allow: GET, PUT\r\n",
         _ => "",
     };
@@ -797,7 +823,7 @@ mod tests {
 
     #[test]
     fn socketpair_response_includes_security_headers() {
-        let (mut out, mut peer) = UnixStream::pair().unwrap();
+        let (out, mut peer) = UnixStream::pair().unwrap();
         write_response(out.as_raw_fd(), "503 Service Unavailable", "application/json; charset=utf-8", b"{}").unwrap();
         out.shutdown(std::net::Shutdown::Write).unwrap();
         let mut body = std::string::String::new();
@@ -810,7 +836,7 @@ mod tests {
         assert!(!body.contains("Access-Control-Allow-Origin"));
         assert!(body.ends_with("\r\n\r\n{}"));
 
-        let (mut out, mut peer) = UnixStream::pair().unwrap();
+        let (out, mut peer) = UnixStream::pair().unwrap();
         write_response_internal(out.as_raw_fd(), &super::RouteResponse::method_not_allowed("GET")).unwrap();
         out.shutdown(std::net::Shutdown::Write).unwrap();
         let mut body = std::string::String::new();

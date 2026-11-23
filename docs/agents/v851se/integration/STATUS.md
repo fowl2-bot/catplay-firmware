@@ -1,5 +1,16 @@
 # V851SE integration status
 
+## 2026-11-23 22:15 AEDT — ISSUE-155 offline `#![no_std]` device tools routes & host tests
+
+- Implemented typed `#![no_std]` route handlers and validators in `meta-carlinkit/recipes-bsp/carlinkit-otalib/src/web/{tools.rs,mod.rs}` (listed in `carlinkit-otalib_git.bb` `SRC_URI` and `.ci/tests/test_v851se_webui_assets.py`):
+  - `GET /api/v1/events`: 128-event bounded RAM `EventRing` + private `0700`/`0600` snapshot reader, strictly increasing `seq` and monotonic `uptime_ms <= 1e12`, closed-world categorical enums, no raw logs/MACs/phone IDs.
+  - `GET /api/v1/diagnostics/headunit`: reuses exact `HeadUnitDiagnosticsV1` DTO schema from `catplay_c2a`, rejecting omitted nullable keys, future timestamps, >4 displays, >64 HID devices, and unknown identifier fields.
+  - `GET /api/v1/diagnostics/wifi`: grounded in `crate::Radio` (`Radio::Offline` rejects connected/active metrics), enforces `signal_dbm: null` outside `station` mode, `client_count: null` in `station` mode, 2.4/5/6 GHz channel/frequency coherence, and `-5..=60s` freshness.
+  - `GET /api/v1/firmware`: sanitized version/kernel/rootfs/build labels (rejecting paths, colons/MACs, `..`, and secret/token/serial/uuid strings) and coherent storage bounds (`free <= total <= 1 TiB`).
+  - `GET /api/v1/actions` & `POST /api/v1/actions/{id}`: `ActionPreconditions::for_platform(&BootPlatform)` keeps `V851SeYunlian` unverified actions disabled by default; when enabled in host fixtures, enforces local management IPv4 `Host` (`192.168.50.1..254`, `192.168.52.1..254`, or `127.0.0.1`), exact same-origin `Origin` (no CORS), `X-CatPlay-Action: 1` (duplicate header parser-rejected), `Content-Type: application/json` (`415`), exact `{"confirm":true}` (`400`), `409` in-flight serialization, and `429` cooldown rate limiting before returning `202 Accepted`.
+- Unreviewed plaintext `route_request(&req)` passes `tools = None` so all five `GET` routes remain `503 Service Unavailable` and `POST /api/v1/actions/{id}` remains `403 Forbidden`. No live listener, firmware flash, or hardware/USB/Wi-Fi mutation performed. Coordinated producer ownership (`/run/catplay/{events,headunit}-v1.json`) with `carplay.dashboard.runtime`. See `docs/agents/v851se/merge/ISSUE-155-DEVICE-TOOLS-ENDPOINTS-2026-11-23.md`.
+
+
 ## 2026-11-23 ~13:45 AEDT — ISSUE-84 one-pass no_std JSON status improvement
 
 - Dashboard ISSUE-122 reported a **host dev-profile benchmark of 53 allocator calls from the old second dynamic `serde_json::Value` parse alone**; not full target ARM measurements. Firmware `src/web/status.rs` previously parsed each status snapshot twice (typed Document, then Value solely for missing-vs-null check). Replaced with **one typed serde JSON pass**: generic `RequiredNullable<T>` with `present` flag and `#[serde(default)]` distinguishes missing from explicit null. Preserves **all 16** required nullable fields, nested unknown/duplicate-key rejection, redacted status-v1 schema, timestamp and private-file checks. New all-16 omission and nested-duplicate negatives, genuine native WebUI tests and no_std compile PASS. No protocol/dependency/device changes; actual ARM allocator/CPU proof remains unavailable.

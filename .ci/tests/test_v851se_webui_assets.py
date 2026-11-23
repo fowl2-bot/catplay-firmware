@@ -74,7 +74,7 @@ class FirmwareSpaAssetTests(unittest.TestCase):
     def test_yocto_recipe_includes_all_actual_sources_and_variants(self):
         recipe = (CRATE / "carlinkit-otalib_git.bb").read_text()
         for relative in (
-            "src/web/status.rs", "src/web/assets.rs", "src/web/props.rs", "src/web/mod.rs",
+            "src/web/status.rs", "src/web/tools.rs", "src/web/assets.rs", "src/web/props.rs", "src/web/mod.rs",
             "src/web/assets/asset-manifest.json",
             *("src/web/assets/" + name.lstrip("/") + suffix for name in PINNED for suffix in ("", ".br", ".gz")),
         ):

@@ -6,12 +6,15 @@ use alloc::{
     vec,
     vec::Vec,
 };
-use core::fmt::Write;
+use core::{fmt::Write, mem::MaybeUninit};
 
 use crate::nostd::SmallFd;
 
 pub const PROP_DEFS_PATH: &str = "/etc/carlinkit/props.tsv";
-pub const PROP_VALUES_PATH: &str = "/tmp/carlinkit-props.tsv";
+// Never use a direct-write file in world-writable /tmp. The private parent
+// must be explicitly provisioned as mode 0700, owned by this process's UID.
+// Until provisioning, settings load as defaults and writes fail closed.
+pub const PROP_VALUES_PATH: &str = "/tmp/carlinkit-private/props.tsv";
 
 const BUILTIN_PROP_DEFS: &str = ""; // include_str!("../../props.tsv");
 
@@ -52,7 +55,7 @@ impl PropStore {
         let defs_text = read_file_text(def_path).unwrap_or_else(|_| BUILTIN_PROP_DEFS.to_string());
         let mut props = parse_props_file(&defs_text).unwrap_or_else(|_| parse_props_file(BUILTIN_PROP_DEFS).unwrap_or_else(|_| vec![]));
 
-        if let Ok(values_text) = read_file_text(persist_path)
+        if let Ok(values_text) = read_private_props_file(persist_path)
             && let Ok(overrides) = parse_props_file(&values_text)
         {
             apply_overrides(&mut props, &overrides);
@@ -78,8 +81,10 @@ impl PropStore {
         let old = self.props[idx].value.clone();
         self.props[idx].value = normalized;
 
-        if let Err(err) = write_props_file(self.persist_path, &self.props) {
-            self.props[idx].value = old;
+        if let Err((err, committed)) = write_props_file(self.persist_path, &self.props) {
+            // A directory fsync can fail *after* rename succeeds; in that case
+            // disk already contains the new value, so never roll memory back.
+            if !committed { self.props[idx].value = old; }
             return Err(format!("persist failed: {err}"));
         }
 
@@ -352,22 +357,117 @@ fn type_to_fields(ty: &PropType) -> (&'static str, String) {
     }
 }
 
-fn write_props_file(path: &str, props: &[Prop]) -> Result<(), &'static str> {
-    let body = serialize_props_file(props);
-    let fd = SmallFd::create(path)?;
-    fd.truncate(body.len())?;
+/// Close every owned descriptor, including all early rejection paths.
+struct OwnedFd(libc::c_int);
 
-    let mut off = 0usize;
-    let bytes = body.as_bytes();
-    while off < bytes.len() {
-        let n = fd.write(&bytes[off..])?;
-        if n == 0 {
-            return Err("short write");
-        }
-        off += n;
+impl Drop for OwnedFd {
+    fn drop(&mut self) { unsafe { libc::close(self.0); } }
+}
+
+fn private_path(path: &str) -> Result<(&str, &str), &'static str> {
+    let (parent, name) = path.rsplit_once('/').ok_or("invalid property path")?;
+    if !parent.starts_with('/') || parent.contains('\0') || name.is_empty()
+        || name.len() > MAX_NAME_BYTES || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+        || name == "." || name == ".." {
+        return Err("invalid property path");
     }
+    Ok((parent, name))
+}
 
-    Ok(())
+/// Open a private directory, never following its final symlink. No mkdir here:
+/// if an administrator has not provisioned a secure directory, writes fail.
+fn private_dir(path: &str) -> Result<(OwnedFd, &str), &'static str> {
+    let (parent, name) = private_path(path)?;
+    let c_parent = format!("{parent}\0");
+    let fd = unsafe { libc::open(c_parent.as_ptr().cast(), libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC) };
+    if fd < 0 { return Err("private directory unavailable"); }
+    let fd = OwnedFd(fd);
+    let mut st = MaybeUninit::<libc::stat>::uninit();
+    if unsafe { libc::fstat(fd.0, st.as_mut_ptr()) } != 0 { return Err("private directory stat failed"); }
+    let st = unsafe { st.assume_init() };
+    if (st.st_mode & libc::S_IFMT) != libc::S_IFDIR
+        || (st.st_mode & 0o7777) != 0o700
+        || st.st_uid != unsafe { libc::geteuid() } {
+        return Err("private directory permissions invalid");
+    }
+    Ok((fd, name))
+}
+
+fn validate_private_file(fd: libc::c_int) -> Result<usize, &'static str> {
+    let mut st = MaybeUninit::<libc::stat>::uninit();
+    if unsafe { libc::fstat(fd, st.as_mut_ptr()) } != 0 { return Err("private file stat failed"); }
+    let st = unsafe { st.assume_init() };
+    if (st.st_mode & libc::S_IFMT) != libc::S_IFREG
+        || (st.st_mode & 0o7777) != 0o600 || st.st_nlink != 1
+        || st.st_uid != unsafe { libc::geteuid() } {
+        return Err("private file permissions invalid");
+    }
+    let size = usize::try_from(st.st_size).map_err(|_| "invalid property file size")?;
+    if size > MAX_PROPS_FILE_BYTES { return Err("oversized property file"); }
+    Ok(size)
+}
+
+fn read_private_props_file(path: &str) -> Result<String, &'static str> {
+    let (dir, name) = private_dir(path)?;
+    let c_name = format!("{name}\0");
+    let fd = unsafe { libc::openat(dir.0, c_name.as_ptr().cast(),
+        libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK) };
+    if fd < 0 { return Err("private file unavailable"); }
+    let fd = OwnedFd(fd);
+    let size = validate_private_file(fd.0)?;
+    let mut buf = vec![0u8; size];
+    let mut off = 0usize;
+    while off < size {
+        let n = unsafe { libc::read(fd.0, buf[off..].as_mut_ptr().cast(), size - off) };
+        if n <= 0 { return Err("short private property read"); }
+        off += n as usize;
+    }
+    String::from_utf8(buf).map_err(|_| "invalid private property text")
+}
+
+/// Commit a complete, validated settings snapshot via same-directory atomic
+/// rename. Old contents survive a failed create/write/fsync. The containing
+/// directory must be explicitly provisioned and 0700; file stays 0600.
+fn write_props_file(path: &str, props: &[Prop]) -> Result<(), (&'static str, bool)> {
+    let body = serialize_props_file(props);
+    if body.len() > MAX_PROPS_FILE_BYTES { return Err(("oversized serialized properties", false)); }
+    let (dir, name) = private_dir(path).map_err(|e| (e, false))?;
+    let c_name = format!("{name}\0");
+    let old = unsafe { libc::openat(dir.0, c_name.as_ptr().cast(), libc::O_RDONLY | libc::O_CLOEXEC | libc::O_NOFOLLOW | libc::O_NONBLOCK) };
+    if old >= 0 {
+        let old = OwnedFd(old);
+        validate_private_file(old.0).map_err(|e| (e, false))?;
+    } else if unsafe { *libc::__errno_location() } != libc::ENOENT {
+        return Err(("invalid existing private property file", false));
+    }
+    // O_EXCL within a private parent prevents temp collision/race clobbers.
+    // A stale file causes a safe error, not truncation or overwrite.
+    let tmp = format!(".{name}.{}.tmp\0", unsafe { libc::getpid() });
+    let raw = unsafe { libc::openat(dir.0, tmp.as_ptr().cast(),
+        libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC, 0o600) };
+    if raw < 0 { return Err(("private temporary property file unavailable", false)); }
+    let tmp_fd = OwnedFd(raw);
+    let mut committed = false;
+    let result: Result<(), &'static str> = (|| {
+        let mut off = 0usize;
+        let bytes = body.as_bytes();
+        while off < bytes.len() {
+            let n = unsafe { libc::write(tmp_fd.0, bytes[off..].as_ptr().cast(), bytes.len() - off) };
+            if n <= 0 { return Err("private property write failed"); }
+            off += n as usize;
+        }
+        if unsafe { libc::fsync(tmp_fd.0) } != 0 { return Err("private property sync failed"); }
+        if unsafe { libc::renameat(dir.0, tmp.as_ptr().cast(), dir.0, c_name.as_ptr().cast()) } != 0 {
+            return Err("private property rename failed");
+        }
+        committed = true;
+        if unsafe { libc::fsync(dir.0) } != 0 { return Err("private directory sync failed"); }
+        Ok(())
+    })();
+    if result.is_err() {
+        unsafe { libc::unlinkat(dir.0, tmp.as_ptr().cast(), 0); }
+    }
+    result.map_err(|err| (err, committed))
 }
 
 fn read_file_text(path: &str) -> Result<String, &'static str> {
@@ -439,6 +539,85 @@ mod tests {
         assert!(parse_props_file(&std::format!("mode\tenum\t{too_many_enum}\tv0\n")).is_err());
         assert!(parse_props_file(&std::format!("note\tstring\t0:256\t{}\n", "x".repeat(257))).is_err());
         assert!(parse_props_file("bad\tstring\t0:256\tab\0cd\n").is_err());
+    }
+
+    fn private_fixture() -> (std::path::PathBuf, std::path::PathBuf) {
+        use std::os::unix::fs::PermissionsExt;
+        let id = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let dir = std::env::temp_dir().join(std::format!("catplay-atomic-props-{}-{id}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let file = dir.join("props.tsv");
+        (dir, file)
+    }
+
+    #[test]
+    fn private_props_roundtrip_and_atomic_failure_preserves_old_value() {
+        let (dir, file) = private_fixture();
+        let path = file.to_str().unwrap();
+        let old = parse_props_file("mode\tenum\tauto,manual\tauto\n").unwrap();
+        super::write_props_file(path, &old).unwrap();
+        assert_eq!(super::read_private_props_file(path).unwrap(), serialize_props_file(&old));
+        let newer = parse_props_file("mode\tenum\tauto,manual\tmanual\n").unwrap();
+        // Simulate a half-completed prior writer: O_EXCL must not overwrite it.
+        let tmp = dir.join(std::format!(".props.tsv.{}.tmp", std::process::id()));
+        std::fs::write(&tmp, "partial").unwrap();
+        assert!(super::write_props_file(path, &newer).is_err());
+        assert_eq!(super::read_private_props_file(path).unwrap(), serialize_props_file(&old));
+        assert_eq!(std::fs::read(&tmp).unwrap(), b"partial");
+        std::fs::remove_file(tmp).unwrap();
+        super::write_props_file(path, &newer).unwrap();
+        assert_eq!(super::read_private_props_file(path).unwrap(), serialize_props_file(&newer));
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn private_props_deny_symlinks_hardlinks_and_bad_permissions() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let (dir, file) = private_fixture();
+        let path = file.to_str().unwrap();
+        let values = parse_props_file("flag\tbool\t-\ttrue\n").unwrap();
+        let target = dir.join("victim");
+        std::fs::write(&target, "unchanged").unwrap();
+        symlink(&target, &file).unwrap();
+        assert!(super::write_props_file(path, &values).is_err());
+        assert!(super::read_private_props_file(path).is_err());
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "unchanged");
+        std::fs::remove_file(&file).unwrap();
+        super::write_props_file(path, &values).unwrap();
+        let hard = dir.join("hardlink");
+        std::fs::hard_link(&file, &hard).unwrap();
+        assert!(super::read_private_props_file(path).is_err());
+        assert!(super::write_props_file(path, &values).is_err());
+        std::fs::remove_file(hard).unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(super::read_private_props_file(path).is_err());
+        assert!(super::write_props_file(path, &values).is_err());
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o750)).unwrap();
+        assert!(super::read_private_props_file(path).is_err());
+        assert!(super::write_props_file(path, &values).is_err());
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn private_props_require_provisioned_non_symlink_directory() {
+        use std::os::unix::fs::symlink;
+        let (dir, file) = private_fixture();
+        let root = dir.parent().unwrap();
+        let link = root.join(std::format!("catplay-props-dirlink-{}-{}", std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        symlink(&dir, &link).unwrap();
+        let linked = link.join("props.tsv");
+        let values = parse_props_file("flag\tbool\t-\ttrue\n").unwrap();
+        assert!(super::write_props_file(linked.to_str().unwrap(), &values).is_err());
+        assert!(super::read_private_props_file(linked.to_str().unwrap()).is_err());
+        std::fs::remove_file(link).unwrap();
+        assert!(super::write_props_file(file.to_str().unwrap(), &values).is_ok());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

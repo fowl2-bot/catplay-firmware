@@ -91,6 +91,7 @@ fn read_private_snapshot(
     filename: &CStr,
     uid: libc::uid_t,
     now: Option<i64>,
+    boot_elapsed_ms: Option<u64>,
     max_bytes: usize,
 ) -> Result<Vec<u8>, ()> {
     let parent = OwnedFd(unsafe {
@@ -134,6 +135,20 @@ fn read_private_snapshot(
         if !(-FUTURE_SLOP_SECS..=MAX_AGE_SECS).contains(&age) {
             return Err(());
         }
+        if let Some(elapsed_ms) = boot_elapsed_ms {
+            // `now_monotonic_ms` must be CLOCK_BOOTTIME for this host. Reject
+            // files from a previous boot even if they are less than 60s old.
+            // Round boot uptime up to a second, allowing only timestamp
+            // granularity, not a discretionary cross-boot grace period.
+            let elapsed_secs = i64::try_from(elapsed_ms.div_ceil(1000)).map_err(|_| ())?;
+            let boot_epoch = now_ts.checked_sub(elapsed_secs).ok_or(())?;
+            if before.st_mtime < boot_epoch {
+                return Err(());
+            }
+        }
+    } else if boot_elapsed_ms.is_some() {
+        // A boot boundary without wall-clock time cannot be validated.
+        return Err(());
     }
 
     let mut buf = alloc::vec![0u8; before.st_size as usize];
@@ -427,10 +442,10 @@ pub(super) fn validate_headunit_json(raw: &[u8], now: i64) -> Result<(), ()> {
     {
         return Err(());
     }
-    let observed = parse_rfc3339(&doc.car_observed_at)?;
-    if observed > now.saturating_add(FUTURE_SLOP_SECS) {
-        return Err(());
-    }
+    // Historical handshakes are not current-boot diagnostic snapshots.
+    // The exporter must publish an active-session heartbeat or this route
+    // goes unavailable rather than presenting old car capabilities as live.
+    check_freshness(&doc.car_observed_at, now)?;
     for display in &doc.displays {
         if !display.width_px.present
             || !display.height_px.present
@@ -1186,7 +1201,41 @@ fn load_bytes_or_snapshot(
         return Ok(raw.to_vec());
     }
     let dir = ctx.snapshot_dir.ok_or(())?;
-    read_private_snapshot(dir, filename, ctx.expected_uid, mtime_now, max_bytes)
+    read_private_snapshot(dir, filename, ctx.expected_uid, mtime_now, None, max_bytes)
+}
+
+/// Active producer snapshots require both freshness and same-boot origin.
+/// An in-memory payload is trusted only as far as its caller's live context;
+/// production has not wired that producer and therefore remains disabled.
+fn load_active_snapshot(
+    inline: Option<&[u8]>,
+    ctx: &DeviceToolsContext<'_>,
+    filename: &CStr,
+    max_bytes: usize,
+) -> Result<Vec<u8>, ()> {
+    if let Some(raw) = inline {
+        return Ok(raw.to_vec());
+    }
+    let dir = ctx.snapshot_dir.ok_or(())?;
+    read_private_snapshot(
+        dir,
+        filename,
+        ctx.expected_uid,
+        Some(ctx.now_unix),
+        Some(ctx.now_monotonic_ms),
+        max_bytes,
+    )
+}
+
+fn validate_events_current_boot(raw: &[u8], boot_elapsed_ms: u64) -> Result<(), ()> {
+    validate_events_json(raw)?;
+    let doc: EventsDocument = serde_json::from_slice(raw).map_err(|_| ())?;
+    // A previous boot's high uptime or a future producer timestamp is not
+    // a live event for the currently running firmware instance.
+    if doc.events.iter().any(|event| event.uptime_ms > boot_elapsed_ms) {
+        return Err(());
+    }
+    Ok(())
 }
 
 fn handle_action_post(
@@ -1270,9 +1319,9 @@ pub(super) fn route(
         let bytes = if let Some(ring) = ctx.event_ring {
             ring.to_json_bytes().ok()
         } else {
-            load_bytes_or_snapshot(None, ctx, c"events-v1.json", None, MAX_EVENTS_BYTES).ok()
+            load_active_snapshot(None, ctx, c"events-v1.json", MAX_EVENTS_BYTES).ok()
         };
-        return Some(match bytes.filter(|b| validate_events_json(b).is_ok()) {
+        return Some(match bytes.filter(|b| validate_events_current_boot(b, ctx.now_monotonic_ms).is_ok()) {
             Some(valid) => ok_json_bytes(valid),
             None => RouteResponse::json("503 Service Unavailable", b"{\"error\":\"unavailable\"}"),
         });
@@ -1288,11 +1337,10 @@ pub(super) fn route(
                 b"{\"error\":\"unavailable\"}",
             ));
         };
-        let bytes = load_bytes_or_snapshot(
+        let bytes = load_active_snapshot(
             ctx.headunit_json,
             ctx,
             c"headunit-v1.json",
-            None,
             MAX_HEADUNIT_BYTES,
         )
         .ok();
@@ -1404,6 +1452,14 @@ mod tests {
     use crate::web::{parse_http_request, route_request, route_request_with_tools};
     use std::os::unix::fs::{PermissionsExt, symlink};
     use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::{Duration, SystemTime};
+
+    fn set_mtime(path: &std::path::Path, secs: i64) {
+        std::fs::File::open(path)
+            .unwrap()
+            .set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(secs as u64))
+            .unwrap();
+    }
 
     const NOW_STR: &str = "2026-11-23T09:00:00Z";
 
@@ -1504,6 +1560,13 @@ mod tests {
         assert_eq!(resp.code, "200 OK");
         assert_eq!(resp.body.as_ref(), json_bytes.as_slice());
 
+        // A stale in-memory ring from a previous, longer-running boot cannot
+        // claim its event monotonic uptime occurred during this new boot.
+        ctx.now_monotonic_ms = 1_000;
+        assert_eq!(route_request_with_tools(&req, Some(&mut ctx)).code, "503 Service Unavailable");
+        ctx.now_monotonic_ms = 50_000;
+        assert_eq!(route_request_with_tools(&req, Some(&mut ctx)).code, "200 OK");
+
         // Reject unknown fields, non-monotonic uptime, non-increasing seq, oversize.
         let bad_unknown = br#"{"schema_version":1,"truncated":false,"events":[{"seq":1,"uptime_ms":10,"source":"usb","state":"connected","reason":"none","mac":"aa:bb"}]}"#;
         assert!(validate_events_json(bad_unknown).is_err());
@@ -1518,11 +1581,26 @@ mod tests {
         let file = dir.join("events-v1.json");
         std::fs::write(&file, &json_bytes).unwrap();
         std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+        set_mtime(&file, now_unix() - 2);
         let cdir = std::ffi::CString::new(dir.to_str().unwrap()).unwrap();
         let mut fctx = base_ctx();
         fctx.snapshot_dir = Some(&cdir);
         let fresp = route_request_with_tools(&req, Some(&mut fctx));
         assert_eq!(fresp.code, "200 OK");
+
+        // The same secure file must not be accepted after producer death,
+        // device reboot, future-mtime tampering, or uptime reset.
+        set_mtime(&file, now_unix() - 61);
+        assert_eq!(route_request_with_tools(&req, Some(&mut fctx)).code, "503 Service Unavailable");
+        set_mtime(&file, now_unix() - 55); // within TTL but from before this boot (50s)
+        assert_eq!(route_request_with_tools(&req, Some(&mut fctx)).code, "503 Service Unavailable");
+        set_mtime(&file, now_unix() + 6);
+        assert_eq!(route_request_with_tools(&req, Some(&mut fctx)).code, "503 Service Unavailable");
+        set_mtime(&file, now_unix() - 2);
+        fctx.now_monotonic_ms = 50; // old snapshot from previous boot
+        assert_eq!(route_request_with_tools(&req, Some(&mut fctx)).code, "503 Service Unavailable");
+        fctx.now_monotonic_ms = 50_000;
+        assert_eq!(route_request_with_tools(&req, Some(&mut fctx)).code, "200 OK");
 
         let victim = dir.join("victim.json");
         std::fs::rename(&file, &victim).unwrap();
@@ -1534,7 +1612,7 @@ mod tests {
 
     #[test]
     fn headunit_dto_validates_strict_schema_and_rejects_identifiers_or_absent_nullables() {
-        let valid = br#"{"schema_version":1,"car_observed_at":"2026-11-23T07:00:00Z","displays":[{"width_px":800,"height_px":480,"max_fps":60,"input":{"knob":true,"low_fidelity_touch":false,"high_fidelity_touch":true,"touchpad":false,"primary_input_device":"touch_screen"}}],"displays_truncated":false,"hid_devices_count":3,"hid_devices_truncated":false,"car_enabled":{"alt_screen":true,"hevc":false,"view_areas":true,"corner_masks":false,"vehicle_state_protocol":true,"session_management":false},"phone_negotiated":null}"#;
+        let valid = br#"{"schema_version":1,"car_observed_at":"2026-11-23T08:59:30Z","displays":[{"width_px":800,"height_px":480,"max_fps":60,"input":{"knob":true,"low_fidelity_touch":false,"high_fidelity_touch":true,"touchpad":false,"primary_input_device":"touch_screen"}}],"displays_truncated":false,"hid_devices_count":3,"hid_devices_truncated":false,"car_enabled":{"alt_screen":true,"hevc":false,"view_areas":true,"corner_masks":false,"vehicle_state_protocol":true,"session_management":false},"phone_negotiated":null}"#;
         assert!(validate_headunit_json(valid, now_unix()).is_ok());
 
         let mut ctx = base_ctx();
@@ -1544,8 +1622,35 @@ mod tests {
         assert_eq!(route_request_with_tools(&req, Some(&mut ctx)).code, "200 OK");
 
         // Future timestamp rejected.
-        let future = std::str::from_utf8(valid).unwrap().replace("2026-11-23T07:00:00Z", "2026-11-23T09:00:10Z");
+        let future = std::str::from_utf8(valid).unwrap().replace("2026-11-23T08:59:30Z", "2026-11-23T09:00:10Z");
         assert!(validate_headunit_json(future.as_bytes(), now_unix()).is_err());
+
+        // A valid historical handshake is NOT current live car context.
+        let old = std::str::from_utf8(valid).unwrap().replace(
+            "2026-11-23T08:59:30Z", "2026-11-23T08:58:00Z"
+        );
+        assert!(validate_headunit_json(old.as_bytes(), now_unix()).is_err());
+
+        // An old or cross-reboot file with otherwise-valid current JSON
+        // must never serve head-unit metadata as active.
+        let dir = temp_private_dir("headunit-freshness");
+        let file = dir.join("headunit-v1.json");
+        std::fs::write(&file, valid).unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let cdir = std::ffi::CString::new(dir.to_str().unwrap()).unwrap();
+        let mut file_ctx = base_ctx();
+        file_ctx.snapshot_dir = Some(&cdir);
+        set_mtime(&file, now_unix() - 2);
+        assert_eq!(route_request_with_tools(&req, Some(&mut file_ctx)).code, "200 OK");
+        for age_secs in [61, 55] {
+            set_mtime(&file, now_unix() - age_secs);
+            assert_eq!(route_request_with_tools(&req, Some(&mut file_ctx)).code,
+                       "503 Service Unavailable");
+        }
+        set_mtime(&file, now_unix() + 6);
+        assert_eq!(route_request_with_tools(&req, Some(&mut file_ctx)).code,
+                   "503 Service Unavailable");
+        std::fs::remove_dir_all(dir).unwrap();
 
         // Missing required nullable fields rejected.
         for omitted in [

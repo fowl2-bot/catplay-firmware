@@ -1,9 +1,10 @@
 extern crate alloc;
 extern crate libc;
 
-use alloc::{format, vec::Vec};
+use alloc::{borrow::Cow, format, vec::Vec};
 use core::mem::{MaybeUninit, size_of};
 
+mod assets;
 mod props;
 mod status;
 
@@ -36,6 +37,7 @@ struct HttpRequest<'a> {
     path: &'a str,
     body: &'a [u8],
     host: &'a str,
+    accept_encoding: Option<&'a str>,
 }
 
 impl WebServer {
@@ -141,8 +143,8 @@ impl WebServer {
             let _ = write_response(cfd, "403 Forbidden", "application/json; charset=utf-8", b"{\"error\":\"forbidden\"}");
             return;
         }
-        let (code, kind, body) = route_request(&req);
-        let _ = write_response(cfd, code, kind, &body);
+        let response = route_request(&req);
+        let _ = write_response_internal(cfd, &response);
     }
 }
 
@@ -155,6 +157,7 @@ struct HeaderFields<'a> {
     path: &'a str,
     host: &'a str,
     content_length: Option<usize>,
+    accept_encoding: Option<&'a str>,
 }
 
 fn parse_headers(raw: &[u8]) -> Option<HeaderFields<'_>> {
@@ -174,6 +177,7 @@ fn parse_headers(raw: &[u8]) -> Option<HeaderFields<'_>> {
     }) { return None; }
     let mut host = None;
     let mut content_length = None;
+    let mut accept_encoding = None;
     for line in lines {
         if line.is_empty() || line.starts_with(' ') || line.starts_with('\t') { return None; }
         let (name, value) = line.split_once(':')?;
@@ -192,12 +196,14 @@ fn parse_headers(raw: &[u8]) -> Option<HeaderFields<'_>> {
             let parsed = value.parse::<usize>().ok()?;
             if parsed > MAX_BODY { return None; }
             content_length = Some(parsed);
+        } else if name.eq_ignore_ascii_case("accept-encoding") {
+            if accept_encoding.replace(value).is_some() { return None; }
         } else if name.eq_ignore_ascii_case("transfer-encoding") { return None; }
     }
     let host = host?;
     if method == "PUT" && content_length.is_none() { return None; }
     if method != "PUT" && content_length.unwrap_or(0) != 0 { return None; }
-    Some(HeaderFields { method, path, host, content_length })
+    Some(HeaderFields { method, path, host, content_length, accept_encoding })
 }
 
 fn monotonic_ms() -> Option<i64> {
@@ -247,7 +253,7 @@ fn parse_http_request(buf: &[u8]) -> Option<HttpRequest<'_>> {
     let header = parse_headers(&buf[..header_end])?;
     let body = &buf[header_end + 4..];
     if body.len() != header.content_length.unwrap_or(0) { return None; }
-    Some(HttpRequest { method: header.method, path: header.path, body, host: header.host })
+    Some(HttpRequest { method: header.method, path: header.path, body, host: header.host, accept_encoding: header.accept_encoding })
 }
 
 /// The local IPv4 socket address, not an arbitrary user-supplied DNS name,
@@ -265,28 +271,55 @@ fn host_matches_local_socket(fd: libc::c_int, host: &str) -> bool {
     host == expected
 }
 
-/// This opt-in firmware server has NO vetted administrator enrollment or TLS.
-/// Therefore no property values or write operations are exposed, even to an
-/// apparently local client. A future authenticated implementation must add
-/// server-side credentials, typed validation, Origin/CSRF, and secure transport.
-fn route_request(req: &HttpRequest<'_>) -> (&'static str, &'static str, Vec<u8>) {
-    let json = "application/json; charset=utf-8";
+/// Firmware-resident static assets are borrowed directly (zero heap copy).
+/// The redacted IPC JSON snapshot is the sole owned response buffer.
+struct RouteResponse {
+    code: &'static str,
+    mime: &'static str,
+    body: Cow<'static, [u8]>,
+    content_encoding: Option<&'static str>,
+    is_static_asset: bool,
+    is_html: bool,
+}
+
+impl RouteResponse {
+    fn json(code: &'static str, body: &'static [u8]) -> Self {
+        Self { code, mime: "application/json; charset=utf-8", body: Cow::Borrowed(body),
+               content_encoding: None, is_static_asset: false, is_html: false }
+    }
+}
+
+/// Serving read-only admin HTML is NOT administrator authentication. Legacy
+/// properties remain denied by default until credentials + secure transport.
+fn route_request(req: &HttpRequest<'_>) -> RouteResponse {
     if req.path == "/api/v1/status" {
         if req.method != "GET" {
-            return ("405 Method Not Allowed", json, b"{\"error\":\"method_not_allowed\"}".to_vec());
+            return RouteResponse::json("405 Method Not Allowed", b"{\"error\":\"method_not_allowed\"}");
         }
         return match status::read_status() {
-            Ok(bytes) => ("200 OK", json, bytes),
-            Err(()) => ("503 Service Unavailable", json, b"{\"error\":\"unavailable\"}".to_vec()),
+            Ok(body) => RouteResponse {
+                code: "200 OK", mime: "application/json; charset=utf-8", body: Cow::Owned(body),
+                content_encoding: None, is_static_asset: false, is_html: false,
+            },
+            Err(()) => RouteResponse::json("503 Service Unavailable", b"{\"error\":\"unavailable\"}"),
         };
     }
     if req.path == "/props" || req.path.starts_with("/prop/") {
-        return ("403 Forbidden", json, b"{\"error\":\"forbidden\"}".to_vec());
+        return RouteResponse::json("403 Forbidden", b"{\"error\":\"forbidden\"}");
     }
-    if req.method == "GET" && req.path == "/" {
-        return ("200 OK", "text/html; charset=utf-8", GUI_HTML.as_bytes().to_vec());
+    if let Some(selection) = assets::select(req.path, req.accept_encoding) {
+        if req.method != "GET" {
+            return RouteResponse::json("405 Method Not Allowed", b"{\"error\":\"method_not_allowed\"}");
+        }
+        return match selection {
+            Ok(asset) => RouteResponse {
+                code: "200 OK", mime: asset.mime, body: Cow::Borrowed(asset.bytes),
+                content_encoding: asset.encoding, is_static_asset: true, is_html: asset.is_html,
+            },
+            Err(()) => RouteResponse::json("406 Not Acceptable", b"{\"error\":\"not_acceptable\"}"),
+        };
     }
-    ("404 Not Found", json, b"{\"error\":\"not_found\"}".to_vec())
+    RouteResponse::json("404 Not Found", b"{\"error\":\"not_found\"}")
 }
 
 fn find_header_terminator(buf: &[u8]) -> Option<usize> {
@@ -321,31 +354,44 @@ fn write_all(fd: libc::c_int, data: &[u8]) -> Result<(), Errno> {
     Ok(())
 }
 
-fn write_response(fd: libc::c_int, status: &str, content_type: &str, body: &[u8]) -> Result<(), Errno> {
-    let allow = if status.starts_with("405 ") { "Allow: GET\r\n" } else { "" };
+fn write_response_internal(fd: libc::c_int, resp: &RouteResponse) -> Result<(), Errno> {
+    let vary = if resp.is_static_asset { "Vary: Accept-Encoding\r\n" } else { "" };
+    let encoding = match resp.content_encoding {
+        Some("br") => "Content-Encoding: br\r\n",
+        Some("gzip") => "Content-Encoding: gzip\r\n",
+        _ => "",
+    };
+    // The mobile-first page needs same-origin module JS and inline styles.
+    // No inline JS, eval, remote connections, forms, frames or plugins.
+    let csp = if resp.is_html {
+        "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src 'self'; img-src 'none'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'"
+    } else {
+        "default-src 'none'; base-uri 'none'; frame-ancestors 'none'"
+    };
+    let allow = if resp.code.starts_with("405 ") { "Allow: GET\r\n" } else { "" };
+    // Cache only the content-hashed immutable JS: HTML and status can change,
+    // must be revalidated, and must never be accidentally reused as stale UI.
+    let cache = if resp.is_static_asset && !resp.is_html {
+        "public, max-age=31536000, immutable"
+    } else { "no-store" };
     let header = format!(
-        "HTTP/1.1 {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nContent-Security-Policy: default-src 'none'; base-uri 'none'; frame-ancestors 'none'\r\n{}Connection: close\r\n\r\n",
-        status,
-        content_type,
-        body.len(),
-        allow
+        "HTTP/1.1 {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nCache-Control: {}\r\nX-Content-Type-Options: nosniff\r\nContent-Security-Policy: {}\r\n{}{}{}Connection: close\r\n\r\n",
+        resp.code, resp.mime, resp.body.len(), cache, csp, allow, vary, encoding,
     );
     write_all(fd, header.as_bytes())?;
-    write_all(fd, body)
+    write_all(fd, resp.body.as_ref())
 }
 
-const GUI_HTML: &str = r#"<!doctype html>
-<html lang="en"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>CatPlay Diagnostics</title></head>
-<body><h1>CatPlay Diagnostics</h1>
-<p>Read-only status endpoint: /api/v1/status</p>
-<p>Property settings are unavailable until secure device-administrator enrollment and encrypted transport are verified.</p>
-</body></html>"#;
+fn write_response(fd: libc::c_int, status: &'static str, content_type: &'static str, body: &'static [u8]) -> Result<(), Errno> {
+    let resp = RouteResponse { code: status, mime: content_type, body: Cow::Borrowed(body),
+        content_encoding: None, is_static_asset: false, is_html: false };
+    write_response_internal(fd, &resp)
+}
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_http_request, read_request, route_request, write_response};
+    use super::{parse_http_request, read_request, route_request, write_response, write_response_internal};
+    use std::borrow::Cow;
     use std::{io::{Read, Write}, os::{fd::AsRawFd, unix::net::UnixStream}, vec::Vec};
 
     fn get(path: &str) -> Vec<u8> {
@@ -370,22 +416,25 @@ mod tests {
             b"PUT /prop/volume HTTP/1.1\r\nHost: 192.168.50.2:8080\r\nOrigin: http://192.168.50.2:8080\r\nX-Admin-Token: fake\r\nContent-Length: 2\r\n\r\n42".to_vec(),
         ] {
             let parsed = parse_http_request(&request).expect("valid HTTP fixture");
-            let (code, typ, body) = route_request(&parsed);
-            assert_eq!(code, "403 Forbidden");
-            assert_eq!(typ, "application/json; charset=utf-8");
-            assert_eq!(body, b"{\"error\":\"forbidden\"}");
+            let response = route_request(&parsed);
+            assert_eq!(response.code, "403 Forbidden");
+            assert_eq!(response.mime, "application/json; charset=utf-8");
+            assert_eq!(response.body.as_ref(), b"{\"error\":\"forbidden\"}");
         }
     }
 
     #[test]
     fn status_is_only_get_and_homepage_has_no_write_ui() {
         let post = b"POST /api/v1/status HTTP/1.1\r\nHost: 192.168.50.2:8080\r\n\r\n";
-        assert_eq!(route_request(&parse_http_request(post).unwrap()).0, "405 Method Not Allowed");
+        assert_eq!(route_request(&parse_http_request(post).unwrap()).code, "405 Method Not Allowed");
         let home = get("/");
-        let (_, kind, body) = route_request(&parse_http_request(&home).unwrap());
-        assert!(kind.starts_with("text/html"));
-        let html = core::str::from_utf8(&body).unwrap();
-        assert!(html.contains("unavailable until secure"));
+        let response = route_request(&parse_http_request(&home).unwrap());
+        assert!(response.mime.starts_with("text/html"));
+        assert!(response.is_static_asset && response.is_html);
+        assert!(matches!(response.body, Cow::Borrowed(_)));
+        let html = core::str::from_utf8(response.body.as_ref()).unwrap();
+        assert!(html.contains("CatPlay"));
+        assert!(html.contains("./assets/admin-C3KPgVqj.js"));
         assert!(!html.contains("innerHTML"));
         assert!(!html.contains("PUT /prop/"));
     }
@@ -410,6 +459,48 @@ mod tests {
         ];
         for &raw in bad {
             assert!(parse_http_request(raw).is_none(), "unexpected accept: {:?}", raw);
+        }
+    }
+
+    #[test]
+    fn duplicate_accept_encoding_is_rejected_at_parser() {
+        assert!(parse_http_request(b"GET / HTTP/1.1\r\nHost: local\r\nAccept-Encoding: br\r\nAccept-Encoding: gzip\r\n\r\n").is_none());
+    }
+
+    #[test]
+    fn static_asset_socketpair_headers_body_and_policy() {
+        for (path, accept, encoding, mime, body) in [
+            ("/", "gzip, deflate", Some("gzip"), "text/html; charset=utf-8", super::assets::select("/", Some("gzip")).unwrap().unwrap().bytes),
+            ("/assets/admin-C3KPgVqj.js", "br;q=1,gzip;q=0.4", Some("br"), "text/javascript; charset=utf-8", super::assets::select("/assets/admin-C3KPgVqj.js", Some("br")).unwrap().unwrap().bytes),
+        ] {
+            let raw = std::format!("GET {path} HTTP/1.1\r\nHost: 192.168.50.2:8080\r\nAccept-Encoding: {accept}\r\n\r\n");
+            let req = parse_http_request(raw.as_bytes()).unwrap();
+            let response = route_request(&req);
+            assert_eq!(response.code, "200 OK");
+            assert_eq!(response.mime, mime);
+            assert_eq!(response.content_encoding, encoding);
+            assert!(matches!(response.body, Cow::Borrowed(_)));
+            assert_eq!(response.body.as_ref(), body);
+            let (out, mut client) = UnixStream::pair().unwrap();
+            write_response_internal(out.as_raw_fd(), &response).unwrap();
+            out.shutdown(std::net::Shutdown::Write).unwrap();
+            let mut full = Vec::new();
+            client.read_to_end(&mut full).unwrap();
+            let sep = full.windows(4).position(|v| v == b"\r\n\r\n").unwrap();
+            let headers = std::str::from_utf8(&full[..sep]).unwrap();
+            assert!(headers.contains("Vary: Accept-Encoding\r\n"));
+            assert!(headers.contains(&std::format!("Content-Encoding: {}\r\n", encoding.unwrap())));
+            assert!(headers.contains(&std::format!("Content-Length: {}\r\n", body.len())));
+            assert!(headers.contains(&std::format!("Content-Type: {}\r\n", mime)));
+            assert!(headers.contains("X-Content-Type-Options: nosniff"));
+            if path == "/" {
+                assert!(headers.contains("Cache-Control: no-store"));
+                assert!(headers.contains("script-src 'self'; style-src 'unsafe-inline'; connect-src 'self'"));
+            } else {
+                assert!(headers.contains("Cache-Control: public, max-age=31536000, immutable"));
+                assert!(headers.contains("default-src 'none'; base-uri"));
+            }
+            assert_eq!(&full[sep+4..], body);
         }
     }
 

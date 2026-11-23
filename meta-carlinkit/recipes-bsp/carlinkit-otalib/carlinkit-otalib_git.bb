@@ -62,6 +62,15 @@ SRC_URI += "\
     \
     file://src/web/mod.rs \
     file://src/web/props.rs \
+    file://src/web/status.rs \
+    file://src/web/assets.rs \
+    file://src/web/assets/asset-manifest.json \
+    file://src/web/assets/admin.html \
+    file://src/web/assets/admin.html.br \
+    file://src/web/assets/admin.html.gz \
+    file://src/web/assets/assets/admin-C3KPgVqj.js \
+    file://src/web/assets/assets/admin-C3KPgVqj.js.br \
+    file://src/web/assets/assets/admin-C3KPgVqj.js.gz \
     \
     file://build.rs \
     file://Cargo.toml \

@@ -1,0 +1,35 @@
+{
+  "version": 1,
+  "assets": {
+    "/admin.html": {
+      "mime": "text/html; charset=utf-8",
+      "identity": {
+        "size": 8335,
+        "sha256": "6856a22957b789e5866ce1ed4b053e38798b9502f2682b4d330eafac87fc0243"
+      },
+      "br": {
+        "size": 2324,
+        "sha256": "c07bfded403ba89721c3713c25474c08709ba194665f9370ccbe8157a0a8dd63"
+      },
+      "gzip": {
+        "size": 2883,
+        "sha256": "ae0b053d35d7eebdb4bd217dc7c5038d8aaee73b84feeeb6fd74a4deaa9d7176"
+      }
+    },
+    "/assets/admin-C3KPgVqj.js": {
+      "mime": "text/javascript; charset=utf-8",
+      "identity": {
+        "size": 18476,
+        "sha256": "095639581b879961df264a6cb28d1fd7efeb570fc85432dec78748e73579376d"
+      },
+      "br": {
+        "size": 5690,
+        "sha256": "5ee036303dcf1f34170d264b91612fc41f85fec693b92ba0588e278828900054"
+      },
+      "gzip": {
+        "size": 6413,
+        "sha256": "94c3387b59d8456c73c7965c8aa5c15a2e8ff8132a7db704c6c6c1840d2f1bf3"
+      }
+    }
+  }
+}

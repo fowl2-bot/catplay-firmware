@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src 'self'; img-src 'none'; form-action 'none'; base-uri 'none'">
+  <title>CatPlay · Device Admin</title>
+  <style>:root{--lightningcss-light: ;--lightningcss-dark:initial;color-scheme:dark;color:#e5edf8;background:#0e1522;font:16px/1.5 system-ui,-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif}*{box-sizing:border-box}html{scroll-behavior:smooth;scroll-padding-top:80px}body{min-width:0;margin:0}main{width:100%;max-width:1080px;padding:20px max(14px,env(safe-area-inset-right)) max(44px,env(safe-area-inset-bottom)) max(14px,env(safe-area-inset-left));margin:0 auto}h1{letter-spacing:-.03em;margin:4px 0 6px;font-size:clamp(28px,7vw,38px);line-height:1.2}h2{margin:0;font-size:clamp(19px,5vw,22px);line-height:1.25}h3{margin:0 0 10px;font-size:16px}p{color:#afc2d5}a{color:inherit}header{flex-direction:column;gap:12px;margin-bottom:18px;display:flex}.eyebrow{color:#a7c7e6;text-transform:uppercase;letter-spacing:.13em;font-size:12px;font-weight:700}.subtitle{margin:0}.tag{color:#dce9f4;border:1px solid #344963;border-radius:99px;align-self:flex-start;padding:7px 12px;font-size:12px}.skip-link{z-index:30;color:#0e1522;background:#e5edf8;border-radius:8px;padding:10px;position:absolute;top:-100px;left:12px}.skip-link:focus{top:12px}.section-nav{overscroll-behavior-x:contain;scroll-snap-type:x proximity;z-index:10;padding:8px max(14px,env(safe-area-inset-left)) 10px;scrollbar-width:thin;background:#0e1522;border-bottom:1px solid #33445c;gap:8px;margin:0 -14px 16px;display:flex;position:sticky;top:0;overflow-x:auto}.section-nav a{white-space:nowrap;scroll-snap-align:start;background:#23324a;border:1px solid #465b74;border-radius:99px;flex:none;justify-content:center;align-items:center;min-height:44px;padding:8px 15px;font-size:14px;font-weight:650;text-decoration:none;display:flex}.section-nav a:active{background:#354e6e}.panel,.summary-item{background:#182337;border:1px solid #33445c;border-radius:15px;min-width:0;padding:16px}.panel{margin:14px 0;scroll-margin-top:82px}.section-head{flex-wrap:wrap;justify-content:space-between;align-items:center;gap:10px;display:flex}.section-head button{margin-left:auto}.message{color:#b8cada;overflow-wrap:anywhere;margin:10px 0 16px;font-size:14px}.summary,.panels{grid-template-columns:minmax(0,1fr);gap:12px;margin:14px 0;display:grid}.summary-item strong{overflow-wrap:anywhere;margin-top:4px;font-size:22px;display:block}.micro{color:#b5c9db;overflow-wrap:anywhere;font-size:13px}.metric{overflow-wrap:anywhere;border-top:1px solid #354861;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:12px;padding:10px 0;display:grid}.metric-label{color:#bdcbd9;min-width:0}.value{text-align:right;overflow-wrap:anywhere;min-width:0;font-weight:650}.value.good{color:#a8d9c0}.value.pending{color:#f1d594}.setting{border-top:1px solid #354861;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:9px;padding:14px 0;display:grid}.setting[hidden]{display:none!important}.setting>.setting-name,.setting>.setting-result{grid-column:1/-1}.setting>input,.setting>select{grid-column:1}.setting>button{grid-column:2}.setting-search{gap:7px;margin:16px 0;display:grid}.setting-search label{color:#bdcbd9;font-size:14px;font-weight:650}.setting-name{overflow-wrap:anywhere;min-width:0;font:14px/1.4 ui-monospace,Menlo,Consolas,monospace;display:block}.setting-result{color:#b8cada;overflow-wrap:anywhere;min-height:1em;font-size:13px}input,select{color:#f5f8fd;background:#101b2d;border:1px solid #60728b;border-radius:9px;width:100%;min-width:0;min-height:44px;padding:10px;font-size:16px}button{color:#e9f2ff;cursor:pointer;touch-action:manipulation;background:#273a54;border:1px solid #879bb3;border-radius:9px;min-height:44px;padding:10px 14px;font-size:15px;font-weight:650}.setting button{width:auto;min-width:80px}button.primary{color:#14243b;background:#d7e9fa;border:0}button:disabled{opacity:.5;cursor:wait}:is(button,input,select,a):focus-visible{outline-offset:2px;outline:3px solid #89baf5}footer{color:#9fb5ca;overflow-wrap:anywhere;padding-top:20px;font-size:13px}@media (width>=600px){main{padding:24px 22px 56px}header{flex-direction:row;justify-content:space-between;align-items:center;gap:16px}.tag{align-self:center}.section-nav{margin-inline:-22px;padding-inline:22px}.summary,.panels{grid-template-columns:repeat(2,minmax(0,1fr))}.setting{grid-template-columns:minmax(110px,1fr) minmax(140px,1.3fr) auto;gap:12px}.setting>.setting-name,.setting>input,.setting>select,.setting>button{grid-column:auto}.setting>.setting-result{grid-column:2/-1}.panel,.summary-item{padding:20px}}@media (prefers-reduced-motion:reduce){html{scroll-behavior:auto}}</style>
+  <script type="module" crossorigin src="./assets/admin-C3KPgVqj.js"></script>
+</head>
+<body>
+  <a class="skip-link" href="#status">Skip to device status</a>
+  <main>
+    <header>
+      <div>
+        <div class="eyebrow">CatPlay · Device management</div>
+        <h1>Admin</h1>
+        <p class="subtitle">Connection diagnostics and settings on this device.</p>
+      </div>
+      <span class="tag">Same-origin interface</span>
+    </header>
+    <nav class="section-nav" aria-label="Admin sections">
+      <a href="#status">Status</a>
+      <a href="#section-settings">Settings</a>
+      <a href="#system">System</a>
+      <a href="#headunit">Head unit</a>
+    </nav>
+    <section id="status" class="panel" aria-labelledby="statusTitle">
+      <div class="section-head"><h2 id="statusTitle">Live status</h2><button id="reloadStatus" type="button">Refresh</button></div>
+      <p id="statusMessage" class="message" role="status" aria-live="polite">Loading status…</p>
+      <div id="report" hidden>
+        <div class="summary">
+          <div class="summary-item"><div class="eyebrow">Engine</div><strong id="availability">Unknown</strong><div class="micro">Runtime source state</div></div>
+          <div class="summary-item"><div class="eyebrow">Freshness</div><strong id="freshness">Unknown</strong><div id="age" class="micro"></div></div>
+        </div>
+        <p class="micro">Captured <span id="captured">—</span> · Last transition <span id="transition">—</span></p>
+        <div id="panels" class="panels"></div>
+      </div>
+    </section>
+    <section id="section-settings" class="panel" aria-labelledby="settingsTitle">
+      <div class="section-head"><h2 id="settingsTitle">Device settings</h2><button id="reloadSettings" type="button">Reload</button></div>
+      <p id="settingsMessage" class="message" role="status" aria-live="polite">Loading settings…</p>
+      <div class="setting-search">
+        <label for="settingsFilter">Find a setting</label>
+        <input id="settingsFilter" type="search" placeholder="Filter by name" autocapitalize="off" autocomplete="off" spellcheck="false" disabled>
+      </div>
+      <div id="settings"></div>
+      <p class="micro">Changes are sent only when you select Save. The firmware determines persistence and whether restart is required.</p>
+    </section>
+    <section id="system" class="panel" aria-labelledby="systemDiagnosticsTitle">
+      <div class="section-head"><h2 id="systemDiagnosticsTitle">System diagnostics</h2><button id="reloadSystemDiagnostics" type="button">Refresh</button></div>
+      <p id="systemDiagnosticsMessage" class="message" role="status" aria-live="polite">Loading system diagnostics…</p>
+      <div id="systemDiagnostics" class="panels"></div>
+    </section>
+    <section id="headunit" class="panel" aria-labelledby="headunitDiagnosticsTitle">
+      <div class="section-head"><h2 id="headunitDiagnosticsTitle">Head-unit capabilities</h2><button id="reloadHeadunitDiagnostics" type="button">Refresh</button></div>
+      <p id="headunitDiagnosticsMessage" class="message" role="status" aria-live="polite">Loading head-unit capabilities…</p>
+      <div id="headunitDiagnostics" class="panels"></div>
+    </section>
+
+    <footer>Settings rely on the firmware’s existing property API. This page does not provide access control or firmware recovery. The status endpoint is optional until implemented.</footer>
+  </main>
+</body>
+</html>

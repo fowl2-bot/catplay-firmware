@@ -15,6 +15,14 @@ pub const PROP_VALUES_PATH: &str = "/tmp/carlinkit-props.tsv";
 
 const BUILTIN_PROP_DEFS: &str = ""; // include_str!("../../props.tsv");
 
+// Defensive limits for legacy property files, independent of the disabled
+// HTTP administrator path. Never allocate from an untrusted st_size unchecked.
+const MAX_PROPS_FILE_BYTES: usize = 32 * 1024;
+const MAX_PROPS: usize = 64;
+const MAX_NAME_BYTES: usize = 64;
+const MAX_VALUE_BYTES: usize = 256;
+const MAX_ENUM_VALUES: usize = 32;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PropType {
     Enum { values: Vec<String> },
@@ -162,7 +170,8 @@ fn same_type(a: &PropType, b: &PropType) -> bool {
 }
 
 fn parse_props_file(input: &str) -> Result<Vec<Prop>, &'static str> {
-    let mut out = Vec::new();
+    if input.len() > MAX_PROPS_FILE_BYTES { return Err("oversized property file"); }
+    let mut out: Vec<Prop> = Vec::new();
 
     for raw_line in input.lines() {
         let line = raw_line.trim();
@@ -171,6 +180,10 @@ fn parse_props_file(input: &str) -> Result<Vec<Prop>, &'static str> {
         }
 
         let prop = parse_line(line)?;
+        if out.len() >= MAX_PROPS { return Err("too many properties"); }
+        if out.iter().any(|known| known.name == prop.name) {
+            return Err("duplicate property name");
+        }
         out.push(prop);
     }
 
@@ -205,6 +218,9 @@ fn parse_type(ty: &str, spec: &str) -> Result<PropType, &'static str> {
                     continue;
                 }
                 validate_token(item)?;
+                if item.len() > MAX_NAME_BYTES || values.len() >= MAX_ENUM_VALUES {
+                    return Err("invalid enum definition");
+                }
                 values.push(item.to_string());
             }
             if values.is_empty() {
@@ -244,7 +260,7 @@ fn parse_range_usize(spec: &str) -> Result<(usize, usize), &'static str> {
     let (min_s, max_s) = parse_range_parts(spec)?;
     let min = min_s.parse::<usize>().map_err(|_| "invalid string range")?;
     let max = max_s.parse::<usize>().map_err(|_| "invalid string range")?;
-    if min > max {
+    if min > max || max > MAX_VALUE_BYTES {
         return Err("invalid string range");
     }
     Ok((min, max))
@@ -258,6 +274,9 @@ fn parse_range_parts(spec: &str) -> Result<(&str, &str), &'static str> {
 }
 
 fn validate_value(ty: &PropType, value: &str) -> Result<String, &'static str> {
+    if value.len() > MAX_VALUE_BYTES || value.chars().any(char::is_control) {
+        return Err("invalid property value");
+    }
     match ty {
         PropType::Enum { values } => {
             if values.iter().any(|x| x == value) {
@@ -290,10 +309,12 @@ fn validate_value(ty: &PropType, value: &str) -> Result<String, &'static str> {
 }
 
 fn validate_name(name: &str) -> Result<(), &'static str> {
-    if name.is_empty() {
-        return Err("empty prop name");
+    if name.is_empty() || name.len() > MAX_NAME_BYTES
+        || !name.as_bytes()[0].is_ascii_alphanumeric()
+        || !name.bytes().all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c)) {
+        return Err("invalid property name");
     }
-    validate_token(name)
+    Ok(())
 }
 
 fn validate_token(value: &str) -> Result<(), &'static str> {
@@ -352,7 +373,8 @@ fn write_props_file(path: &str, props: &[Prop]) -> Result<(), &'static str> {
 fn read_file_text(path: &str) -> Result<String, &'static str> {
     let fd = SmallFd::open_readonly(path)?;
     let st = fd.stat()?;
-    let size = st.st_size.max(0) as usize;
+    let size = usize::try_from(st.st_size).map_err(|_| "invalid property file size")?;
+    if size > MAX_PROPS_FILE_BYTES { return Err("oversized property file"); }
 
     if size == 0 {
         return Ok(String::new());
@@ -403,6 +425,29 @@ mod tests {
         let ty = PropType::Int { min: 0, max: 10 };
         assert!(validate_value(&ty, "-1").is_err());
         assert_eq!(validate_value(&ty, "7").unwrap(), "7");
+    }
+
+    #[test]
+    fn property_definitions_fail_closed_on_duplicates_and_limits() {
+        assert!(parse_props_file("a\tbool\t-\ttrue\na\tbool\t-\tfalse\n").is_err());
+        assert!(parse_props_file(".hidden\tbool\t-\ttrue\n").is_err());
+        assert!(parse_props_file("a/b\tbool\t-\ttrue\n").is_err());
+        assert!(parse_props_file("a\tstring\t0:257\tval\n").is_err());
+        assert!(parse_props_file(&"#".repeat(super::MAX_PROPS_FILE_BYTES + 1)).is_err());
+        assert!(parse_props_file(&(0..=super::MAX_PROPS).map(|i| std::format!("p{i}\tbool\t-\ttrue\n")).collect::<String>()).is_err());
+        let too_many_enum = (0..=super::MAX_ENUM_VALUES).map(|i| std::format!("v{i}")).collect::<Vec<_>>().join(",");
+        assert!(parse_props_file(&std::format!("mode\tenum\t{too_many_enum}\tv0\n")).is_err());
+        assert!(parse_props_file(&std::format!("note\tstring\t0:256\t{}\n", "x".repeat(257))).is_err());
+        assert!(parse_props_file("bad\tstring\t0:256\tab\0cd\n").is_err());
+    }
+
+    #[test]
+    fn oversized_property_file_is_rejected_before_allocation() {
+        let path = std::env::temp_dir().join(std::format!("catplay-props-oversize-{}", std::process::id()));
+        std::fs::write(&path, vec![b'x'; super::MAX_PROPS_FILE_BYTES + 1]).unwrap();
+        let result = super::read_file_text(path.to_str().unwrap());
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(result.unwrap_err(), "oversized property file");
     }
 
     #[test]

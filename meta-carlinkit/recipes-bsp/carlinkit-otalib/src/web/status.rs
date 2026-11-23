@@ -8,7 +8,7 @@
 extern crate alloc;
 use alloc::{string::String, vec::Vec};
 use core::{ffi::CStr, mem::MaybeUninit};
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
 const LIMIT: usize = 16 * 1024;
@@ -22,9 +22,30 @@ impl Drop for Fd {
     }
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(transparent)]
-struct RequiredNullable<T>(Option<T>);
+// Track absent versus explicit null in a single typed serde pass. Avoid
+// building a second dynamic JSON Value tree and its numerous allocations.
+#[derive(Debug)]
+struct RequiredNullable<T> {
+    value: Option<T>,
+    present: bool,
+}
+impl<T> Default for RequiredNullable<T> {
+    fn default() -> Self {
+        Self {
+            value: None,
+            present: false,
+        }
+    }
+}
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for RequiredNullable<T> {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = Option::<T>::deserialize(deserializer)?;
+        Ok(Self {
+            value,
+            present: true,
+        })
+    }
+}
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -73,13 +94,16 @@ enum Origin {
 #[serde(deny_unknown_fields)]
 struct Source {
     availability: Availability,
+    #[serde(default)]
     last_transition_at: RequiredNullable<String>,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Revisions {
+    #[serde(default)]
     engine: RequiredNullable<String>,
+    #[serde(default)]
     firmware: RequiredNullable<String>,
 }
 
@@ -95,9 +119,13 @@ struct Links {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Dimensions {
+    #[serde(default)]
     width_px: RequiredNullable<u32>,
+    #[serde(default)]
     height_px: RequiredNullable<u32>,
+    #[serde(default)]
     max_fps: RequiredNullable<u32>,
+    #[serde(default)]
     dpi: RequiredNullable<u32>,
 }
 
@@ -112,24 +140,33 @@ struct Displays {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Platform {
+    #[serde(default)]
     board_id: RequiredNullable<String>,
+    #[serde(default)]
     soc: RequiredNullable<String>,
+    #[serde(default)]
     radio: RequiredNullable<String>,
+    #[serde(default)]
     ram_bytes: RequiredNullable<u64>,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Acceptance {
+    #[serde(default)]
     target_artifacts_verified: RequiredNullable<bool>,
+    #[serde(default)]
     root_medium_verified: RequiredNullable<bool>,
+    #[serde(default)]
     recovery_verified: RequiredNullable<bool>,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct LastError {
+    #[serde(default)]
     code: RequiredNullable<String>,
+    #[serde(default)]
     origin: RequiredNullable<Origin>,
 }
 
@@ -167,7 +204,7 @@ fn identifier(value: &str) -> bool {
 }
 
 fn bounded_option<T>(value: &RequiredNullable<T>, check: impl Fn(&T) -> bool) -> bool {
-    value.0.as_ref().is_none_or(check)
+    value.value.as_ref().is_none_or(check)
 }
 
 fn dimension(value: &RequiredNullable<u32>, max: u32) -> bool {
@@ -182,51 +219,27 @@ pub(super) fn validate(raw: &[u8], now: i64) -> Result<(), ()> {
         return Err(());
     }
     let doc: Document = serde_json::from_slice(raw).map_err(|_| ())?;
-    // Serde's Option deserializer treats absent nullable properties as null.
-    // The canonical schema instead requires ALL nullable keys to be present.
-    // Inspect the same <=16 KiB input as a bounded Value after the strongly
-    // typed parse (which already rejected duplicate keys/unknown fields).
-    let keys: serde_json::Value = serde_json::from_slice(raw).map_err(|_| ())?;
-    fn has(value: &serde_json::Value, fields: &[&str]) -> Result<(), ()> {
-        let obj = value.as_object().ok_or(())?;
-        if fields.iter().all(|name| obj.contains_key(*name)) {
-            Ok(())
-        } else {
-            Err(())
-        }
+    // Serde's default marker only applies when the property is absent. JSON
+    // `null` invokes the actual custom deserializer and sets present=true.
+    if !doc.source.last_transition_at.present
+        || !doc.revisions.engine.present
+        || !doc.revisions.firmware.present
+        || !doc.displays.negotiated.width_px.present
+        || !doc.displays.negotiated.height_px.present
+        || !doc.displays.negotiated.max_fps.present
+        || !doc.displays.negotiated.dpi.present
+        || !doc.platform.board_id.present
+        || !doc.platform.soc.present
+        || !doc.platform.radio.present
+        || !doc.platform.ram_bytes.present
+        || !doc.acceptance.target_artifacts_verified.present
+        || !doc.acceptance.root_medium_verified.present
+        || !doc.acceptance.recovery_verified.present
+        || !doc.last_error.code.present
+        || !doc.last_error.origin.present
+    {
+        return Err(());
     }
-    has(
-        keys.get("source").ok_or(())?,
-        &["availability", "last_transition_at"],
-    )?;
-    has(keys.get("revisions").ok_or(())?, &["engine", "firmware"])?;
-    has(
-        keys.get("links").ok_or(())?,
-        &["car_usb", "phone_session", "bluetooth", "wifi"],
-    )?;
-    has(
-        keys.get("displays").ok_or(())?,
-        &["main", "alternate", "negotiated"],
-    )?;
-    has(
-        keys.get("displays")
-            .and_then(|v| v.get("negotiated"))
-            .ok_or(())?,
-        &["width_px", "height_px", "max_fps", "dpi"],
-    )?;
-    has(
-        keys.get("platform").ok_or(())?,
-        &["board_id", "soc", "radio", "ram_bytes"],
-    )?;
-    has(
-        keys.get("acceptance").ok_or(())?,
-        &[
-            "target_artifacts_verified",
-            "root_medium_verified",
-            "recovery_verified",
-        ],
-    )?;
-    has(keys.get("last_error").ok_or(())?, &["code", "origin"])?;
     if doc.schema_version != 1 {
         return Err(());
     }
@@ -234,17 +247,17 @@ pub(super) fn validate(raw: &[u8], now: i64) -> Result<(), ()> {
     if !(-FUTURE..=MAX_AGE).contains(&age) {
         return Err(());
     }
-    if let Some(last) = doc.source.last_transition_at.0 {
+    if let Some(last) = doc.source.last_transition_at.value {
         if timestamp(&last)? > now.saturating_add(FUTURE) {
             return Err(());
         }
     }
     for id in [
-        doc.revisions.engine.0,
-        doc.revisions.firmware.0,
-        doc.platform.board_id.0,
-        doc.platform.soc.0,
-        doc.platform.radio.0,
+        doc.revisions.engine.value,
+        doc.revisions.firmware.value,
+        doc.platform.board_id.value,
+        doc.platform.soc.value,
+        doc.platform.radio.value,
     ] {
         if id.is_some_and(|v| !identifier(&v)) {
             return Err(());
@@ -260,7 +273,7 @@ pub(super) fn validate(raw: &[u8], now: i64) -> Result<(), ()> {
     {
         return Err(());
     }
-    if let Some(code) = doc.last_error.code.0 {
+    if let Some(code) = doc.last_error.code.value {
         let bytes = code.as_bytes();
         if !(1..=32).contains(&bytes.len())
             || !bytes[0].is_ascii_uppercase()
@@ -421,6 +434,16 @@ mod tests {
     }
 
     #[test]
+    fn duplicate_nested_key_still_rejected_in_single_typed_pass() {
+        let mutated = DOC.replace(
+            "\"wifi\":\"unknown\"",
+            "\"wifi\":\"unknown\",\"wifi\":\"connected\"",
+        );
+        assert_ne!(mutated, DOC);
+        assert!(validate(mutated.as_bytes(), now()).is_err());
+    }
+
+    #[test]
     fn rejects_stale_future_bad_time_and_oversize() {
         assert!(validate(DOC.as_bytes(), now() + 61).is_err());
         assert!(validate(DOC.as_bytes(), now() - 6).is_err());
@@ -438,13 +461,24 @@ mod tests {
 
     #[test]
     fn requires_nullable_fields_even_if_null() {
+        // All sixteen required nullable fields, including first, middle and
+        // final object members, must differ from explicit JSON null.
         for missing in [
-            ",\"firmware\":null",
-            ",\"recovery_verified\":null",
             ",\"last_transition_at\":null",
+            "\"engine\":\"v851se\",",
+            ",\"firmware\":null",
             "\"width_px\":null,",
+            ",\"height_px\":null",
             ",\"max_fps\":null",
+            ",\"dpi\":null",
+            "\"board_id\":\"v851se\",",
+            ",\"soc\":\"Allwinner-V851S\"",
+            ",\"radio\":null",
             ",\"ram_bytes\":67108864",
+            "\"target_artifacts_verified\":true,",
+            ",\"root_medium_verified\":false",
+            ",\"recovery_verified\":null",
+            "\"code\":null,",
             ",\"origin\":null",
         ] {
             let mutated = DOC.replace(missing, "");

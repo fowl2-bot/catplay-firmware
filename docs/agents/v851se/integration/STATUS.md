@@ -1,5 +1,10 @@
 # V851SE integration status
 
+## 2026-11-23 ~13:45 AEDT — ISSUE-84 one-pass no_std JSON status improvement
+
+- Dashboard ISSUE-122 reported a **host dev-profile benchmark of 53 allocator calls from the old second dynamic `serde_json::Value` parse alone**; not full target ARM measurements. Firmware `src/web/status.rs` previously parsed each status snapshot twice (typed Document, then Value solely for missing-vs-null check). Replaced with **one typed serde JSON pass**: generic `RequiredNullable<T>` with `present` flag and `#[serde(default)]` distinguishes missing from explicit null. Preserves **all 16** required nullable fields, nested unknown/duplicate-key rejection, redacted status-v1 schema, timestamp and private-file checks. New all-16 omission and nested-duplicate negatives, genuine native WebUI tests and no_std compile PASS. No protocol/dependency/device changes; actual ARM allocator/CPU proof remains unavailable.
+
+
 ## 2026-11-23 ~13:39 AEDT — ISSUE-84 precompressed Vite+ dashboard is now firmware-source integrated
 
 - Acknowledged port coordinator `c6dcacdf` and dashboard worker `1e80e63d`: dashboard source `work/catplay-dashboard@2aef107b3dd56de6b8740b620a14a12edc7343cb` now supplies two Vite+ 1.7 minified mobile-first HTML + vanilla JS artifacts. Six exact raw/Brotli/gzip variants (total **44,121 B**; HTML 8,335/2,324/2,883, hashed JS 18,476/5,690/6,413) and pinned manifest verified by independent SHA-256 and Node22 Brotli/gzip roundtrip, copied ONLY to integration-owned `src/web/assets`. Dashboard peer stays clean/read-only.

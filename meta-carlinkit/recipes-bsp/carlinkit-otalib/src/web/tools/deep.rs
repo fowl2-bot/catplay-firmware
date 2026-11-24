@@ -131,17 +131,55 @@ pub(super) fn usb_from_udc(sampled_at:&str, state:&str, speed:&str)->Result<Vec<
         "super-speed"|"super-speed-plus"=>"super",_=>"unknown",
     };
     encode(&Usb {schema_version:1,sampled_at:String::from(sampled_at),
-        role:String::from("unknown"),enumeration:String::from(enumeration),speed:String::from(speed),
+        role:String::from("unknown"),enumeration:String::from(enumeration),speed:String::from(if enumeration == "detached" || enumeration == "unknown" {"unknown"} else {speed}),
         vbus_present:None,advertised_ma:None,resets:None,disconnects:None,protocol_errors:None,last_failure:None})
+}
+
+// A source owner must explicitly identify the actual controller and pass its
+// resolved sysfs directory. V851SE intentionally has no verified main_udc yet.
+// No scanning, gadget binding, role switching, or user-controlled paths.
+fn read_udc_token(dir: libc::c_int, name: &CStr) -> Result<String, ()> {
+    let fd = OwnedFd(unsafe { libc::openat(dir, name.as_ptr(),
+        libc::O_RDONLY | libc::O_CLOEXEC | libc::O_NONBLOCK | libc::O_NOFOLLOW) });
+    if fd.0 < 0 || fstat_fd(fd.0)?.st_mode & libc::S_IFMT != libc::S_IFREG { return Err(()); }
+    // Sysfs st_size is not the actual attribute length. Limit reads directly.
+    let mut buf = [0u8; 65];
+    let mut used = 0;
+    loop {
+        let n = unsafe { libc::read(fd.0, buf[used..].as_mut_ptr().cast(), buf.len()-used) };
+        if n < 0 { return Err(()); }
+        if n == 0 { break; }
+        used += n as usize;
+        if used == buf.len() { return Err(()); }
+    }
+    if used == 0 || !buf[..used].is_ascii() || buf[..used].contains(&0) { return Err(()); }
+    let text = core::str::from_utf8(&buf[..used]).map_err(|_| ())?.trim();
+    if text.is_empty() { return Err(()); }
+    Ok(String::from(text))
+}
+fn sample_udc(dir: &CStr, sampled_at: &str) -> Result<Vec<u8>, ()> {
+    let dir = OwnedFd(unsafe { libc::open(dir.as_ptr(),
+        libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC | libc::O_NOFOLLOW) });
+    if dir.0 < 0 { return Err(()); }
+    let state = read_udc_token(dir.0, c"state")?;
+    let speed = read_udc_token(dir.0, c"current_speed")?;
+    // Best-effort transition detection, not an atomic hardware snapshot.
+    if state != read_udc_token(dir.0, c"state")? || speed != read_udc_token(dir.0, c"current_speed")? {
+        return Err(());
+    }
+    usb_from_udc(sampled_at, &state, &speed)
+}
+fn utc_sample(now: i64) -> Result<String, ()> {
+    let dt=OffsetDateTime::from_unix_timestamp(now).map_err(|_| ())?;
+    if !(2000..=2200).contains(&dt.year()) {return Err(());}
+    Ok(format!("{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z",dt.year(),dt.month() as u8,
+        dt.day(),dt.hour(),dt.minute(),dt.second()))
 }
 
 // Existing context contract: now_monotonic_ms is CLOCK_BOOTTIME, not
 // CLOCK_MONOTONIC or a service timer. No thermal/cause/watchdog assumptions.
 fn health_from_boot_clock(now: i64, boot_ms: u64) -> Result<Vec<u8>, ()> {
-    let dt=OffsetDateTime::from_unix_timestamp(now).map_err(|_| ())?;
-    if !(2000..=2200).contains(&dt.year()) {return Err(());}
-    let sampled_at=format!("{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z",dt.year(),dt.month() as u8,
-        dt.day(),dt.hour(),dt.minute(),dt.second());
+    let sampled_at=utc_sample(now)?;
     let d=Health {schema_version:1,sampled_at,last_boot_reason:String::from("unknown"),
         watchdog:String::from("unknown"),uptime_seconds:Some(boot_ms/1000),
         soc_temp_mc:None,service_restarts:None,brownouts:None};
@@ -192,6 +230,10 @@ pub(super) fn route(req:&HttpRequest<'_>, tools:Option<&mut DeviceToolsContext<'
     // an explicit, source-owned publisher; absent means 503, not invented data.
     let result=if req.path=="/api/v1/diagnostics/health" {
         health_from_boot_clock(ctx.now_unix,ctx.now_monotonic_ms)
+    } else if req.path=="/api/v1/diagnostics/usb" && ctx.usb_udc_dir.is_some() {
+        // Prefer the explicit live source. Never mask a failed read using a stale snapshot.
+        ctx.usb_udc_dir.ok_or(()).and_then(|dir| utc_sample(ctx.now_unix).and_then(|stamp| sample_udc(dir,&stamp)))
+            .and_then(|raw|validated(&raw,req.path,ctx))
     } else {
         load_active_snapshot(None,ctx,name,LIMIT).and_then(|raw|validated(&raw,req.path,ctx))
     };
@@ -232,7 +274,7 @@ mod tests {
     fn context<'a>() -> DeviceToolsContext<'a> {
         DeviceToolsContext {expected_local_host:"192.168.50.2:8080",
             now_unix:parse_rfc3339(STAMP).unwrap(),now_monotonic_ms:50_000,
-            snapshot_dir:None,expected_uid:unsafe {libc::geteuid()},platform_radio:None,
+            snapshot_dir:None,usb_udc_dir:None,expected_uid:unsafe {libc::geteuid()},platform_radio:None,
             event_ring:None,headunit_json:None,wifi_json:None,firmware_json:None,actions:None}
     }
     fn request(path:&str)->Vec<u8> {
@@ -307,6 +349,51 @@ mod tests {
         let req=parse_http_request(raw).unwrap();
         assert_eq!(route_request(&req).code,"403 Forbidden");
         assert_eq!(route_request_with_tools(&req,Some(&mut ctx)).code,"403 Forbidden");
+    }
+    #[test]
+    fn explicit_udc_source_reads_only_bounded_attributes_and_fails_closed() {
+        use std::os::unix::fs::symlink;
+        let mut ctx=context();
+        let (_,ms)=read_boot_clock().unwrap();
+        let dir=std::env::temp_dir().join(format!("catplay-udc-source-{}-{}",std::process::id(),ms));
+        fs::create_dir(&dir).unwrap();
+        fs::set_permissions(&dir,fs::Permissions::from_mode(0o700)).unwrap();
+        let state=dir.join("state");
+        let speed=dir.join("current_speed");
+        fs::write(&state,b"configured\n").unwrap();
+        fs::write(&speed,b"high-speed\n").unwrap();
+        let path=std::ffi::CString::new(dir.to_str().unwrap()).unwrap();
+        ctx.usb_udc_dir=Some(&path);
+        let raw=request(PATHS[0]);let req=parse_http_request(&raw).unwrap();
+        // Production caller still has no opt-in context.
+        assert_eq!(route_request(&req).code,"503 Service Unavailable");
+        let response=route_request_with_tools(&req,Some(&mut ctx));
+        assert_eq!(response.code,"200 OK");
+        let d:Usb=decode(response.body.as_ref()).unwrap();
+        assert_eq!(d.enumeration,"configured");assert_eq!(d.speed,"high");
+        assert!(d.resets.is_none() && d.vbus_present.is_none());
+        assert_eq!(fs::read(&state).unwrap(),b"configured\n");
+        assert_eq!(fs::read(&speed).unwrap(),b"high-speed\n");
+        // Detached state must not present a stale speed as a measured link.
+        fs::write(&state,b"not attached\n").unwrap();
+        let response=route_request_with_tools(&req,Some(&mut ctx));
+        let d:Usb=decode(response.body.as_ref()).unwrap();
+        assert_eq!(d.enumeration,"detached");assert_eq!(d.speed,"unknown");
+        for invalid in [&[b'x';65][..],b"bad\0token",b"",b"\xff"] {
+            fs::write(&state,invalid).unwrap();
+            assert_eq!(route_request_with_tools(&req,Some(&mut ctx)).code,"503 Service Unavailable");
+        }
+        fs::write(&state,b"configured").unwrap();
+        fs::remove_file(&speed).unwrap();
+        symlink(&state,&speed).unwrap();
+        assert_eq!(route_request_with_tools(&req,Some(&mut ctx)).code,"503 Service Unavailable");
+        fs::remove_file(&speed).unwrap();
+        let fifo=std::ffi::CString::new(speed.to_str().unwrap()).unwrap();
+        assert_eq!(unsafe {libc::mkfifo(fifo.as_ptr(),0o600)},0);
+        assert_eq!(route_request_with_tools(&req,Some(&mut ctx)).code,"503 Service Unavailable");
+        fs::remove_file(&speed).unwrap();
+        assert_eq!(route_request_with_tools(&req,Some(&mut ctx)).code,"503 Service Unavailable");
+        fs::remove_dir_all(dir).unwrap();
     }
     #[test]
     fn actual_private_snapshot_route_permissions_and_freshness() {

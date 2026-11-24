@@ -1171,6 +1171,8 @@ pub struct DeviceToolsContext<'a> {
     pub now_unix: i64,
     pub now_monotonic_ms: u64,
     pub snapshot_dir: Option<&'a CStr>,
+    // Explicit source-owner verified, resolved UDC sysfs directory. Never HTTP input.
+    pub usb_udc_dir: Option<&'a CStr>,
     pub expected_uid: libc::uid_t,
     pub platform_radio: Option<Radio>,
     pub event_ring: Option<&'a EventRing>,
@@ -1476,6 +1478,7 @@ mod tests {
             now_unix: now_unix(),
             now_monotonic_ms: 50_000,
             snapshot_dir: None,
+            usb_udc_dir: None,
             expected_uid: unsafe { libc::geteuid() },
             platform_radio: None,
             event_ring: None,

@@ -465,6 +465,51 @@ mod tests {
         fs::remove_dir_all(dir).unwrap();
     }
     #[test]
+    fn audio_producer_lifecycle_contract_and_private_snapshot_invalidation() {
+        // Exact field set of C2A AudioDiagnosticsV1 (64f317f, ISSUE189).
+        // Synthetic observations, not a claim that a target stream played.
+        let mut ctx=context();
+        let (now,ms)=read_boot_clock().unwrap();
+        ctx.now_unix=now;ctx.now_monotonic_ms=ms;
+        let stamp=utc_sample(now).unwrap();
+        let dir=std::env::temp_dir().join(format!("catplay-audio-source-{}-{}",std::process::id(),ms));
+        fs::create_dir(&dir).unwrap();
+        fs::set_permissions(&dir,fs::Permissions::from_mode(0o700)).unwrap();
+        let file=dir.join("audio-v1.json");
+        let name=std::ffi::CString::new(dir.to_str().unwrap()).unwrap();
+        ctx.snapshot_dir=Some(&name);
+        let raw=request(PATHS[1]);let req=parse_http_request(&raw).unwrap();
+        for (stream,route,rate,channels) in [("starting","unknown",None,None),
+                ("starting","headunit",Some(44100),Some(2)),
+                ("active","headunit",Some(44100),Some(2)),
+                ("stopped","headunit",Some(44100),Some(2))] {
+            let sample=serde_json::json!({"schema_version":1,"sampled_at":stamp,
+                "stream":stream,"output_route":route,"input_route":"unknown",
+                "sample_rate_hz":rate,"channels":channels,"buffer_ms":null,
+                "underruns":null,"overruns":null,"ducking":"unknown"});
+            let temp=dir.join(".audio-next");
+            fs::write(&temp,serde_json::to_vec(&sample).unwrap()).unwrap();
+            fs::set_permissions(&temp,fs::Permissions::from_mode(0o600)).unwrap();
+            fs::rename(temp,&file).unwrap();
+            let resp=route_request_with_tools(&req,Some(&mut ctx));
+            assert_eq!(resp.code,"200 OK");
+            let d:Audio=decode(resp.body.as_ref()).unwrap();
+            assert_eq!(d.stream,stream);assert_eq!(d.output_route,route);
+            assert_eq!(d.sampled_at,stamp);assert_eq!(d.sample_rate_hz,rate);
+            assert_eq!(d.channels,channels);assert!(d.underruns.is_none() && d.overruns.is_none() && d.buffer_ms.is_none());
+            assert_eq!(d.input_route,"unknown");assert_eq!(d.ducking,"unknown");
+            assert_eq!(route_request(&req).code,"503 Service Unavailable");
+        }
+        // A dead producer's last snapshot must expire even if not unlinked.
+        ctx.now_unix+=61;
+        assert_eq!(route_request_with_tools(&req,Some(&mut ctx)).code,"503 Service Unavailable");
+        ctx.now_unix=now;
+        // Disconnect/Stop removes the producer file; no cached success.
+        fs::remove_file(&file).unwrap();
+        assert_eq!(route_request_with_tools(&req,Some(&mut ctx)).code,"503 Service Unavailable");
+        fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
     fn actual_private_snapshot_route_permissions_and_freshness() {
         let mut ctx=context();
         // Sample on the real host clock and use real CLOCK_BOOTTIME.

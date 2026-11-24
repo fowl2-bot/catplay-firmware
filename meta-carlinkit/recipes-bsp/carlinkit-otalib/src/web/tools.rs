@@ -13,6 +13,8 @@
 //! on action POST routes). Never fabricate telemetry, log raw phone/device
 //! identifiers, or trigger live commands in tests.
 
+mod deep;
+
 extern crate alloc;
 extern crate libc;
 
@@ -1304,8 +1306,9 @@ fn handle_action_post(
 
 pub(super) fn route(
     req: &HttpRequest<'_>,
-    tools: Option<&mut DeviceToolsContext<'_>>,
+    mut tools: Option<&mut DeviceToolsContext<'_>>,
 ) -> Option<RouteResponse> {
+    if let Some(response) = deep::route(req, tools.as_deref_mut()) { return Some(response); }
     if req.path == "/api/v1/events" {
         if req.method != "GET" {
             return Some(RouteResponse::method_not_allowed("GET"));

@@ -1,0 +1,335 @@
+//! Optional read-only deep diagnostics. Never wired to the live listener.
+//! Strict DTOs admit only bounded categorical/numeric data from private producers.
+//! Unavailable sources stay unavailable; no raw identifiers or command execution.
+use super::*;
+use serde::de::DeserializeOwned;
+
+const LIMIT: usize = 4096;
+const COUNTER: u64 = 1_000_000_000;
+
+// Unlike ordinary Option deserialization, a missing key is an error.
+fn nullable<'de, D: Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<Option<T>, D::Error> {
+    Option::<T>::deserialize(d)
+}
+macro_rules! dto {
+    ($name:ident { $($field:ident : $ty:ty),* ; $($opt:ident : $ot:ty),* }) => {
+        #[derive(Debug, Serialize, Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct $name {
+            schema_version: u8,
+            sampled_at: String,
+            $($field: $ty,)*
+            $(#[serde(deserialize_with = "nullable")] $opt: Option<$ot>,)*
+        }
+    }
+}
+dto!(Usb { role:String, enumeration:String, speed:String;
+    vbus_present:bool, advertised_ma:u64, resets:u64, disconnects:u64,
+    protocol_errors:u64, last_failure:String });
+dto!(Audio { stream:String, output_route:String, input_route:String, ducking:String;
+    sample_rate_hz:u64, channels:u64, buffer_ms:u64, underruns:u64, overruns:u64 });
+dto!(Health { last_boot_reason:String, watchdog:String;
+    uptime_seconds:u64, soc_temp_mc:i32, service_restarts:u64, brownouts:u64 });
+dto!(Recovery { boot_medium:String, active_slot:String, fallback_slot:String,
+    image_integrity:String, recovery_tested:String, last_boot:String;
+    fallback_available:bool });
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Slot {
+    slot: u8,
+    state: String,
+    #[serde(deserialize_with = "nullable")]
+    priority: Option<u8>,
+    can_select: bool,
+}
+dto!(Phones { session:String, slots:Vec<Slot>; });
+
+fn choice(v: &str, options: &[&str]) -> bool { options.contains(&v) }
+fn bounded(v: Option<u64>, min: u64, max: u64) -> bool {
+    v.is_none_or(|n| (min..=max).contains(&n))
+}
+fn base(version: u8, stamp: &str, now: i64, boot_ms: u64) -> bool {
+    // Same boot check on the actual sample, not just on file mtime.
+    version == 1 && check_freshness(stamp, now).is_ok()
+        && parse_rfc3339(stamp).is_ok_and(|ts|
+            now.checked_sub(ts).is_some_and(|age|
+                age <= i64::try_from(boot_ms / 1000).unwrap_or(i64::MAX)))
+        && stamp.get(..4).and_then(|y| y.parse::<u16>().ok()).is_some_and(|y| (2000..=2200).contains(&y))
+}
+fn decode<T: DeserializeOwned>(raw: &[u8]) -> Result<T, ()> {
+    if raw.is_empty() || raw.len() > LIMIT { return Err(()); }
+    serde_json::from_slice(raw).map_err(|_| ())
+}
+fn encode<T: Serialize>(d: &T) -> Result<Vec<u8>, ()> {
+    let raw = serde_json::to_vec(d).map_err(|_| ())?;
+    if raw.len() > LIMIT { return Err(()); }
+    Ok(raw)
+}
+
+fn usb_valid(d: &Usb) -> bool {
+    choice(&d.role, &["unknown","device","host","dual_role"])
+        && choice(&d.enumeration, &["unknown","detached","enumerating","configured","failed"])
+        && choice(&d.speed, &["unknown","low","full","high","super"])
+        && bounded(d.advertised_ma,0,5000)
+        && [d.resets,d.disconnects,d.protocol_errors].iter().all(|n| bounded(*n,0,COUNTER))
+        && d.last_failure.as_deref().is_none_or(|v| choice(v,
+            &["none","not_reported","timeout","enumeration","link_lost","usb_reset","protocol_error"]))
+}
+fn audio_valid(d: &Audio) -> bool {
+    choice(&d.stream, &["unknown","stopped","starting","active","stalled"])
+        && [&d.output_route,&d.input_route].iter().all(|v| choice(v,&["unknown","none","headunit","phone","usb"]))
+        && choice(&d.ducking,&["unknown","inactive","active"])
+        && bounded(d.sample_rate_hz,8000,192000) && bounded(d.channels,1,8)
+        && bounded(d.buffer_ms,0,2000) && bounded(d.underruns,0,COUNTER) && bounded(d.overruns,0,COUNTER)
+}
+fn health_valid(d: &Health, boot_ms: u64) -> bool {
+    bounded(d.uptime_seconds,0,10_000_000_000)
+        && d.uptime_seconds.is_none_or(|n| n <= boot_ms / 1000)
+        && d.soc_temp_mc.is_none_or(|n| (-40_000..=150_000).contains(&n))
+        && bounded(d.service_restarts,0,100_000_000) && bounded(d.brownouts,0,100_000_000)
+        && choice(&d.last_boot_reason,&["unknown","power_on","software_restart","watchdog","brownout","crash"])
+        && choice(&d.watchdog,&["unknown","armed","not_armed"])
+}
+fn recovery_valid(d: &Recovery) -> bool {
+    // No target recovery/slot evidence producer exists. Do not accept asserted
+    // recovery or image verification merely because a private JSON says so.
+    d.boot_medium == "unknown" && d.active_slot == "unknown"
+        && d.fallback_slot == "unknown" && d.image_integrity == "unknown"
+        && d.recovery_tested == "unknown" && d.fallback_available.is_none()
+        && d.last_boot == "unknown"
+}
+fn phones_valid(d: &Phones) -> bool {
+    if !choice(&d.session,&["unknown","none","connecting","connected"]) || d.slots.len()>4 {return false;}
+    let (mut ids,mut priorities,mut active)=(0u8,0u8,0);
+    for p in &d.slots {
+        if !(1..=4).contains(&p.slot) || !choice(&p.state,&["unknown","paired","connecting","connected","disconnected"])
+            || p.can_select {return false;}
+        let bit=1u8<<p.slot;
+        if ids&bit!=0 {return false;} ids|=bit;
+        if let Some(n)=p.priority {
+            if !(1..=4).contains(&n) || priorities&(1u8<<n)!=0 {return false;}
+            priorities|=1u8<<n;
+        }
+        if p.state=="connected" {active+=1;}
+    }
+    active<=1 && (d.session=="connected")== (active==1)
+}
+
+// UDC ABI (state/current_speed) only. The owner of the selected UDC may use
+// this producer with an actual read. No role, VBUS or counters inferred from
+// link status. No enumeration/reset or other writes. Unknown values stay unknown.
+#[allow(dead_code)]
+pub(super) fn usb_from_udc(sampled_at:&str, state:&str, speed:&str)->Result<Vec<u8>,()> {
+    parse_rfc3339(sampled_at)?;
+    let enumeration=match state.trim() {
+        "not attached" => "detached",
+        "attached"|"powered"|"default"|"addressed" => "enumerating",
+        "configured" => "configured", _ => "unknown",
+    };
+    let speed=match speed.trim() {
+        "low-speed"=>"low","full-speed"=>"full","high-speed"=>"high",
+        "super-speed"|"super-speed-plus"=>"super",_=>"unknown",
+    };
+    encode(&Usb {schema_version:1,sampled_at:String::from(sampled_at),
+        role:String::from("unknown"),enumeration:String::from(enumeration),speed:String::from(speed),
+        vbus_present:None,advertised_ma:None,resets:None,disconnects:None,protocol_errors:None,last_failure:None})
+}
+
+// Existing context contract: now_monotonic_ms is CLOCK_BOOTTIME, not
+// CLOCK_MONOTONIC or a service timer. No thermal/cause/watchdog assumptions.
+fn health_from_boot_clock(now: i64, boot_ms: u64) -> Result<Vec<u8>, ()> {
+    let dt=OffsetDateTime::from_unix_timestamp(now).map_err(|_| ())?;
+    if !(2000..=2200).contains(&dt.year()) {return Err(());}
+    let sampled_at=format!("{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z",dt.year(),dt.month() as u8,
+        dt.day(),dt.hour(),dt.minute(),dt.second());
+    let d=Health {schema_version:1,sampled_at,last_boot_reason:String::from("unknown"),
+        watchdog:String::from("unknown"),uptime_seconds:Some(boot_ms/1000),
+        soc_temp_mc:None,service_restarts:None,brownouts:None};
+    if !health_valid(&d,boot_ms) {return Err(());}
+    encode(&d)
+}
+fn validated(raw:&[u8], path:&str, ctx:&DeviceToolsContext<'_>)->Result<Vec<u8>,()> {
+    macro_rules! check {
+        ($ty:ty,$validate:expr) => {{
+            let d:$ty=decode(raw)?;
+            if !base(d.schema_version,&d.sampled_at,ctx.now_unix,ctx.now_monotonic_ms) || !($validate)(&d) {
+                return Err(());
+            }
+            encode(&d)
+        }}
+    }
+    match path {
+        "/api/v1/diagnostics/usb"=>check!(Usb,usb_valid),
+        "/api/v1/diagnostics/audio"=>check!(Audio,audio_valid),
+        "/api/v1/diagnostics/health"=>check!(Health,|d:&Health|health_valid(d,ctx.now_monotonic_ms)),
+        "/api/v1/diagnostics/recovery"=>check!(Recovery,recovery_valid),
+        "/api/v1/phones"=>check!(Phones,phones_valid),
+        _=>Err(()),
+    }
+}
+pub(super) fn route(req:&HttpRequest<'_>, tools:Option<&mut DeviceToolsContext<'_>>)->Option<RouteResponse> {
+    if req.path=="/api/v1/phones/select" {
+        return Some(if req.method=="POST" {RouteResponse::json("403 Forbidden",b"{\"error\":\"forbidden\"}")}
+            else {RouteResponse::method_not_allowed("POST")});
+    }
+    let name=match req.path {
+        "/api/v1/diagnostics/usb"=>c"usb-v1.json",
+        "/api/v1/diagnostics/audio"=>c"audio-v1.json",
+        "/api/v1/diagnostics/health"=>c"health-v1.json",
+        "/api/v1/diagnostics/recovery"=>c"recovery-v1.json",
+        "/api/v1/phones"=>c"phones-v1.json",
+        _=>return None,
+    };
+    if req.method!="GET" {return Some(RouteResponse::method_not_allowed("GET"));}
+    let unavailable=||RouteResponse::json("503 Service Unavailable",b"{\"error\":\"unavailable\"}");
+    let Some(ctx)=tools else {return Some(unavailable());};
+    if req.host!=ctx.expected_local_host || !is_local_management_host(ctx.expected_local_host)
+        || req.origin.is_some_and(|o| o!=format!("http://{}",ctx.expected_local_host)
+            && o!=format!("https://{}",ctx.expected_local_host)) {
+        return Some(RouteResponse::json("403 Forbidden",b"{\"error\":\"forbidden\"}"));
+    }
+    // Health currently has only the real boot clock. Other snapshots require
+    // an explicit, source-owned publisher; absent means 503, not invented data.
+    let result=if req.path=="/api/v1/diagnostics/health" {
+        health_from_boot_clock(ctx.now_unix,ctx.now_monotonic_ms)
+    } else {
+        load_active_snapshot(None,ctx,name,LIMIT).and_then(|raw|validated(&raw,req.path,ctx))
+    };
+    Some(match result {Ok(raw)=>ok_json_bytes(raw),Err(())=>unavailable()})
+}
+
+/// Collect actual kernel clock values for future opt-in source wiring.
+/// No reads of /dev/watchdog, raw logs, thermal guesses or device operations.
+#[allow(dead_code)]
+pub(super) fn read_boot_clock() -> Result<(i64,u64),()> {
+    fn read(clock: libc::clockid_t) -> Result<libc::timespec,()> {
+        let mut ts=MaybeUninit::<libc::timespec>::uninit();
+        if unsafe {libc::clock_gettime(clock,ts.as_mut_ptr())}!=0 {return Err(());}
+        let ts=unsafe {ts.assume_init()};
+        if ts.tv_sec<0 || !(0..1_000_000_000).contains(&ts.tv_nsec) {return Err(());}
+        Ok(ts)
+    }
+    let boot=read(libc::CLOCK_BOOTTIME)?;
+    let wall=read(libc::CLOCK_REALTIME)?;
+    let ms=u64::try_from(boot.tv_sec).map_err(|_|())?.checked_mul(1000)
+        .and_then(|v|v.checked_add(u64::try_from(boot.tv_nsec).ok()?/1_000_000)).ok_or(())?;
+    Ok((i64::try_from(wall.tv_sec).map_err(|_|())?,ms))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::web::{parse_http_request,route_request,route_request_with_tools};
+    use std::{fs,os::unix::fs::PermissionsExt};
+    const STAMP:&str="2026-11-24T07:10:00Z";
+    const USB:&str=r#"{"schema_version":1,"sampled_at":"2026-11-24T07:10:00Z","role":"unknown","enumeration":"configured","speed":"high","vbus_present":null,"advertised_ma":null,"resets":null,"disconnects":null,"protocol_errors":null,"last_failure":null}"#;
+    const AUDIO:&str=r#"{"schema_version":1,"sampled_at":"2026-11-24T07:10:00Z","stream":"active","output_route":"headunit","input_route":"unknown","sample_rate_hz":48000,"channels":2,"buffer_ms":null,"underruns":null,"overruns":null,"ducking":"unknown"}"#;
+    const RECOVERY:&str=r#"{"schema_version":1,"sampled_at":"2026-11-24T07:10:00Z","boot_medium":"unknown","active_slot":"unknown","fallback_slot":"unknown","image_integrity":"unknown","recovery_tested":"unknown","fallback_available":null,"last_boot":"unknown"}"#;
+    const PHONES:&str=r#"{"schema_version":1,"sampled_at":"2026-11-24T07:10:00Z","session":"connected","slots":[{"slot":1,"state":"connected","priority":null,"can_select":false}]}"#;
+    const PATHS:[&str;5]=["/api/v1/diagnostics/usb","/api/v1/diagnostics/audio",
+        "/api/v1/diagnostics/health","/api/v1/diagnostics/recovery","/api/v1/phones"];
+
+    fn context<'a>() -> DeviceToolsContext<'a> {
+        DeviceToolsContext {expected_local_host:"192.168.50.2:8080",
+            now_unix:parse_rfc3339(STAMP).unwrap(),now_monotonic_ms:50_000,
+            snapshot_dir:None,expected_uid:unsafe {libc::geteuid()},platform_radio:None,
+            event_ring:None,headunit_json:None,wifi_json:None,firmware_json:None,actions:None}
+    }
+    fn request(path:&str)->Vec<u8> {
+        format!("GET {path} HTTP/1.1\r\nHost: 192.168.50.2:8080\r\n\r\n").into_bytes()
+    }
+    #[test]
+    fn typed_strict_schema_all_sources() {
+        let ctx=context();
+        for (path,raw) in [(PATHS[0],USB),(PATHS[1],AUDIO),(PATHS[3],RECOVERY),(PATHS[4],PHONES)] {
+            assert!(validated(raw.as_bytes(),path,&ctx).is_ok(),"{path}");
+            let extra=raw.replacen("{","{\"device_name\":\"private\",",1);
+            let duplicate=raw.replacen("{","{\"schema_version\":1,",1);
+            let badver=raw.replace("\"schema_version\":1","\"schema_version\":2");
+            let old=raw.replace(STAMP,"2026-11-24T07:08:59Z");
+            let preboot=raw.replace(STAMP,"2026-11-24T07:09:05Z");
+            let future=raw.replace(STAMP,"2026-11-24T07:10:06Z");
+            for invalid in [extra,duplicate,badver,old,preboot,future] {
+                assert!(validated(invalid.as_bytes(),path,&ctx).is_err(),"{invalid}");
+            }
+            assert!(validated(&alloc::vec![b' ';LIMIT+1],path,&ctx).is_err());
+        }
+        assert!(validated(USB.replace(",\"vbus_present\":null","").as_bytes(),PATHS[0],&ctx).is_err());
+        assert!(validated(AUDIO.replace(",\"buffer_ms\":null","").as_bytes(),PATHS[1],&ctx).is_err());
+        assert!(validated(RECOVERY.replace(",\"fallback_available\":null","").as_bytes(),PATHS[3],&ctx).is_err());
+        assert!(validated(PHONES.replace(",\"priority\":null","").as_bytes(),PATHS[4],&ctx).is_err());
+    }
+    #[test]
+    fn reject_unverified_recovery_selectable_or_identifying_phone() {
+        let ctx=context();
+        for raw in [RECOVERY.replace("\"recovery_tested\":\"unknown\"","\"recovery_tested\":\"observed\""),
+                    RECOVERY.replace("\"image_integrity\":\"unknown\"","\"image_integrity\":\"verified\""),
+                    RECOVERY.replace("\"active_slot\":\"unknown\"","\"active_slot\":\"a\"")] {
+            assert!(validated(raw.as_bytes(),PATHS[3],&ctx).is_err());
+        }
+        for raw in [PHONES.replace("\"can_select\":false","\"can_select\":true"),
+                    PHONES.replace("\"slot\":1","\"slot\":5"),
+                    PHONES.replace("\"slot\":1","\"slot\":1,\"mac\":\"aa:bb:cc:dd:ee:ff\""),
+                    PHONES.replace("}]}","},{\"slot\":1,\"state\":\"paired\",\"priority\":null,\"can_select\":false}]}")] {
+            assert!(validated(raw.as_bytes(),PATHS[4],&ctx).is_err(),"{raw}");
+        }
+        assert!(validated(USB.replace("\"resets\":null","\"resets\":-1").as_bytes(),PATHS[0],&ctx).is_err());
+        assert!(validated(AUDIO.replace("48000","200000").as_bytes(),PATHS[1],&ctx).is_err());
+    }
+    #[test]
+    fn actual_boot_clock_and_udc_mapping_no_guesses() {
+        let (now,ms)=read_boot_clock().unwrap();
+        let d:Health=decode(&health_from_boot_clock(now,ms).unwrap()).unwrap();
+        assert_eq!(d.uptime_seconds,Some(ms/1000));
+        assert!(base(d.schema_version,&d.sampled_at,now,ms));
+        assert!(d.soc_temp_mc.is_none() && d.service_restarts.is_none() && d.brownouts.is_none());
+        assert_eq!(d.watchdog,"unknown");assert_eq!(d.last_boot_reason,"unknown");
+        let d:Usb=decode(&usb_from_udc(STAMP,"configured\n","high-speed\n").unwrap()).unwrap();
+        assert_eq!(d.enumeration,"configured");assert_eq!(d.speed,"high");
+        assert_eq!(d.role,"unknown");
+        assert!(d.vbus_present.is_none() && d.resets.is_none() && d.advertised_ma.is_none());
+        let d:Usb=decode(&usb_from_udc(STAMP,"private string","unrecognized").unwrap()).unwrap();
+        assert_eq!(d.enumeration,"unknown");assert_eq!(d.speed,"unknown");
+    }
+    #[test]
+    fn optional_routes_fail_closed_no_mutations() {
+        let mut ctx=context();
+        for path in PATHS {
+            let raw=request(path);
+            let req=parse_http_request(&raw).unwrap();
+            assert_eq!(route_request(&req).code,"503 Service Unavailable");
+            let expected=if path==PATHS[2] {"200 OK"} else {"503 Service Unavailable"};
+            assert_eq!(route_request_with_tools(&req,Some(&mut ctx)).code,expected);
+            let bad=format!("GET {path} HTTP/1.1\r\nHost: evil.example:8080\r\n\r\n");
+            assert_eq!(route_request_with_tools(&parse_http_request(bad.as_bytes()).unwrap(),Some(&mut ctx)).code,"403 Forbidden");
+        }
+        let raw=b"POST /api/v1/phones/select HTTP/1.1\r\nHost: 192.168.50.2:8080\r\nOrigin: http://192.168.50.2:8080\r\nX-CatPlay-Action: 1\r\nContent-Type: application/json\r\nContent-Length: 25\r\n\r\n{\"slot\":2,\"confirm\":true}";
+        let req=parse_http_request(raw).unwrap();
+        assert_eq!(route_request(&req).code,"403 Forbidden");
+        assert_eq!(route_request_with_tools(&req,Some(&mut ctx)).code,"403 Forbidden");
+    }
+    #[test]
+    fn actual_private_snapshot_route_permissions_and_freshness() {
+        let mut ctx=context();
+        // Sample on the real host clock and use real CLOCK_BOOTTIME.
+        let (now,ms)=read_boot_clock().unwrap();
+        ctx.now_unix=now;ctx.now_monotonic_ms=ms;
+        let health:Health=decode(&health_from_boot_clock(now,ms).unwrap()).unwrap();
+        let dir=std::env::temp_dir().join(format!("catplay-deep-{}-{}",std::process::id(),ms));
+        fs::create_dir(&dir).unwrap();
+        fs::set_permissions(&dir,fs::Permissions::from_mode(0o700)).unwrap();
+        let file=dir.join("usb-v1.json");
+        fs::write(&file,USB.replace(STAMP,&health.sampled_at)).unwrap();
+        fs::set_permissions(&file,fs::Permissions::from_mode(0o600)).unwrap();
+        let name=std::ffi::CString::new(dir.to_str().unwrap()).unwrap();
+        ctx.snapshot_dir=Some(&name);
+        let raw=request(PATHS[0]);let req=parse_http_request(&raw).unwrap();
+        assert_eq!(route_request_with_tools(&req,Some(&mut ctx)).code,"200 OK");
+        fs::set_permissions(&file,fs::Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(route_request_with_tools(&req,Some(&mut ctx)).code,"503 Service Unavailable");
+        fs::set_permissions(&file,fs::Permissions::from_mode(0o600)).unwrap();
+        ctx.now_unix+=61;
+        assert_eq!(route_request_with_tools(&req,Some(&mut ctx)).code,"503 Service Unavailable");
+        fs::remove_dir_all(dir).unwrap();
+    }
+}

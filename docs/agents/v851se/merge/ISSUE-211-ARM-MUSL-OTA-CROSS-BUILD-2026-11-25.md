@@ -1,0 +1,18 @@
+# ISSUE-211 — actual bounded alternate ARM musl OTA/web binary
+
+Base firmware d41ebc71; this increment fixes three 32-bit timestamp type mismatches in web/status.rs and web/tools.rs with lossless i64::from conversion of libc stat.st_mtime, preserving the existing checked age and same-boot gates on both 32-bit and 64-bit targets. No listener or source activation. ISSUE205 source package inputs independently approved.
+
+## Toolchain and build
+
+Existing Rust 1.100.0 (0ef1bc386059596dada8fb65b50425aab2ea637a, LLVM 23.1.5), Zig 0.14.1. Official Rust distribution 2026-11-12, checked against the installed channel manifest. Downloaded only into private scratch, no shared toolchain changes:
+
+- rust-std-1.100.0-armv7-unknown-linux-musleabihf.tar.xz SHA256 43b67e7d2d43f5097eb853b97718d1eae8836b66b1403ba95346093bc857f40b
+- rust-src-1.100.0.tar.xz SHA256 107afa7819b500c573b21a160b08f1a20bc2dfd99550717e1ffbbdb09da7ec6e
+
+Private directory `build/issue-cross-arm-private/` holds target sysroot, exact archives, rustc-private wrapper, arm-cc wrapper, build-arm-std.sh, Cargo cache and logs. Target `armv7-unknown-linux-musleabihf`, CPU cortex-a7, Zig cc `-target arm-linux-musleabihf -mcpu=cortex_a7`; Rust `-C target-cpu=cortex-a7 -C link-self-contained=no -C target-feature=+crt-static` (avoids duplicate Rust and Zig startup objects). The target std component alone did not suffice: prebuilt alloc/compiler_builtins retained unwind references in the no_std panic-abort binary. Rebuilt actual core, alloc and compiler_builtins from exact rust-src via `RUSTC_BOOTSTRAP=1 cargo -Z build-std=core,alloc -Z build-std-features=compiler-builtins-mem build --locked --release --target armv7-unknown-linux-musleabihf`. No fake unwind symbols. Initially offline dependency resolution lacked rustc-literal-escaper; copied only existing compressed cache and index into private Cargo home, fetched three lock-resolved crates (getopts 0.2.24, rustc-literal-escaper 0.0.8, rustc-demangle 0.1.28), then reran with `--offline`. One job, no full Yocto or C2A build. Scratch 714 MiB (<1 GiB). Build succeeded in 46.74 seconds after dependency setup; subsequent offline invocation passed (cached repeat, not independent clean rebuild).
+
+## Actual artifact and limits
+
+`build/issue-cross-arm-private/target/armv7-unknown-linux-musleabihf/release/carlinkit_otalib`: 480796 bytes; SHA256 `0d621ea62699c7a34eaac39d2cf2cdbc47bea369c9a156d1e995daff6d903a3a`. ELF32 little-endian ET_EXEC EM_ARM, flags 0x05000400 EABI5 hard-float, Cortex-A7 ARMv7 application profile, Thumb2, VFPv4, NEON and VFP arguments. No PT_INTERP/PT_DYNAMIC or dynamic section. Four PT_LOAD segments total 479872 file bytes, 484216 memory bytes (not RSS); GNU_STACK requests 16 MiB, not a measured resident allocation. Actual target stack/heap/fork and 64 MiB overall memory budget remain unmeasured. All six pinned asset representations found byte-for-byte in the actual binary at file offsets 133757 (HTML), 171977 (HTML br), 180498 (HTML gzip), 28424 (JS), 96048 (JS br), 113752 (JS gzip). Actual readelf report retained. 46 native web tests and native full cargo check pass after corrections.
+
+This is genuine alternate-toolchain ARM code generation/linkage, NOT production OE `arm-oe-linux-musleabihf` equivalence. No actual target execution, libc C/Rust ABI layout verification, production Yocto linker/recipe, C2A binary, measured RAM/flash budget or device behavior proved. No source publisher activation, flash/signing command execution, hardware changes or production input tarball changes. ISSUE5 remains blocked on exact production integration requirements. Independent review requested.

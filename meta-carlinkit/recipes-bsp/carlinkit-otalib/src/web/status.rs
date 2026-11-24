@@ -368,7 +368,7 @@ fn read_from(dir: &CStr, uid: libc::uid_t, now: i64) -> Result<Vec<u8>, ()> {
         || before.st_mode & libc::S_IFMT != libc::S_IFREG
         || before.st_mode & 0o177 != 0
         || !(1..=LIMIT as i64).contains(&before.st_size)
-        || !(-FUTURE..=MAX_AGE).contains(&now.checked_sub(before.st_mtime).ok_or(())?)
+        || !(-FUTURE..=MAX_AGE).contains(&now.checked_sub(i64::from(before.st_mtime)).ok_or(())?)
     {
         return Err(());
     }

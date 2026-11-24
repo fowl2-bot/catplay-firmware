@@ -133,7 +133,7 @@ fn read_private_snapshot(
         return Err(());
     }
     if let Some(now_ts) = now {
-        let age = now_ts.checked_sub(before.st_mtime).ok_or(())?;
+        let age = now_ts.checked_sub(i64::from(before.st_mtime)).ok_or(())?;
         if !(-FUTURE_SLOP_SECS..=MAX_AGE_SECS).contains(&age) {
             return Err(());
         }
@@ -144,7 +144,7 @@ fn read_private_snapshot(
             // granularity, not a discretionary cross-boot grace period.
             let elapsed_secs = i64::try_from(elapsed_ms.div_ceil(1000)).map_err(|_| ())?;
             let boot_epoch = now_ts.checked_sub(elapsed_secs).ok_or(())?;
-            if before.st_mtime < boot_epoch {
+            if i64::from(before.st_mtime) < boot_epoch {
                 return Err(());
             }
         }

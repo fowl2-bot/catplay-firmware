@@ -1175,6 +1175,8 @@ pub struct DeviceToolsContext<'a> {
     pub usb_udc_dir: Option<&'a CStr>,
     // Explicitly opt into one current-session projection, not paired inventory.
     pub phone_session_only: bool,
+    // Separate explicitly provisioned disclosure source; default false.
+    pub phone_identifiers_enabled: bool,
     pub expected_uid: libc::uid_t,
     pub platform_radio: Option<Radio>,
     pub event_ring: Option<&'a EventRing>,
@@ -1482,6 +1484,7 @@ mod tests {
             snapshot_dir: None,
             usb_udc_dir: None,
             phone_session_only: false,
+            phone_identifiers_enabled: false,
             expected_uid: unsafe { libc::geteuid() },
             platform_radio: None,
             event_ring: None,

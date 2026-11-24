@@ -44,6 +44,54 @@ struct Slot {
 }
 dto!(Phones { session:String, slots:Vec<Slot>; });
 
+// Separate from anonymous slots: no default payload, no implicit join or
+// action authority. This source must never include a pairing credential.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PhoneIdentity {
+    slot: u8,
+    #[serde(deserialize_with = "nullable")]
+    name: Option<String>,
+    #[serde(deserialize_with = "nullable")]
+    model: Option<String>,
+    #[serde(deserialize_with = "nullable")]
+    bluetooth_mac: Option<String>,
+    #[serde(deserialize_with = "nullable")]
+    wifi_mac: Option<String>,
+    #[serde(deserialize_with = "nullable")]
+    device_id: Option<String>,
+}
+dto!(PhoneIdentities { phones:Vec<PhoneIdentity>; });
+
+fn display_label(v: &str) -> bool {
+    !v.trim().is_empty() && v.len() <= 128
+        && !v.chars().any(|c| c.is_control() || matches!(c,
+            '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' |
+            '\u{2066}'..='\u{2069}'))
+}
+fn mac_address(v: &str) -> bool {
+    v.len() == 17 && v.bytes().enumerate().all(|(i,b)|
+        if i % 3 == 2 { b == b':' } else { b.is_ascii_hexdigit() })
+}
+fn device_id(v: &str) -> bool {
+    !v.is_empty() && v.len() <= 64 && v.bytes().all(|b|
+        b.is_ascii_alphanumeric() || matches!(b,b'.'|b'_'|b':'|b'-'))
+}
+fn identities_valid(d: &PhoneIdentities) -> bool {
+    if d.phones.len() > 4 {return false;}
+    let mut slots = 0u8;
+    for p in &d.phones {
+        if !(1..=4).contains(&p.slot) || slots & (1u8 << p.slot) != 0
+            || !p.name.as_deref().is_none_or(display_label)
+            || !p.model.as_deref().is_none_or(display_label)
+            || !p.bluetooth_mac.as_deref().is_none_or(mac_address)
+            || !p.wifi_mac.as_deref().is_none_or(mac_address)
+            || !p.device_id.as_deref().is_none_or(device_id) {return false;}
+        slots |= 1u8 << p.slot;
+    }
+    true
+}
+
 fn choice(v: &str, options: &[&str]) -> bool { options.contains(&v) }
 fn bounded(v: Option<u64>, min: u64, max: u64) -> bool {
     v.is_none_or(|n| (min..=max).contains(&n))
@@ -225,7 +273,45 @@ fn validated(raw:&[u8], path:&str, ctx:&DeviceToolsContext<'_>)->Result<Vec<u8>,
         _=>Err(()),
     }
 }
+/// Read-only disclosure request. Consent is not authentication; the caller
+/// must still provide a reviewed local-only management context. No data
+/// is read on a default GET or unconfirmed request.
+fn disclose_phone_identifiers(req: &HttpRequest<'_>, tools: Option<&DeviceToolsContext<'_>>) -> RouteResponse {
+    if req.method != "POST" { return RouteResponse::method_not_allowed("POST"); }
+    let forbidden = || RouteResponse::json("403 Forbidden", b"{\"error\":\"forbidden\"}");
+    let Some(ctx) = tools else { return forbidden(); };
+    if !ctx.phone_identifiers_enabled || !is_local_management_host(ctx.expected_local_host)
+        || req.host != ctx.expected_local_host || req.action_header != Some("1") {
+        return forbidden();
+    }
+    let http = format!("http://{}", ctx.expected_local_host);
+    let https = format!("https://{}", ctx.expected_local_host);
+    if req.origin != Some(http.as_str()) && req.origin != Some(https.as_str()) {
+        return forbidden();
+    }
+    if !is_json_content_type(req.content_type) {
+        return RouteResponse::json("415 Unsupported Media Type", b"{\"error\":\"unsupported_media_type\"}");
+    }
+    if req.body.len() > 64 || !serde_json::from_slice::<ConfirmBody>(req.body).is_ok_and(|v| v.confirm) {
+        return RouteResponse::json("400 Bad Request", b"{\"error\":\"bad_request\"}");
+    }
+    let data = load_active_snapshot(None, ctx, c"phone-identifiers-v1.json", LIMIT)
+        .and_then(|raw| {
+            let doc: PhoneIdentities = decode(&raw)?;
+            if !base(doc.schema_version, &doc.sampled_at, ctx.now_unix, ctx.now_monotonic_ms)
+                || !identities_valid(&doc) { return Err(()); }
+            encode(&doc)
+        });
+    match data {
+        Ok(raw) => ok_json_bytes(raw),
+        Err(()) => RouteResponse::json("503 Service Unavailable", b"{\"error\":\"unavailable\"}"),
+    }
+}
+
 pub(super) fn route(req:&HttpRequest<'_>, tools:Option<&mut DeviceToolsContext<'_>>)->Option<RouteResponse> {
+    if req.path=="/api/v1/phones/identifiers" {
+        return Some(disclose_phone_identifiers(req, tools.as_deref()));
+    }
     if req.path=="/api/v1/phones/select" {
         return Some(if req.method=="POST" {RouteResponse::json("403 Forbidden",b"{\"error\":\"forbidden\"}")}
             else {RouteResponse::method_not_allowed("POST")});
@@ -299,7 +385,7 @@ mod tests {
     fn context<'a>() -> DeviceToolsContext<'a> {
         DeviceToolsContext {expected_local_host:"192.168.50.2:8080",
             now_unix:parse_rfc3339(STAMP).unwrap(),now_monotonic_ms:50_000,
-            snapshot_dir:None,usb_udc_dir:None,phone_session_only:false,expected_uid:unsafe {libc::geteuid()},platform_radio:None,
+            snapshot_dir:None,usb_udc_dir:None,phone_session_only:false,phone_identifiers_enabled:false,expected_uid:unsafe {libc::geteuid()},platform_radio:None,
             event_ring:None,headunit_json:None,wifi_json:None,firmware_json:None,actions:None}
     }
     fn request(path:&str)->Vec<u8> {
@@ -505,6 +591,86 @@ mod tests {
         assert_eq!(route_request_with_tools(&req,Some(&mut ctx)).code,"503 Service Unavailable");
         ctx.now_unix=now;
         // Disconnect/Stop removes the producer file; no cached success.
+        fs::remove_file(&file).unwrap();
+        assert_eq!(route_request_with_tools(&req,Some(&mut ctx)).code,"503 Service Unavailable");
+        fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn identifier_disclosure_requires_explicit_local_confirmation_and_private_source() {
+        let mut ctx=context();
+        let (now,ms)=read_boot_clock().unwrap();
+        ctx.now_unix=now;ctx.now_monotonic_ms=ms;
+        let stamp=utc_sample(now).unwrap();
+        let dir=std::env::temp_dir().join(format!("catplay-identity-source-{}-{}",std::process::id(),ms));
+        fs::create_dir(&dir).unwrap();
+        fs::set_permissions(&dir,fs::Permissions::from_mode(0o700)).unwrap();
+        let file=dir.join("phone-identifiers-v1.json");
+        let sample=serde_json::json!({"schema_version":1,"sampled_at":stamp,
+            "phones":[{"slot":1,"name":"Synthetic phone <example>","model":null,
+                "bluetooth_mac":"02:00:00:00:00:01","wifi_mac":null,"device_id":"fixture-id"}]});
+        fs::write(&file,serde_json::to_vec(&sample).unwrap()).unwrap();
+        fs::set_permissions(&file,fs::Permissions::from_mode(0o600)).unwrap();
+        let name=std::ffi::CString::new(dir.to_str().unwrap()).unwrap();
+        ctx.snapshot_dir=Some(&name);
+        let make_post=|host:&str,origin:&str,action:&str,ct:&str,body:&str| {
+            format!("POST /api/v1/phones/identifiers HTTP/1.1\r\nHost: {host}\r\nOrigin: {origin}\r\nX-CatPlay-Action: {action}\r\nContent-Type: {ct}\r\nContent-Length: {}\r\n\r\n{body}",body.len())
+        };
+        let host="192.168.50.2:8080";let origin="http://192.168.50.2:8080";
+        let good=make_post(host,origin,"1","application/json",r#"{"confirm":true}"#);
+        let req=parse_http_request(good.as_bytes()).unwrap();
+        assert_eq!(route_request(&req).code,"403 Forbidden");
+        assert_eq!(route_request_with_tools(&req,Some(&mut ctx)).code,"403 Forbidden");
+        ctx.phone_identifiers_enabled=true;
+        let get=request("/api/v1/phones/identifiers");
+        assert_eq!(route_request_with_tools(&parse_http_request(&get).unwrap(),Some(&mut ctx)).code,"405 Method Not Allowed");
+        let ordinary=request(PATHS[4]);
+        assert_eq!(route_request_with_tools(&parse_http_request(&ordinary).unwrap(),Some(&mut ctx)).code,"503 Service Unavailable");
+        let response=route_request_with_tools(&req,Some(&mut ctx));
+        assert_eq!(response.code,"200 OK");
+        let d:PhoneIdentities=decode(response.body.as_ref()).unwrap();
+        assert_eq!(d.phones[0].name.as_deref(),Some("Synthetic phone <example>"));
+        assert_eq!(d.sampled_at,stamp);
+        assert_eq!(d.phones[0].bluetooth_mac.as_deref(),Some("02:00:00:00:00:01"));
+        for (h,o,a,ct,b,expected) in [
+            ("example.invalid:8080",origin,"1","application/json",r#"{"confirm":true}"#,"403 Forbidden"),
+            (host,"http://example.invalid","1","application/json",r#"{"confirm":true}"#,"403 Forbidden"),
+            (host,origin,"0","application/json",r#"{"confirm":true}"#,"403 Forbidden"),
+            (host,origin,"1","text/plain",r#"{"confirm":true}"#,"415 Unsupported Media Type"),
+            (host,origin,"1","application/json",r#"{"confirm":false}"#,"400 Bad Request"),
+            (host,origin,"1","application/json",r#"{"confirm":true,"extra":1}"#,"400 Bad Request"),
+            (host,origin,"1","application/json",r#"{"confirm":true,"confirm":true}"#,"400 Bad Request"),
+        ] {
+            let raw=make_post(h,o,a,ct,b);
+            let r=route_request_with_tools(&parse_http_request(raw.as_bytes()).unwrap(),Some(&mut ctx));
+            assert_eq!(r.code,expected);
+            assert!(!r.body.as_ref().windows(b"fixture-id".len()).any(|w|w==b"fixture-id"));
+        }
+        let no_origin=good.replace(&format!("Origin: {origin}\r\n"),"");
+        assert_eq!(route_request_with_tools(&parse_http_request(no_origin.as_bytes()).unwrap(),Some(&mut ctx)).code,"403 Forbidden");
+        for (key,value) in [
+            ("name",serde_json::json!("bad\u{202e}label")),
+            ("model",serde_json::json!("a".repeat(129))),
+            ("bluetooth_mac",serde_json::json!("not-a-mac")),
+            ("device_id",serde_json::json!("bad/id")),
+            ("slot",serde_json::json!(5)),
+            ("pairing_pin",serde_json::json!("0000")),
+        ] {
+            let mut bad=sample.clone();bad["phones"][0][key]=value;
+            fs::write(&file,serde_json::to_vec(&bad).unwrap()).unwrap();
+            assert_eq!(route_request_with_tools(&req,Some(&mut ctx)).code,"503 Service Unavailable");
+        }
+        let mut missing=sample.clone();missing["phones"][0].as_object_mut().unwrap().remove("wifi_mac");
+        fs::write(&file,serde_json::to_vec(&missing).unwrap()).unwrap();
+        assert_eq!(route_request_with_tools(&req,Some(&mut ctx)).code,"503 Service Unavailable");
+        let mut dup=sample.clone();dup["phones"].as_array_mut().unwrap().push(sample["phones"][0].clone());
+        fs::write(&file,serde_json::to_vec(&dup).unwrap()).unwrap();
+        assert_eq!(route_request_with_tools(&req,Some(&mut ctx)).code,"503 Service Unavailable");
+        fs::write(&file,serde_json::to_vec(&sample).unwrap()).unwrap();
+        ctx.now_unix+=61;
+        assert_eq!(route_request_with_tools(&req,Some(&mut ctx)).code,"503 Service Unavailable");
+        ctx.now_unix=now;
+        fs::set_permissions(&file,fs::Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(route_request_with_tools(&req,Some(&mut ctx)).code,"503 Service Unavailable");
         fs::remove_file(&file).unwrap();
         assert_eq!(route_request_with_tools(&req,Some(&mut ctx)).code,"503 Service Unavailable");
         fs::remove_dir_all(dir).unwrap();

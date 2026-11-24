@@ -81,6 +81,53 @@ class BundleTests(unittest.TestCase):
             for filename, original in archives.items():
                 self.assertEqual(original, (files / filename).read_bytes(), filename)
 
+    def test_exact_commit_mode_excludes_worktree_and_rejects_nonliteral_revision(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = root / "engine"
+            repo.mkdir()
+            run("git", "init", "-q", str(repo))
+            run("git", "config", "user.name", "Runtime tests", cwd=repo)
+            run("git", "config", "user.email", "test@example.invalid", cwd=repo)
+            module = repo / "usb/catplay_iap2_usb_host/g_iphone"
+            module.mkdir(parents=True)
+            (module / "Makefile").write_text("obj-m += g_iphone.o\n")
+            source = repo / "source.rs"
+            source.write_text("committed\n")
+            run("git", "add", "-A", cwd=repo)
+            run("git", "commit", "-qm", "first", cwd=repo)
+            sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
+            source.write_text("later commit\n")
+            run("git", "commit", "-qam", "second", cwd=repo)
+            source.write_text("dirty\n")
+            (repo / "untracked").write_text("not committed")
+            out = root / "bundle"
+            cmd = ["bash", str(SCRIPT), str(repo), "--commit", sha, "--output-dir", str(out)]
+            run(*cmd)
+            first = {p.name: p.read_bytes() for p in out.glob("*.tar.gz")}
+            with tarfile.open(out / "catplay.tar.gz", "r:gz") as archive:
+                self.assertEqual(archive.extractfile("source.rs").read(), b"committed\n")
+                self.assertNotIn("untracked", archive.getnames())
+            source.write_text("another dirty edit\n")
+            run(*cmd)
+            self.assertEqual(first, {p.name: p.read_bytes() for p in out.glob("*.tar.gz")})
+            for bad in ("HEAD", sha[:8], "f" * 40):
+                wrong = cmd.copy()
+                wrong[4] = bad
+                with self.assertRaises(subprocess.CalledProcessError):
+                    run(*wrong)
+            self.assertEqual(first, {p.name: p.read_bytes() for p in out.glob("*.tar.gz")})
+            # Committed archive attributes may omit or transform source;
+            # fail closed and leave prior package intact.
+            (repo / ".gitattributes").write_text("source.rs export-ignore\n")
+            run("git", "add", ".gitattributes", cwd=repo)
+            run("git", "commit", "-qm", "export-ignore", cwd=repo)
+            bad = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
+            wrong = cmd.copy(); wrong[4] = bad
+            with self.assertRaises(subprocess.CalledProcessError):
+                run(*wrong)
+            self.assertEqual(first, {p.name: p.read_bytes() for p in out.glob("*.tar.gz")})
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -35,6 +35,12 @@ REQUIRED_MKIMAGE_HASH='e05016b66dd8c61ba5075ef822dfa2ee59f252fb19bf97ea641da7a54
 REQUIRED_DTC_HASH='44152d87674bcb0bdc4a5c6a2c8352566e9d6619f26e37a13b71885e7f470612'
 REQUIRED_GCC12_HASH='94867963d5411459c440e014da7332425c99b3572e01559aab6a0361a473fa0d'
 REQUIRED_CC1_HASH='c54d361d146b5d9dda4b7bc4b586a0be2330a7219fd082c2cca9b15ceb777208'
+MAIN_SOURCE=MAIN_CONFIG.parent/'source'
+HANDOFF_SOURCE_SHA256={
+    'common/spl/spl_fit.c':'1c840e36914a97e32f5e82aa535a38716f449d39ace95616d7932dcc30abaec9',
+    'common/spl/spl.c':'566b2f38a13c38bf0dc31782d1c9866b853b82dabee14c134a1f458a7fc71e84',
+    'arch/arm/lib/spl.c':'812ea2b1f61cdd1b3faef6a42fa54974028dcdcba50265bfc829b61ec2866f49',
+}
 MAX_NEW_OUTPUT=512*1024*1024
 DRAM=64*1024*1024
 
@@ -138,6 +144,71 @@ def verify_static_arm_elf(path:Path):
     if b'/dev/mtd' in b or b'/dev/spidev' in b:
         raise ValueError('persistent-storage actuator forbidden')
     return {'init_elf32_arm_static':True,'init_elf_bytes':len(b),'init_sha256':hashlib.sha256(b).hexdigest()}
+
+def audit_direct_spl_handoff(config:str, sources:dict[str,bytes],
+                             tree, fdt, fitmod)->dict:
+    """Prove the known absent initrd handoff, never infer it from FIT metadata.
+
+    This is deliberately pinned to the actual built SPL source, not a generic
+    claim about all U-Boot versions. Any drift requires re-review.
+    """
+    flags=config.splitlines()
+    for required in ('CONFIG_SPL_LOAD_FIT=y','CONFIG_SPL_OS_BOOT=y',
+                     '# CONFIG_SPL_LOAD_FIT_FULL is not set',
+                     '# CONFIG_SPL_OS_BOOT_ARGS is not set'):
+        if required not in flags:
+            raise ValueError('SPL configuration drift: re-review initrd handoff')
+    if set(sources)!=set(HANDOFF_SOURCE_SHA256):
+        raise ValueError('missing SPL handoff source')
+    for name,expected in HANDOFF_SOURCE_SHA256.items():
+        if hashlib.sha256(sources[name]).hexdigest()!=expected:
+            raise ValueError('SPL source drift: re-review initrd handoff: '+name)
+    fit_src=sources['common/spl/spl_fit.c'].decode()
+    spl_src=sources['common/spl/spl.c'].decode()
+    arm_src=sources['arch/arm/lib/spl.c'].decode()
+    for marker in ('FIT_KERNEL_PROP','FIT_FDT_PROP','FIT_LOADABLE_PROP'):
+        if marker not in fit_src:
+            raise ValueError('missing expected simple FIT path')
+    if any(marker in fit_src for marker in ('FIT_RAMDISK_PROP','linux,initrd-start','linux,initrd-end')):
+        raise ValueError('unexpected initrd loader: re-review source')
+    if 'spl_fixup_fdt(fdt);' not in spl_src or 'spl_image.arg = fdt;' not in spl_src:
+        raise ValueError('unexpected Linux SPL handoff')
+    if 'image_entry(0, machid, spl_image->arg);' not in arm_src:
+        raise ValueError('unexpected ARM32 handoff')
+    conf=tree.path('/configurations/conf-1')
+    if fitmod.textprop(tree.prop(conf,'ramdisk'),'ramdisk')!='ramdisk-1':
+        raise ValueError('FIT ramdisk reference changed')
+    if tree.prop(conf,'firmware') is not None or tree.prop(conf,'loadables') is not None:
+        raise ValueError('different FIT path requires re-review')
+    chosen=fdt.path('/chosen')
+    if fitmod.textprop(fdt.prop(chosen,'bootargs'),'bootargs')!='rdinit=/init':
+        raise ValueError('unexpected diagnostic bootargs')
+    for key in ('linux,initrd-start','linux,initrd-end'):
+        if fdt.prop(chosen,key) is not None:
+            raise ValueError('unexpected initrd address property: re-review actual load')
+    return {
+        'status':'BLOCKED_DIRECT_SPL_INITRD_HANDOFF_ABSENT',
+        'fit_ramdisk_reference_present':True,
+        'spl_simple_fit_selected':True,
+        'spl_ramdisk_lookup_present':False,
+        'chosen_initrd_bounds_present':False,
+        'direct_spl_external_initramfs_delivered':False,
+        'uboot_proper_bootm_handoff_verified':False,
+        'ram_boot_verified':False,
+        'source_sha256':HANDOFF_SOURCE_SHA256.copy(),
+    }
+
+def audit_existing_handoff(out:Path)->dict:
+    """Read-only audit of the retained genuine FIT; does not rebuild anything."""
+    spec=importlib.util.spec_from_file_location('handoff_fitcheck',ROOT/'.ci/boot/check-v851se-fit.py')
+    mod=importlib.util.module_from_spec(spec)
+    sys.modules[spec.name]=mod
+    spec.loader.exec_module(mod)
+    raw=(out/'diag.fit').read_bytes()
+    tree=mod.Fdt(raw,str(LIBFDT))
+    fdt=mod.Fdt(mod.image_bytes(tree,tree.path('/images/fdt-1')),str(LIBFDT))
+    sources={name:(MAIN_SOURCE/name).read_bytes() for name in HANDOFF_SOURCE_SHA256}
+    return audit_direct_spl_handoff(MAIN_CONFIG.read_text(),sources,tree,fdt,mod)
 
 def build(out:Path)->dict:
     if out.resolve() != (ROOT/'build/issue173-private').resolve():
@@ -318,6 +389,7 @@ def build(out:Path)->dict:
             'kernel_uncompressed_bytes':IMAGE.stat().st_size,
             'ramdisk_expanded_cpio_bytes':len(raw_cpio),
             'fit_proof':proof,'phase_model':phase_model,
+            'direct_spl_handoff':audit_existing_handoff(out),
             'pinned_mkimage_sha256':REQUIRED_MKIMAGE_HASH,
             'pinned_dtc_sha256':REQUIRED_DTC_HASH,
             'pinned_gcc_sha256':REQUIRED_GCC12_HASH,
@@ -336,8 +408,9 @@ def build(out:Path)->dict:
 def main():
     ap=argparse.ArgumentParser(description=__doc__)
     ap.add_argument('--private-output',type=Path,default=ROOT/'build/issue173-private')
+    ap.add_argument('--audit-handoff',action='store_true',help='read-only audit of existing FIT and exact SPL source; no build')
     args=ap.parse_args()
-    report=build(args.private_output)
+    report=audit_existing_handoff(args.private_output) if args.audit_handoff else build(args.private_output)
     print(json.dumps({k:v for k,v in report.items() if k!='fit_proof'},indent=2,sort_keys=True))
 
 if __name__=='__main__':main()

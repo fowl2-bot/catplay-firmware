@@ -296,6 +296,34 @@ pub(super) fn validate(raw: &[u8], now: i64) -> Result<(), ()> {
     Ok(())
 }
 
+/// Project only the validated current-session observation, never pairing
+/// history or identifiers. The timestamp belongs to the producer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum PhoneSessionObservation {
+    Unknown,
+    Disconnected,
+    Connecting,
+    Connected,
+}
+
+pub(super) fn phone_session_observation(raw: &[u8], now: i64)
+    -> Result<(String, PhoneSessionObservation), ()>
+{
+    validate(raw, now)?;
+    let doc: Document = serde_json::from_slice(raw).map_err(|_| ())?;
+    let session = if matches!(doc.source.availability, Availability::Available) {
+        match doc.links.phone_session {
+            Link::Disconnected => PhoneSessionObservation::Disconnected,
+            Link::Connecting => PhoneSessionObservation::Connecting,
+            Link::Connected => PhoneSessionObservation::Connected,
+            _ => PhoneSessionObservation::Unknown,
+        }
+    } else {
+        PhoneSessionObservation::Unknown
+    };
+    Ok((doc.captured_at, session))
+}
+
 fn stat(fd: libc::c_int) -> Result<libc::stat, ()> {
     let mut result = MaybeUninit::<libc::stat>::uninit();
     if unsafe { libc::fstat(fd, result.as_mut_ptr()) } != 0 {

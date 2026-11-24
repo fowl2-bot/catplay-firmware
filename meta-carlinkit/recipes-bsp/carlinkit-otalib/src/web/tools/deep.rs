@@ -186,6 +186,26 @@ fn health_from_boot_clock(now: i64, boot_ms: u64) -> Result<Vec<u8>, ()> {
     if !health_valid(&d,boot_ms) {return Err(());}
     encode(&d)
 }
+// The engine already publishes a generation-guarded current session in
+// status-v1. Slot 1 exists only during a reported current connection; it
+// is not an identity, saved pairing, priority, or selectable phone.
+fn phones_from_status(raw: &[u8], ctx: &DeviceToolsContext<'_>) -> Result<Vec<u8>, ()> {
+    use crate::web::status::{phone_session_observation, PhoneSessionObservation as Session};
+    let (sampled_at, observation) = phone_session_observation(raw, ctx.now_unix)?;
+    if !base(1, &sampled_at, ctx.now_unix, ctx.now_monotonic_ms) { return Err(()); }
+    let (session, slots) = match observation {
+        Session::Connected => ("connected", alloc::vec![Slot {
+            slot: 1, state: String::from("connected"), priority: None, can_select: false,
+        }]),
+        Session::Connecting => ("connecting", Vec::new()),
+        Session::Disconnected => ("none", Vec::new()),
+        Session::Unknown => ("unknown", Vec::new()),
+    };
+    let doc = Phones { schema_version: 1, sampled_at, session: String::from(session), slots };
+    if !phones_valid(&doc) { return Err(()); }
+    encode(&doc)
+}
+
 fn validated(raw:&[u8], path:&str, ctx:&DeviceToolsContext<'_>)->Result<Vec<u8>,()> {
     macro_rules! check {
         ($ty:ty,$validate:expr) => {{
@@ -234,6 +254,11 @@ pub(super) fn route(req:&HttpRequest<'_>, tools:Option<&mut DeviceToolsContext<'
         // Prefer the explicit live source. Never mask a failed read using a stale snapshot.
         ctx.usb_udc_dir.ok_or(()).and_then(|dir| utc_sample(ctx.now_unix).and_then(|stamp| sample_udc(dir,&stamp)))
             .and_then(|raw|validated(&raw,req.path,ctx))
+    } else if req.path == "/api/v1/phones" && ctx.phone_session_only {
+        // Explicit session-only mode cannot silently mix with an inventory.
+        // Preserve the original observed timestamp and same-boot file gates.
+        load_active_snapshot(None, ctx, c"status-v1.json", 16 * 1024)
+            .and_then(|raw| phones_from_status(&raw, ctx))
     } else {
         load_active_snapshot(None,ctx,name,LIMIT).and_then(|raw|validated(&raw,req.path,ctx))
     };
@@ -274,7 +299,7 @@ mod tests {
     fn context<'a>() -> DeviceToolsContext<'a> {
         DeviceToolsContext {expected_local_host:"192.168.50.2:8080",
             now_unix:parse_rfc3339(STAMP).unwrap(),now_monotonic_ms:50_000,
-            snapshot_dir:None,usb_udc_dir:None,expected_uid:unsafe {libc::geteuid()},platform_radio:None,
+            snapshot_dir:None,usb_udc_dir:None,phone_session_only:false,expected_uid:unsafe {libc::geteuid()},platform_radio:None,
             event_ring:None,headunit_json:None,wifi_json:None,firmware_json:None,actions:None}
     }
     fn request(path:&str)->Vec<u8> {
@@ -392,6 +417,50 @@ mod tests {
         assert_eq!(unsafe {libc::mkfifo(fifo.as_ptr(),0o600)},0);
         assert_eq!(route_request_with_tools(&req,Some(&mut ctx)).code,"503 Service Unavailable");
         fs::remove_file(&speed).unwrap();
+        assert_eq!(route_request_with_tools(&req,Some(&mut ctx)).code,"503 Service Unavailable");
+        fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn current_session_projection_is_anonymous_and_not_inventory() {
+        let mut ctx=context();
+        let raw=r#"{"schema_version":1,"captured_at":"2026-11-24T07:10:00Z","source":{"availability":"available","last_transition_at":null},"revisions":{"engine":"v851se","firmware":null},"links":{"car_usb":"connected","phone_session":"connected","bluetooth":"unknown","wifi":"unknown"},"displays":{"main":"unknown","alternate":"unsupported","negotiated":{"width_px":null,"height_px":null,"max_fps":null,"dpi":null}},"platform":{"board_id":"v851se","soc":"Allwinner-V851S","radio":null,"ram_bytes":67108864},"acceptance":{"target_artifacts_verified":true,"root_medium_verified":false,"recovery_verified":null},"last_error":{"code":null,"origin":null}}"#;
+        let d:Phones=decode(&phones_from_status(raw.as_bytes(),&ctx).unwrap()).unwrap();
+        assert_eq!(d.session,"connected");assert_eq!(d.sampled_at,STAMP);
+        assert_eq!(d.slots.len(),1);assert_eq!(d.slots[0].slot,1);
+        assert!(d.slots[0].priority.is_none() && !d.slots[0].can_select);
+        for (link, expected) in [("disconnected","none"),("connecting","connecting"),
+                                 ("paired","unknown"),("unknown","unknown"),("unavailable","unknown")] {
+            let changed=raw.replace(r#""phone_session":"connected""#, &format!(r#""phone_session":"{link}""#));
+            let d:Phones=decode(&phones_from_status(changed.as_bytes(),&ctx).unwrap()).unwrap();
+            assert_eq!(d.session,expected);assert!(d.slots.is_empty());
+        }
+        let stopped=raw.replace(r#""availability":"available""#,r#""availability":"unavailable""#);
+        let d:Phones=decode(&phones_from_status(stopped.as_bytes(),&ctx).unwrap()).unwrap();
+        assert_eq!(d.session,"unknown");assert!(d.slots.is_empty());
+        let secret=raw.replace(r#""phone_session":"connected""#,r#""phone_session":"connected","phone_name":"private""#);
+        assert!(phones_from_status(secret.as_bytes(),&ctx).is_err());
+        ctx.now_unix+=51; // still within TTL, but before current boot
+        assert!(phones_from_status(raw.as_bytes(),&ctx).is_err());
+
+        let (now,ms)=read_boot_clock().unwrap();
+        ctx.now_unix=now;ctx.now_monotonic_ms=ms;
+        let dir=std::env::temp_dir().join(format!("catplay-phone-source-{}-{}",std::process::id(),ms));
+        fs::create_dir(&dir).unwrap();
+        fs::set_permissions(&dir,fs::Permissions::from_mode(0o700)).unwrap();
+        let file=dir.join("status-v1.json");
+        let stamp=utc_sample(now).unwrap();
+        fs::write(&file,raw.replace(STAMP,&stamp)).unwrap();
+        fs::set_permissions(&file,fs::Permissions::from_mode(0o600)).unwrap();
+        let name=std::ffi::CString::new(dir.to_str().unwrap()).unwrap();
+        ctx.snapshot_dir=Some(&name);
+        let request=request(PATHS[4]);let req=parse_http_request(&request).unwrap();
+        assert_eq!(route_request_with_tools(&req,Some(&mut ctx)).code,"503 Service Unavailable");
+        ctx.phone_session_only=true;
+        let response=route_request_with_tools(&req,Some(&mut ctx));
+        assert_eq!(response.code,"200 OK");
+        let d:Phones=decode(response.body.as_ref()).unwrap();
+        assert_eq!(d.sampled_at,stamp);assert_eq!(d.slots.len(),1);
+        fs::remove_file(&file).unwrap();
         assert_eq!(route_request_with_tools(&req,Some(&mut ctx)).code,"503 Service Unavailable");
         fs::remove_dir_all(dir).unwrap();
     }

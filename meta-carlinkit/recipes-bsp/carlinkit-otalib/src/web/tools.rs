@@ -1173,6 +1173,8 @@ pub struct DeviceToolsContext<'a> {
     pub snapshot_dir: Option<&'a CStr>,
     // Explicit source-owner verified, resolved UDC sysfs directory. Never HTTP input.
     pub usb_udc_dir: Option<&'a CStr>,
+    // Explicitly opt into one current-session projection, not paired inventory.
+    pub phone_session_only: bool,
     pub expected_uid: libc::uid_t,
     pub platform_radio: Option<Radio>,
     pub event_ring: Option<&'a EventRing>,
@@ -1479,6 +1481,7 @@ mod tests {
             now_monotonic_ms: 50_000,
             snapshot_dir: None,
             usb_udc_dir: None,
+            phone_session_only: false,
             expected_uid: unsafe { libc::geteuid() },
             platform_radio: None,
             event_ring: None,

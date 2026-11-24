@@ -1,0 +1,325 @@
+{
+  "architecture": "armv7",
+  "compressed_bytes": 18538730,
+  "index_sha256": {
+    "community": "243e86a53dac11c811c839e5d6319541c7dede7e393a38fe36b3e0b8dc42111e",
+    "main": "c5f1924f2c76e656af664aba5919f3d79fcd4b751e45180df7423ec47cc32fab"
+  },
+  "installed_bytes": 38363506,
+  "key_der_sha256": "45d409999dd3e16dfce19757fc48f238ae775d17ca319e08e474a471f1ab6521",
+  "packages": [
+    {
+      "apk_control_checksum": "Q1KePi7Lqgyfh9NQTHgqDdsQun19w=",
+      "architecture": "armv7",
+      "compressed_bytes": 28138,
+      "dependencies": [
+        "dbus-libs=1.16.2-r1",
+        "pkgconfig"
+      ],
+      "installed_bytes": 131039,
+      "name": "dbus-dev",
+      "repo": "main",
+      "version": "1.16.2-r1"
+    },
+    {
+      "apk_control_checksum": "Q13Sv3GlhqdPhpMbdqk9Oz6aHTk1Y=",
+      "architecture": "armv7",
+      "compressed_bytes": 110143,
+      "dependencies": [
+        "so:libc.musl-armv7.so.1"
+      ],
+      "installed_bytes": 206200,
+      "name": "dbus-libs",
+      "repo": "main",
+      "version": "1.16.2-r1"
+    },
+    {
+      "apk_control_checksum": "Q1gAYp994qLWcDG+OXAJ7q8RtueMk=",
+      "architecture": "armv7",
+      "compressed_bytes": 1554196,
+      "dependencies": [
+        "so:libc.musl-armv7.so.1"
+      ],
+      "installed_bytes": 2913678,
+      "name": "libcrypto3",
+      "repo": "main",
+      "version": "3.5.9-r1"
+    },
+    {
+      "apk_control_checksum": "Q1VDPHb6x8amOaPAaf1Pj1vkbSu9Y=",
+      "architecture": "armv7",
+      "compressed_bytes": 20021,
+      "dependencies": [
+        "so:libc.musl-armv7.so.1"
+      ],
+      "installed_bytes": 38220,
+      "name": "libgcc",
+      "repo": "main",
+      "version": "15.2.0-r2"
+    },
+    {
+      "apk_control_checksum": "Q17o46VjBkrP9FJaW+iJ/2F6LupHI=",
+      "architecture": "armv7",
+      "compressed_bytes": 161681,
+      "dependencies": [
+        "so:libc.musl-armv7.so.1"
+      ],
+      "installed_bytes": 316744,
+      "name": "libjpeg-turbo",
+      "repo": "main",
+      "version": "3.1.2-r0"
+    },
+    {
+      "apk_control_checksum": "Q1renJKjKHMwuy17FaayV61lnqklU=",
+      "architecture": "armv7",
+      "compressed_bytes": 50206,
+      "dependencies": [
+        "libjpeg-turbo=3.1.2-r0",
+        "libturbojpeg=3.1.2-r0",
+        "pkgconfig"
+      ],
+      "installed_bytes": 217500,
+      "name": "libjpeg-turbo-dev",
+      "repo": "main",
+      "version": "3.1.2-r0"
+    },
+    {
+      "apk_control_checksum": "Q1npleFqr5GqXa0Z4a7sv8SdkdIuE=",
+      "architecture": "armv7",
+      "compressed_bytes": 341465,
+      "dependencies": [
+        "libcrypto3=3.5.9-r1",
+        "so:libc.musl-armv7.so.1",
+        "so:libcrypto.so.3"
+      ],
+      "installed_bytes": 602592,
+      "name": "libssl3",
+      "repo": "main",
+      "version": "3.5.9-r1"
+    },
+    {
+      "apk_control_checksum": "Q10zl/3R5hkvR5/k5vF6173pYO60g=",
+      "architecture": "armv7",
+      "compressed_bytes": 842094,
+      "dependencies": [
+        "so:libc.musl-armv7.so.1",
+        "so:libgcc_s.so.1"
+      ],
+      "installed_bytes": 2025120,
+      "name": "libstdc++",
+      "repo": "main",
+      "version": "15.2.0-r2"
+    },
+    {
+      "apk_control_checksum": "Q1PWV0hfzerCiEOvOJehDQBzA7QZE=",
+      "architecture": "armv7",
+      "compressed_bytes": 212214,
+      "dependencies": [
+        "so:libc.musl-armv7.so.1"
+      ],
+      "installed_bytes": 398912,
+      "name": "libturbojpeg",
+      "repo": "main",
+      "version": "3.1.2-r0"
+    },
+    {
+      "apk_control_checksum": "Q1z3pDiU2ua/w/3JsMfnAA4MQ5qY8=",
+      "architecture": "armv7",
+      "compressed_bytes": 43654,
+      "dependencies": [
+        "so:libc.musl-armv7.so.1"
+      ],
+      "installed_bytes": 79140,
+      "name": "libusb",
+      "repo": "main",
+      "version": "1.0.29-r0"
+    },
+    {
+      "apk_control_checksum": "Q14vF78bU9uTg034qlNeZ+CxbQsSI=",
+      "architecture": "armv7",
+      "compressed_bytes": 78209,
+      "dependencies": [
+        "libusb=1.0.29-r0",
+        "pkgconfig"
+      ],
+      "installed_bytes": 217384,
+      "name": "libusb-dev",
+      "repo": "main",
+      "version": "1.0.29-r0"
+    },
+    {
+      "apk_control_checksum": "Q1dscDoM7/REcPoHMLRd+ZwIcFTpQ=",
+      "architecture": "armv7",
+      "compressed_bytes": 180095,
+      "dependencies": [
+        "so:libc.musl-armv7.so.1",
+        "so:libgcc_s.so.1",
+        "so:libjpeg.so.8",
+        "so:libstdc++.so.6"
+      ],
+      "installed_bytes": 367308,
+      "name": "libyuv",
+      "repo": "main",
+      "version": "0.0.1887.20251502-r1"
+    },
+    {
+      "apk_control_checksum": "Q1pa7bMTjMeMWaPO01QVgjwuqOpiM=",
+      "architecture": "armv7",
+      "compressed_bytes": 63550,
+      "dependencies": [],
+      "installed_bytes": 708732,
+      "name": "libyuv-dev",
+      "repo": "main",
+      "version": "0.0.1887.20251502-r1"
+    },
+    {
+      "apk_control_checksum": "Q1rWg3wRQ9eqDxddQIrQ62ya/OFhc=",
+      "architecture": "armv7",
+      "compressed_bytes": 1653436,
+      "dependencies": [],
+      "installed_bytes": 5963895,
+      "name": "linux-headers",
+      "repo": "main",
+      "version": "6.16.12-r0"
+    },
+    {
+      "apk_control_checksum": "Q1KrFsY0neykGNez0OQE1Y5QDsC+k=",
+      "architecture": "armv7",
+      "compressed_bytes": 388758,
+      "dependencies": [],
+      "installed_bytes": 534236,
+      "name": "musl",
+      "repo": "main",
+      "version": "1.2.5-r24"
+    },
+    {
+      "apk_control_checksum": "Q1EnDvWZ7LMexnWvknV3g55A1SbKM=",
+      "architecture": "armv7",
+      "compressed_bytes": 2287134,
+      "dependencies": [
+        "musl=1.2.5-r24"
+      ],
+      "installed_bytes": 8439783,
+      "name": "musl-dev",
+      "repo": "main",
+      "version": "1.2.5-r24"
+    },
+    {
+      "apk_control_checksum": "Q1QbjihSWVUwmoZvqFRtEdMYZDNpE=",
+      "architecture": "armv7",
+      "compressed_bytes": 365993,
+      "dependencies": [
+        "libcrypto3=3.5.9-r1",
+        "libssl3=3.5.9-r1",
+        "pkgconfig"
+      ],
+      "installed_bytes": 2007567,
+      "name": "openssl-dev",
+      "repo": "main",
+      "version": "3.5.9-r1"
+    },
+    {
+      "apk_control_checksum": "Q1IV6jZpYQLZoWHuGKs2VL/CPHk1o=",
+      "architecture": "armv7",
+      "compressed_bytes": 210736,
+      "dependencies": [
+        "so:libc.musl-armv7.so.1"
+      ],
+      "installed_bytes": 292064,
+      "name": "opus",
+      "repo": "main",
+      "version": "1.5.2-r1"
+    },
+    {
+      "apk_control_checksum": "Q1G+sGjXTggJ266z7/4cKYNNlaxGM=",
+      "architecture": "armv7",
+      "compressed_bytes": 33764,
+      "dependencies": [
+        "opus=1.5.2-r1",
+        "pkgconfig"
+      ],
+      "installed_bytes": 173306,
+      "name": "opus-dev",
+      "repo": "main",
+      "version": "1.5.2-r1"
+    },
+    {
+      "apk_control_checksum": "Q1IBlRHgUWpYmxuGdQQQYhulsMTzM=",
+      "architecture": "armv7",
+      "compressed_bytes": 167733,
+      "dependencies": [
+        "so:libc.musl-armv7.so.1"
+      ],
+      "installed_bytes": 460072,
+      "name": "pixman",
+      "repo": "main",
+      "version": "0.46.4-r0"
+    },
+    {
+      "apk_control_checksum": "Q1fwxNj/TuR7Cw7NEmXV3hPr9VDMM=",
+      "architecture": "armv7",
+      "compressed_bytes": 12140,
+      "dependencies": [
+        "pixman=0.46.4-r0",
+        "pkgconfig"
+      ],
+      "installed_bytes": 57383,
+      "name": "pixman-dev",
+      "repo": "main",
+      "version": "0.46.4-r0"
+    },
+    {
+      "apk_control_checksum": "Q1CfMYCAhmud4qRrngrn1gEfK0QWw=",
+      "architecture": "armv7",
+      "compressed_bytes": 47355,
+      "dependencies": [
+        "so:libc.musl-armv7.so.1"
+      ],
+      "installed_bytes": 105183,
+      "name": "pkgconf",
+      "repo": "main",
+      "version": "2.5.1-r0"
+    },
+    {
+      "apk_control_checksum": "Q1ayxgNnyJ/QwOZf2GDoueh1mixO4=",
+      "architecture": "armv7",
+      "compressed_bytes": 8892317,
+      "dependencies": [
+        "x264-libs=0.164.3108-r1",
+        "pkgconfig"
+      ],
+      "installed_bytes": 10815904,
+      "name": "x264-dev",
+      "repo": "community",
+      "version": "0.164.3108-r1"
+    },
+    {
+      "apk_control_checksum": "Q1uSpZv5vsHw8siB4IgXFaKQob2aQ=",
+      "architecture": "armv7",
+      "compressed_bytes": 793698,
+      "dependencies": [
+        "so:libc.musl-armv7.so.1"
+      ],
+      "installed_bytes": 1291544,
+      "name": "x264-libs",
+      "repo": "community",
+      "version": "0.164.3108-r1"
+    }
+  ],
+  "release": "v3.23",
+  "roots": [
+    "musl-dev",
+    "linux-headers",
+    "libgcc",
+    "libstdc++",
+    "dbus-dev",
+    "openssl-dev",
+    "libyuv",
+    "libyuv-dev",
+    "libjpeg-turbo-dev",
+    "x264-dev",
+    "opus-dev",
+    "libusb-dev",
+    "pixman-dev"
+  ]
+}

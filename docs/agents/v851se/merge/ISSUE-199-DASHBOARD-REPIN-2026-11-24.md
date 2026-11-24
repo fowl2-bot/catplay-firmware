@@ -1,0 +1,11 @@
+# ISSUE-199 — reviewed dashboard static bundle integration (offline)
+
+Pin: published CatPlay work/catplay-dashboard @ 84f95b5f420977eb6276ae17634cbf078037ccc2. Verified the local clean dashboard checkout and local bare remote ref. The reviewed owner's retained ignored dist directory is the build artifact source; this integration independently checked all six manifest sizes/SHA256 and decompressed gzip/Brotli, but did not rebuild the frontend from source. No peer checkout modification. The exact two immutable assets, three representations each, are embedded by fixed path with matching hashed JS URL and manifest. No old JS asset route retained. New bundle includes deep diagnostics, negotiated audio UI and optional phone identifier disclosure; this asset pin does not change backend activation, source availability or selection safety.
+
+| Asset | Identity bytes | Brotli bytes | Gzip bytes |
+| --- | ---: | ---: | ---: |
+| admin.html | 38220 | 8521 | 10180 |
+| assets/admin-BDHNunfO.js | 67624 | 17704 | 19981 |
+| Total | 105844 | 26225 | 30161 |
+
+Total retained embedded asset bytes 162230 (previous 44121; increase 118109). This is an asset-byte delta, not a measured ARM ELF or image size or runtime RSS. The existing manual listener remains unchanged. Also fixed the Yocto SRC_URI omission of src/web/tools/deep.rs introduced by prior diagnostic changes; recipe coverage regression now requires it. Full native cargo check initially failed E0283 at three preexisting OTA CLI file-length comparisons after serde_json added competing PartialEq implementations. Fixed by checked usize conversion, rejecting negative/unrepresentable lengths; preserves exact-length check without changing flash/sign invocation or running those commands. Native check subsequently passes. No full Yocto build performed. Verification: 4 Python asset/recipe tests, independent Node22 SHA256 + Brotli/gzip round trips, 46 native Rust web tests, native cargo check. No target ARM build, UID compatibility, actual live diagnostic source, browser-on-dongle, RAM or flash budget verified. Actual C2A producer package pin and approved target validation are separate work. No live device access, activation or NAND writes.

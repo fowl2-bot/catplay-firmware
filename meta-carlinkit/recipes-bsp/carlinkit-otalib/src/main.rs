@@ -160,7 +160,7 @@ pub unsafe extern "C" fn main(_argc: i32, _argv: *const *const u8) -> i32 {
                 panic!("failed to open input file for signing");
             };
 
-            if file.stat().unwrap().st_size != flash.size() as _ {
+            if usize::try_from(file.stat().unwrap().st_size).ok() != Some(flash.size()) {
                 panic!("invalid sized file for flashing/signing");
             }
 
@@ -176,7 +176,7 @@ pub unsafe extern "C" fn main(_argc: i32, _argv: *const *const u8) -> i32 {
                 panic!("failed to open input file for flashing");
             };
 
-            if file.stat().unwrap().st_size != flash.size() as _ {
+            if usize::try_from(file.stat().unwrap().st_size).ok() != Some(flash.size()) {
                 panic!("invalid sized file for flashing/signing");
             }
 
@@ -190,7 +190,7 @@ pub unsafe extern "C" fn main(_argc: i32, _argv: *const *const u8) -> i32 {
                 panic!("failed to open input file for flashing");
             };
 
-            if file.stat().unwrap().st_size != flash.size() as _ {
+            if usize::try_from(file.stat().unwrap().st_size).ok() != Some(flash.size()) {
                 panic!("invalid sized file for flashing/signing");
             }
             let mut file_mapped = file.mmap_priv(0, flash.size()).unwrap();

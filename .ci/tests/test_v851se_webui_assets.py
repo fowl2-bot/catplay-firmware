@@ -13,18 +13,18 @@ import unittest
 ROOT = Path(__file__).resolve().parents[2]
 CRATE = ROOT / "meta-carlinkit/recipes-bsp/carlinkit-otalib"
 ASSETS = CRATE / "src/web/assets"
-JS = "/assets/admin-C3KPgVqj.js"
-SOURCE_SHA = "2aef107b3dd56de6b8740b620a14a12edc7343cb"
+JS = "/assets/admin-BDHNunfO.js"
+SOURCE_SHA = "84f95b5f420977eb6276ae17634cbf078037ccc2"
 PINNED = {
-    "/admin.html": {
-        "identity": (8335, "6856a22957b789e5866ce1ed4b053e38798b9502f2682b4d330eafac87fc0243"),
-        "br": (2324, "c07bfded403ba89721c3713c25474c08709ba194665f9370ccbe8157a0a8dd63"),
-        "gzip": (2883, "ae0b053d35d7eebdb4bd217dc7c5038d8aaee73b84feeeb6fd74a4deaa9d7176"),
+    '/admin.html': {
+        "identity": (38220, "13bdcbeb776c50c138de8156eea78f9ccfd98d18fedd67972d9deea4c542e9b1"),
+        "br": (8521, "da5d7d2c2a6ddd4c74e8c0613b46b0127ac9ee339914d0501819bba8f14598ec"),
+        "gzip": (10180, "b740acfc36aeb2c610664cfce9add2d40916ce9ee95208d254ec673f6abfc21e"),
     },
     JS: {
-        "identity": (18476, "095639581b879961df264a6cb28d1fd7efeb570fc85432dec78748e73579376d"),
-        "br": (5690, "5ee036303dcf1f34170d264b91612fc41f85fec693b92ba0588e278828900054"),
-        "gzip": (6413, "94c3387b59d8456c73c7965c8aa5c15a2e8ff8132a7db704c6c6c1840d2f1bf3"),
+        "identity": (67624, "4e5eeffeb7c75df31a704c5b4f7ccb28d0d1357aeffa24dec072f52169434c87"),
+        "br": (17704, "1c642ac54ad96c70ae4a81b43e44782e25f371e1f7c9442bf3d29283a9341707"),
+        "gzip": (19981, "f577e59b258bafd6f5d71367db12ea59cc69fa03237e52d4e90b7ef97e05417d"),
     },
 }
 
@@ -55,16 +55,18 @@ class FirmwareSpaAssetTests(unittest.TestCase):
             self.assertEqual(gzip.decompress(file_for(name, "gzip").read_bytes()), file_for(name, "identity").read_bytes())
         html = file_for("/admin.html", "identity").read_text()
         js = file_for(JS, "identity").read_text()
-        self.assertIn("./assets/admin-C3KPgVqj.js", html)
+        self.assertIn("./assets/admin-BDHNunfO.js", html)
         self.assertIn("/api/v1/status", js)
         self.assertIn("/props", js)
+        self.assertIn("/api/v1/phones/identifiers", js)
+        self.assertIn("/api/v1/diagnostics/audio", js)
         self.assertNotIn("https://cdn", html + js)
 
     def test_fixed_allowlist_embedded_in_no_std_source(self):
         rust = (CRATE / "src/web/assets.rs").read_text()
         self.assertIn(SOURCE_SHA, rust)
         self.assertIn('"/" | "/admin.html"', rust)
-        self.assertIn('"/assets/admin-C3KPgVqj.js"', rust)
+        self.assertIn('"/assets/admin-BDHNunfO.js"', rust)
         self.assertNotIn('std::fs::', rust)
         self.assertNotIn('libc::open(', rust)
         self.assertIn("include_bytes!", rust)
@@ -74,7 +76,7 @@ class FirmwareSpaAssetTests(unittest.TestCase):
     def test_yocto_recipe_includes_all_actual_sources_and_variants(self):
         recipe = (CRATE / "carlinkit-otalib_git.bb").read_text()
         for relative in (
-            "src/web/status.rs", "src/web/tools.rs", "src/web/assets.rs", "src/web/props.rs", "src/web/mod.rs",
+            "src/web/status.rs", "src/web/tools.rs", "src/web/tools/deep.rs", "src/web/assets.rs", "src/web/props.rs", "src/web/mod.rs",
             "src/web/assets/asset-manifest.json",
             *("src/web/assets/" + name.lstrip("/") + suffix for name in PINNED for suffix in ("", ".br", ".gz")),
         ):

@@ -18,6 +18,7 @@ def check(config,elf,binary):
             raise ValueError('unsafe resolved option '+flag)
     for flag in ('CONFIG_BOOTARGS="rdinit=/init"','CONFIG_BOOTCOMMAND="'+BOOTCMD+'"',
                  'CONFIG_BOOTDELAY=-2','CONFIG_ENV_IS_NOWHERE=y',
+                 'CONFIG_SUNXI_DRAM_MAX_SIZE=0x04000000',
                  'CONFIG_CMD_BOOTM=y','CONFIG_FIT=y','CONFIG_BOOTM_LINUX=y',
                  'CONFIG_OF_LIBFDT=y','CONFIG_LMB=y','CONFIG_SYS_BOOT_RAMDISK_HIGH=y'):
         if flag not in lines:raise ValueError('missing resolved diagnostic option '+flag)
@@ -28,7 +29,9 @@ def check(config,elf,binary):
     if not 0<len(binary)<0x100000:
         raise ValueError('candidate binary exceeds modelled initial 1 MiB range')
     for token in (b'bootargs=rdinit=/init\x00',b'bootcmd='+BOOTCMD.encode()+b'\x00',
-                  b'bootdelay=-2\x00',b'linux,initrd-start',b'linux,initrd-end'):
+                  b'bootdelay=-2\x00',b'linux,initrd-start',b'linux,initrd-end',
+                  b'RAM diagnostic: invalid SPL metadata; refusing boot',
+                  b'RAM diagnostic: not FEL boot context; refusing boot'):
         if token not in binary:raise ValueError('missing compiled environment/handoff marker')
     for token in (b'FEL: RTC',b'mtd read'):
         if token in binary:raise ValueError('unexpected compiled recovery/NAND marker')
@@ -40,6 +43,7 @@ def check(config,elf,binary):
             'initial_binary_end_exclusive':hex(0x42000000+len(binary)),
             'bootcmd_compiled':BOOTCMD,'bootargs_compiled':'rdinit=/init',
             'rtc_recovery_and_storage_drivers_disabled_in_resolved_config':True,
+            'strict_64m_metadata_gate_compiled':True,
             'actual_fel_entry_verified':False,'actual_board_relocation_verified':False,
             'actual_target_lmb_verified':False,'actual_target_bootargs_verified':False,
             'actual_target_boot_verified':False,'hardware_trial_authorized':False}

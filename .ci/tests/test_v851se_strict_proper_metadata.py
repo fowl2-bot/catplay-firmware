@@ -1,0 +1,87 @@
+"""Execute the actual strict proper metadata gate natively with mocked SRAM."""
+import ctypes as C
+import importlib.util
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+
+ROOT=Path(__file__).resolve().parents[2]
+spec=importlib.util.spec_from_file_location('strict_prepare',ROOT/'tools/v851se-ram-diag/prepare_strict_proper.py')
+P=importlib.util.module_from_spec(spec)
+spec.loader.exec_module(P)
+B=Path('/data/workspace/v851se-boot-local-toolchain')
+
+class MetadataTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        if not P.DEST.is_dir():raise unittest.SkipTest('private strict source absent')
+        cls.tmp=tempfile.TemporaryDirectory()
+        board=(P.DEST/'board/sunxi/board.c').read_text()
+        original=(P.SOURCE/'board/sunxi/board.c').read_text()
+        if board!=P.patch_board(original):raise AssertionError('private board source differs from recipe')
+        head=(P.DEST/'include/sunxi_image.h').read_text()
+        struct=head[head.index('struct boot_file_head {'):head.index('/* Compile time check')]
+        get=board[board.index('static struct boot_file_head * get_spl_header'):board.index('static const char *get_spl_dt_name')]
+        gate=board[board.index('int dram_init(void)'):board.index('\n#if defined(CONFIG_NAND_SUNXI)',board.index('int dram_init(void)'))]
+        c='''#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#include <errno.h>
+typedef unsigned long ulong;
+#define SPL_SIGNATURE "SPL"
+#define SPL_DRAM_HEADER_VERSION 3
+#define INVALID_SPL_HEADER ((void *)~0UL)
+#define BOOT_DEVICE_BOARD 7
+'''+struct+'''
+static struct boot_file_head header;
+#define SPL_ADDR ((uintptr_t)&header)
+static struct { unsigned long ram_size; } global_data;
+#define gd (&global_data)
+static int boot_device;
+static int sunxi_get_boot_device(void) { return boot_device; }
+'''+get+gate+'''
+int test_gate(unsigned ver, unsigned size, unsigned script, unsigned env,
+              unsigned valid, unsigned fel, unsigned long *out) {
+    memset(&header,0,sizeof(header));
+    memcpy(header.spl_signature,valid?"SPL":"BAD",3);
+    header.spl_signature[3]=ver;
+    header.dram_size=size;
+    header.fel_script_address=script;
+    header.fel_uEnv_length=env;
+    boot_device=fel?BOOT_DEVICE_BOARD:0;
+    gd->ram_size=0;
+    int rc=dram_init();
+    *out=gd->ram_size;
+    return rc;
+}
+'''
+        path=Path(cls.tmp.name)
+        (path/'gate.c').write_text(c)
+        env=dict(os.environ,PATH=str(B/'bin')+':'+str(B/'extract/usr/bin')+':'+os.environ.get('PATH',''),
+                 LD_LIBRARY_PATH=str(B/'extract/usr/lib/x86_64-linux-gnu'))
+        subprocess.run([str(B/'bin/cc'),'-shared','-fPIC','-O2',str(path/'gate.c'),'-o',str(path/'gate.so')],
+                       check=True,env=env,capture_output=True,timeout=25)
+        cls.lib=C.CDLL(str(path/'gate.so'))
+        cls.lib.test_gate.argtypes=[C.c_uint]*6+[C.POINTER(C.c_ulong)]
+        cls.lib.test_gate.restype=C.c_int
+    @classmethod
+    def tearDownClass(cls):cls.tmp.cleanup()
+    def gate(self,ver=3,size=64,script=0,env=0,valid=1,fel=1):
+        out=C.c_ulong()
+        rc=self.lib.test_gate(ver,size,script,env,valid,fel,C.byref(out))
+        return rc,out.value
+    def test_valid_metadata_sets_exact_64m(self):
+        self.assertEqual(self.gate(),(0,64<<20))
+    def test_bad_signature_or_version(self):
+        for kwargs in ({'valid':0},{'ver':2}):
+            self.assertEqual(self.gate(**kwargs),(-22,0))
+    def test_smaller_larger_or_overflowing_memory(self):
+        for n in (0,32,63,65,128,0xffffffff):
+            self.assertEqual(self.gate(size=n),(-22,0))
+    def test_no_host_environment_or_non_fel_context(self):
+        for kwargs in ({'script':1},{'env':1},{'script':0xffffffff,'env':0xffffffff},{'fel':0}):
+            self.assertEqual(self.gate(**kwargs),(-22,0))
+
+if __name__=='__main__':unittest.main()

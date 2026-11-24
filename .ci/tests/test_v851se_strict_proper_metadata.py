@@ -69,6 +69,12 @@ int test_publish(unsigned size, unsigned long *out) {
     *out=gd->ram_size;
     return rc;
 }
+int test_replay(unsigned long *out) {
+    gd->ram_size=0;
+    int rc=dram_init();
+    *out=gd->ram_size;
+    return rc;
+}
 int test_gate(unsigned ver, unsigned size, unsigned script, unsigned env,
               unsigned valid, unsigned fel, unsigned long *out) {
     memset(&header,0,sizeof(header));
@@ -109,6 +115,14 @@ int test_gate(unsigned ver, unsigned size, unsigned script, unsigned env,
         out=C.c_ulong()
         self.assertEqual(self.lib.test_publish(64,C.byref(out)),0)
         self.assertEqual(out.value,64<<20)
+    def test_consumed_record_cannot_be_replayed(self):
+        self.assertEqual(self.gate(),(0,64<<20))
+        fn=self.lib.test_replay
+        fn.argtypes=[C.POINTER(C.c_ulong)]
+        fn.restype=C.c_int
+        out=C.c_ulong()
+        self.assertEqual(fn(C.byref(out)),-22)
+        self.assertEqual(out.value,0)
     def test_valid_metadata_sets_exact_64m(self):
         self.assertEqual(self.gate(),(0,64<<20))
     def test_bad_signature_or_version(self):

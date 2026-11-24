@@ -30,6 +30,7 @@ def patch_board(s):
     old='sunxi_spl_store_dram_size(gd->ram_size);'
     if s.count(old)!=1:raise ValueError('unexpected SPL metadata publisher')
     s=s.replace(old,'/* Dedicated FEL helper publishes DRAM record before ROM return. */')
+    s=s.replace('#include <asm/io.h>', '#include <asm/io.h>\n#include <cpu_func.h>',1)
     start=s.index('int dram_init(void)\n{')
     end=s.index('\n}\n',start)+3
     s=s[:start]+'''/* ISSUE176 private diagnostic only: no RAM probing or inherited env. */
@@ -47,6 +48,10 @@ int dram_init(void)
 		puts("RAM diagnostic: not FEL boot context; refusing boot\\n");
 		return -EINVAL;
 	}
+	/* Consume the record before relocation. Reject replay after a successful
+	 * consumption; this does NOT authenticate fresh physical ROM entry. */
+	memset(spl, 0, sizeof(*spl));
+	flush_dcache_range(0x40f00000, 0x40f00080);
 	gd->ram_size = 64UL << 20;
 	return 0;
 }'''+s[end:]

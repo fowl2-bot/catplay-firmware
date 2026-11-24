@@ -30,8 +30,7 @@ def check(config,elf,binary):
         raise ValueError('candidate binary exceeds modelled initial 1 MiB range')
     for token in (b'bootargs=rdinit=/init\x00',b'bootcmd='+BOOTCMD.encode()+b'\x00',
                   b'bootdelay=-2\x00',b'linux,initrd-start',b'linux,initrd-end',
-                  b'RAM diagnostic: invalid SPL metadata; refusing boot',
-                  b'RAM diagnostic: not FEL boot context; refusing boot'):
+                  b'RAM diagnostic: invalid SPL metadata; refusing boot'):
         if token not in binary:raise ValueError('missing compiled environment/handoff marker')
     for token in (b'FEL: RTC',b'mtd read'):
         if token in binary:raise ValueError('unexpected compiled recovery/NAND marker')
@@ -44,6 +43,7 @@ def check(config,elf,binary):
             'bootcmd_compiled':BOOTCMD,'bootargs_compiled':'rdinit=/init',
             'rtc_recovery_and_storage_drivers_disabled_in_resolved_config':True,
             'strict_64m_metadata_gate_compiled':True,
+            'board_mode_is_compile_time_selection_not_physical_fel_proof':True,
             'actual_fel_entry_verified':False,'actual_board_relocation_verified':False,
             'actual_target_lmb_verified':False,'actual_target_bootargs_verified':False,
             'actual_target_boot_verified':False,'hardware_trial_authorized':False}

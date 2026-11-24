@@ -24,7 +24,14 @@ class MetadataTests(unittest.TestCase):
         head=(P.DEST/'include/sunxi_image.h').read_text()
         struct=head[head.index('struct boot_file_head {'):head.index('/* Compile time check')]
         get=board[board.index('static struct boot_file_head * get_spl_header'):board.index('static const char *get_spl_dt_name')]
+        get=get.replace('(void *)(ulong)0x40f00000','(void *)(ulong)SPL_ADDR')
         gate=board[board.index('int dram_init(void)'):board.index('\n#if defined(CONFIG_NAND_SUNXI)',board.index('int dram_init(void)'))]
+        arch=(P.DEST/'arch/arm/mach-sunxi/board.c').read_text()
+        if arch!=P.patch_arch((P.SOURCE/'arch/arm/mach-sunxi/board.c').read_text()):
+            raise AssertionError('private architecture source differs from recipe')
+        a=arch.index('if (gd->ram_size != (64UL << 20))')
+        b=arch.index('\n\tdebug("Returning to FEL',a)
+        publisher=arch[a:b].replace('(void *)0x40f00000','(void *)&header')
         c='''#include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -40,11 +47,32 @@ static struct boot_file_head header;
 static struct { unsigned long ram_size; } global_data;
 #define gd (&global_data)
 static int boot_device;
+#define SPL_DRAM_HEADER_VERSION 3
+static void flush_dcache_range(unsigned long start, unsigned long end) {
+    (void)start; (void)end;
+}
+static int publish(void) {
+'''+publisher+'''
+    return 0;
+}
+
 static int sunxi_get_boot_device(void) { return boot_device; }
 '''+get+gate+'''
+int test_publish(unsigned size, unsigned long *out) {
+    memset(&header,0xa5,sizeof(header));
+    gd->ram_size=(unsigned long)size << 20;
+    int rc=publish();
+    if (rc) return rc;
+    boot_device=BOOT_DEVICE_BOARD;
+    gd->ram_size=0;
+    rc=dram_init();
+    *out=gd->ram_size;
+    return rc;
+}
 int test_gate(unsigned ver, unsigned size, unsigned script, unsigned env,
               unsigned valid, unsigned fel, unsigned long *out) {
     memset(&header,0,sizeof(header));
+    memcpy(header.magic,"CPRAMv01",8);
     memcpy(header.spl_signature,valid?"SPL":"BAD",3);
     header.spl_signature[3]=ver;
     header.dram_size=size;
@@ -72,6 +100,15 @@ int test_gate(unsigned ver, unsigned size, unsigned script, unsigned env,
         out=C.c_ulong()
         rc=self.lib.test_gate(ver,size,script,env,valid,fel,C.byref(out))
         return rc,out.value
+    def test_actual_publisher_and_consumer_pair(self):
+        self.lib.test_publish.argtypes=[C.c_uint,C.POINTER(C.c_ulong)]
+        self.lib.test_publish.restype=C.c_int
+        for size in (0,32,128):
+            out=C.c_ulong()
+            self.assertEqual(self.lib.test_publish(size,C.byref(out)),-22)
+        out=C.c_ulong()
+        self.assertEqual(self.lib.test_publish(64,C.byref(out)),0)
+        self.assertEqual(out.value,64<<20)
     def test_valid_metadata_sets_exact_64m(self):
         self.assertEqual(self.gate(),(0,64<<20))
     def test_bad_signature_or_version(self):

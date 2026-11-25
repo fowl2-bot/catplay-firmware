@@ -15,7 +15,9 @@ from pathlib import Path
 import re
 import sys
 
-KERNEL_RELEASE = "7.2.13"
+from radio_kernel_release import LEGACY_RELEASE, validate_release, read_release
+
+KERNEL_RELEASE = LEGACY_RELEASE
 ARCH_MACHINE = "v851se_yunlian"
 RADIO_RUNTIME = frozenset({
     "aic8800", "aic8800-fw-aic8800d80", "carlinkit-mini-nvram",
@@ -34,7 +36,11 @@ class ManifestError(ValueError):
     pass
 
 
-def inspect_manifest(path: Path) -> dict:
+def inspect_manifest(path: Path, kernel_release: str = LEGACY_RELEASE) -> dict:
+    release = validate_release(kernel_release)
+    modules = frozenset(f"kernel-module-{name}-{release}" for name in
+                        ("aic8800-bsp", "aic8800-fdrv", "aic8800-btlpm", "hci-uart"))
+    required = RADIO_RUNTIME | modules
     if not path.is_file() or path.is_symlink():
         raise ManifestError(f"no regular rootfs package manifest: {path.name}")
     raw = path.read_bytes()
@@ -57,14 +63,14 @@ def inspect_manifest(path: Path) -> dict:
             raise ManifestError(f"duplicate rootfs package: {pkg}")
         packages[pkg] = (arch, version)
 
-    missing = RADIO_REQUIRED - packages.keys()
+    missing = required - packages.keys()
     if missing:
         raise ManifestError(f"rootfs missing radio packages: {sorted(missing)}")
     for pkg, (arch, _) in packages.items():
         match = MODULE_PATTERN.fullmatch(pkg)
-        if match and pkg not in RADIO_MODULES:
+        if match and pkg not in modules:
             raise ManifestError(f"unexpected radio module kernel version: {pkg}")
-    for pkg in RADIO_MODULES:
+    for pkg in modules:
         arch, _ = packages[pkg]
         if arch != ARCH_MACHINE:
             raise ManifestError(f"radio kernel module {pkg} has wrong architecture {arch}")
@@ -73,13 +79,13 @@ def inspect_manifest(path: Path) -> dict:
 
     return {
         "machine": "v851se-yunlian",
-        "kernel_release": KERNEL_RELEASE,
+        "kernel_release": release,
         "manifest_sha256": hashlib.sha256(raw).hexdigest(),
         "package_count": len(packages),
-        "required_radio_package_count": len(RADIO_REQUIRED),
+        "required_radio_package_count": len(required),
         "radio_packages": [
             {"package": name, "architecture": packages[name][0], "version": packages[name][1]}
-            for name in sorted(RADIO_REQUIRED)
+            for name in sorted(required)
         ],
         "inspection": "Yocto rootfs text manifest only; build provenance is external",
         "not_hardware_tested": True,
@@ -91,10 +97,13 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--manifest", type=Path, required=True)
     parser.add_argument("--report", type=Path, required=True)
+    group = parser.add_mutually_exclusive_group(required=True)
+    group.add_argument("--kernel-release-file", type=Path)
+    group.add_argument("--legacy-release", action="store_true", help="explicit historical 7.2.13 only")
     args = parser.parse_args()
     try:
-        report = inspect_manifest(args.manifest)
-    except (ManifestError, OSError) as exc:
+        report = inspect_manifest(args.manifest, LEGACY_RELEASE if args.legacy_release else read_release(args.kernel_release_file))
+    except (ValueError, OSError) as exc:
         print(f"V851SE radio rootfs manifest verification FAILED: {exc}", file=sys.stderr)
         return 1
     args.report.parent.mkdir(parents=True, exist_ok=True)

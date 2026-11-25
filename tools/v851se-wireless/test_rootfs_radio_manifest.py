@@ -78,6 +78,17 @@ class RadioManifestTest(unittest.TestCase):
         with self.assertRaisesRegex(ManifestError, "no regular rootfs"):
             inspect_manifest(self.path)
 
+    def test_actual_release_and_mixed_rejection(self):
+        self.packages = {k.replace("7.2.13", "7.2.13-c2a"): v for k,v in self.packages.items()}
+        self.write()
+        self.assertEqual("7.2.13-c2a", inspect_manifest(self.path, "7.2.13-c2a")["kernel_release"])
+        with self.assertRaises(ManifestError):
+            inspect_manifest(self.path)
+        self.packages["kernel-module-aic8800-bsp-7.2.13"] = (ARCH_MACHINE, "git-r0")
+        self.write()
+        with self.assertRaisesRegex(ManifestError, "unexpected radio module kernel version"):
+            inspect_manifest(self.path, "7.2.13-c2a")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -14,7 +14,9 @@ from pathlib import Path
 import re
 import sys
 
-KERNEL_VERSION = "7.2.13"
+from radio_kernel_release import LEGACY_RELEASE, MODULE_PATTERN, validate_release, read_release, discover_release
+
+KERNEL_VERSION = LEGACY_RELEASE
 MODULE_NAMES = ("aic8800-bsp", "aic8800-fdrv", "aic8800-btlpm")
 MODULE_PKG_NAMES = tuple(f"kernel-module-{name}-{KERNEL_VERSION}" for name in MODULE_NAMES)
 FIRMWARE_PKG = "aic8800-fw-aic8800d80"
@@ -69,7 +71,29 @@ def required_dependency(metadata: dict[str, str], owner: str, dependency: str) -
         raise PkgdataError(f"{owner}: RDEPENDS missing required {dependency}")
 
 
-def inspect_pkgdata(root: Path) -> dict:
+def inspect_component_pkgdata(runtime: Path, nvram_runtime: Path, kernel_release: str) -> dict:
+    """Check genuine per-recipe metadata only; never imply target-wide closure."""
+    release = validate_release(kernel_release)
+    modules = tuple(f"kernel-module-{name}-{release}" for name in MODULE_NAMES)
+    needed = ("aic8800", FIRMWARE_PKG) + modules
+    meta = {name: require_package(runtime, name) for name in needed}
+    require_package(nvram_runtime, NVRAM_PKG)
+    for name in modules:
+        required_dependency(meta["aic8800"], "aic8800", name)
+        required_dependency(meta[name], name, f"kernel-{release}")
+    required_dependency(meta[modules[1]], modules[1], modules[0])
+    for path in runtime.iterdir():
+        if MODULE_PATTERN.fullmatch(path.name) and not path.name.endswith(".packaged") and path.name not in modules:
+            raise PkgdataError(f"unexpected radio module kernel version: {path.name}")
+    return {"kernel_release": release, "present_packages": sorted((*needed, NVRAM_PKG)),
+            "verified_dependencies": {"aic8800": list(modules), modules[1]: [modules[0]]},
+            "inspection": "per-recipe generated pkgdata only", "not_target_wide": True}
+
+
+def inspect_pkgdata(root: Path, kernel_release: str = LEGACY_RELEASE) -> dict:
+    release = validate_release(kernel_release)
+    modules = tuple(f"kernel-module-{name}-{release}" for name in MODULE_NAMES)
+    userspace = REQUIRED_USERSPACE[:-1] + (f"kernel-module-hci-uart-{release}",)
     root = root.resolve()
     if not root.is_dir():
         raise PkgdataError(f"BitBake build directory is absent: {root}")
@@ -81,24 +105,24 @@ def inspect_pkgdata(root: Path) -> dict:
             f"expected one v851se-yunlian runtime pkgdata dir, found {len(matches)}"
         )
     runtime = matches[0]
-    needed = ("aic8800", FIRMWARE_PKG, NVRAM_PKG) + MODULE_PKG_NAMES + REQUIRED_USERSPACE
+    needed = ("aic8800", FIRMWARE_PKG, NVRAM_PKG) + modules + userspace
     package_meta = {name: require_package(runtime, name) for name in needed}
-
-    for module in MODULE_PKG_NAMES:
+    for path in runtime.iterdir():
+        if MODULE_PATTERN.fullmatch(path.name) and not path.name.endswith(".packaged") and path.name not in needed:
+            raise PkgdataError(f"unexpected radio module kernel version: {path.name}")
+    for module in modules:
         required_dependency(package_meta["aic8800"], "aic8800", module)
-    required_dependency(
-        package_meta[f"kernel-module-aic8800-fdrv-{KERNEL_VERSION}"],
-        "aic8800_fdrv", f"kernel-module-aic8800-bsp-{KERNEL_VERSION}",
-    )
+    required_dependency(package_meta[modules[1]], modules[1], modules[0])
+
     result = {
-        "machine": "v851se-yunlian", "kernel_version": KERNEL_VERSION,
+        "machine": "v851se-yunlian", "kernel_version": release,
         "inspection": "BitBake target pkgdata, not rootfs or device",
         "not_booted": True, "not_flashable": True,
         "present_packages": sorted(package_meta),
         "verified_dependencies": {
-            "aic8800": list(MODULE_PKG_NAMES),
-            f"kernel-module-aic8800-fdrv-{KERNEL_VERSION}": [
-                f"kernel-module-aic8800-bsp-{KERNEL_VERSION}"
+            "aic8800": list(modules),
+            f"kernel-module-aic8800-fdrv-{release}": [
+                f"kernel-module-aic8800-bsp-{release}"
             ],
         },
     }
@@ -109,10 +133,15 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", required=True, type=Path)
     parser.add_argument("--report", required=True, type=Path)
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--kernel-release-file", type=Path)
+    group.add_argument("--legacy-release", action="store_true", help="explicit historical 7.2.13 only")
     args = parser.parse_args()
     try:
-        result = inspect_pkgdata(args.root)
-    except PkgdataError as exc:
+        release = (LEGACY_RELEASE if args.legacy_release else read_release(args.kernel_release_file)
+                   if args.kernel_release_file else discover_release(args.root))
+        result = inspect_pkgdata(args.root, release)
+    except (ValueError, OSError) as exc:
         print(f"V851SE pkgdata verification FAILED: {exc}", file=sys.stderr)
         return 1
     args.report.parent.mkdir(parents=True, exist_ok=True)

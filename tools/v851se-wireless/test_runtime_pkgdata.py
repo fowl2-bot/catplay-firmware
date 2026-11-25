@@ -5,7 +5,7 @@ import unittest
 
 from check_runtime_pkgdata import (
     FIRMWARE_PKG, KERNEL_VERSION, MODULE_PKG_NAMES, NVRAM_PKG,
-    REQUIRED_USERSPACE, PkgdataError, inspect_pkgdata,
+    REQUIRED_USERSPACE, PkgdataError, inspect_pkgdata, inspect_component_pkgdata,
 )
 
 
@@ -93,6 +93,40 @@ class RuntimePkgdataTest(unittest.TestCase):
         self.runtime.rename(self.runtime.parent / "other-runtime")
         with self.assertRaisesRegex(PkgdataError, "expected one v851se-yunlian"):
             inspect_pkgdata(self.root)
+
+    def test_actual_kernel_release_and_mixed_rejection(self):
+        release = "7.2.13-c2a"
+        for path in list(self.runtime.iterdir()):
+            content = path.read_text().replace("7.2.13", release)
+            new = path.with_name(path.name.replace("7.2.13", release))
+            path.unlink()
+            new.write_text(content)
+        self.assertEqual(release, inspect_pkgdata(self.root, release)["kernel_version"])
+        with self.assertRaises(PkgdataError):
+            inspect_pkgdata(self.root)
+        stale = self.runtime / MODULE_PKG_NAMES[0]
+        stale.write_text("PKG: stale\n")
+        with self.assertRaisesRegex(PkgdataError, "unexpected radio module kernel version"):
+            inspect_pkgdata(self.root, release)
+        stale.unlink()
+        for name in MODULE_PKG_NAMES:
+            actual = name.replace("7.2.13", release)
+            self.add(actual, "RDEPENDS:" + actual + ": kernel-" + release) if name != MODULE_PKG_NAMES[1] else None
+        fdrv = self.runtime / MODULE_PKG_NAMES[1].replace("7.2.13", release)
+        fdrv.write_text(fdrv.read_text().replace("(>= 1.0)", "(>= 1.0) kernel-" + release))
+        (self.runtime / ("kernel-module-hci-uart-" + release)).unlink()
+        self.assertTrue(inspect_component_pkgdata(self.runtime, self.runtime, release)["not_target_wide"])
+
+    def test_staged_kernel_release_discovery(self):
+        from radio_kernel_release import discover_release, read_release
+        path = self.root / "tmp-c2a/work-shared/v851se-yunlian/kernel-build-artifacts/include/config/kernel.release"
+        path.parent.mkdir(parents=True)
+        path.write_text("7.2.13-c2a\n")
+        self.assertEqual(discover_release(self.root), "7.2.13-c2a")
+        for invalid in ("7.2.130", "7.2.13/../bad", "7.2.13-c2a\nother"):
+            path.write_text(invalid)
+            with self.assertRaises(ValueError):
+                read_release(path)
 
 
 if __name__ == '__main__':

@@ -1,0 +1,24 @@
+{
+  "version": 1,
+  "runtime": {
+    "commit": "fc2072b95eba11bcbfe7f43b54582c15a3522b19",
+    "branch": "work/catplay-native-dashboard",
+    "approved_runtime_merge": "da84d547c9578414d906e5d1f1201b275212a81e",
+    "bundles": {
+      "catplay-g-iphone.tar.gz": {
+        "size": 66231,
+        "sha256": "e9e1561ed8b4b5bb62e074a405970ea28933abcf6098eae7b848f1670c5c8db7"
+      },
+      "catplay.tar.gz": {
+        "size": 3154240,
+        "sha256": "af49d085c5e270a58d30bf3cd1b0a80e1e8968a37d214e378c593ba9b29b1dd4"
+      }
+    }
+  },
+  "dashboard": {
+    "commit": "276d8ae6c6add4149da5bd1e4c3cafb0c2acb52f",
+    "branch": "work/catplay-dashboard",
+    "node": "22.21.1",
+    "asset_manifest_sha256": "d11d4a9b185f0ff2a150b974faeb632577a33579dc479f718827145663e99a70"
+  }
+}

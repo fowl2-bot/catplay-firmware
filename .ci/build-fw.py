@@ -50,6 +50,8 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         "--config-dir", type=Path, default=Path(__file__).resolve().parent / "config"
     )
     parser.add_argument("--catplay-dir", type=Path)
+    parser.add_argument("--reviewed-catplay", action="store_true",
+                        help="verify and stage the immutable reviewed CatPlay source pin")
     parser.add_argument(
         "--alias", help="stable name for Docker resources (required when building)"
     )
@@ -96,7 +98,10 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         type=Path,
         help="host directory receiving matched build artifacts",
     )
-    return parser.parse_args(argv)
+    args = parser.parse_args(argv)
+    if args.reviewed_catplay and not args.catplay_dir:
+        parser.error("--reviewed-catplay requires --catplay-dir")
+    return args
 
 
 def checked_dir(path: Path, description: str) -> Path:
@@ -429,7 +434,12 @@ def execute_locked(args: argparse.Namespace) -> int:
         bundle_script = firmware_dir / "meta-catplay/scripts/create-src-bundle.sh"
         if not bundle_script.is_file():
             raise ValueError(f"bundle script does not exist: {bundle_script}")
-        run(["bash", str(bundle_script), str(catplay_dir)])
+        if args.reviewed_catplay:
+            run([sys.executable, str(bundle_script.with_name("stage-reviewed-source.py")),
+                 str(catplay_dir), "--output-dir",
+                 str(firmware_dir / "meta-catplay/recipes-apps/files")])
+        else:
+            run(["bash", str(bundle_script), str(catplay_dir)])
 
     if args.cached_image is None:
         run(

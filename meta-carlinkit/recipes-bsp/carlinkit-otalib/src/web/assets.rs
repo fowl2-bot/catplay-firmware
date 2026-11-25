@@ -1,7 +1,7 @@
 //! Embedded, precompressed, immutable mobile dashboard. No filesystem reads,
 //! Node/Vite/Brotli/gzip encoder, runtime compression or client-controlled path.
 //!
-//! SOURCE PIN: catplay work/catplay-dashboard@84f95b5f420977eb6276ae17634cbf078037ccc2
+//! SOURCE PIN: catplay work/catplay-dashboard@276d8ae6c6add4149da5bd1e4c3cafb0c2acb52f
 //! SHA-256/size for all variants: assets/asset-manifest.json, checked offline.
 
 struct Source {
@@ -26,9 +26,9 @@ const HTML: Source = Source {
 };
 const JS: Source = Source {
     mime: "text/javascript; charset=utf-8",
-    identity: include_bytes!("assets/assets/admin-BDHNunfO.js"),
-    br: include_bytes!("assets/assets/admin-BDHNunfO.js.br"),
-    gzip: include_bytes!("assets/assets/admin-BDHNunfO.js.gz"),
+    identity: include_bytes!("assets/assets/admin-Cuz5-0oC.js"),
+    br: include_bytes!("assets/assets/admin-Cuz5-0oC.js.br"),
+    gzip: include_bytes!("assets/assets/admin-Cuz5-0oC.js.gz"),
 };
 
 // Use a fixed two-entry lookup: no directory traversal, wildcard filenames,
@@ -36,7 +36,7 @@ const JS: Source = Source {
 fn source(path: &str) -> Option<(&'static Source, bool)> {
     match path {
         "/" | "/admin.html" => Some((&HTML, true)),
-        "/assets/admin-BDHNunfO.js" => Some((&JS, false)),
+        "/assets/admin-Cuz5-0oC.js" => Some((&JS, false)),
         _ => None,
     }
 }
@@ -189,22 +189,22 @@ mod tests {
 
     #[test]
     fn immutable_paths_and_sizes_match_built_bundle() {
-        assert_eq!(HTML.identity.len(), 38220);
-        assert_eq!(HTML.br.len(), 8521);
-        assert_eq!(HTML.gzip.len(), 10180);
-        assert_eq!(JS.identity.len(), 67624);
-        assert_eq!(JS.br.len(), 17704);
-        assert_eq!(JS.gzip.len(), 19981);
+        assert_eq!(HTML.identity.len(), 39750);
+        assert_eq!(HTML.br.len(), 8808);
+        assert_eq!(HTML.gzip.len(), 10507);
+        assert_eq!(JS.identity.len(), 71997);
+        assert_eq!(JS.br.len(), 18562);
+        assert_eq!(JS.gzip.len(), 20991);
         assert!(
             core::str::from_utf8(HTML.identity)
                 .unwrap()
-                .contains("./assets/admin-BDHNunfO.js")
+                .contains("./assets/admin-Cuz5-0oC.js")
         );
         assert!(select("/favicon.ico", None).is_none());
         assert!(select("/assets/../admin.html", None).is_none());
         assert!(select("/assets/admin-evil.js", None).is_none());
         assert!(
-            select("/assets/admin-BDHNunfO.js", None)
+            select("/assets/admin-Cuz5-0oC.js", None)
                 .unwrap()
                 .unwrap()
                 .mime

@@ -57,3 +57,15 @@ Logs SHA256:
 c302dd7194546ccc4290f16a82b84a196755e205e810c94dfcabd89b2522cd4a  original issue256-integration-reuse/issue256-install-000605.txt
 fa13c047ea08515930adabdfe5e8e657ac61ad5526b88de2e9a1e0a6667f83ed  original issue256-integration-reuse/issue256-install-j2-001010.txt
 743bb425b3fcfa507d4794729568f8d4d6a7e66e5e7008e17d66f591a9673f51  build/issue256-private/engine-arm-cargo-tree.txt
+
+### GCC and target musl completed; native C++ bootstrap remains
+
+Resumed unchanged install-j2 postread with 798 retained GCC objects; real GCC cross do_compile, stash, install and populate_sysroot all succeeded, as did initial libgcc compile/install. Original normal BusyBox install graph advanced to task 494/640, then compiler-rt-native failed at emutls.c because host stdlib.h is absent. The actual extracted host glibc headers passed a syntax probe. Added private native-only CFLAGS/CXXFLAGS override in build/issue256-private/native-compiler-rt-headers.conf, preserving original configs and target flags. Actual install-rt retry succeeded at compiler-rt-native configure/compile/install/populate_sysroot and target musl configure/compile/install/populate_sysroot. Advanced to 522/640; failed libcxx-native CMake compiler test: missing Scrt1.o/crti.o/crtbeginS.o/libgcc/libgcc_s/pthread/libc/crtendS.o/crtn.o in minimal host. Explicit extracted native GCC install dir, linker path, CRT search and native library directories resolved the C probe; C++ additionally needed host libstdc++ library and header search paths. Actual direct C and C++ compile/link/run passed. Candidate scoped native-only override native-libcxx-host.conf and install-cxx mode prepared; NOT yet tested with BitBake. No production target flag override. Next run install-cxx with same genuine original TMPDIR and pressure guards; check exact effective CMake link test and runtime flags. No BusyBox install/pkgdata completion yet, no hardware. Lease renewed during build, no reconciliation incident this turn. OS lock independently reacquired; no workers remain, PSI healthy.
+
+Evidence SHA256:
+641acf3168f0dc5e2fb0d5e1021e0f84cf5ecd336733d060db807d076014c0d2  original issue256-integration-reuse/issue256-install-j2-002227.txt
+8f398e7b6ce9f6fa131fb8b4bdb5826ada282b778d2e20b354d0e71d57af5d3d  original compiler-rt-native log.do_compile.3929608
+0b45920267701451d25a6ae67be275106453a76ef19e17c7621eaef0807e3513  original issue256-integration-reuse/issue256-install-rt-002945.txt
+bc9468bc809ede2fda64f98a8200c43a4c8b8117aef9560792e9281e285937c8  original libcxx-native log.do_configure
+665bca76933ea1209b81aaae64a0929c5711fc379fef458cac3d6036289fa9f8  private native-clang-link-probe
+584b89c321e25a9985f29ad7784eb343c650e55c67a1a058c0dd56348f64de63  private native-clang-cxx-link-probe

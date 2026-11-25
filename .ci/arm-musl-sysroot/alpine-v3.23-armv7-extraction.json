@@ -1,0 +1,134 @@
+{
+  "arm_eabi5_objects": [
+    "usr/lib/Scrt1.o",
+    "usr/lib/crt1.o",
+    "usr/lib/crti.o",
+    "usr/lib/crtn.o",
+    "usr/lib/rcrt1.o"
+  ],
+  "arm_hard_float_elf": [
+    "lib/ld-musl-armhf.so.1",
+    "usr/bin/bomtool",
+    "usr/bin/pkgconf",
+    "usr/bin/yuvconvert",
+    "usr/lib/engines-3/afalg.so",
+    "usr/lib/engines-3/capi.so",
+    "usr/lib/engines-3/loader_attic.so",
+    "usr/lib/engines-3/padlock.so",
+    "usr/lib/libcrypto.so.3",
+    "usr/lib/libdbus-1.so.3.38.3",
+    "usr/lib/libgcc_s.so.1",
+    "usr/lib/libjpeg.so.8.3.2",
+    "usr/lib/libopus.so.0.10.1",
+    "usr/lib/libpixman-1.so.0.46.4",
+    "usr/lib/libpkgconf.so.7.0.0",
+    "usr/lib/libssl.so.3",
+    "usr/lib/libstdc++.so.6.0.34",
+    "usr/lib/libturbojpeg.so.0.4.0",
+    "usr/lib/libusb-1.0.so.0.5.0",
+    "usr/lib/libx264.so.164",
+    "usr/lib/libyuv.so",
+    "usr/lib/ossl-modules/legacy.so"
+  ],
+  "file_bytes": 38363506,
+  "files": 1434,
+  "packages": [
+    {
+      "name": "dbus-dev-1.16.2-r1.apk",
+      "sha256": "1d842c0008f59e2135371b55fb1992f369c84a4f64729069d1cbc9701a9ea17a"
+    },
+    {
+      "name": "dbus-libs-1.16.2-r1.apk",
+      "sha256": "ae28359cadf446024eb56bfa7bbf13c2852ace93135c8a49d5e4864d48ec5157"
+    },
+    {
+      "name": "libcrypto3-3.5.9-r1.apk",
+      "sha256": "8e782f4e8de9ab1206030f4fc4602151deef6b99eb067894917cf7deb56e9485"
+    },
+    {
+      "name": "libgcc-15.2.0-r2.apk",
+      "sha256": "da0c58a4a46d9dea40db4cead48dc327ba3261422a21dc3d36dff6a57aa59ba1"
+    },
+    {
+      "name": "libjpeg-turbo-3.1.2-r0.apk",
+      "sha256": "f54984f6bbf8a7ded9d2c12cae3207352af7c33079abdf7bd0b38df9698e08ef"
+    },
+    {
+      "name": "libjpeg-turbo-dev-3.1.2-r0.apk",
+      "sha256": "995ebd09e443d361c1a2a01d31a0761d75ed7b062ac6a29e325553e33e9abd17"
+    },
+    {
+      "name": "libssl3-3.5.9-r1.apk",
+      "sha256": "f86dafa67eb10e84692d5206f8003bb58103b5a25cf9e9855233c04abef8f15b"
+    },
+    {
+      "name": "libstdc++-15.2.0-r2.apk",
+      "sha256": "3b766f1ad227b8ee7f60ee7f245517d64b320da90c863aee555adba337f7dc04"
+    },
+    {
+      "name": "libturbojpeg-3.1.2-r0.apk",
+      "sha256": "53eb2936f1989236817c76f4e234ff7beb55d657ab091e736dfaf6dccff0c96f"
+    },
+    {
+      "name": "libusb-1.0.29-r0.apk",
+      "sha256": "55adcd64d99ca6fdfc6ab0ff52ee2a646e47501de0250ab7d416c66d25f0de3f"
+    },
+    {
+      "name": "libusb-dev-1.0.29-r0.apk",
+      "sha256": "df6951db668039a5b83fd593818e3f1a42dab8ea63d56aa08cec9c70980bf48d"
+    },
+    {
+      "name": "libyuv-0.0.1887.20251502-r1.apk",
+      "sha256": "b3925fcff53a5c357b5dd708a2c04f43489e0842a622ee50c2a45bdeb51384d1"
+    },
+    {
+      "name": "libyuv-dev-0.0.1887.20251502-r1.apk",
+      "sha256": "8505ab9c22bbee67d237650caa396db86fa373ca0232ea249b9414055d28dfad"
+    },
+    {
+      "name": "linux-headers-6.16.12-r0.apk",
+      "sha256": "b3319a08eb92628956a12cedd267c0a68e52aa4ed8be51aad21cf9dfad04c078"
+    },
+    {
+      "name": "musl-1.2.5-r24.apk",
+      "sha256": "f296c90f8c4a59d44b7e4d9c9c685d39438b6ee1d20c8be51006df26addd10bf"
+    },
+    {
+      "name": "musl-dev-1.2.5-r24.apk",
+      "sha256": "67989a17e4f8d618f4773f890ef58332bbe385d893da426ae88b192e5c97e346"
+    },
+    {
+      "name": "openssl-dev-3.5.9-r1.apk",
+      "sha256": "84dffe67a7e474a88fa9db0347ce0d27059d7186a38fa5c912e7dd9c4ae9ab0b"
+    },
+    {
+      "name": "opus-1.5.2-r1.apk",
+      "sha256": "c91a4df74f85b78c71e97b64370c4738ebec1bf13b988a06632ac26ba3e64715"
+    },
+    {
+      "name": "opus-dev-1.5.2-r1.apk",
+      "sha256": "0c81fee790e5f4dd94e6fab7481118bcd1077e2fadb4ed60e4eb62fa06dfa33c"
+    },
+    {
+      "name": "pixman-0.46.4-r0.apk",
+      "sha256": "f68e4f9ae3e5e4da294348f386b414326740871444ad8c31aafd0af0fd5707d0"
+    },
+    {
+      "name": "pixman-dev-0.46.4-r0.apk",
+      "sha256": "ace3fea5e4f106193288d545e0c5bfb2dede5680fd2aaa1dc9991a662d319c99"
+    },
+    {
+      "name": "pkgconf-2.5.1-r0.apk",
+      "sha256": "c0569ffafee16de396bd9c40bed61a7dd6abb1c0eda67bf1f06ab526e86a778f"
+    },
+    {
+      "name": "x264-dev-0.164.3108-r1.apk",
+      "sha256": "ab728c6865866868c5da66f9292cab90a4eed368ef7e3023c7641b685455bff4"
+    },
+    {
+      "name": "x264-libs-0.164.3108-r1.apk",
+      "sha256": "e629f045fc2c78d7da97a26e319920c5f90a5889a2bd3d958dfaeec2560d1f57"
+    }
+  ],
+  "symlinks": 20
+}

@@ -20,8 +20,11 @@ class RuntimePkgdataTest(unittest.TestCase):
         for pkg in packages:
             self.add(pkg, "PKG: " + pkg)
         self.add("aic8800", "RDEPENDS:aic8800: " + " ".join(MODULE_PKG_NAMES))
-        self.add(f"kernel-module-aic8800-fdrv-{KERNEL_VERSION}",
-                 f"RDEPENDS:kernel-module-aic8800-fdrv-{KERNEL_VERSION}: kernel-module-aic8800-bsp-{KERNEL_VERSION} (>= 1.0)")
+        for name in MODULE_PKG_NAMES:
+            deps = f"kernel-{KERNEL_VERSION}"
+            if name == MODULE_PKG_NAMES[1]:
+                deps += f" {MODULE_PKG_NAMES[0]} (>= 1.0)"
+            self.add(name, f"RDEPENDS:{name}: {deps}")
 
     def add(self, package, line):
         path = self.runtime / package
@@ -34,7 +37,7 @@ class RuntimePkgdataTest(unittest.TestCase):
 
     def test_generic_rdepends_metadata_is_accepted(self):
         fdrv = self.runtime / f"kernel-module-aic8800-fdrv-{KERNEL_VERSION}"
-        fdrv.write_text("PKG: " + fdrv.name + "\nRDEPENDS: kernel-module-aic8800-bsp-7.2.13\n")
+        fdrv.write_text("PKG: " + fdrv.name + "\nRDEPENDS: kernel-7.2.13 kernel-module-aic8800-bsp-7.2.13\n")
         self.assertEqual(len(("aic8800", FIRMWARE_PKG, NVRAM_PKG) + MODULE_PKG_NAMES + REQUIRED_USERSPACE), len(inspect_pkgdata(self.root)["present_packages"]))
 
     def test_package_qualified_rdepends_not_confused_with_wrong_package(self):
@@ -109,11 +112,15 @@ class RuntimePkgdataTest(unittest.TestCase):
         with self.assertRaisesRegex(PkgdataError, "unexpected radio module kernel version"):
             inspect_pkgdata(self.root, release)
         stale.unlink()
-        for name in MODULE_PKG_NAMES:
-            actual = name.replace("7.2.13", release)
-            self.add(actual, "RDEPENDS:" + actual + ": kernel-" + release) if name != MODULE_PKG_NAMES[1] else None
         fdrv = self.runtime / MODULE_PKG_NAMES[1].replace("7.2.13", release)
-        fdrv.write_text(fdrv.read_text().replace("(>= 1.0)", "(>= 1.0) kernel-" + release))
+        original = fdrv.read_text()
+        for bad in ("kernel-7.2.13", "kernel-7.2.13-c2a kernel-7.2.13"):
+            fdrv.write_text(original.replace("kernel-7.2.13-c2a ", bad + " "))
+            with self.assertRaises(PkgdataError):
+                inspect_pkgdata(self.root, release)
+            with self.assertRaises(PkgdataError):
+                inspect_component_pkgdata(self.runtime, self.runtime, release)
+        fdrv.write_text(original)
         (self.runtime / ("kernel-module-hci-uart-" + release)).unlink()
         self.assertTrue(inspect_component_pkgdata(self.runtime, self.runtime, release)["not_target_wide"])
 

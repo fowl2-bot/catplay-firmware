@@ -71,6 +71,16 @@ def required_dependency(metadata: dict[str, str], owner: str, dependency: str) -
         raise PkgdataError(f"{owner}: RDEPENDS missing required {dependency}")
 
 
+def require_kernel_dependency(metadata: dict[str, str], owner: str, release: str) -> None:
+    expected = f"kernel-{release}"
+    required_dependency(metadata, owner, expected)
+    # Reject conflicting release edges even if the expected edge is also present.
+    raw = metadata.get("RDEPENDS", "")
+    dependencies = re.findall(r"(?:^|\s)(kernel-\d[^\s()]*)(?=$|\s)", raw)
+    if any(dep != expected for dep in dependencies):
+        raise PkgdataError(f"{owner}: conflicting kernel release dependency")
+
+
 def inspect_component_pkgdata(runtime: Path, nvram_runtime: Path, kernel_release: str) -> dict:
     """Check genuine per-recipe metadata only; never imply target-wide closure."""
     release = validate_release(kernel_release)
@@ -80,7 +90,7 @@ def inspect_component_pkgdata(runtime: Path, nvram_runtime: Path, kernel_release
     require_package(nvram_runtime, NVRAM_PKG)
     for name in modules:
         required_dependency(meta["aic8800"], "aic8800", name)
-        required_dependency(meta[name], name, f"kernel-{release}")
+        require_kernel_dependency(meta[name], name, release)
     required_dependency(meta[modules[1]], modules[1], modules[0])
     for path in runtime.iterdir():
         if MODULE_PATTERN.fullmatch(path.name) and not path.name.endswith(".packaged") and path.name not in modules:
@@ -112,6 +122,7 @@ def inspect_pkgdata(root: Path, kernel_release: str = LEGACY_RELEASE) -> dict:
             raise PkgdataError(f"unexpected radio module kernel version: {path.name}")
     for module in modules:
         required_dependency(package_meta["aic8800"], "aic8800", module)
+        require_kernel_dependency(package_meta[module], module, release)
     required_dependency(package_meta[modules[1]], modules[1], modules[0])
 
     result = {

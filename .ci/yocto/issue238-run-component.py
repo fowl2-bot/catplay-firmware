@@ -33,7 +33,7 @@ for proc in Path('/proc').iterdir():
    raise RuntimeError('existing private cooker '+proc.name)
  except (FileNotFoundError,ProcessLookupError,PermissionError):pass
 mode=sys.argv[1]
-commands={'fetch':['bitbake','-c','fetch','aic8800','dos2unix-native'],'nvram':['bitbake','-c','package','carlinkit-mini-nvram'],'package':['bitbake','-c','package','aic8800'],'elfutils':['bitbake','-c','fetch','elfutils-native']}
+commands={'fetch':['bitbake','-c','fetch','aic8800','dos2unix-native'],'nvram':['bitbake','-c','package','carlinkit-mini-nvram'],'package':['bitbake','-c','package','aic8800'],'elfutils':['bitbake','-c','fetch','elfutils-native'],'nvram-install':['bitbake','-c','install','carlinkit-mini-nvram'],'dos2unix':['bitbake','-c','populate_sysroot','dos2unix-native']}
 command=commands[mode]
 log=P/'logs'/('issue238-'+mode+'-'+time.strftime('%H%M%S')+'.txt')
 print('START',command,log,flush=True)

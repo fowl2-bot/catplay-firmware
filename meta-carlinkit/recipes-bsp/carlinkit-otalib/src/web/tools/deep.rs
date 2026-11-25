@@ -28,6 +28,10 @@ dto!(Usb { role:String, enumeration:String, speed:String;
     protocol_errors:u64, last_failure:String });
 dto!(Audio { stream:String, output_route:String, input_route:String, ducking:String;
     sample_rate_hz:u64, channels:u64, buffer_ms:u64, underruns:u64, overruns:u64 });
+dto!(AudioPipeline { sample_rate_hz:u64, channels:u64,
+    source_queued_ms:u64, output_queued_ms:u64, source_capacity_ms:u64,
+    output_capacity_ms:u64, source_overflow_samples:u64, output_overflow_samples:u64,
+    transferred_timeline_samples:u64, transfer_ready:bool; });
 dto!(Health { last_boot_reason:String, watchdog:String;
     uptime_seconds:u64, soc_temp_mc:i32, service_restarts:u64, brownouts:u64 });
 dto!(Recovery { boot_medium:String, active_slot:String, fallback_slot:String,
@@ -129,6 +133,20 @@ fn audio_valid(d: &Audio) -> bool {
         && choice(&d.ducking,&["unknown","inactive","active"])
         && bounded(d.sample_rate_hz,8000,192000) && bounded(d.channels,1,8)
         && bounded(d.buffer_ms,0,2000) && bounded(d.underruns,0,COUNTER) && bounded(d.overruns,0,COUNTER)
+}
+const PIPELINE_PATH: &str = "/api/v1/diagnostics/audio/pipeline";
+fn pipeline_valid(d: &AudioPipeline, now: i64) -> bool {
+    // The event timestamp must stay fresh even when file mtime is refreshed.
+    // Existing wall clock context and parser use whole seconds.
+    parse_rfc3339(&d.sampled_at).is_ok_and(|ts|
+        now.checked_sub(ts).is_some_and(|age| (-5..=10).contains(&age)))
+        && (8000..=192000).contains(&d.sample_rate_hz)
+        && (1..=8).contains(&d.channels)
+        && d.source_capacity_ms <= 20_000 && d.output_capacity_ms <= 20_000
+        && d.source_queued_ms <= d.source_capacity_ms
+        && d.output_queued_ms <= d.output_capacity_ms
+        && d.source_overflow_samples <= COUNTER && d.output_overflow_samples <= COUNTER
+        && d.transferred_timeline_samples <= 1_000_000_000_000
 }
 fn health_valid(d: &Health, boot_ms: u64) -> bool {
     bounded(d.uptime_seconds,0,10_000_000_000)
@@ -267,6 +285,7 @@ fn validated(raw:&[u8], path:&str, ctx:&DeviceToolsContext<'_>)->Result<Vec<u8>,
     match path {
         "/api/v1/diagnostics/usb"=>check!(Usb,usb_valid),
         "/api/v1/diagnostics/audio"=>check!(Audio,audio_valid),
+        PIPELINE_PATH=>check!(AudioPipeline,|d:&AudioPipeline|pipeline_valid(d,ctx.now_unix)),
         "/api/v1/diagnostics/health"=>check!(Health,|d:&Health|health_valid(d,ctx.now_monotonic_ms)),
         "/api/v1/diagnostics/recovery"=>check!(Recovery,recovery_valid),
         "/api/v1/phones"=>check!(Phones,phones_valid),
@@ -319,6 +338,7 @@ pub(super) fn route(req:&HttpRequest<'_>, tools:Option<&mut DeviceToolsContext<'
     let name=match req.path {
         "/api/v1/diagnostics/usb"=>c"usb-v1.json",
         "/api/v1/diagnostics/audio"=>c"audio-v1.json",
+        PIPELINE_PATH=>c"audio-pipeline-v1.json",
         "/api/v1/diagnostics/health"=>c"health-v1.json",
         "/api/v1/diagnostics/recovery"=>c"recovery-v1.json",
         "/api/v1/phones"=>c"phones-v1.json",
@@ -390,6 +410,66 @@ mod tests {
     }
     fn request(path:&str)->Vec<u8> {
         format!("GET {path} HTTP/1.1\r\nHost: 192.168.50.2:8080\r\n\r\n").into_bytes()
+    }
+    const PIPELINE: &str = r#"{"schema_version":1,"sampled_at":"2026-11-24T07:10:00Z","sample_rate_hz":44100,"channels":2,"source_queued_ms":61,"output_queued_ms":42,"source_capacity_ms":171,"output_capacity_ms":42,"source_overflow_samples":0,"output_overflow_samples":3,"transferred_timeline_samples":4096,"transfer_ready":true}"#;
+    #[test]
+    fn pipeline_event_freshness_and_strict_contract() {
+        let mut ctx = context();
+        let now = ctx.now_unix;
+        assert!(validated(PIPELINE.as_bytes(), PIPELINE_PATH, &ctx).is_ok());
+        for (age, valid) in [(10,true),(11,false),(-5,true),(-6,false)] {
+            ctx.now_unix = now + age;
+            assert_eq!(validated(PIPELINE.as_bytes(), PIPELINE_PATH, &ctx).is_ok(), valid);
+        }
+        ctx.now_unix = now + 2;
+        ctx.now_monotonic_ms = 1000;
+        assert!(validated(PIPELINE.as_bytes(), PIPELINE_PATH, &ctx).is_err());
+        ctx = context();
+        for bad in [PIPELINE.replace("44100", "7999"), PIPELINE.replace("\"channels\":2", "\"channels\":9"),
+                    PIPELINE.replace("171", "20001"), PIPELINE.replace("61", "172"),
+                    PIPELINE.replace("4096", "1000000000001"),
+                    PIPELINE.replace("\"output_overflow_samples\":3", "\"output_overflow_samples\":1000000001"),
+                    PIPELINE.replace("true", "null"), PIPELINE.replace("true", "1"),
+                    PIPELINE.replace(",\"transfer_ready\":true", ""),
+                    PIPELINE.replacen("{", "{\"raw_pcm\":[],", 1),
+                    PIPELINE.replacen("{", "{\"channels\":2,", 1)] {
+            assert!(validated(bad.as_bytes(), PIPELINE_PATH, &ctx).is_err(), "{bad}");
+        }
+        assert!(validated(&alloc::vec![b' '; LIMIT+1], PIPELINE_PATH, &ctx).is_err());
+    }
+    #[test]
+    fn pipeline_private_source_route_fails_closed() {
+        let mut ctx = context();
+        let (now,ms) = read_boot_clock().unwrap();
+        ctx.now_unix = now; ctx.now_monotonic_ms = ms;
+        let dir = std::env::temp_dir().join(format!("catplay-pipeline-{}-{}",std::process::id(),ms));
+        fs::create_dir(&dir).unwrap();
+        fs::set_permissions(&dir,fs::Permissions::from_mode(0o700)).unwrap();
+        let name = std::ffi::CString::new(dir.to_str().unwrap()).unwrap();
+        ctx.snapshot_dir = Some(&name);
+        let raw = request(PIPELINE_PATH); let req = parse_http_request(&raw).unwrap();
+        assert_eq!(route_request(&req).code,"503 Service Unavailable");
+        assert_eq!(route_request_with_tools(&req,Some(&mut ctx)).code,"503 Service Unavailable");
+        let file = dir.join("audio-pipeline-v1.json");
+        let sample = PIPELINE.replace(STAMP,&utc_sample(now).unwrap());
+        fs::write(&file,&sample).unwrap();
+        fs::set_permissions(&file,fs::Permissions::from_mode(0o600)).unwrap();
+        let resp = route_request_with_tools(&req,Some(&mut ctx));
+        assert_eq!(resp.code,"200 OK");
+        let d:AudioPipeline = decode(resp.body.as_ref()).unwrap();
+        assert_eq!(d.sample_rate_hz,44100); assert_eq!(d.output_overflow_samples,3);
+        let bad = format!("GET {PIPELINE_PATH} HTTP/1.1\r\nHost: 192.168.50.2:8080\r\nOrigin: http://evil.example\r\n\r\n");
+        assert_eq!(route_request_with_tools(&parse_http_request(bad.as_bytes()).unwrap(),Some(&mut ctx)).code,"403 Forbidden");
+        let post = format!("POST {PIPELINE_PATH} HTTP/1.1\r\nHost: 192.168.50.2:8080\r\nContent-Length: 0\r\n\r\n");
+        assert_eq!(route_request_with_tools(&parse_http_request(post.as_bytes()).unwrap(),Some(&mut ctx)).code,"405 Method Not Allowed");
+        ctx.now_unix = now+11; ctx.now_monotonic_ms = ms+11000;
+        assert_eq!(route_request_with_tools(&req,Some(&mut ctx)).code,"503 Service Unavailable");
+        ctx.now_unix = now; ctx.now_monotonic_ms = ms;
+        fs::set_permissions(&file,fs::Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(route_request_with_tools(&req,Some(&mut ctx)).code,"503 Service Unavailable");
+        fs::remove_file(&file).unwrap();
+        assert_eq!(route_request_with_tools(&req,Some(&mut ctx)).code,"503 Service Unavailable");
+        fs::remove_dir_all(dir).unwrap();
     }
     #[test]
     fn typed_strict_schema_all_sources() {

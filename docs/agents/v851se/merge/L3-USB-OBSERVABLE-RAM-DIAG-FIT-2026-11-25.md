@@ -22,3 +22,30 @@
 
 - Offline host build and mocked/native U-Boot shim proof only (`ram_boot_verified=false`).
 - Real hardware boot awaits `v851se-stock-usb-debug` completing L2 FEL entry (`1f3a:efe8`), ROM ID, return-to-stock, and a protection-preserving raw SPI-NAND backup under `ISSUE-194` / `ISSUE-167`.
+
+## Review fixes — ISSUE273
+
+Fail closed before binding: checked all virtual mounts, require a unique bounded
+UDC name, fresh gadget, required ConfigFS directories, exact single-transaction
+attribute writes, function/config link and final UDC bind. Kernel-generated
+container directories are mocked only on host; an existing gadget is untouched.
+Failed final bind attempts best-effort unbind of the newly owned gadget; no ready
+banner on setup failure. Actual ConfigFS mount and binding remain target gates.
+
+Raw tty mode is explicitly configured (ARM UAPI layout verified against the
+pinned kernel headers); stream writes handle short writes and bounded EINTR/EAGAIN
+retries, abandon failed output and reopen with a line boundary. All literal
+writes use exact lengths. Reject embedded NUL, non-printable and overlong input
+lines rather than treating a truncated prefix as a command. Host tests exercise
+fragmented commands, injected three-byte writes and EAGAIN, raw PTY, malformed
+lines and recovery, short ConfigFS attribute, preexisting gadget, ambiguous
+UDC and missing ConfigFS. Full host/FIT suite passed with actual ARM PID1
+rebuild and native relocation tests.
+
+Final rebuilt private FIT 8407336 B SHA256
+4c84ddff750338b5e8e82114327de055ecded142bae8deffc79105446fe1c883;
+init ELF 10036 B SHA256
+d7e6031507e94e1a3f11608a7dd71f708aafcc7582d2c9baf6361bc719f6d9dd.
+DTB unchanged 81974843c75c03e54b1e082ecf11a918df873f4fc8aca4392240d79d19515e8f.
+Host-only; no physical RAM boot, enumeration, hardware authorization or
+proof of actual NAND protection. No hardware operation.

@@ -12,7 +12,6 @@ import struct
 import subprocess
 import sys
 import tempfile
-import termios
 import time
 import unittest
 
@@ -90,13 +89,10 @@ class TestUsbDiagInitAndFit(unittest.TestCase):
 
             master_fd, slave_fd = pty.openpty()
             try:
-                attrs = termios.tcgetattr(slave_fd)
-                attrs[3] &= ~(termios.ECHO | termios.ICANON)
-                termios.tcsetattr(slave_fd, termios.TCSANOW, attrs)
                 slave_name = os.ttyname(slave_fd)
                 os.symlink(slave_name, mock / 'dev/ttyGS0')
 
-                env = dict(os.environ, CATPLAY_DIAG_ROOT=str(mock), CATPLAY_DIAG_MAX_LOOPS='60')
+                env = dict(os.environ, CATPLAY_DIAG_ROOT=str(mock), CATPLAY_DIAG_MAX_LOOPS='140', CATPLAY_DIAG_TEST_SHORT_STREAM='1')
                 proc = subprocess.Popen(
                     [str(exe)],
                     env=env,
@@ -109,8 +105,19 @@ class TestUsbDiagInitAndFit(unittest.TestCase):
                     self.assertIn(b'CATPLAY_USB_DIAG ready zero_nand=1', boot_out)
                     self.assertIn(b'udc=musb-hdrc.0.auto udc_state=configured', boot_out)
 
+                    os.write(master_fd, b'PI')
+                    time.sleep(0.1)
+                    os.write(master_fd, b'NG\n')
+                    pong = _read_until(master_fd, b'PONG catplay-v851se-ram-diag\n')
+                    self.assertIn(b'PONG catplay-v851se-ram-diag\n', pong)
+                    self.assertNotIn(b'\x00', boot_out + pong)
+                    for bad in (b'PING\x00junk\n', b'PING' + b' ' * 150 + b'\n'):
+                        os.write(master_fd, bad)
+                        rejected = _read_until(master_fd, b'ERR invalid_line\n')
+                        self.assertIn(b'ERR invalid_line\n', rejected)
+                        self.assertNotIn(b'PONG', rejected)
                     os.write(master_fd, b'PING\n')
-                    self.assertIn(b'PONG catplay-v851se-ram-diag', _read_until(master_fd, b'PONG catplay-v851se-ram-diag'))
+                    self.assertIn(b'PONG catplay-v851se-ram-diag\n', _read_until(master_fd, b'PONG catplay-v851se-ram-diag\n'))
 
                     os.write(master_fd, b'MEM\n')
                     mem_out = _read_until(master_fd, b'MEM_END')
@@ -170,6 +177,37 @@ class TestUsbDiagInitAndFit(unittest.TestCase):
             out, _ = proc.communicate(timeout=5)
             self.assertIn('mounting virtual filesystems (zero NAND)', out)
             self.assertFalse((mock / 'sys/kernel/config/usb_gadget/catplay_diag/UDC').exists())
+
+    def test_setup_failure_does_not_bind_udc(self) -> None:
+        with tempfile.TemporaryDirectory(prefix='usb_diag_failclosed_') as td:
+            root = Path(td)
+            exe = root / 'usb_diag_host'
+            subprocess.run(
+                [str(builder.BOOT / 'bin/gcc'), '-DHOST_TEST', '-O2', '-Wall', '-Wextra', '-Werror',
+                 str(TOOLS_DIR / 'usb_diag_init.c'), '-o', str(exe)],
+                check=True, env=_host_gcc_env(), capture_output=True, timeout=30,
+            )
+            for case in ('short_attribute', 'existing_gadget', 'ambiguous_udc', 'missing_configfs'):
+                with self.subTest(case=case):
+                    mock = root / case
+                    (mock / 'sys/class/udc/musb-hdrc.0.auto').mkdir(parents=True)
+                    gadget = mock / 'sys/kernel/config/usb_gadget/catplay_diag'
+                    if case != 'missing_configfs':
+                        gadget.parent.mkdir(parents=True)
+                    env = dict(os.environ, CATPLAY_DIAG_ROOT=str(mock))
+                    if case == 'short_attribute':
+                        env['CATPLAY_DIAG_TEST_SHORT_ATTR'] = '/sys/kernel/config/usb_gadget/catplay_diag/idVendor'
+                    elif case == 'existing_gadget':
+                        gadget.mkdir()
+                        (gadget / 'idVendor').write_text('untouched')
+                    elif case == 'ambiguous_udc':
+                        (mock / 'sys/class/udc/second').mkdir()
+                    run = subprocess.run([str(exe)], env=env, capture_output=True, timeout=5)
+                    self.assertIn(b'setup failed; sleeping safely', run.stdout)
+                    self.assertNotIn(b'CDC-ACM bound', run.stdout)
+                    self.assertFalse((gadget / 'UDC').exists())
+                    if case == 'existing_gadget':
+                        self.assertEqual((gadget / 'idVendor').read_text(), 'untouched')
 
     def test_dts_patch_rejects_existing_chosen_or_missing_spi0(self) -> None:
         with self.assertRaises(ValueError):

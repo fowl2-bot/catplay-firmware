@@ -34,3 +34,13 @@ Logs SHA256:
 f287420b5ebcaddfc0630b2d0b01fe29b5545c96125e47ce48c033b67ed59e66  build/issue87-yocto/logs/issue256-radio-fetch-closure-234009.txt
 28a270e3ed14daf7f0f3528a082f9eb49a005ccc9e7822bb9a7d9f202a677864  build/issue87-yocto/logs/issue256-wolfssl-shallow-235010.txt
 11e878b0a9bf33e71749da60ac0a6a1b03051a5902ad18178baa50d91212707d  build/issue87-yocto/logs/issue256-radio-fetch-closure-235346.txt
+
+## Original TMPDIR genuine compiler reuse
+
+Coordinator granted scoped write_directory for original kernel target-trial under ISSUE256, temporarily blocked competing ISSUE280. Reclaimed lease with both permitted paths. Kernel source branch remains read-only. Original config/postread retained; nice 15, idle ionice, 70GiB scratch cap checked and 50GiB free floor, PSI guard, OS lock and child drain. Private runner build/issue256-private/run-original.py.
+
+Real original BusyBox normal package dry-run PASS 872/872, 556 already satisfied; 1769 recipes parsed (1630 cached, 139 parsed), sstate Wanted122 Local34 Missed88 Current157 (68% complete). No LLVM/Clang/LLD configure or compile scheduled. Real install graph (not dry run) 640 tasks, initial sstate Wanted68 Local23 Missed45 Current127 (76% complete). Actual source unpack GCC and Linux headers, native MPFR/MPC, header installation and GCC-cross configure succeeded. Reached task435 gcc-cross-arm do_compile before 300s wall deadline rc124. Genuine configure stamp 6b1823aa221610b353e3e7b84c7e046f180a28ecdb2ef13fd7717e3e4bc58291 retained. Do not force or clean: resume same original graph and incremental objects. PSI healthy, exact OS lock reacquired independently, no BitBake server/worker remains. No BusyBox binary or package completion yet; no duplicate LLVM build, no target activity. Original metadata still requires exact reviewed production equivalence before release.
+
+Original logs in /data/workspace/v851se-kernel-target-trial-20261120/issue256-integration-reuse:
+2ae1c4fe6aec8edaa454449b8cafe180333fc9f49216e3f19b2f21c3dd61d198  issue256-dry-235630.txt
+fc85341107c38e07f10b640d134589c27e97663949a1f58076a8cf69ff184c2a  issue256-install-235751.txt

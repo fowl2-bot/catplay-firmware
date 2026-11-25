@@ -44,3 +44,16 @@ Real original BusyBox normal package dry-run PASS 872/872, 556 already satisfied
 Original logs in /data/workspace/v851se-kernel-target-trial-20261120/issue256-integration-reuse:
 2ae1c4fe6aec8edaa454449b8cafe180333fc9f49216e3f19b2f21c3dd61d198  issue256-dry-235630.txt
 fc85341107c38e07f10b640d134589c27e97663949a1f58076a8cf69ff184c2a  issue256-install-235751.txt
+
+### Incremental GCC continuation, 2026-11-26 local
+
+Resumed original normal BusyBox install with 85% sstate completion (29 wanted/missed, 166 current). Attempted 660s audited timeout rejected by orch's 600s limit; corrected to 555s runner inside 600s audit. One-job compilation advanced from 276 to 348 retained object files; intentionally stopped own runner to increase only GCC-cross recipe PARALLEL_MAKE to -j2 via private build/issue256-private/gcc-j2.conf and install-j2 runner mode. No original configs altered. Changed postread incurred fresh metadata parse (1769 recipes, zero errors); same graph and GCC configure stamp reused; log explicitly shows make -j2. At bounded 555s exit124, 798 retained object files, no do_compile success yet. No pressure stop; OS lock independently reacquired, no BitBake workers, 86GiB free, 4.23 million kB MemAvailable after stop. Continue install-j2 without changing postread or cleaning.
+
+Also checked approved engine exact unpacked Cargo.lock via offline locked cargo tree for alternate ARMv7 musl target, normal/build edges. 242 selected package versions; all 211 selected registry archives found and matched lockfile SHA256 in existing private issue228 Cargo cache. Pinned libc Git checkout HEAD a1fcda25057b609984288ba2a280011367a493c1, only untracked .cargo-ok. Full workspace lock has 106 absent registry entries across combined inspected caches, but none in this selected tree. Source-resolution evidence for alternate Rust target, not exact OE custom target, not a compiled engine or staged OE Cargo home.
+
+Coordination incident: coordinator reconciled active attempt b0a5113f at 13:17:19 UTC, citing stale ~23h lease despite live audited test and lease expiry 13:24:56/13:25:03 UTC. Build ended bounded and OS lock free; no concurrent build detected. Reclaimed fresh attempt 91995334 before any checkpoint writes. Notify coordinator; require live process/OS lock and actual lease timestamps before reconciliation.
+
+Logs SHA256:
+c302dd7194546ccc4290f16a82b84a196755e205e810c94dfcabd89b2522cd4a  original issue256-integration-reuse/issue256-install-000605.txt
+fa13c047ea08515930adabdfe5e8e657ac61ad5526b88de2e9a1e0a6667f83ed  original issue256-integration-reuse/issue256-install-j2-001010.txt
+743bb425b3fcfa507d4794729568f8d4d6a7e66e5e7008e17d66f591a9673f51  build/issue256-private/engine-arm-cargo-tree.txt

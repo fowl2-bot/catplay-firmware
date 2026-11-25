@@ -42,7 +42,7 @@ var hwid/layout/radio - dump HWID, flash layout type or radio ID for bash script
 Carlinkit Mini Ultra commands:
 mini_pack <outfile> <xImage> <rootfs.squashfs> - create OTA binary
 mini_unpack <infile> <outfolder> - split OTA file into sections 
-web [port] - experimental read-only status HTTP server; property reads/writes disabled pending secure admin enrollment
+web [port] [--local-diagnostics] - experimental read-only HTTP server; optional diagnostics binds only CarPlay AP; property reads/writes disabled
 ";
 
 #[unsafe(no_mangle)]
@@ -124,13 +124,21 @@ pub unsafe extern "C" fn main(_argc: i32, _argv: *const *const u8) -> i32 {
             };
         }
         "web" => {
-            let port = if args.len() >= 2 {
-                args[1].parse::<u16>().unwrap_or(8080)
-            } else {
-                8080
-            };
-
-            let web = WebServer::new(port);
+            let mut port = 8080;
+            let mut local_diagnostics = false;
+            let mut port_seen = false;
+            for arg in &args[1..] {
+                if arg.as_str() == "--local-diagnostics" && !local_diagnostics {
+                    local_diagnostics = true;
+                } else if !port_seen {
+                    match arg.parse::<u16>() {
+                        Ok(p) if p != 0 => { port = p; port_seen = true; }
+                        _ => { println!("Invalid web argument"); return 1; }
+                    }
+                } else { println!("Invalid web argument"); return 1; }
+            }
+            let web = if local_diagnostics { WebServer::new_local_diagnostics(port) }
+                else { WebServer::new(port) };
             match web {
                 Ok(v) => {
                     v.run_forked().expect("failed to fork web server");
@@ -138,6 +146,7 @@ pub unsafe extern "C" fn main(_argc: i32, _argv: *const *const u8) -> i32 {
                 }
                 Err(err) => {
                     println!("Failed to bind web server (errno={}): {:?}", err.0, err);
+                    return 1;
                 }
             };
         }

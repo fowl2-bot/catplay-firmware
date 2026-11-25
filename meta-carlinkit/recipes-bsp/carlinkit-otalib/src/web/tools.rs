@@ -7,13 +7,15 @@
 //! - `GET /api/v1/firmware` (sanitized build/version/storage metadata)
 //! - `GET /api/v1/actions` & `POST /api/v1/actions/{id}` (safe local-only actions)
 //!
-//! Security boundary: the unreviewed plaintext `WebServer::handle_client`
-//! calls `route_request(req)` which passes `None` here. Unwired callers fail
+//! Default plaintext listeners pass no context; explicit AP-bound opt-in
+//! supplies only read-only context for a closed GET allowlist. Unwired callers fail
 //! closed (`503 Service Unavailable` on optional GET routes, `403 Forbidden`
 //! on action POST routes). Never fabricate telemetry, log raw phone/device
 //! identifiers, or trigger live commands in tests.
 
 mod deep;
+
+pub(super) fn read_boot_clock() -> Result<(i64, u64), ()> { deep::read_boot_clock() }
 
 extern crate alloc;
 extern crate libc;

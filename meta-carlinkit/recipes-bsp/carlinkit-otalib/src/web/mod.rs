@@ -1,7 +1,8 @@
 extern crate alloc;
 extern crate libc;
 
-use alloc::{borrow::Cow, format};
+use alloc::{borrow::Cow, format, string::String};
+use core::ffi::CStr;
 use core::mem::{MaybeUninit, size_of};
 use hmac::{Hmac, Mac};
 use sha2::Sha256;
@@ -34,6 +35,32 @@ impl Drop for SocketFd {
 
 pub struct WebServer {
     listen_fd: SocketFd,
+    diagnostics: Option<LocalDiagnostics>,
+}
+
+/// Never inferred from HTTP headers or the wildcard listener.
+struct LocalDiagnostics {
+    ip: [u8; 4],
+    snapshot_dir: &'static CStr,
+    expected_uid: libc::uid_t,
+}
+
+impl LocalDiagnostics {
+    fn accepts(&self, local: [u8; 4], peer: [u8; 4]) -> bool {
+        if local != self.ip { return false; }
+        if self.ip == [127, 0, 0, 1] { return peer == self.ip; }
+        peer[..3] == self.ip[..3] && (1..=254).contains(&peer[3]) && peer != local
+    }
+}
+
+/// A closed allowlist; adding a router endpoint cannot silently expose it.
+fn optional_read_only_path(path: &str) -> bool {
+    matches!(path,
+        "/api/v1/events" | "/api/v1/diagnostics/headunit" |
+        "/api/v1/diagnostics/wifi" | "/api/v1/firmware" |
+        "/api/v1/diagnostics/usb" | "/api/v1/diagnostics/audio" |
+        "/api/v1/diagnostics/audio/pipeline" | "/api/v1/diagnostics/health" |
+        "/api/v1/diagnostics/recovery" | "/api/v1/phones")
 }
 
 struct HttpRequest<'a> {
@@ -51,6 +78,18 @@ struct HttpRequest<'a> {
 
 impl WebServer {
     pub fn new(port: u16) -> Result<Self, Errno> {
+        Self::bind(port, None, None)
+    }
+
+    /// Manual, explicit opt-in. Refuse to start unless the kernel can bind
+    /// both the known AP interface and its exact IPv4 address. No fallback.
+    pub fn new_local_diagnostics(port: u16) -> Result<Self, Errno> {
+        Self::bind(port, Some(c"wlan0"), Some(LocalDiagnostics {
+            ip: [192, 168, 50, 2], snapshot_dir: c"/run/catplay", expected_uid: 0,
+        }))
+    }
+
+    fn bind(port: u16, interface: Option<&CStr>, diagnostics: Option<LocalDiagnostics>) -> Result<Self, Errno> {
         unsafe {
             let fd = libc::socket(libc::AF_INET, libc::SOCK_STREAM, 0);
             if fd < 0 {
@@ -66,11 +105,20 @@ impl WebServer {
                 size_of::<libc::c_int>() as _,
             );
 
+            if let Some(interface) = interface {
+                if libc::setsockopt(fd, libc::SOL_SOCKET, libc::SO_BINDTODEVICE,
+                    interface.as_ptr().cast(), interface.to_bytes_with_nul().len() as _) != 0 {
+                    let e = *libc::__errno_location();
+                    libc::close(fd);
+                    return Err(Errno(e));
+                }
+            }
+
             let mut addr: libc::sockaddr_in = core::mem::zeroed();
             addr.sin_family = libc::AF_INET as _;
             addr.sin_port = port.to_be();
             addr.sin_addr = libc::in_addr {
-                s_addr: libc::INADDR_ANY.to_be(),
+                s_addr: u32::from_ne_bytes(diagnostics.as_ref().map_or([0; 4], |d| d.ip)),
             };
 
             if libc::bind(fd, &addr as *const _ as *const libc::sockaddr, size_of::<libc::sockaddr_in>() as _) < 0 {
@@ -87,6 +135,7 @@ impl WebServer {
 
             Ok(Self {
                 listen_fd: SocketFd::new(fd),
+                diagnostics,
             })
         }
     }
@@ -152,8 +201,34 @@ impl WebServer {
             let _ = write_response(cfd, "403 Forbidden", "application/json; charset=utf-8", b"{\"error\":\"forbidden\"}");
             return;
         }
-        let response = route_request(&req);
+        let response = self.route_client(cfd, &req);
         let _ = write_response_internal(cfd, &response);
+    }
+
+    fn route_client(&self, cfd: libc::c_int, req: &HttpRequest<'_>) -> RouteResponse {
+        let Some(config) = &self.diagnostics else { return route_request(req); };
+        let forbidden = || RouteResponse::json("403 Forbidden", b"{\"error\":\"forbidden\"}");
+        let Some((local, port)) = socket_ipv4(cfd, false) else { return forbidden(); };
+        let Some((peer, _)) = socket_ipv4(cfd, true) else { return forbidden(); };
+        let host = ipv4_host(local, port);
+        if !config.accepts(local, peer) || req.host != host ||
+            req.origin.is_some_and(|o| o != format!("http://{}", host)) {
+            return forbidden();
+        }
+        if req.method != "GET" || !optional_read_only_path(req.path) {
+            return route_request(req);
+        }
+        let Ok((now_unix, now_monotonic_ms)) = tools::read_boot_clock() else {
+            return RouteResponse::json("503 Service Unavailable", b"{\"error\":\"unavailable\"}");
+        };
+        let mut ctx = tools::DeviceToolsContext {
+            expected_local_host: &host, now_unix, now_monotonic_ms,
+            snapshot_dir: Some(config.snapshot_dir), usb_udc_dir: None,
+            phone_session_only: false, phone_identifiers_enabled: false,
+            expected_uid: config.expected_uid, platform_radio: None, event_ring: None,
+            headunit_json: None, wifi_json: None, firmware_json: None, actions: None,
+        };
+        route_request_with_tools(req, Some(&mut ctx))
     }
 }
 
@@ -292,16 +367,25 @@ fn parse_http_request(buf: &[u8]) -> Option<HttpRequest<'_>> {
 /// The local IPv4 socket address, not an arbitrary user-supplied DNS name,
 /// determines which Host header is accepted. Binding INADDR_ANY must NOT be
 /// treated as proof that the listener is restricted to the CarPlay AP.
-fn host_matches_local_socket(fd: libc::c_int, host: &str) -> bool {
+fn socket_ipv4(fd: libc::c_int, peer: bool) -> Option<([u8; 4], u16)> {
     let mut addr = MaybeUninit::<libc::sockaddr_in>::zeroed();
     let mut len = size_of::<libc::sockaddr_in>() as libc::socklen_t;
-    if unsafe { libc::getsockname(fd, addr.as_mut_ptr().cast(), &mut len) } != 0
-        || len as usize != size_of::<libc::sockaddr_in>() { return false; }
+    let rc = unsafe {
+        if peer { libc::getpeername(fd, addr.as_mut_ptr().cast(), &mut len) }
+        else { libc::getsockname(fd, addr.as_mut_ptr().cast(), &mut len) }
+    };
+    if rc != 0 || len as usize != size_of::<libc::sockaddr_in>() { return None; }
     let addr = unsafe { addr.assume_init() };
-    if addr.sin_family as i32 != libc::AF_INET { return false; }
-    let octets = addr.sin_addr.s_addr.to_ne_bytes();
-    let expected = format!("{}.{}.{}.{}:{}", octets[0], octets[1], octets[2], octets[3], u16::from_be(addr.sin_port));
-    host == expected
+    if addr.sin_family as i32 != libc::AF_INET { return None; }
+    Some((addr.sin_addr.s_addr.to_ne_bytes(), u16::from_be(addr.sin_port)))
+}
+
+fn ipv4_host(octets: [u8; 4], port: u16) -> String {
+    format!("{}.{}.{}.{}:{}", octets[0], octets[1], octets[2], octets[3], port)
+}
+
+fn host_matches_local_socket(fd: libc::c_int, host: &str) -> bool {
+    socket_ipv4(fd, false).is_some_and(|(ip, port)| host == ipv4_host(ip, port))
 }
 
 /// Firmware-resident static assets are borrowed directly (zero heap copy).
@@ -400,8 +484,8 @@ fn route_request_with_admin(req: &HttpRequest<'_>, admin: Option<(&AdminAuthorit
     route_request_with_context(req, admin, None)
 }
 
-/// Host-testable device-tools router. Unwired manual listeners pass `None`
-/// and fail closed on optional endpoints and quick actions.
+/// Optional device-tools router. Default manual listener passes no context;
+/// explicit AP-bound mode supplies read-only context for allowlisted GETs.
 #[allow(dead_code)]
 fn route_request_with_tools(req: &HttpRequest<'_>, tools: Option<&mut tools::DeviceToolsContext<'_>>) -> RouteResponse {
     route_request_with_context(req, None, tools)
@@ -556,6 +640,138 @@ fn write_response(fd: libc::c_int, status: &'static str, content_type: &'static 
 #[cfg(test)]
 mod tests {
     use super::{parse_http_request, read_request, route_request, write_response, write_response_internal};
+    use super::{LocalDiagnostics, WebServer, SocketFd, socket_ipv4};
+    use std::{fs, net::TcpStream, os::{fd::FromRawFd, unix::fs::PermissionsExt}, path::PathBuf};
+
+    struct TempSnapshot(PathBuf);
+    impl Drop for TempSnapshot {
+        fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); }
+    }
+
+    // Real TCP and the production accept/handle/parser/route/writer path.
+    // Only the bind address/interface, UID and private fixture path differ.
+    #[test]
+    fn local_diagnostics_listener_real_http() {
+        let (now, boot_ms) = super::tools::read_boot_clock().unwrap();
+        let tmp = TempSnapshot(std::env::temp_dir().join(std::format!(
+            "catplay-listener-{}-{}", std::process::id(), boot_ms)));
+        fs::create_dir(&tmp.0).unwrap();
+        fs::set_permissions(&tmp.0, fs::Permissions::from_mode(0o700)).unwrap();
+        let dir = std::ffi::CString::new(tmp.0.to_str().unwrap()).unwrap();
+        let mut server = WebServer::bind(0, Some(c"lo"), Some(LocalDiagnostics {
+            ip: [127, 0, 0, 1], snapshot_dir: std::boxed::Box::leak(dir.into_boxed_c_str()),
+            expected_uid: unsafe { libc::geteuid() },
+        })).unwrap();
+        let (ip, port) = socket_ipv4(server.listen_fd.fd, false).unwrap();
+        assert_eq!(ip, [127, 0, 0, 1]);
+        let host = std::format!("127.0.0.1:{port}");
+        let path = "/api/v1/diagnostics/audio/pipeline";
+        let call = |server: &mut WebServer, method: &str, path: &str, headers: &str, expected: &str| {
+            let raw = std::format!("{method} {path} HTTP/1.1\r\n{headers}\r\n");
+            let mut client = TcpStream::connect(("127.0.0.1", port)).unwrap();
+            client.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
+            client.write_all(raw.as_bytes()).unwrap();
+            let fd = unsafe { libc::accept(server.listen_fd.fd, core::ptr::null_mut(), core::ptr::null_mut()) };
+            assert!(fd >= 0);
+            let accepted = SocketFd::new(fd);
+            server.handle_client(fd);
+            drop(accepted);
+            let mut out = std::string::String::new();
+            client.read_to_string(&mut out).unwrap();
+            assert!(out.starts_with(expected), "{out}");
+            assert!(out.contains("Cache-Control: no-store"), "{out}");
+            assert!(!out.contains("Access-Control-Allow-Origin"), "{out}");
+            out
+        };
+        let good = std::format!("Host: {host}\r\n");
+        let same = std::format!("{good}Origin: http://{host}\r\n");
+        let file = tmp.0.join("audio-pipeline-v1.json");
+        let timestamp = time::OffsetDateTime::from_unix_timestamp(now).unwrap();
+        let stamp = std::format!("{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z",
+            timestamp.year(), timestamp.month() as u8, timestamp.day(), timestamp.hour(),
+            timestamp.minute(), timestamp.second());
+        let sample = std::format!(r#"{{"schema_version":1,"sampled_at":"{stamp}","sample_rate_hz":44100,"channels":2,"source_queued_ms":61,"output_queued_ms":42,"source_capacity_ms":171,"output_capacity_ms":42,"source_overflow_samples":0,"output_overflow_samples":3,"transferred_timeline_samples":4096,"transfer_ready":true}}"#);
+        call(&mut server, "GET", path, &good, "HTTP/1.1 503");
+        fs::write(&file, &sample).unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+        let out = call(&mut server, "GET", path, &same, "HTTP/1.1 200");
+        assert!(out.contains(r#""source_queued_ms":61"#), "{out}");
+        call(&mut server, "GET", "/api/v1/diagnostics/health", &good, "HTTP/1.1 200");
+        call(&mut server, "GET", path, "Host: evil.example\r\n", "HTTP/1.1 403");
+        call(&mut server, "GET", path, &std::format!("{good}Origin: http://evil.example\r\n"), "HTTP/1.1 403");
+        call(&mut server, "GET", path, &std::format!("{good}Origin: https://{host}\r\n"), "HTTP/1.1 403");
+        call(&mut server, "POST", path, &same, "HTTP/1.1 405");
+        call(&mut server, "POST", "/api/v1/phones/identifiers", &same, "HTTP/1.1 403");
+        call(&mut server, "POST", "/api/v1/phones/select", &same, "HTTP/1.1 403");
+        call(&mut server, "POST", "/api/v1/actions/reboot-dongle", &same, "HTTP/1.1 403");
+        call(&mut server, "GET", "/api/v1/actions", &same, "HTTP/1.1 503");
+        call(&mut server, "GET", "/props", &same, "HTTP/1.1 403");
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
+        call(&mut server, "GET", path, &good, "HTTP/1.1 503");
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+        fs::write(&file, sample.replace(&stamp, "2000-01-01T00:00:00Z")).unwrap();
+        call(&mut server, "GET", path, &good, "HTTP/1.1 503");
+        fs::write(&file, &sample).unwrap();
+        let config = server.diagnostics.take().unwrap();
+        call(&mut server, "GET", path, &good, "HTTP/1.1 503");
+        server.diagnostics = Some(config);
+        call(&mut server, "GET", path, &good, "HTTP/1.1 200");
+        let uid = server.diagnostics.as_ref().unwrap().expected_uid;
+        server.diagnostics.as_mut().unwrap().expected_uid = uid.wrapping_add(1);
+        call(&mut server, "GET", path, &good, "HTTP/1.1 503");
+        server.diagnostics.as_mut().unwrap().expected_uid = uid;
+
+        // An actual connection from a different source address on the same
+        // interface is refused even with a valid Host and same-origin header.
+        let fd = unsafe { libc::socket(libc::AF_INET, libc::SOCK_STREAM, 0) };
+        assert!(fd >= 0);
+        let mut peer = unsafe { TcpStream::from_raw_fd(fd) };
+        let address = |ip: [u8; 4], port: u16| {
+            let mut addr: libc::sockaddr_in = unsafe { core::mem::zeroed() };
+            addr.sin_family = libc::AF_INET as _;
+            addr.sin_port = port.to_be();
+            addr.sin_addr.s_addr = u32::from_ne_bytes(ip);
+            addr
+        };
+        let source = address([127, 0, 0, 2], 0);
+        let dest = address([127, 0, 0, 1], port);
+        let len = core::mem::size_of::<libc::sockaddr_in>() as libc::socklen_t;
+        assert_eq!(unsafe { libc::bind(fd, (&source as *const libc::sockaddr_in).cast(), len) }, 0);
+        assert_eq!(unsafe { libc::connect(fd, (&dest as *const libc::sockaddr_in).cast(), len) }, 0);
+        peer.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
+        peer.write_all(std::format!("GET {path} HTTP/1.1\r\n{same}\r\n").as_bytes()).unwrap();
+        let fd = unsafe { libc::accept(server.listen_fd.fd, core::ptr::null_mut(), core::ptr::null_mut()) };
+        assert!(fd >= 0);
+        let accepted = SocketFd::new(fd);
+        assert_eq!(socket_ipv4(fd, true).unwrap().0, [127,0,0,2]);
+        server.handle_client(fd);
+        drop(accepted);
+        let mut out = std::string::String::new();
+        peer.read_to_string(&mut out).unwrap();
+        assert!(out.starts_with("HTTP/1.1 403"), "{out}");
+
+        fs::remove_file(&file).unwrap();
+        std::os::unix::fs::symlink("/dev/null", &file).unwrap();
+        call(&mut server, "GET", path, &good, "HTTP/1.1 503");
+    }
+
+    #[test]
+    fn diagnostics_scope_is_exact() {
+        let config = LocalDiagnostics { ip: [192, 168, 50, 2],
+            snapshot_dir: c"/run/catplay", expected_uid: 0 };
+        assert!(config.accepts(config.ip, [192, 168, 50, 100]));
+        for peer in [[192,168,50,0], [192,168,50,2], [192,168,50,255],
+            [192,168,52,100], [10,0,0,1], [127,0,0,1]] {
+            assert!(!config.accepts(config.ip, peer));
+        }
+        assert!(!config.accepts([192,168,50,3], [192,168,50,100]));
+        assert!(WebServer::bind(0, Some(c"catplay-none"), Some(config)).is_err());
+        for path in ["/props", "/api/v1/actions", "/api/v1/phones/identifiers",
+            "/api/v1/phones/select", "/api/v1/diagnostics/new"] {
+            assert!(!super::optional_read_only_path(path));
+        }
+    }
+
     use std::borrow::Cow;
     use std::{io::{Read, Write}, os::{fd::AsRawFd, unix::net::UnixStream}, vec::Vec};
 

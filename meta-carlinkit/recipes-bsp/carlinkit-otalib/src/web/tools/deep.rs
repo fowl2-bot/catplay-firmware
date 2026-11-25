@@ -1,4 +1,4 @@
-//! Optional read-only deep diagnostics. Never wired to the live listener.
+//! Optional read-only deep diagnostics; explicit local-only opt-in.
 //! Strict DTOs admit only bounded categorical/numeric data from private producers.
 //! Unavailable sources stay unavailable; no raw identifiers or command execution.
 use super::*;
@@ -371,7 +371,7 @@ pub(super) fn route(req:&HttpRequest<'_>, tools:Option<&mut DeviceToolsContext<'
     Some(match result {Ok(raw)=>ok_json_bytes(raw),Err(())=>unavailable()})
 }
 
-/// Collect actual kernel clock values for future opt-in source wiring.
+/// Collect actual kernel clock values for explicit opt-in source wiring.
 /// No reads of /dev/watchdog, raw logs, thermal guesses or device operations.
 #[allow(dead_code)]
 pub(super) fn read_boot_clock() -> Result<(i64,u64),()> {

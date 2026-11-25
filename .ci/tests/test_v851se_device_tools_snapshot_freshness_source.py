@@ -37,7 +37,7 @@ class ToolsSnapshotFreshnessSourceTests(unittest.TestCase):
 
     def test_single_boot_walltime_and_monotonic_event_guard(self):
         for token in ('elapsed_ms.div_ceil(1000)', 'now_ts.checked_sub(elapsed_secs)',
-                      'before.st_mtime < boot_epoch',
+                      'i64::from(before.st_mtime) < boot_epoch',
                       'event.uptime_ms > boot_elapsed_ms',
                       'validate_events_current_boot(b, ctx.now_monotonic_ms)'):
             with self.subTest(token=token):self.assertIn(token,self.text)

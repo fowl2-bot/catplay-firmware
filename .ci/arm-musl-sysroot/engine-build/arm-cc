@@ -1,0 +1,10 @@
+#!/bin/bash
+set -eu
+W=/data/workspace/v851se-integration-20261121-reviewed
+S=$W/build/issue-alpine-arm-private/sysroot
+R=/data/workspace/v851se-runtime-tooling
+args=()
+for a in "$@"; do
+ case "$a" in --target=*) ;; *) args+=("$a");; esac
+done
+exec "$R/zig/zig" cc -target arm-linux-musleabihf -mcpu=cortex_a7 -nostdinc -isystem "$S/usr/include" -isystem "$R/zig/lib/include" "${args[@]}"

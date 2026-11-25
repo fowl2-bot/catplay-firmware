@@ -1,0 +1,15 @@
+#!/bin/bash
+set -eu
+W=/data/workspace/v851se-integration-20261121-reviewed
+S=$W/build/issue-alpine-arm-private/sysroot
+B=/data/workspace/v851se-boot-local-toolchain
+export LD_LIBRARY_PATH=$B/extract/usr/lib/x86_64-linux-gnu
+args=()
+for a in "$@"; do
+ case "$a" in
+   -lgcc_s) args+=(-l:libgcc_s.so.1);;
+   -lstdc++) args+=(-l:libstdc++.so.6);;
+   *) args+=("$a");;
+ esac
+done
+exec "$B/extract/usr/bin/arm-linux-gnueabihf-ld" --dynamic-linker /lib/ld-musl-armhf.so.1 -rpath-link "$S/usr/lib:$S/lib" -L"$S/usr/lib" -L"$S/lib" "$S/usr/lib/Scrt1.o" "$S/usr/lib/crti.o" "${args[@]}" "$S/usr/lib/crtn.o"

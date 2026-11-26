@@ -69,3 +69,13 @@ Evidence SHA256:
 bc9468bc809ede2fda64f98a8200c43a4c8b8117aef9560792e9281e285937c8  original libcxx-native log.do_configure
 665bca76933ea1209b81aaae64a0929c5711fc379fef458cac3d6036289fa9f8  private native-clang-link-probe
 584b89c321e25a9985f29ad7784eb343c650e55c67a1a058c0dd56348f64de63  private native-clang-cxx-link-probe
+
+### Native libc++ complete, 2026-11-26
+
+Canonical reviewed chat grant transferred to 6b06a013-e4fc-83ec-a8ac-c9296cee6394; ISSUE256 directory handoff unchanged. First install-cxx retry failed CMake compiler test because extracted ld.bfd could not load libbfd-2.40-system.so in BitBake's stripped environment. Replayed actual failed CMake link command with fresh private object and existing original build bin/ld wrapper (LD_LIBRARY_PATH absent); executable link/run PASS. Updated only private native-libcxx-host.conf --ld-path to that existing wrapper. Second actual original install-cxx run: native libcxx configure, all 1833 Ninja steps, compile/install/populate_sysroot succeeded; target compiler-rt configure/compile/install/populate_sysroot succeeded; target libcxx and gcc-runtime configure succeeded. Reached target libcxx do_compile task579/640 before 555s bounded exit124. No new failure in target libcxx observed; no BusyBox install or pkgdata completion yet. Original configuration and genuine stamps unchanged except normal task outputs; no LLVM rebuild or system changes. OS lock independently reacquired, no workers, 85GiB free, 5.30 million kB available after stop, PSI healthy. Resume same install-cxx configuration without cleaning.
+
+Evidence SHA256:
+40d8b7d67cccf201252a6ca2e8029342f5576de5eeb8c8a1e298904fcc5fd309  original issue256-integration-reuse/issue256-install-cxx-190013.txt
+2d3778e0bbd59af4b8393f50ce93a09be98b4980aa5fbabd4fb54e34962c3b28  first native libcxx configure failure log (subsequently replaced by new task log)
+789f9a7287e87cdea871f49965da8b0ba8d12da4f625f3f83e4bc73e989ad10c  private native-cmake-exact-link-probe
+feeebe44ad1c6e8083ce20255a89d61de41b9ae43502bacede1ef2dc7877eff4  original issue256-integration-reuse/issue256-install-cxx-190412.txt

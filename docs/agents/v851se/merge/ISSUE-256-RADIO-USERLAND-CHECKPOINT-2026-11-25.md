@@ -79,3 +79,9 @@ Evidence SHA256:
 2d3778e0bbd59af4b8393f50ce93a09be98b4980aa5fbabd4fb54e34962c3b28  first native libcxx configure failure log (subsequently replaced by new task log)
 789f9a7287e87cdea871f49965da8b0ba8d12da4f625f3f83e4bc73e989ad10c  private native-cmake-exact-link-probe
 feeebe44ad1c6e8083ce20255a89d61de41b9ae43502bacede1ef2dc7877eff4  original issue256-integration-reuse/issue256-install-cxx-190412.txt
+
+### Target compiler runtime closure, BusyBox compilation started
+
+Resumed unchanged install-cxx original TMPDIR. Real sstate summary 14 wanted/missed, 181 current (92% complete); compiler-rt and native libcxx setscene succeeded. Target libcxx remaining 53 Ninja steps completed; target GCC runtime compile succeeded with ARM Cortex-A7, Thumb, hard float, time64 flags. Both target libcxx and GCC runtime install/populate_sysroot succeeded. Actual BusyBox source epoch, recipe sysroot and configure tasks succeeded. Reached BusyBox do_compile task639/640, 299 retained object files, then resource guard rc125 (not compiler failure; precise triggering sample not retained in build log). Independently verified OS lock available and no BitBake workers remain. After stop MemAvailable 5.03 million kB, PSI full avg10 0.12, disk 83GiB free. No BusyBox install/pkgdata or radio package completion claimed. Resume same configuration, no cleaning, no LLVM rebuild. No hardware changes.
+
+Original log SHA256 33806a6179e5a3fa8cf24e0024f6e9621b1f20891fe101594695c527c0c58703  issue256-integration-reuse/issue256-install-cxx-194548.txt.

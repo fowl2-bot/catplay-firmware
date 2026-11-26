@@ -107,3 +107,9 @@ Log SHA256:
 cf40c6e74812a930d155228d36f999366c8d237458aa214c1e7043d8f0a1850e original issue256-integration-reuse/issue256-package-cxx-003239.txt
 74061a8001b8bdeddacd60590d19c0e65d4845f246cf251ea582aefcf60a7924 original issue256-integration-reuse/issue256-radio-fetch-cxx-003819.txt
 597d54e626b97e0646d679ce49f00d940fd5c96c82ca789d089c781f73356201 original issue256-integration-reuse/issue256-radio-cxx-004227.txt
+
+### Reviewed successor takeover and original radio graph resume
+
+Reviewed role grant transferred from predecessor to ChatGPT 6b07fa54-a508-83ec-aa61-8a056e663851. Central and clean local commit 817756b verified before claim. Actual original radio-cxx graph resumed with unchanged private recovery configuration (C2A_DROPBEAR_KEY_PREGEN=0), 85% complete, 54 missed and 327 current sstate tasks. Reached qemu-native do_compile task 1026/1160; shell transport unexpectedly terminated the supervising runner, returned lock busy while the first invocation still held the lock, and left its exact BitBake child tree orphaned with OS lock subsequently free. Sent SIGINT to verified client and SIGTERM to verified qemu task process group when graceful drain did not complete. Actual log shows interrupted task, not a compiler failure, 1025/1026 tasks already satisfied. All identified BitBake processes gone, lock reacquired, 782 qemu-native object files retained, healthy memory PSI. Do not retry via same shell transport without reliable bounded child cleanup; no stamp copying or cleaning. No completed new radio packages, no hardware. Device bring-up and port coordinator notified via Orch.
+
+Log SHA256 55dc2234597ab96c41c946ace30cea4696abb9d00d52d6bce92f1e6571e8b624  original issue256-integration-reuse/issue256-radio-cxx-012629.txt.

@@ -25,6 +25,12 @@ class RuntimePkgdataTest(unittest.TestCase):
             if name == MODULE_PKG_NAMES[1]:
                 deps += f" {MODULE_PKG_NAMES[0]} (>= 1.0)"
             self.add(name, f"RDEPENDS:{name}: {deps}")
+        hci = tuple(f"kernel-module-{name}-{KERNEL_VERSION}" for name in ("hci-uart", "btrtl", "crc-ccitt"))
+        for name in hci:
+            deps = f"kernel-{KERNEL_VERSION}"
+            if name == hci[0]:
+                deps += " " + " ".join(hci[1:])
+            self.add(name, f"RDEPENDS:{name}: {deps}")
 
     def add(self, package, line):
         path = self.runtime / package
@@ -34,6 +40,53 @@ class RuntimePkgdataTest(unittest.TestCase):
         result = inspect_pkgdata(self.root)
         self.assertEqual(len(("aic8800", FIRMWARE_PKG, NVRAM_PKG) + MODULE_PKG_NAMES + REQUIRED_USERSPACE), len(result["present_packages"]))
         self.assertEqual(3, len(result["verified_dependencies"]["aic8800"]))
+
+    def test_real_oe_runtime_reverse_names(self):
+        reverse = self.runtime.parent / "runtime-reverse"
+        reverse.mkdir()
+        for final, internal in (("dbus-1", "dbus"), ("libdbus-1-3", "dbus-lib"), ("kernel-7.2.13", "kernel-base")):
+            (self.runtime / final).unlink()
+            self.add(internal, f"PKG:{internal}: {final}")
+            (reverse / final).symlink_to(Path("..") / "runtime" / internal)
+        inspect_pkgdata(self.root)
+        (self.runtime / "dbus").write_text("PKG:dbus: wrong-name\n")
+        with self.assertRaisesRegex(PkgdataError, "PKG mismatch"):
+            inspect_pkgdata(self.root)
+
+    def test_runtime_reverse_cannot_escape_or_chain(self):
+        reverse = self.runtime.parent / "runtime-reverse"
+        reverse.mkdir()
+        (self.runtime / "dbus-1").unlink()
+        outside = self.runtime.parent / "fake"
+        outside.write_text("PKG: dbus-1\n")
+        alias = reverse / "dbus-1"
+        alias.symlink_to(outside)
+        with self.assertRaisesRegex(PkgdataError, "escapes runtime"):
+            inspect_pkgdata(self.root)
+        alias.unlink()
+        self.add("dbus", "PKG:dbus: dbus-1")
+        (self.runtime / "indirect").symlink_to("dbus")
+        alias.symlink_to("../runtime/indirect")
+        with self.assertRaisesRegex(PkgdataError, "invalid runtime-reverse alias"):
+            inspect_pkgdata(self.root)
+
+    def test_hci_transitive_module_closure(self):
+        for name in ("btrtl", "crc-ccitt"):
+            path = self.runtime / f"kernel-module-{name}-{KERNEL_VERSION}"
+            data = path.read_text()
+            path.unlink()
+            with self.assertRaisesRegex(PkgdataError, "missing generated runtime pkgdata"):
+                inspect_pkgdata(self.root)
+            path.write_text(data)
+        stale = self.runtime / "kernel-module-btrtl-7.2.13-wrong"
+        stale.write_text("PKG: stale\n")
+        with self.assertRaisesRegex(PkgdataError, "unexpected radio module kernel version"):
+            inspect_pkgdata(self.root)
+        stale.unlink()
+        hci = self.runtime / f"kernel-module-hci-uart-{KERNEL_VERSION}"
+        hci.write_text(f"PKG: {hci.name}\nRDEPENDS: kernel-{KERNEL_VERSION}\n")
+        with self.assertRaisesRegex(PkgdataError, "RDEPENDS missing required"):
+            inspect_pkgdata(self.root)
 
     def test_generic_rdepends_metadata_is_accepted(self):
         fdrv = self.runtime / f"kernel-module-aic8800-fdrv-{KERNEL_VERSION}"

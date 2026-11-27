@@ -18,6 +18,8 @@ from radio_kernel_release import LEGACY_RELEASE, MODULE_PATTERN, validate_releas
 
 KERNEL_VERSION = LEGACY_RELEASE
 MODULE_NAMES = ("aic8800-bsp", "aic8800-fdrv", "aic8800-btlpm")
+HCI_MODULE_NAMES = ("hci-uart", "btrtl", "crc-ccitt")
+RADIO_MODULE_PATTERN = re.compile(r"^kernel-module-(?:aic8800-(?:bsp|fdrv|btlpm)|hci-uart|btrtl|crc-ccitt)-(.+)$")
 MODULE_PKG_NAMES = tuple(f"kernel-module-{name}-{KERNEL_VERSION}" for name in MODULE_NAMES)
 FIRMWARE_PKG = "aic8800-fw-aic8800d80"
 NVRAM_PKG = "carlinkit-mini-nvram"
@@ -26,8 +28,8 @@ NVRAM_PKG = "carlinkit-mini-nvram"
 # separately the kernel's UART HCI transport expected by the AIC chipset.
 REQUIRED_USERSPACE = (
     "hostapd", "bluez5", "busybox", "dbus-1", "libdbus-1-3",
-    "wireless-regdb-static", "kernel-module-hci-uart-7.2.13",
-)
+    "wireless-regdb-static", "dropbear",
+) + tuple(f"kernel-module-{name}-{KERNEL_VERSION}" for name in HCI_MODULE_NAMES) + (f"kernel-{KERNEL_VERSION}",)
 
 
 class PkgdataError(ValueError):
@@ -54,12 +56,35 @@ def pkgdata_lines(path: Path) -> dict[str, str]:
 
 
 def require_package(runtime: Path, name: str) -> dict[str, str]:
+    # OE runtime/ is keyed by the pre-rename split name; runtime-reverse/
+    # maps the final package-manager name (e.g. dbus-1 -> dbus).
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9+._-]*", name):
+        raise PkgdataError(f"invalid package name: {name!r}")
     path = runtime / name
+    renamed = False
+    if not path.exists() and not path.is_symlink():
+        alias = runtime.parent / "runtime-reverse" / name
+        if alias.is_symlink():
+            try:
+                target = alias.resolve(strict=True)
+            except (OSError, RuntimeError) as exc:
+                raise PkgdataError(f"invalid runtime-reverse alias for {name}") from exc
+            if target.parent != runtime.resolve() or target.name.endswith(".packaged"):
+                raise PkgdataError(f"runtime-reverse alias escapes runtime for {name}")
+            # Do not accept a chain through a second symlink or metadata outside
+            # the real runtime directory. Require the exact package PKG field.
+            link = alias.readlink()
+            if link != Path("..") / "runtime" / target.name:
+                raise PkgdataError(f"invalid runtime-reverse alias for {name}")
+            path = runtime / target.name
+            renamed = True
     if not path.is_file() or path.is_symlink():
         raise PkgdataError(f"missing generated runtime pkgdata for {name}")
     data = pkgdata_lines(path)
     if not data:
         raise PkgdataError(f"empty runtime pkgdata for {name}")
+    if renamed and data.get("PKG") != name:
+        raise PkgdataError(f"runtime-reverse PKG mismatch for {name}")
     return data
 
 
@@ -93,7 +118,7 @@ def inspect_component_pkgdata(runtime: Path, nvram_runtime: Path, kernel_release
         require_kernel_dependency(meta[name], name, release)
     required_dependency(meta[modules[1]], modules[1], modules[0])
     for path in runtime.iterdir():
-        if MODULE_PATTERN.fullmatch(path.name) and not path.name.endswith(".packaged") and path.name not in modules:
+        if path.name.startswith("kernel-module-aic8800-") and MODULE_PATTERN.fullmatch(path.name) and not path.name.endswith(".packaged") and path.name not in modules:
             raise PkgdataError(f"unexpected radio module kernel version: {path.name}")
     return {"kernel_release": release, "present_packages": sorted((*needed, NVRAM_PKG)),
             "verified_dependencies": {"aic8800": list(modules), modules[1]: [modules[0]]},
@@ -103,7 +128,8 @@ def inspect_component_pkgdata(runtime: Path, nvram_runtime: Path, kernel_release
 def inspect_pkgdata(root: Path, kernel_release: str = LEGACY_RELEASE) -> dict:
     release = validate_release(kernel_release)
     modules = tuple(f"kernel-module-{name}-{release}" for name in MODULE_NAMES)
-    userspace = REQUIRED_USERSPACE[:-1] + (f"kernel-module-hci-uart-{release}",)
+    userspace = tuple(name.replace(KERNEL_VERSION, release) for name in REQUIRED_USERSPACE)
+    hci_modules = tuple(f"kernel-module-{name}-{release}" for name in HCI_MODULE_NAMES)
     root = root.resolve()
     if not root.is_dir():
         raise PkgdataError(f"BitBake build directory is absent: {root}")
@@ -118,12 +144,16 @@ def inspect_pkgdata(root: Path, kernel_release: str = LEGACY_RELEASE) -> dict:
     needed = ("aic8800", FIRMWARE_PKG, NVRAM_PKG) + modules + userspace
     package_meta = {name: require_package(runtime, name) for name in needed}
     for path in runtime.iterdir():
-        if MODULE_PATTERN.fullmatch(path.name) and not path.name.endswith(".packaged") and path.name not in needed:
+        if RADIO_MODULE_PATTERN.fullmatch(path.name) and not path.name.endswith(".packaged") and path.name not in needed:
             raise PkgdataError(f"unexpected radio module kernel version: {path.name}")
     for module in modules:
         required_dependency(package_meta["aic8800"], "aic8800", module)
         require_kernel_dependency(package_meta[module], module, release)
     required_dependency(package_meta[modules[1]], modules[1], modules[0])
+    for module in hci_modules:
+        require_kernel_dependency(package_meta[module], module, release)
+    for dependency in hci_modules[1:]:
+        required_dependency(package_meta[hci_modules[0]], hci_modules[0], dependency)
 
     result = {
         "machine": "v851se-yunlian", "kernel_version": release,
@@ -135,6 +165,7 @@ def inspect_pkgdata(root: Path, kernel_release: str = LEGACY_RELEASE) -> dict:
             f"kernel-module-aic8800-fdrv-{release}": [
                 f"kernel-module-aic8800-bsp-{release}"
             ],
+            hci_modules[0]: list(hci_modules[1:]),
         },
     }
     return result

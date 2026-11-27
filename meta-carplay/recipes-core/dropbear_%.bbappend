@@ -1,10 +1,11 @@
-C2A_DROPBEAR_KEY_PREGEN ?= "1"
+# Production images must generate device-local SSH host keys.
+# Legacy pre-generated keys require explicit opt-in.
+C2A_DROPBEAR_KEY_PREGEN ?= "0"
 PACKAGE_ARCH = "${MACHINE_ARCH}"
 
 FILESEXTRAPATHS:prepend := "${THISDIR}/${PN}:"
 
-SRC_URI += "file://dropbear_rsa_host_key"
-SRC_URI += "file://dropbear_rsa_host_key.pub"
+SRC_URI += "${@'file://dropbear_rsa_host_key file://dropbear_rsa_host_key.pub' if d.getVar('C2A_DROPBEAR_KEY_PREGEN') == '1' else ''}"
 
 PR = "r2"
 

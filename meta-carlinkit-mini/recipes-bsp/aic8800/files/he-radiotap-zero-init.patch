@@ -1,0 +1,19 @@
+Upstream-Status: Backport [https://github.com/ronnyf/AIC8800-Linux-Driver/commit/596b28a2fe77]
+
+The vendor initializes only some members of the HE radiotap metadata struct,
+then memcpy()s the full struct into an skb. Initialize it before setting its
+fields so unwritten values cannot leak stack data. This deliberately backports
+the minimal initialization fix; the upstream follow-on unaligned stores are
+not needed for memcpy's alignment semantics and remain separately reviewable.
+
+--- a/aic8800_fdrv/rwnx_rx.c
++++ b/aic8800_fdrv/rwnx_rx.c
+@@ -1381,7 +1381,7 @@
+ 
+ 	// Check for HE frames
+ 	if (rxvect->format_mod == FORMATMOD_HE_SU) {
+-		struct ieee80211_radiotap_he he;
++		struct ieee80211_radiotap_he he = {};
+ 		#define HE_PREP(f, val) cpu_to_le16(FIELD_PREP(IEEE80211_RADIOTAP_HE_##f, val))
+ 		#define D1_KNOWN(f) cpu_to_le16(IEEE80211_RADIOTAP_HE_DATA1_##f##_KNOWN)
+ 		#define D2_KNOWN(f) cpu_to_le16(IEEE80211_RADIOTAP_HE_DATA2_##f##_KNOWN)

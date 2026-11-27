@@ -63,6 +63,19 @@ def read_elf_header(path: Path) -> str:
     return result.stdout
 
 
+def read_comment(path: Path) -> str:
+    try:
+        result = subprocess.run(
+            ["readelf", "-p", ".comment", str(path)],
+            text=True, capture_output=True, check=False,
+        )
+    except FileNotFoundError as exc:
+        raise AbiError("readelf is required for ELF .comment verification") from exc
+    if result.returncode:
+        raise AbiError(f"readelf .comment check failed on {path.name}: {result.stderr.strip()}")
+    return result.stdout
+
+
 def verify_arm_elf(header: str, name: str) -> None:
     # The V851SE userspace is Cortex-A7 (ARM32 little-endian). A stale host
     # ELF, ARM64 module, linked executable, or big-endian module is not a
@@ -80,7 +93,9 @@ def verify_arm_elf(header: str, name: str) -> None:
 
 def inspect_modules(root: Path, reader: Callable[[Path], str] = read_modinfo,
                     header_reader: Callable[[Path], str] = read_elf_header,
-                    kernel_release: str | None = None) -> dict:
+                    kernel_release: str | None = None,
+                    comment_reader: Callable[[Path], str] = read_comment,
+                    expected_compiler: str | None = None) -> dict:
     """Validate the three Kbuild modules' actual .modinfo kernel ABI contracts."""
     root = root.resolve()
     if not root.is_dir():
@@ -150,6 +165,17 @@ def inspect_modules(root: Path, reader: Callable[[Path], str] = read_modinfo,
             raise AbiError(f"unexpected kernel module install version: {installed_kernel}")
 
         verify_arm_elf(header_reader(path), name)
+        if expected_compiler is not None:
+            comment = comment_reader(path)
+            comment_text = "\n".join(
+                m.group(1) for m in re.finditer(r"^\s*\[\s*[0-9a-fA-F]+\]\s+(.*)$", comment, re.M)
+            )
+            if not comment_text.strip():
+                raise AbiError(f"{name}: missing or empty ELF .comment")
+            if not expected_compiler.strip() or not re.search(re.escape(expected_compiler) + r"(?=$|[\s(])", comment_text):
+                raise AbiError(f"{name}: ELF .comment missing expected compiler {expected_compiler!r}")
+            if "clang" in expected_compiler.lower() and re.search(r"(?i)\bGCC:", comment_text):
+                raise AbiError(f"{name}: ELF .comment contains GCC when Clang expected")
         raw = reader(path)
         info = parse_modinfo(raw, name)
         vermagic = info.get("vermagic", "").strip()
@@ -210,6 +236,7 @@ def inspect_modules(root: Path, reader: Callable[[Path], str] = read_modinfo,
         "machine": "v851se-yunlian", "inspection": "built ELF .modinfo only",
         "not_booted": True, "not_flashable": True,
         "matched_actual_kernel_release": kernel_release is not None,
+        "expected_compiler": expected_compiler,
         "module_count": len(report), "modules": report,
         "module_symvers": {
             "installed": True,
@@ -224,6 +251,8 @@ def main() -> int:
     p.add_argument("--root", type=Path, required=True)
     p.add_argument("--kernel-release-file", type=Path,
                    help="optional actual target include/config/kernel.release, not a guessed version")
+    p.add_argument("--expected-compiler", type=str, default=None,
+                   help="fail closed unless every module .comment contains this substring")
     p.add_argument("--report", type=Path, required=True)
     args = p.parse_args()
     try:
@@ -234,7 +263,8 @@ def main() -> int:
             release = args.kernel_release_file.read_text().strip()
             if not release or any(character.isspace() for character in release):
                 raise AbiError("actual kernel.release is empty or malformed")
-        report = inspect_modules(args.root, kernel_release=release)
+        report = inspect_modules(args.root, kernel_release=release,
+                                 expected_compiler=args.expected_compiler)
     except (AbiError, OSError) as exc:
         print(f"AIC8800 ABI inspection FAILED: {exc}", file=sys.stderr)
         return 1

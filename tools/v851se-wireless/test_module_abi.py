@@ -17,6 +17,7 @@ class ModuleAbiTest(unittest.TestCase):
             (self.modules / name).write_bytes(name.encode())
         self.meta = "String dump of section '.modinfo':\n  [ 0] vermagic=7.2.13-sunxi SMP mod_unload ARMv7\n  [32] depends=cfg80211,aic8800_bsp\n"
         self.header = "ELF Header:\n  Class: ELF32\n  Data: 2's complement, little endian\n  Type: REL (Relocatable file)\n  Machine: ARM\n"
+        self.comment = "String dump of section '.comment':\n  [     0]  clang version 22.1.3\n"
         symvers = self.modules.parents[3] / "usr/include/aic8800/Module.symvers"
         symvers.parent.mkdir(parents=True)
         symvers.write_text(
@@ -25,10 +26,13 @@ class ModuleAbiTest(unittest.TestCase):
         )
         self.symvers = symvers
 
-    def inspect(self, reader=None, header_reader=None, kernel_release=None):
+    def inspect(self, reader=None, header_reader=None, kernel_release=None,
+                comment_reader=None, expected_compiler=None):
         return inspect_modules(self.root, reader=reader or (lambda _: self.meta),
                                header_reader=header_reader or (lambda _: self.header),
-                               kernel_release=kernel_release)
+                               kernel_release=kernel_release,
+                               comment_reader=comment_reader or (lambda _: self.comment),
+                               expected_compiler=expected_compiler)
 
     def test_expected_module_set_and_vermagic(self) -> None:
         report = self.inspect()
@@ -179,6 +183,32 @@ class ModuleAbiTest(unittest.TestCase):
         (duplicated / "aic8800_bsp.ko").write_bytes(b"duplicate")
         with self.assertRaisesRegex(AbiError, "duplicate module export"):
             self.inspect()
+
+    def test_expected_compiler_accepted(self) -> None:
+        report = self.inspect(expected_compiler="clang version 22.1.3")
+        self.assertEqual(3, report["module_count"])
+
+    def test_expected_compiler_rejects_gcc(self) -> None:
+        comment = "String dump of section '.comment':\n  [     0]  GCC: (GNU) 15.3.0\n"
+        with self.assertRaisesRegex(AbiError, "contains GCC when Clang expected|missing expected compiler"):
+            self.inspect(comment_reader=lambda _: comment,
+                         expected_compiler="clang version 22.1.3")
+
+    def test_expected_compiler_rejects_missing_comment(self) -> None:
+        with self.assertRaisesRegex(AbiError, "missing or empty ELF .comment"):
+            self.inspect(comment_reader=lambda _: "String dump of section '.comment':\n",
+                         expected_compiler="clang version 22.1.3")
+
+    def test_expected_compiler_rejects_mixed_or_prefix_version(self) -> None:
+        for comment in (self.comment + "  [ 40] GCC: (GNU) 15.3.0\n", self.comment.replace("22.1.3", "22.1.30")):
+            with self.subTest(comment=comment), self.assertRaises(AbiError):
+                self.inspect(comment_reader=lambda _: comment, expected_compiler="clang version 22.1.3")
+
+    def test_expected_compiler_rejects_wrong_compiler(self) -> None:
+        comment = "String dump of section '.comment':\n  [     0]  clang version 21.0.0\n"
+        with self.assertRaisesRegex(AbiError, "missing expected compiler"):
+            self.inspect(comment_reader=lambda _: comment,
+                         expected_compiler="clang version 22.1.3")
 
 
 if __name__ == "__main__":

@@ -169,3 +169,31 @@ e361c809a6cf66fbec49a918c4465898f515acd4404c3709c544c9f8a57c05ea private libbsd-
 **/persist contract (offline read-only validation):** `v851se-stream-kernel/meta-carlinkit/recipes-bsp/carlinkit-otalib/src/boot/boot_persist.rs` mounts named `persist` MTD as UBIFS (`/dev/ubiN_0`), falls back to JFFS2 on mtdblock; tmpfs fallback only when `c2a_no_ovl` and real mount fails. `mount_persist_overlays()` binds `/persist/c2a_bluetooth -> /var/lib/bluetooth` and ensures `/persist/c2a_config`. Contract supports persistent identity if real persist is mounted and services write to /persist-backed paths; Dropbear host keys / D-Bus machine-id persistence still require explicit wiring/verification in production image/rootfs (no hardware validation done).
 
 **Remaining external blockers:** (1) kernel base package (`kernel-7.2.13-c2a`) not in target runtime pkgdata - full rootfs/image closure must resolve kernel image+modules in image context; (2) reviewed source repin required for kernel-owned overlay symlinks (meta-carlinkit-mini -> v851se-stream-kernel, etc.), no peer worktree edits; (3) full radio rootfs/image closure not executed (packagedata-level closure improved; image-level closure pending); (4) per-device persistent identity wiring for Dropbear/D-Bus on /persist needs production image validation, no hardware; (5) independent review/production acceptance pending. `build/issue256-private/run-original.py` has local untracked `closure-cxx` mode (gitignored by /build/); logs preserved in original TMPDIR.
+
+## 2026-11-28 — actual complete radio pkgdata and compiler gate
+
+Takeover uses original TMPDIR `/data/workspace/v851se-kernel-target-trial-20261120`, kernel source pin `296ade6644aded50869ace30bd089e2afc350625` (already contains reviewed AIC/NVRAM repin), integration source `15ff876c89b79128384d5b6c4ff195e3b1ce2f74`. No kernel-owner source edits, copied stamps, NAND or hardware actions. Prior GCC-built external modules were rejected: stale GCC make-mod-scripts had changed shared kernel configuration, disabling Clang/LTO. Real forced `linux-sunxi -c shared_workdir` restored the original shared configuration (807 tasks, 806 reused); then genuine kernel `-c packagedata` completed (948 tasks, 939 reused, including incremental kernelmodules and firmware package tasks). All three HCI modules and kernel base package are present. Scoped postread `.ci/yocto/v851se-radio-kernel-clang.conf` (same bytes as private `build/issue256-private/radio-kernel-clang.conf`, SHA256 c5a3d11ffe08960be5121cba47d44ec88902e26433298fd1024ca6d5357a2503) aligns only make-mod-scripts and AIC8800. Original guarded `run-original.py` mode `closure-fixed-dry` showed only 18 tasks requiring execution out of 1517, then `closure-fixed 600` completed all 1517, 1499 reused, RESULT 0, CHILD_SCOPE_EMPTY. No compiler or kernel Image rebuild. Original kernel configuration SHA256 10f39d0d1d1c16775042d23fab2960338ec3b7599bd9493498532d96c12baa10, Module.symvers 4b2ca735531767419dde992fdae3b70866e67734c7263a5f2d1b8e90bc0a9a48, Image 03c4c638a12b8cc629a5fdb6fb933e957816facd67fbc6f451437af6a2f99668 all unchanged after external-module build.
+
+Actual evidence under original `issue256-integration-reuse/`:
+- `issue256-kernel-shared-restore-095026.txt` ba1494af635ff26a08da1f35078936351a4bc6067cd33bc9d09c8d83db750a74
+- `issue256-kernel-pkgdata-fixed-095444.txt` c68b3eabed5b838ab5be19f7f5fec6a87b935fbf80d767d54d65004c233e7b77
+- `issue256-closure-fixed-dry-095757.txt` eefc6e57c5e086097cdd8a944d702178d7e3e07f02887235673846cc46034c8f
+- `issue256-closure-fixed-100120.txt` e37d5d41771c39f0f4f8adfbb73aec6f0b5f4e9bf640ca9a64d948fb38c3cb99
+
+Actual read-only validators all exit 0, reports under integration `build/issue256-private/` (private metadata only):
+- `module-abi.json` 267f6340b679eb2e83dbbd13dd4370f2eb34a0b2a4236fd90509d9f0ef65dc84 — all 3 AIC modules ELF32 ARM, vermagic `7.2.13-c2a ARMv7 p2v8`, Clang 22.1.3, AIC BSP exports and fdrv dependency.
+- `package-contents.json` dd0c308182f162d973c0cc455d37361e81da5d94660e5b22118c92d80abab6fc — 6 D80 firmware, 2 NVRAM files, 3 split module packages.
+- `runtime-pkgdata.json` 15b4a1f7a267f3f7497bf8141bacb2bc378491eef7e56e6088a7172e5ef3c067 — 17 required packages and AIC/HCI dependency edges.
+- `radio-closure.json` 85b38df48f25b99f80c46f9d7e94b0accc56a77b9b43b60209fbb22610c42982 — actual 35 packaged metadata entries, 76 resolved edges, zero unresolved; uses pinned BitBake version comparator and alias metadata, not a rootfs simulation.
+
+156 wireless regression tests: 145 passed, 11 skipped. Reproduce validators from integration tree with `K=/data/workspace/v851se-kernel-target-trial-20261120`, `R=$K/build/tmp/work/v851se_yunlian-oe-linux-musleabi/linux-sunxi/7.2.13+git/build/include/config/kernel.release`, `PATH=$K/bin:$PATH`:
+
+```sh
+python3 tools/v851se-wireless/check_module_abi.py --root "$K/build" --kernel-release-file "$R" --expected-compiler 'clang version 22.1.3' --report /tmp/issue256-module-abi.json
+python3 tools/v851se-wireless/check_package_contents.py --root "$K/build" --nvram-reference meta-carlinkit-mini/recipes-bsp/carlinkit-mini-nvram/files --report /tmp/issue256-package-contents.json
+python3 tools/v851se-wireless/check_runtime_pkgdata.py --root "$K/build" --kernel-release-file "$R" --report /tmp/issue256-runtime-pkgdata.json
+PYTHONPATH="$K/src/bitbake/lib:$K/tools/python" python3 tools/v851se-wireless/check_radio_closure.py --runtime "$K/build/tmp/pkgdata/v851se-yunlian/runtime" --kernel-release-file "$R" --report /tmp/issue256-radio-closure.json
+python3 -m unittest discover -s tools/v851se-wireless -p 'test_*.py'
+```
+
+Scope: radio package metadata acceptance, NOT installed image/rootfs, persistent service identities, hardware pairing, live module loading or flashable firmware. Independent review required. Scoped postread is a verified trial configuration; coordinate permanent kernel-owner production wiring separately rather than editing its tree.

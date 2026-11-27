@@ -1,0 +1,86 @@
+#!/bin/sh
+# V851SE identity enrollment and service admission. Ordinary boot never creates
+# identity files, even if the entire persistent store has disappeared.
+set -efu
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+umask 077
+PERSIST=/persist
+PROC=/proc
+SYS=/sys
+STORE=$PERSIST/c2a_identity_v1
+KEYDIR=$STORE/ssh
+KEY=$KEYDIR/dropbear_rsa_host_key
+MID=$STORE/machine-id
+READY=$STORE/enrolled
+fail() { echo 'c2a-device-identity: identity unavailable or invalid' >&2; exit 1; }
+
+real_persist() {
+    # The normal boot path selects the exact named flash partition. Neither
+    # a directory nor a tmpfs/bind mount is sufficient evidence of persistence.
+    cmdline=$(cat "$PROC/cmdline") || return 1
+    for arg in $cmdline; do
+        case "$arg" in c2a_boot=recovery|c2a_no_ovl) return 1;; esac
+    done
+    [ ! -L "$PERSIST" ] && [ -d "$PERSIST" ] && mode_is "$PERSIST" 755 || return 1
+    mtd=$(awk '$4 == "\"persist\"" && $1 ~ /^mtd[0-9]+:$/ {n++; v=$1; sub(/^mtd/,"",v); sub(/:$/,"",v)} END {if(n!=1) exit 1; print v}' "$PROC/mtd") || return 1
+    # Require one unstacked writable mount rooted at the filesystem root.
+    entry=$(awk -v p="$PERSIST" '$5==p {n++; if($4!="/" || $6 !~ /(^|,)rw(,|$)/) next; for(i=7;i<=NF;i++) if($i=="-") {if($(i+3) ~ /(^|,)rw(,|$)/) v=$(i+1) " " $(i+2); break}} END {if(n!=1 || v=="") exit 1; print v}' "$PROC/self/mountinfo") || return 1
+    fs=${entry%% *}; source=${entry#* }
+    case "$fs:$source" in
+        jffs2:/dev/mtdblock*) [ "$source" = "/dev/mtdblock$mtd" ];;
+        ubifs:/dev/ubi*_0)
+            u=${source#/dev/ubi}; u=${u%_0}
+            case "$u" in ''|*[!0-9]*) return 1;; esac
+            [ "$(cat "$SYS/class/ubi/ubi$u/mtd_num")" = "$mtd" ];;
+        *) return 1;;
+    esac
+}
+mode_is() { [ "$(stat -c '%u:%a' "$1")" = "0:$2" ]; }
+dir_is() { [ ! -L "$1" ] && [ -d "$1" ] && mode_is "$1" "$2"; }
+file_is() { [ ! -L "$1" ] && [ -f "$1" ] && [ -s "$1" ] && mode_is "$1" "$2"; }
+valid_mid() {
+    file_is "$MID" 644 || return 1
+    # Accept exactly 32 lowercase hex digits, optionally one final newline.
+    bytes=$(wc -c < "$MID") || return 1
+    [ "$bytes" -eq 32 ] || [ "$bytes" -eq 33 ] || return 1
+    value=$(cat "$MID") || return 1
+    [ "${#value}" -eq 32 ] || return 1
+    case "$value" in *[!0123456789abcdef]*|00000000000000000000000000000000|6199d9c6103b6e0629d80d4500000000) return 1;; esac
+    if [ "$bytes" -eq 32 ]; then
+        printf '%s' "$value" | cmp -s - "$MID"
+    else
+        printf '%s\n' "$value" | cmp -s - "$MID"
+    fi
+}
+valid_key() { dir_is "$KEYDIR" 700 && file_is "$KEY" 600 && dropbearkey -y -f "$KEY" >/dev/null 2>&1; }
+valid_store() { dir_is "$STORE" 755 && file_is "$READY" 600 && printf 'v1\n' | cmp -s - "$READY"; }
+valid_links() {
+    dir_is /var/lib/dbus 755 &&
+    [ "$(readlink /var/lib/dbus/machine-id)" = "$MID" ] &&
+    [ "$(readlink /etc/machine-id)" = "$MID" ];
+}
+
+real_persist || fail
+case "${1:-}" in
+    enroll)
+        # Explicit operator/factory action only, never invoked by init. mkdir
+        # is the exclusive, non-replacing enrollment claim. A partial store
+        # survives power loss and must be recovered explicitly, not overwritten.
+        [ "$(id -u)" = 0 ] || fail
+        mkdir -m 0755 "$STORE" || fail
+        mkdir -m 0700 "$KEYDIR" || fail
+        dropbearkey -t rsa -f "$KEY" >/dev/null 2>&1 || fail
+        chmod 0600 "$KEY" || fail
+        dbus-uuidgen > "$MID" || fail
+        chmod 0644 "$MID" || fail
+        valid_key && valid_mid || fail
+        sync || fail
+        printf 'v1\n' > "$READY" || fail
+        chmod 0600 "$READY" || fail
+        sync || fail
+        echo 'c2a-device-identity: enrolled; start services or reboot'
+        ;;
+    check-ssh) valid_store && valid_key || fail;;
+    check-dbus) valid_store && valid_mid && valid_links || fail;;
+    *) echo 'Usage: c2a-device-identity {enroll|check-ssh|check-dbus}' >&2; exit 2;;
+esac

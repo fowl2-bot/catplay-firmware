@@ -27,3 +27,23 @@ do_install[vardeps] += "C2A_DROPBEAR_KEY_PREGEN"
 # }
 
 # addtask generate_host_key before do_configure after do_unpack
+
+# V851SE uses enrolled persistent identity; no factory-shared key is allowed.
+C2A_DROPBEAR_KEY_PREGEN:v851se-yunlian = "0"
+SRC_URI:append:v851se-yunlian = " file://v851se-init"
+RDEPENDS:${PN}:append:v851se-yunlian = " c2a-device-identity"
+python __anonymous () {
+    if d.getVar('MACHINE') == 'v851se-yunlian':
+        if d.getVar('C2A_DROPBEAR_KEY_PREGEN') != '0':
+            bb.fatal('V851SE rejects pre-generated Dropbear host keys')
+        features = (d.getVar('DISTRO_FEATURES') or '').split()
+        if 'systemd' in features or 'sysvinit' not in features:
+            bb.fatal('V851SE persistent Dropbear requires guarded SysV startup')
+}
+do_install:append:v851se-yunlian() {
+    install -Dm 0755 ${UNPACKDIR}/v851se-init ${D}${sysconfdir}/init.d/dropbear
+    # Do not ship alternate key-generating systemd entrypoints on this board.
+    rm -f ${D}${systemd_system_unitdir}/dropbearkey.service \
+          ${D}${systemd_system_unitdir}/dropbear@.service \
+          ${D}${systemd_system_unitdir}/dropbear.socket
+}

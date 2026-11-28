@@ -59,6 +59,12 @@ class CompilerPolicyTests(unittest.TestCase):
             if ':pn-aic8800' in scoped:
                 self.assertIn(scoped.replace(':pn-aic8800', ':pn-catplay-g-iphone'), conf)
 
+    def test_preserve_kernel_compiler_signature_expressions(self):
+        # Do not replace the kernel class defaults with equivalent literals:
+        # BitBake hashes the dependency expressions as well as values.
+        for line in CONF.read_text().splitlines():
+            self.assertNotRegex(line, r'^C2A_KERNEL_CLANG(?:_LLD)?(?:[:\s]|$)')
+
     def test_guard_accepts_all_four_recipes(self):
         for pn in ('linux-sunxi', *MODULES):
             with self.subTest(pn=pn):

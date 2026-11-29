@@ -1,0 +1,5 @@
+# Generated real kernel symbol tables; keep private, never push as source.
+/exports-offline-untracked/
+
+# Python fixture imports and compile-check caches.
+/__pycache__/

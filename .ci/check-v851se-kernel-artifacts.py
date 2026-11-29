@@ -36,6 +36,7 @@ REQUIRED = {
     'LTO': 'y',
     'LTO_CLANG': 'y',
     'LTO_CLANG_FULL': 'y',
+    'LOCALVERSION': '"-c2a"',  # match CatPlay gadget-module release/ABI
     'CPU_V7': 'y',
     'ARM_THUMB': 'y',
     'AEABI': 'y',

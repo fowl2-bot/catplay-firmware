@@ -1,0 +1,9 @@
+# Coordinator checkpoint — 19 November 2026 ~23:40 AEDT
+
+Latest DawnHA heads at check: port `0d5e197` before this checkpoint; staging `963ee54`; boot `1b71e08`; kernel `933140b`; wireless `5c45d8a`; runtime firmware `4d4747d` and engine `1c7465c`; stock USB `c72f8ce`.
+
+- Stock USB Stage 1 verified stock `sunxi` bound, no prepared `g1`/FunctionFS. Private 385-byte baseline matches after the previous cycle; `adbStop` return and port timeout do not prove PID exit or functional CarPlay restoration. Original direct UDC switch is NO-GO. Worker proposes Gate A **unbound volatile g1/FFS creation** and Gate B **independent daemon/UDC change**. Coordinator accepts offline design refinement, not live execution: **neither gate authorised**. Risk of stock adbd autonomously claiming sole UDC, Windows Wi-Fi tunnel loss, configfs bind/cleanup and physical manual fallback needs precise plan and new user approval.
+- Independently reran USB `tools/carlinkit-diag/tests` on worker checkout with no writes: **84/84 pass**. These are source/fixture tests; no device contact during this checkpoint.
+- Integration staging `963ee54` retains 419 passed host/fixture tests and one expected skip from evening review; latest worker commits remain ahead. Current critical issue: effective prior generated `root=/dev/initrd` with initramfs-less FIT/EROFS source profile; full target Yocto build, production FIT, kernel and 8 radio/gadget module ABI packages, busybox installed applets and 64MiB runtime CMA unverified. No guessed NAND root mapping.
+- Runtime newly advanced independently in firmware and engine: D-Bus readiness before BlueZ startup, HCI executor and USB retry handling. Source/host changes require updated status evidence and eventual target ABI.
+- No branch promotion, persistent USB changes, flashing, NAND/OOB, FEL, hardware boot, stock binary publication or release. Preserve all worker worktrees/commit history.

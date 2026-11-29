@@ -1,0 +1,154 @@
+#!/usr/bin/env bash
+# User-space DawnHA ↔ WSL helper. No privileged network config, no production Git writes.
+set -euo pipefail
+
+ROOT=/data/workspace/git-remotes
+STATE=/data/workspace/.local/share/dawnha-transfer
+TAILCAT_SERVER=/data/workspace/.local/bin/tailcat
+CROC_SERVER=/data/workspace/.local/bin/croc
+PID_FILE="$STATE/server.pid"
+KEY_FILE="$STATE/tailcat-server.private.json"
+AUTH_KEYS="$STATE/authorized_keys"
+ADDR_FILE="$STATE/address"
+LOG_FILE="$STATE/server.log"
+
+if [[ -d "$ROOT" && -x "$TAILCAT_SERVER" ]]; then ROLE=server; else ROLE=client; fi
+if [[ "$ROLE" == server ]]; then TAILCAT="$TAILCAT_SERVER"; CROC="$CROC_SERVER"; else TAILCAT="$HOME/.local/bin/tailcat"; CROC="$HOME/.local/bin/croc"; fi
+
+usage() {
+  cat <<'EOF'
+DawnHA transfer helper (no sudo, no inbound ports)
+
+  dawnha-transfer status                 # show server state or client setup
+  dawnha-transfer start                  # DawnHA: start key-authenticated Tailcat SSH
+  dawnha-transfer stop                   # DawnHA: stop only this helper's SSH server
+  dawnha-transfer setup-client ADDRESS   # WSL: configure SSH host 'dawnha-dev'
+  dawnha-transfer git-url REPO           # show bare Git URL for existing repository name
+  dawnha-transfer send FILE [FILE ...]   # one-off files using croc; prints a secret code
+  dawnha-transfer receive CODE [DIR]     # receive croc files; default current directory
+
+For Git, use ordinary commands, e.g.:
+  git clone "$(dawnha-transfer git-url catplay-firmware)"  # WSL
+  git -C /path/to/repo fetch dawnha                    # DawnHA workers
+No automatic Git push, reset, fetch, or merge occurs in this helper.
+EOF
+}
+
+running_pid() {
+  [[ -f "$PID_FILE" ]] || return 1
+  local pid cmd
+  pid=$(cat "$PID_FILE")
+  [[ "$pid" =~ ^[0-9]+$ && -r "/proc/$pid/cmdline" ]] || return 1
+  cmd=$(tr '\0' ' ' < "/proc/$pid/cmdline")
+  [[ "$cmd" == *"$TAILCAT_SERVER"* && "$cmd" == *"$KEY_FILE"* && "$cmd" == *"$AUTH_KEYS"* ]] || return 1
+  kill -0 "$pid" 2>/dev/null
+}
+
+start_server() {
+  [[ "$ROLE" == server ]] || { echo 'start is DawnHA-only' >&2; exit 2; }
+  install -d -m 700 "$STATE"
+  [[ -s "$AUTH_KEYS" ]] || { echo "No client public keys in $AUTH_KEYS" >&2; exit 2; }
+  chmod 600 "$AUTH_KEYS"
+  if running_pid; then echo "Already running, PID $(cat "$PID_FILE")"; cat "$ADDR_FILE"; return; fi
+  if [[ ! -f "$KEY_FILE" ]]; then
+    "$TAILCAT" genkey --key="$KEY_FILE" --region=tok > /dev/null
+    chmod 600 "$KEY_FILE"
+  fi
+  : > "$LOG_FILE"; chmod 600 "$LOG_FILE"
+  python3 - "$TAILCAT" "$KEY_FILE" "$AUTH_KEYS" "$LOG_FILE" "$PID_FILE" <<'PY'
+import os,subprocess,sys
+binary,key,auth,log,pid=sys.argv[1:]
+with open(log,'ab',buffering=0) as f:
+    p=subprocess.Popen([binary,'--key='+key,'serve','--ssh-authorized-keys='+auth,'ssh'],stdin=subprocess.DEVNULL,stdout=f,stderr=subprocess.STDOUT,close_fds=True,start_new_session=True)
+with open(pid,'w') as f:
+    f.write(str(p.pid)+'\n')
+PY
+  local addr=''
+  for _ in $(seq 1 40); do
+    addr=$(grep -Eo 'tc[A-Za-z0-9_-]{30,}' "$LOG_FILE" | tail -1 || true)
+    [[ -z "$addr" ]] || break
+    running_pid || { echo 'Server exited during startup:' >&2; tail -12 "$LOG_FILE" >&2; exit 1; }
+    sleep 0.25
+  done
+  [[ -n "$addr" ]] || { echo 'No Tailcat address in startup log' >&2; exit 1; }
+  printf '%s\n' "$addr" > "$ADDR_FILE"
+  chmod 600 "$ADDR_FILE"
+  printf 'Started authenticated SSH, PID %s\n%s\n' "$(cat "$PID_FILE")" "$addr"
+}
+
+stop_server() {
+  [[ "$ROLE" == server ]] || { echo 'stop is DawnHA-only' >&2; exit 2; }
+  if running_pid; then kill "$(cat "$PID_FILE")"; echo 'Stopped DawnHA transfer SSH'; else echo 'No running DawnHA transfer SSH'; fi
+}
+
+status() {
+  if [[ "$ROLE" == server ]]; then
+    if running_pid; then
+      printf 'DawnHA: running, PID %s\n' "$(cat "$PID_FILE")"
+      if [[ -f "$ADDR_FILE" ]]; then cat "$ADDR_FILE"; fi
+    else echo 'DawnHA: stopped (start via dawnha-transfer start)'; fi
+  else
+    if ssh -G dawnha-dev 2>/dev/null | grep -q '^proxycommand .*tailcat '; then
+      echo 'WSL: dawnha-dev SSH config present';
+    else echo 'WSL: not configured; use setup-client with DawnHA Tailcat address'; fi
+  fi
+}
+
+setup_client() {
+  [[ "$ROLE" == client ]] || { echo 'setup-client is for WSL' >&2; exit 2; }
+  local addr=${1:-}
+  [[ "$addr" =~ ^tc[A-Za-z0-9_-]{40,}$ ]] || { echo 'Invalid Tailcat address' >&2; exit 2; }
+  [[ -x "$TAILCAT" ]] || { echo "Missing $TAILCAT" >&2; exit 2; }
+  local key="$HOME/.ssh/dawnha_transfer_ed25519"
+  [[ -f "$key" ]] || { echo "Generate/register a dedicated key first: $key" >&2; exit 2; }
+  install -d -m 700 "$HOME/.ssh" "$HOME/.ssh/config.d"
+  local conf="$HOME/.ssh/config.d/dawnha-transfer" tmp
+  tmp=$(mktemp "$conf.XXXX")
+  cat > "$tmp" <<EOF
+# Managed by dawnha-transfer setup-client. Do not share Tailcat address without SSH key auth.
+Host dawnha-dev
+  HostName tailcat-dev-shell
+  User devshell
+  Port 22
+  IdentityFile $key
+  IdentitiesOnly yes
+  BatchMode yes
+  StrictHostKeyChecking accept-new
+  ProxyCommand $TAILCAT $addr 22
+EOF
+  chmod 600 "$tmp"; mv "$tmp" "$conf"
+  local main="$HOME/.ssh/config"
+  if [[ -f "$main" ]]; then
+    if ! grep -Fqx 'Include ~/.ssh/config.d/dawnha-transfer' "$main"; then
+      tmp=$(mktemp "$main.XXXX")
+      printf 'Include ~/.ssh/config.d/dawnha-transfer\n' > "$tmp"
+      cat "$main" >> "$tmp"; chmod 600 "$tmp"; mv "$tmp" "$main"
+    fi
+  else
+    printf 'Include ~/.ssh/config.d/dawnha-transfer\n' > "$main"
+    chmod 600 "$main"
+  fi
+  echo 'Configured SSH host dawnha-dev; verify with: ssh dawnha-dev id -un'
+}
+
+git_url() {
+  local name=${1:-}
+  [[ "$name" =~ ^[a-zA-Z0-9][a-zA-Z0-9_.-]*$ ]] || { echo 'Use actual bare repo name without .git or directory separators' >&2; exit 2; }
+  name=${name%.git}
+  if [[ "$ROLE" == server ]]; then
+    [[ -d "$ROOT/$name.git" ]] || { echo "No repository $ROOT/$name.git" >&2; exit 2; }
+    printf '%s/%s.git\n' "$ROOT" "$name"
+  else printf 'dawnha-dev:%s/%s.git\n' "$ROOT" "$name"; fi
+}
+
+case "${1:-}" in
+  start) [[ $# -eq 1 ]] || exit 2; start_server ;;
+  stop) [[ $# -eq 1 ]] || exit 2; stop_server ;;
+  status) status ;;
+  setup-client) setup_client "${2:-}" ;;
+  git-url) git_url "${2:-}" ;;
+  send) shift; [[ $# -ge 1 ]] || { usage; exit 2; }; exec "$CROC" send "$@" ;;
+  receive) [[ $# -ge 2 && $# -le 3 ]] || { usage; exit 2; }; code=$2; dest=${3:-.}; [[ -d "$dest" ]] || { echo "Missing receive directory: $dest" >&2; exit 2; }; exec "$CROC" --out "$dest" "$code" ;;
+  -h|--help|help|'') usage ;;
+  *) usage >&2; exit 2 ;;
+esac

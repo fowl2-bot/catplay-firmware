@@ -214,7 +214,7 @@ fn dimension(value: &RequiredNullable<u32>, max: u32) -> bool {
 /// Validate exact schema-v1: serde struct denies duplicate/unknown properties,
 /// and no strings from the producer are ever interpreted as filesystem paths.
 /// The snapshot time is *producer observation time*, not HTTP read time.
-pub(super) fn validate(raw: &[u8], now: i64) -> Result<(), ()> {
+fn validated_document(raw: &[u8], now: i64) -> Result<Document, ()> {
     if raw.is_empty() || raw.len() > LIMIT {
         return Err(());
     }
@@ -247,19 +247,19 @@ pub(super) fn validate(raw: &[u8], now: i64) -> Result<(), ()> {
     if !(-FUTURE..=MAX_AGE).contains(&age) {
         return Err(());
     }
-    if let Some(last) = doc.source.last_transition_at.value {
-        if timestamp(&last)? > now.saturating_add(FUTURE) {
+    if let Some(last) = doc.source.last_transition_at.value.as_ref() {
+        if timestamp(last)? > now.saturating_add(FUTURE) {
             return Err(());
         }
     }
     for id in [
-        doc.revisions.engine.value,
-        doc.revisions.firmware.value,
-        doc.platform.board_id.value,
-        doc.platform.soc.value,
-        doc.platform.radio.value,
+        doc.revisions.engine.value.as_ref(),
+        doc.revisions.firmware.value.as_ref(),
+        doc.platform.board_id.value.as_ref(),
+        doc.platform.soc.value.as_ref(),
+        doc.platform.radio.value.as_ref(),
     ] {
-        if id.is_some_and(|v| !identifier(&v)) {
+        if id.is_some_and(|v| !identifier(v)) {
             return Err(());
         }
     }
@@ -273,7 +273,7 @@ pub(super) fn validate(raw: &[u8], now: i64) -> Result<(), ()> {
     {
         return Err(());
     }
-    if let Some(code) = doc.last_error.code.value {
+    if let Some(code) = doc.last_error.code.value.as_ref() {
         let bytes = code.as_bytes();
         if !(1..=32).contains(&bytes.len())
             || !bytes[0].is_ascii_uppercase()
@@ -286,14 +286,18 @@ pub(super) fn validate(raw: &[u8], now: i64) -> Result<(), ()> {
     }
     // Enum, boolean and nullable types above are checked during deserialization.
     let _ = (
-        doc.source.availability,
-        doc.links,
-        doc.displays.main,
-        doc.displays.alternate,
-        doc.acceptance,
-        doc.last_error.origin,
+        &doc.source.availability,
+        &doc.links,
+        &doc.displays.main,
+        &doc.displays.alternate,
+        &doc.acceptance,
+        &doc.last_error.origin,
     );
-    Ok(())
+    Ok(doc)
+}
+
+pub(super) fn validate(raw: &[u8], now: i64) -> Result<(), ()> {
+    validated_document(raw, now).map(drop)
 }
 
 /// Project only the validated current-session observation, never pairing
@@ -309,8 +313,7 @@ pub(super) enum PhoneSessionObservation {
 pub(super) fn phone_session_observation(raw: &[u8], now: i64)
     -> Result<(String, PhoneSessionObservation), ()>
 {
-    validate(raw, now)?;
-    let doc: Document = serde_json::from_slice(raw).map_err(|_| ())?;
+    let doc = validated_document(raw, now)?;
     let session = if matches!(doc.source.availability, Availability::Available) {
         match doc.links.phone_session {
             Link::Disconnected => PhoneSessionObservation::Disconnected,
@@ -417,6 +420,22 @@ mod tests {
     #[test]
     fn validates_exact_status_v1() {
         assert!(validate(DOC.as_bytes(), now()).is_ok());
+    }
+
+    #[test]
+    fn projects_only_validated_current_phone_session() {
+        let connected = DOC.replace("\"phone_session\":\"unknown\"", "\"phone_session\":\"connected\"");
+        let (stamp, state) = phone_session_observation(connected.as_bytes(), now()).unwrap();
+        assert_eq!(stamp, "2026-11-23T00:00:00Z");
+        assert_eq!(state, PhoneSessionObservation::Connected);
+        let unavailable = connected.replace("\"availability\":\"available\"", "\"availability\":\"unavailable\"");
+        assert_eq!(
+            phone_session_observation(unavailable.as_bytes(), now()).unwrap().1,
+            PhoneSessionObservation::Unknown
+        );
+        assert!(phone_session_observation(connected.as_bytes(), now() + 61).is_err());
+        let malformed = connected.replace("\"origin\":null", "\"origin\":null,\"origin\":null");
+        assert!(phone_session_observation(malformed.as_bytes(), now()).is_err());
     }
 
     #[test]

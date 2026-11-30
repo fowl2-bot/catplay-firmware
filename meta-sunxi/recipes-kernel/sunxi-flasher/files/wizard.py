@@ -41,9 +41,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--platform", choices=("v821", "v851", "anyka"), help="Boot platform inferred from the machine by default")
     p.add_argument("--usb-bus", type=int, help="USB bus of the Anyka BootROM and recovery gadget")
     firmware = p.add_mutually_exclusive_group()
-    firmware.add_argument("--fw", help="Local c2aflash firmware (default: <machine>.c2aflash in bundle)")
+    firmware.add_argument("--fw", help="Local c2aflash firmware (default: <machine>.c2aflash in bundle, if present)")
     firmware.add_argument("--ota", nargs="?", const="", metavar="FILE",
-                   help="Flash OTA instead of --fw (default: <machine>.c2aota in bundle; used by default)")
+                   help="Flash OTA instead of --fw (default: <machine>.c2aota in bundle, if present)")
     p.add_argument("--already-fel", action="store_true", help="Skip entering FEL")
     p.add_argument("--already-recov", action="store_true", help="Skip entering FEL and booting recovery")
     p.add_argument("--refresh", action="store_true", help="Enter FEL via USB vendor request")
@@ -184,7 +184,7 @@ def main(argv: list[str] | None = None) -> int:
             rc = run_step("recov.py", argv)
             if rc != 0:
                 return rc
-        if not args.no_flash:
+        if not args.no_flash and args.flash_format:
             firmware = ["--" + args.flash_format, getattr(args, args.flash_format)]
             rc = run_step("flash.py", ["--host", "192.168.51.2", *firmware])
             return rc

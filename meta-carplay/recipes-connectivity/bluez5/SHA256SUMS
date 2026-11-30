@@ -1,0 +1,7 @@
+d80fad907a8f322944600f7510fbe20118f2245045abf8c005549482296509dd  bluetoothd-logged
+f1e3badb3974d6720f3e7e3f274585051619367932d63eabcf393fbded7e78eb  bluez-overlay-verify.sh
+0fe2f39a26e5525da365342495a9344facd8eb7e907a1e4d05d303e2c171d142  0001-src-log-h-disable-logging-macros.patch
+1603359ced68f15fcd185f93d497486efef02ec36fc6dfd0652f8afc79550d7e  0002-bluez5-stop-using-debug-section-in-bluetoothd.patch
+525f1cbf893e04268642cd8335bfa9de3b2dfe6390dec0f4d0c75bf1c5515afb  0003-no-op-shared-log-macros.patch
+5bc88cc73e3c14a2ac44b4a2ffc42e32fbdb87b9e2b30d514fa77336e518978a  0004-no-op-shared-att-verbose.patch
+cf075cbaf2c579d14682f6a5260a37e22aba643edbcf24164109e823313d2bb9  0005-storage-use-atomic-no-op-writes.patch

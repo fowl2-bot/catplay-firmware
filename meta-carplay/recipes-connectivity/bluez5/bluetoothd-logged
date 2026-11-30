@@ -1,11 +1,211 @@
 #!/bin/sh
 
+set -eu
+
 LOGFILE=/var/log/bluetooth.log
-DAEMON="$(dirname "$0")/bluetoothd"
+DAEMON_DIR="$(dirname "$0")"
+DAEMON="${DAEMON_DIR}/bluetoothd"
+RUNDIR=/var/run/bluetooth
+PIDFILE="${RUNDIR}/bluetoothd-logged.pid"
+RECEIPT_DIR=/var/lib/bluez-overlay
+RECEIPT_FILE="${RECEIPT_DIR}/verify-receipt.json"
+READY_TIMEOUT="${BLUEZ_READY_TIMEOUT:-15}"
+STOP_TIMEOUT="${BLUEZ_STOP_TIMEOUT:-10}"
+BUS_TIMEOUT="${BLUEZ_BUS_TIMEOUT:-15}"
+SOCKET_CLEANUP_PATHS="${BLUEZ_SOCKET_CLEANUP_PATHS:-/var/run/bluetooth/*}"
 
-mkdir -p "${LOGFILE%/*}"
+log() {
+    printf '%s %s\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ' 2>/dev/null || date)" "$*" >&2
+}
+
+mkdir -p "${LOGFILE%/*}" "${RUNDIR}" "${RECEIPT_DIR}"
+
+cleanup_sockets() {
+    # Remove stale runtime sockets only after the daemon has exited.
+    for path in ${SOCKET_CLEANUP_PATHS}; do
+        [ -e "$path" ] || [ -S "$path" ] || continue
+        if [ -S "$path" ]; then
+            rm -f -- "$path"
+            log "socket-cleanup removed=$path"
+        fi
+    done
+}
+
+child_pid=""
+stopping=0
+
+bounded_stop() {
+    pid="$1"
+    timeout="$2"
+    [ -n "$pid" ] || return 0
+    kill "$pid" 2>/dev/null || true
+
+    i=0
+    while [ "$i" -lt "$timeout" ]; do
+        if ! kill -0 "$pid" 2>/dev/null; then
+            wait "$pid" 2>/dev/null || true
+            return 0
+        fi
+        sleep 1
+        i=$((i + 1))
+    done
+
+    log "bounded-shutdown timeout pid=$pid timeout=${timeout}s sending SIGKILL"
+    kill -KILL "$pid" 2>/dev/null || true
+    i=0
+    while [ "$i" -lt 5 ]; do
+        if ! kill -0 "$pid" 2>/dev/null; then
+            wait "$pid" 2>/dev/null || true
+            return 0
+        fi
+        sleep 1
+        i=$((i + 1))
+    done
+
+    wait "$pid" 2>/dev/null || true
+    if kill -0 "$pid" 2>/dev/null; then
+        log "bounded-shutdown failed pid=$pid still-running"
+        return 1
+    fi
+    return 0
+}
+
+rollback_startup() {
+    reason="$1"
+    log "startup-rollback reason=$reason pid=${child_pid:-none}"
+    if [ -n "$child_pid" ]; then
+        bounded_stop "$child_pid" "$STOP_TIMEOUT" || true
+    fi
+    cleanup_sockets
+    rm -f -- "$PIDFILE"
+}
+
+handle_signal() {
+    stopping=1
+    log "shutdown signal received pid=${child_pid:-none}"
+    if [ -n "$child_pid" ]; then
+        bounded_stop "$child_pid" "$STOP_TIMEOUT" || log "shutdown exit verification failed pid=$child_pid"
+    fi
+    cleanup_sockets
+    rm -f -- "$PIDFILE"
+    exit 0
+}
+
+trap 'handle_signal' TERM INT
+
+check_dbus_ready() {
+    [ -S /var/run/dbus/system_bus_socket ] || return 1
+    if command -v dbus-send >/dev/null 2>&1; then
+        dbus-send --system --dest=org.freedesktop.DBus --type=method_call --print-reply \
+            /org/freedesktop/DBus org.freedesktop.DBus.NameHasOwner \
+            string:org.bluez >/dev/null 2>&1 && return 0
+        # NameHasOwner false is still a usable bus; readiness below checks daemon.
+        dbus-send --system --dest=org.freedesktop.DBus --type=method_call --print-reply \
+            /org/freedesktop/DBus org.freedesktop.DBus.ListNames >/dev/null 2>&1 || return 1
+        return 0
+    fi
+    if command -v gdbus >/dev/null 2>&1; then
+        gdbus call --system --dest org.freedesktop.DBus --object-path /org/freedesktop/DBus \
+            --method org.freedesktop.DBus.ListNames >/dev/null 2>&1 || return 1
+        return 0
+    fi
+    return 0
+}
+
+check_daemon_ready() {
+    pid="$1"
+    kill -0 "$pid" 2>/dev/null || return 1
+    # Bus name registration is the strongest readiness signal when available.
+    if command -v dbus-send >/dev/null 2>&1; then
+        reply="$(dbus-send --system --dest=org.freedesktop.DBus --type=method_call --print-reply \
+            /org/freedesktop/DBus org.freedesktop.DBus.NameHasOwner \
+            string:org.bluez 2>/dev/null || true)"
+        case "$reply" in
+            *"boolean true"*) return 0 ;;
+            *"boolean false"*) return 1 ;;
+        esac
+        return 1
+    fi
+    if command -v gdbus >/dev/null 2>&1; then
+        reply="$(gdbus call --system --dest org.freedesktop.DBus --object-path /org/freedesktop/DBus \
+            --method org.freedesktop.DBus.NameHasOwner org.bluez 2>/dev/null || true)"
+        case "$reply" in
+            *"true"*) return 0 ;;
+            *"false"*) return 1 ;;
+        esac
+        return 1
+    fi
+    # Fallback: daemon alive and bluetooth runtime dir exists.
+    [ -d "$RUNDIR" ]
+}
+
+wait_for_readiness() {
+    pid="$1"
+    i=0
+    while [ "$i" -lt "$BUS_TIMEOUT" ]; do
+        if ! kill -0 "$pid" 2>/dev/null; then
+            log "daemon-exited-during-startup pid=$pid"
+            return 1
+        fi
+        if check_dbus_ready; then
+            break
+        fi
+        sleep 1
+        i=$((i + 1))
+    done
+    if [ "$i" -ge "$BUS_TIMEOUT" ]; then
+        log "bus-readiness-timeout timeout=${BUS_TIMEOUT}s"
+        return 1
+    fi
+
+    i=0
+    while [ "$i" -lt "$READY_TIMEOUT" ]; do
+        if ! kill -0 "$pid" 2>/dev/null; then
+            log "daemon-exited-before-ready pid=$pid"
+            return 1
+        fi
+        if check_daemon_ready "$pid"; then
+            log "daemon-ready pid=$pid"
+            return 0
+        fi
+        sleep 1
+        i=$((i + 1))
+    done
+
+    log "daemon-readiness-timeout pid=$pid timeout=${READY_TIMEOUT}s"
+    return 1
+}
+
+if [ ! -x "$DAEMON" ]; then
+    log "missing-daemon path=$DAEMON"
+    exit 1
+fi
+
+# Record verification receipt presence; verification is performed by
+# bluez-overlay-verify.sh and should be run before installation/startup.
+if [ -f "$RECEIPT_FILE" ]; then
+    log "verify-receipt-present path=$RECEIPT_FILE"
+else
+    log "verify-receipt-missing path=$RECEIPT_FILE"
+fi
+
 "$DAEMON" -n "$@" >> "$LOGFILE" 2>&1 &
-pid=$!
+child_pid=$!
+echo "$child_pid" > "$PIDFILE"
+log "daemon-started pid=$child_pid"
 
-trap 'kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null; exit 0' TERM INT
-wait "$pid"
+if ! wait_for_readiness "$child_pid"; then
+    rollback_startup "readiness-failed"
+    exit 1
+fi
+
+rc=0
+wait "$child_pid" || rc=$?
+if [ "$stopping" -eq 1 ]; then
+    exit 0
+fi
+
+log "daemon-exited pid=$child_pid rc=$rc"
+cleanup_sockets
+rm -f -- "$PIDFILE"
+exit "$rc"

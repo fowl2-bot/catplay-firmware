@@ -1,0 +1,193 @@
+{
+  "checkout": "chk-146-c5mnxn",
+  "checks": [
+    {
+      "command": "python3 .ci/v851se_boot_failure_recovery_contract.py --json",
+      "result": "PASS"
+    },
+    {
+      "command": "python3 .ci/boot/check-v851se-boot.py --json",
+      "result": "PASS"
+    },
+    {
+      "command": "python3 .ci/check-v851se-config.py",
+      "result": "PASS"
+    },
+    {
+      "command": "python3 tools/carlinkit-diag/verify-sunxi-boot-copies.py --selftest",
+      "result": "PASS"
+    },
+    {
+      "command": "python3 -m unittest discover -s .ci/tests -p 'test_*.py' -q",
+      "result": "PASS",
+      "skipped": 7,
+      "tests": 150
+    },
+    {
+      "command": "python3 -m unittest discover -s .ci/boot -p 'test_*.py' -q",
+      "result": "PASS",
+      "skipped": 6,
+      "tests": 81
+    },
+    {
+      "command": "python3 -m unittest discover -s tools/v851se-wireless -p 'test_*.py' -q",
+      "result": "PASS",
+      "skipped": 11,
+      "tests": 156
+    },
+    {
+      "command": "python3 -m unittest discover -s tools/v851se-ram-diag -p 'test_*.py' -q",
+      "detail": "The two build-proof tests require build/issue87-private/kernel/arch/arm/boot/Image, which is intentionally absent from this checkout. No private image was fetched or substituted.",
+      "errors": 2,
+      "result": "BLOCKED_BY_MISSING_PRIVATE_FIXTURE",
+      "tests": 6
+    },
+    {
+      "command": "git diff --check",
+      "result": "PASS"
+    }
+  ],
+  "date": "2026-11-30",
+  "default_branch": "port/v851se-i2c",
+  "hardware": {
+    "credentials_used": false,
+    "device_accessed": false,
+    "flashing": false,
+    "nand_operations": false,
+    "production_deployment": false
+  },
+  "issue": 419,
+  "local_base": {
+    "parents": [
+      "810a7b4194991e0963f5d4f0ab9c0a9c179658b2"
+    ],
+    "sha": "7117244fe85760e39a2887430f02900859c83996",
+    "subject": "Retain OE zlib fetch signatures for V851SE cache reuse",
+    "tree": "e42351cfd60e2183905da7b2ed6a8079414d525d"
+  },
+  "merge_base": {
+    "parents": [
+      "7a803977a9ed641d6915b6274e9fa0229285d391"
+    ],
+    "sha": "d530128192fd4c602e340ff71ab432a93c0acffe",
+    "subject": "kernel: enable fast enumeration quirks for MUSB root hubs",
+    "tree": "1728f0030628a664a02763ebf2f579c69b1ad8d3"
+  },
+  "missing_local_ancestor": {
+    "parents": [
+      "1d6c76f1d9c5678cf63b3d7b207bc425d94a8197"
+    ],
+    "sha": "d221f88f34300c7a109b9edd106c1ad074005f1b",
+    "subject": "docs(v851se): pin verified BSP and prior-art sources to reproducible upstream commits",
+    "tree": "02533dafa6c86ec914be4028a615db66006210e7"
+  },
+  "original_port_commit": {
+    "parents": [
+      "d530128192fd4c602e340ff71ab432a93c0acffe"
+    ],
+    "sha": "a0047b313424cd9507b79733265dbb9a638633c0",
+    "subject": "Add read-only CarlinKit hardware diagnostics and cross-platform CI",
+    "tree": "9c23cfc0b84425286fe0ccdad235caf6f35d137c"
+  },
+  "protected_artifacts": [
+    {
+      "bytes": 1048576,
+      "expected_sha256": "2042dd93ae5e0be37d05902d010cf2f0cb51b50ea5632e914cbe27bdb2381819",
+      "match": true,
+      "name": "boot0-gp2only-full-page.bin",
+      "observed_sha256": "2042dd93ae5e0be37d05902d010cf2f0cb51b50ea5632e914cbe27bdb2381819"
+    },
+    {
+      "bytes": 302150,
+      "expected_sha256": "0a20eacf88bea68be0bdadb717fa90fba6c59c7f616c6561867eb02cb083112d",
+      "match": true,
+      "name": "uboot-proper-fit.itb",
+      "observed_sha256": "0a20eacf88bea68be0bdadb717fa90fba6c59c7f616c6561867eb02cb083112d"
+    },
+    {
+      "bytes": 8608496,
+      "expected_sha256": "e1364b40116909018c6687fdf86505ba05c614eb690864cabd2fb4738067aebb",
+      "match": true,
+      "name": "stage-n1-nand-mtd.fit",
+      "observed_sha256": "e1364b40116909018c6687fdf86505ba05c614eb690864cabd2fb4738067aebb"
+    },
+    {
+      "bytes": 139216,
+      "expected_sha256": "fc34d08699a2d6edf20ede57aed50555c4187427ec96b714a0927386cb84dade",
+      "match": true,
+      "name": "u-boot-ram-console.bin",
+      "observed_sha256": "fc34d08699a2d6edf20ede57aed50555c4187427ec96b714a0927386cb84dade"
+    }
+  ],
+  "range": {
+    "local_total_commits": 793,
+    "local_vs_upstream_changed_paths": 740,
+    "local_vs_upstream_diff": "740 files changed, 32301 insertions(+), 57914 deletions(-)",
+    "upstream_commits_since_merge_base": 64,
+    "upstream_diff_from_merge_base": "302 files changed, 31896 insertions(+), 10143 deletions(-)",
+    "upstream_total_commits": 188
+  },
+  "repair": {
+    "commands": [
+      "git fetch --no-tags --no-write-fetch-head https://github.com/catplay-labs/catplay-firmware.git d221f88f34300c7a109b9edd106c1ad074005f1b",
+      "git fetch --unshallow --no-tags --no-write-fetch-head https://github.com/catplay-labs/catplay-firmware.git master",
+      "git fetch --no-tags --no-write-fetch-head https://github.com/catplay-labs/catplay-firmware.git refs/tags/v0.34.0"
+    ],
+    "grafts_created": 0,
+    "history_rewrites": 0,
+    "note": "The unshallow operation deepened the shared Orch bare object store and removed its shallow boundary; it did not change any commit, tree, branch, or protected ref.",
+    "refs_written_by_fetch": 0,
+    "replace_refs": [],
+    "shallow_after": false,
+    "shallow_before": true,
+    "synthetic_merge_commits": 0
+  },
+  "repository": "catplay-firmware",
+  "secure_storage": {
+    "evidence": [
+      "catplay-nand-bringup/HANDOFF-LIVE.md:171",
+      "catplay-nand-bringup/phase3-flasher/out/evidence/gp2-final-runtime.txt:14",
+      "catplay-nand-bringup/phase3-flasher/out/evidence/gp2-boot0-live.txt:4"
+    ],
+    "expected_sha256": "f5fb04aa5b882706b9309e885f19477261336ef76a150c3b4d3489dfac3953ec",
+    "reason": "Private partition contents were not accessed or copied; the checksum is tied to HANDOFF-LIVE.md and the existing readback evidence.",
+    "rehashed_in_stage1": false
+  },
+  "shallow_boundary_before": {
+    "parents": [
+      "d221f88f34300c7a109b9edd106c1ad074005f1b"
+    ],
+    "sha": "5b386a76b0dad962fee84680dab5419e7c7d39be",
+    "subject": "docs(v851se): make locked BSP references and recovery gate discoverable from README",
+    "tree": "675498523fdbaa184686b65ce38d9082f8940e23"
+  },
+  "stage": 1,
+  "stage1_content": "Documentation and evidence only; no upstream firmware source merged.",
+  "upstream": {
+    "annotated_tag_object": "d43203cb5c87c8b4380b3c5c7e0812a713d1a172",
+    "commit": {
+      "parents": [
+        "7e0913e903519a95dabab3c8a47baa293fcb3079"
+      ],
+      "sha": "ea282e0c60f854494037942409755b2feb2bd3c0",
+      "subject": "boot: add V821B AIC8800D80 main and recovery machines",
+      "tree": "58da733c8116c9eb32f38b2c7d04d69543d66fb2"
+    },
+    "repository": "https://github.com/catplay-labs/catplay-firmware.git",
+    "tag": "v0.34.0",
+    "tag_target": "ea282e0c60f854494037942409755b2feb2bd3c0"
+  },
+  "verification": {
+    "a0047_parent_is_d530": true,
+    "d221_is_local_ancestor": true,
+    "d221_is_upstream_release_ancestor": false,
+    "d530_is_local_ancestor": true,
+    "d530_is_upstream_ancestor": true,
+    "fsck_broken_links": 0,
+    "merge_base": "d530128192fd4c602e340ff71ab432a93c0acffe",
+    "protected_source_blobs_match_base": true,
+    "protected_source_file_count": 190,
+    "tag_peels_to_release_commit": true
+  },
+  "workspace": "ws-149-48m77k"
+}

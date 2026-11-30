@@ -1,0 +1,4 @@
+2042dd93ae5e0be37d05902d010cf2f0cb51b50ea5632e914cbe27bdb2381819  boot0-gp2only-full-page.bin
+0a20eacf88bea68be0bdadb717fa90fba6c59c7f616c6561867eb02cb083112d  uboot-proper-fit.itb
+e1364b40116909018c6687fdf86505ba05c614eb690864cabd2fb4738067aebb  stage-n1-nand-mtd.fit
+fc34d08699a2d6edf20ede57aed50555c4187427ec96b714a0927386cb84dade  u-boot-ram-console.bin

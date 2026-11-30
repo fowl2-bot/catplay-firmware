@@ -74,17 +74,24 @@ rollback_startup() {
     reason="$1"
     log "startup-rollback reason=$reason pid=${child_pid:-none}"
     if [ -n "$child_pid" ]; then
-        bounded_stop "$child_pid" "$STOP_TIMEOUT" || true
+        if ! bounded_stop "$child_pid" "$STOP_TIMEOUT"; then
+            log "startup-rollback stop-unverified pid=$child_pid preserving-state"
+            return 1
+        fi
     fi
     cleanup_sockets
     rm -f -- "$PIDFILE"
+    return 0
 }
 
 handle_signal() {
     stopping=1
     log "shutdown signal received pid=${child_pid:-none}"
     if [ -n "$child_pid" ]; then
-        bounded_stop "$child_pid" "$STOP_TIMEOUT" || log "shutdown exit verification failed pid=$child_pid"
+        if ! bounded_stop "$child_pid" "$STOP_TIMEOUT"; then
+            log "shutdown exit verification failed pid=$child_pid preserving-state"
+            exit 1
+        fi
     fi
     cleanup_sockets
     rm -f -- "$PIDFILE"

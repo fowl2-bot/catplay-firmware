@@ -389,5 +389,170 @@ class BluetoothdLoggedBehaviorTests(unittest.TestCase):
                     pass
 
 
+    def _stub_bounded_stop_failure(self, script: str) -> str:
+        """Replace bounded_stop with a deterministic failure for state-preservation tests."""
+        import re
+        pattern = r"bounded_stop\(\) \{.*?^}\n"
+        stub = textwrap.dedent("""\
+            bounded_stop() {
+                pid="$1"
+                timeout="$2"
+                log "bounded-shutdown stub-fail pid=$pid timeout=${timeout}s"
+                return 1
+            }
+        """)
+        replaced, n = re.subn(pattern, stub, script, count=1, flags=re.M | re.S)
+        self.assertEqual(n, 1, "bounded_stop() not found for stub replacement")
+        return replaced
+
+    def test_signal_shutdown_preserves_state_when_exit_unverified(self):
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            bindir = tmp / "bin"
+            bindir.mkdir()
+            run_dir = tmp / "run-bluetooth"
+            run_dir.mkdir()
+            log_file = tmp / "bluetooth.log"
+            pid_file = run_dir / "bluetoothd-logged.pid"
+            receipt_dir = tmp / "receipt"
+            receipt_dir.mkdir()
+
+            fake_daemon = tmp / "bluetoothd"
+            sock = run_dir / "hci0"
+            make_exec(fake_daemon, textwrap.dedent(f"""\
+                #!/bin/sh
+                echo $$ > {tmp}/daemon.pid
+                python3 -c "import socket,sys,os; p=sys.argv[1]; os.path.exists(p) and os.unlink(p); s=socket.socket(socket.AF_UNIX); s.bind(p)" "{sock}"
+                trap '' TERM INT
+                while :; do sleep 1; done
+            """))
+            make_exec(bindir / "dbus-send", "#!/bin/sh\nif echo \"$*\" | grep -q NameHasOwner; then echo '   boolean true'; exit 0; fi\necho 'ok'; exit 0\n")
+
+            wrapper = tmp / "bluetoothd-logged"
+            s = self._stub_bounded_stop_failure(read(LOGGED))
+            s = s.replace('LOGFILE=/var/log/bluetooth.log', f'LOGFILE={log_file}')
+            s = s.replace('RUNDIR=/var/run/bluetooth', f'RUNDIR={run_dir}')
+            s = s.replace('RECEIPT_DIR=/var/lib/bluez-overlay', f'RECEIPT_DIR={receipt_dir}')
+            s = s.replace('/var/run/dbus/system_bus_socket', str(tmp / "dbus.sock"))
+            wrapper.write_text(s)
+            wrapper.chmod(0o755)
+
+            env = os.environ.copy()
+            env["PATH"] = str(bindir) + ":" + env.get("PATH", "")
+            env["BLUEZ_READY_TIMEOUT"] = "5"
+            env["BLUEZ_BUS_TIMEOUT"] = "5"
+            env["BLUEZ_STOP_TIMEOUT"] = "1"
+            env["BLUEZ_SOCKET_CLEANUP_PATHS"] = str(run_dir / "*")
+
+            import socket as sockmod
+            import time
+            dbus_sock = tmp / "dbus.sock"
+            srv = sockmod.socket(sockmod.AF_UNIX, sockmod.SOCK_STREAM)
+            srv.bind(str(dbus_sock))
+            daemon_pid = None
+            try:
+                proc = subprocess.Popen(["/bin/sh", str(wrapper)], env=env,
+                                        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                for _ in range(50):
+                    if (tmp / "daemon.pid").exists() and (run_dir / "hci0").exists():
+                        break
+                    time.sleep(0.1)
+                self.assertTrue((tmp / "daemon.pid").exists(), "daemon did not start")
+                daemon_pid = int((tmp / "daemon.pid").read_text().strip())
+                proc.terminate()
+                try:
+                    out, err = proc.communicate(timeout=15)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    out, err = proc.communicate(timeout=5)
+                    self.fail(f"wrapper did not exit on TERM: {err}")
+                self.assertNotEqual(proc.returncode, 0, f"expected failure, got rc={proc.returncode} err={err}")
+                self.assertTrue((run_dir / "hci0").exists(), f"socket removed despite unverified exit; err={err}")
+                self.assertTrue(pid_file.exists(), f"pidfile removed despite unverified exit; err={err}")
+                combined = (out or "") + (err or "") + log_file.read_text()
+                self.assertIn("preserving-state", combined)
+                self.assertIn("shutdown exit verification failed", combined)
+            finally:
+                srv.close()
+                try:
+                    os.unlink(dbus_sock)
+                except FileNotFoundError:
+                    pass
+                if daemon_pid is not None:
+                    try:
+                        os.kill(daemon_pid, 9)
+                    except ProcessLookupError:
+                        pass
+
+    def test_startup_rollback_preserves_state_when_exit_unverified(self):
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            bindir = tmp / "bin"
+            bindir.mkdir()
+            run_dir = tmp / "run-bluetooth"
+            run_dir.mkdir()
+            log_file = tmp / "bluetooth.log"
+            pid_file = run_dir / "bluetoothd-logged.pid"
+            receipt_dir = tmp / "receipt"
+            receipt_dir.mkdir()
+
+            fake_daemon = tmp / "bluetoothd"
+            sock = run_dir / "hci0"
+            make_exec(fake_daemon, textwrap.dedent(f"""\
+                #!/bin/sh
+                echo $$ > {tmp}/daemon.pid
+                python3 -c "import socket,sys,os; p=sys.argv[1]; os.path.exists(p) and os.unlink(p); s=socket.socket(socket.AF_UNIX); s.bind(p)" "{sock}"
+                trap '' TERM INT
+                while :; do sleep 1; done
+            """))
+            # bus ok but org.bluez never becomes ready
+            make_exec(bindir / "dbus-send", "#!/bin/sh\nif echo \"$*\" | grep -q NameHasOwner; then echo '   boolean false'; exit 0; fi\necho 'ok'; exit 0\n")
+
+            wrapper = tmp / "bluetoothd-logged"
+            s = self._stub_bounded_stop_failure(read(LOGGED))
+            s = s.replace('LOGFILE=/var/log/bluetooth.log', f'LOGFILE={log_file}')
+            s = s.replace('RUNDIR=/var/run/bluetooth', f'RUNDIR={run_dir}')
+            s = s.replace('RECEIPT_DIR=/var/lib/bluez-overlay', f'RECEIPT_DIR={receipt_dir}')
+            s = s.replace('/var/run/dbus/system_bus_socket', str(tmp / "dbus.sock"))
+            wrapper.write_text(s)
+            wrapper.chmod(0o755)
+
+            env = os.environ.copy()
+            env["PATH"] = str(bindir) + ":" + env.get("PATH", "")
+            env["BLUEZ_READY_TIMEOUT"] = "2"
+            env["BLUEZ_BUS_TIMEOUT"] = "2"
+            env["BLUEZ_STOP_TIMEOUT"] = "1"
+            env["BLUEZ_SOCKET_CLEANUP_PATHS"] = str(run_dir / "*")
+
+            import socket as sockmod
+            dbus_sock = tmp / "dbus.sock"
+            srv = sockmod.socket(sockmod.AF_UNIX, sockmod.SOCK_STREAM)
+            srv.bind(str(dbus_sock))
+            daemon_pid = None
+            try:
+                proc = subprocess.run(["/bin/sh", str(wrapper)], env=env,
+                                      capture_output=True, text=True, timeout=30)
+                if (tmp / "daemon.pid").exists():
+                    daemon_pid = int((tmp / "daemon.pid").read_text().strip())
+                self.assertNotEqual(proc.returncode, 0)
+                combined = proc.stderr + proc.stdout + (log_file.read_text() if log_file.exists() else "")
+                self.assertIn("startup-rollback", combined)
+                self.assertIn("preserving-state", combined)
+                # socket/pidfile preserved because exit was not verified
+                self.assertTrue((run_dir / "hci0").exists(), f"socket removed despite unverified exit; {combined}")
+                self.assertTrue(pid_file.exists(), f"pidfile removed despite unverified exit; {combined}")
+            finally:
+                srv.close()
+                try:
+                    os.unlink(dbus_sock)
+                except FileNotFoundError:
+                    pass
+                if daemon_pid is not None:
+                    try:
+                        os.kill(daemon_pid, 9)
+                    except ProcessLookupError:
+                        pass
+
+
 if __name__ == "__main__":
     unittest.main()

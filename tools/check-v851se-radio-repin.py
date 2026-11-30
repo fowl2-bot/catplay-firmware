@@ -11,15 +11,15 @@ import hashlib
 from pathlib import Path
 
 PIN = {
-    'meta-carlinkit-mini/recipes-bsp/aic8800/aic8800_git.bb':
-        'b680c964ab18bbb92dcd4ae68160f55c62c24f7f0191c41d0bcc5e699993c3ff',
-    'meta-carlinkit-mini/recipes-bsp/carlinkit-mini-nvram/carlinkit-mini-nvram_git.bb':
-        '6172f9a6985491366ef594f3904b50e5eea7b9d3a0b4785cffb5fd744cf3b014',
-    'meta-carlinkit-mini/recipes-bsp/aic8800/files/bsp-prealloc-txq-off.patch':
+    'meta-carplay/recipes-radio/drivers/aic8800_git.bb':
+        '906b3d7634c48e93617ba787c4aa16ef262e2f30cbfe4e04307ef57a39810eef',
+    'meta-carplay/recipes-radio/firmware/aic8800-nvram_git.bb':
+        'fa365d9156e3f007507a140ba18893744e9c85604e32eaf6c705596b0eaeb62b',
+    'meta-carplay/recipes-radio/drivers/aic8800/bsp-prealloc-txq-off.patch':
         'dd3f869b6f98fabc7c0b5c81992d98d6505918e6ef4661b893e28e1d7a03cb2e',
-    'meta-carlinkit-mini/recipes-bsp/aic8800/files/he-radiotap-zero-init.patch':
+    'meta-carplay/recipes-radio/drivers/aic8800/he-radiotap-zero-init.patch':
         '82731f158c938333069955069758f1ada53c4b380edb13a8ab694ee547312d08',
-    'meta-carlinkit-mini/recipes-bsp/aic8800/files/logger-ring-name-safety.patch':
+    'meta-carplay/recipes-radio/drivers/aic8800/logger-ring-name-safety.patch':
         '430da388efac168748258d0f9c25590a95c51d9146f0b3222eba1af229768b45',
 }
 KERNEL_RECIPE = 'meta-sunxi/recipes-kernel/linux-sunxi/linux-sunxi_git.bb'

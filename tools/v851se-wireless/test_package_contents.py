@@ -14,7 +14,7 @@ class PackageContentsTest(unittest.TestCase):
         self.root = Path(self.temp.name)
         for recipe, package, names in (
             ("aic8800", "aic8800-fw-aic8800d80", D80_FIRMWARE),
-            ("carlinkit-mini-nvram", "carlinkit-mini-nvram", D80_CONFIG),
+            ("aic8800-nvram", "aic8800-nvram", D80_CONFIG),
         ):
             for name in names:
                 for stage in ("image", f"packages-split/{package}"):
@@ -61,7 +61,7 @@ class PackageContentsTest(unittest.TestCase):
 
     def test_sstate_only_nvram_without_install_workdir_is_diagnosed(self):
         import shutil
-        nvram = self.root / "tmp/work/v851se-linux/carlinkit-mini-nvram"
+        nvram = self.root / "tmp/work/v851se-linux/aic8800-nvram"
         shutil.rmtree(nvram)
         with self.assertRaisesRegex(PackageError, "sstate-only task reuse"):
             inspect_packages(self.root)
@@ -106,7 +106,7 @@ class PackageContentsTest(unittest.TestCase):
             inspect_packages(self.root)
 
     def test_nvram_copied_into_unexpected_package_fails_ownership(self):
-        duplicate = self.root / "tmp/work/v851se-linux/carlinkit-mini-nvram/git/packages-split/carlinkit-mini-nvram-extra/lib/firmware/aic8800_fw/SDIO/aic8800D80/aic_rf_calib.bin"
+        duplicate = self.root / "tmp/work/v851se-linux/aic8800-nvram/git/packages-split/aic8800-nvram-extra/lib/firmware/aic8800_fw/SDIO/aic8800D80/aic_rf_calib.bin"
         duplicate.parent.mkdir(parents=True)
         duplicate.write_bytes(b"synthetic-duplicate-private-calibration")
         with self.assertRaisesRegex(PackageError, "D80 firmware/config in wrong split package"):
@@ -126,7 +126,7 @@ class PackageContentsTest(unittest.TestCase):
             inspect_packages(self.root)
 
     def test_mutated_packaged_calibration_fails(self):
-        file = self.root / "tmp/work/v851se-linux/carlinkit-mini-nvram/git/packages-split/carlinkit-mini-nvram/lib/firmware/aic8800_fw/SDIO/aic8800D80/aic_rf_calib.bin"
+        file = self.root / "tmp/work/v851se-linux/aic8800-nvram/git/packages-split/aic8800-nvram/lib/firmware/aic8800_fw/SDIO/aic8800D80/aic_rf_calib.bin"
         file.write_bytes(b"tampered synthetic bytes")
         with self.assertRaisesRegex(PackageError, "package content changed"):
             inspect_packages(self.root)
@@ -260,11 +260,11 @@ class PackageContentsTest(unittest.TestCase):
             inspect_packages(self.root)
 
     def test_mixed_nvram_install_and_split_workdirs_rejected(self):
-        source = self.root / "tmp/work/v851se-linux/carlinkit-mini-nvram/git/image/lib/firmware/aic8800_fw/SDIO/aic8800D80/aic_rf_calib.bin"
-        second = self.root / "tmp-alt/work/v851se-linux/carlinkit-mini-nvram/other/image/lib/firmware/aic8800_fw/SDIO/aic8800D80/aic_rf_calib.bin"
+        source = self.root / "tmp/work/v851se-linux/aic8800-nvram/git/image/lib/firmware/aic8800_fw/SDIO/aic8800D80/aic_rf_calib.bin"
+        second = self.root / "tmp-alt/work/v851se-linux/aic8800-nvram/other/image/lib/firmware/aic8800_fw/SDIO/aic8800D80/aic_rf_calib.bin"
         second.parent.mkdir(parents=True)
         source.rename(second)
-        with self.assertRaisesRegex(PackageError, "mixed carlinkit-mini-nvram BitBake workdirs"):
+        with self.assertRaisesRegex(PackageError, "mixed aic8800-nvram BitBake workdirs"):
             inspect_packages(self.root)
 
     def test_duplicate_install_files_fail(self):

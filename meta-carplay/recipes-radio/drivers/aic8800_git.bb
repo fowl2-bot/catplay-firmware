@@ -5,11 +5,11 @@ LIC_FILES_CHKSUM = "file://${COMMON_LICENSE_DIR}/GPL-2.0-only;md5=801f80980d171d
 SRCBRANCH = "main"
 AIC_SRC = "git://github.com/radxa-pkg/aic8800;protocol=https"
 
+# V851SE product patches stay after the upstream patch set and keep their
+# reviewed relative order (ISSUE-419 Stage 3).
 SRC_URI = " \
     ${AIC_SRC};branch=${SRCBRANCH} \
     file://fix-linux-7.2-sdio-build.patch \
-    file://logger-ring-name-safety.patch \
-    file://he-radiotap-zero-init.patch \
     file://regulators.patch \
     file://ax1800.patch \
     file://rwnx_send_bcn.patch \
@@ -17,12 +17,14 @@ SRC_URI = " \
     file://mips-pc-macro-fix.patch \
     file://rwnx-msg-tx-add-vmalloc-include.patch \
     file://config.patch \
-    file://bsp-prealloc-txq-off.patch \
     file://d80-rf-calib-file.patch \
     file://rwnx_cfg80211_init.patch \
+    file://logger-ring-name-safety.patch \
+    file://he-radiotap-zero-init.patch \
+    file://bsp-prealloc-txq-off.patch \
 "
 
-FILESEXTRAPATHS:prepend := "${THISDIR}/files:"
+FILESEXTRAPATHS:prepend := "${THISDIR}/aic8800:"
 
 SRCREV = "6e076049b719ac2ff7ce5c92786a680407b11cdb"
 
@@ -77,7 +79,7 @@ EXTRA_OEMAKE += "KERNELDIR=${STAGING_KERNEL_BUILDDIR} -C ${STAGING_KERNEL_BUILDD
 # Only install blobs actually consumed by the D80 U02 runtime. The vendor
 # archive also ships older D80, RF test, IPC and SDIO-BT variants which this
 # build neither selects nor packages. Keep the other family packages intact.
-# D80's user config and calibration are installed by carlinkit-mini-nvram.
+# D80's user config and calibration are installed by aic8800-nvram.
 AIC_D80_RUNTIME_FIRMWARE = " \
     fw_patch_table_8800d80_u02.bin \
     fw_adid_8800d80_u02.bin \

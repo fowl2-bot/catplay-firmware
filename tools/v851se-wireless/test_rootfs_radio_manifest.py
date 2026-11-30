@@ -13,7 +13,7 @@ class RadioManifestTest(unittest.TestCase):
         self.root = Path(temp.name)
         self.path = self.root / "c2a-initrd-image-v851se-yunlian.manifest"
         self.packages = {name: (ARCH_MACHINE if name.startswith("kernel-module-") else "cortexa7t2hf-neon", "git-r0") for name in RADIO_REQUIRED}
-        self.packages["carlinkit-mini-nvram"] = ("all", "git-r0")
+        self.packages["aic8800-nvram"] = ("all", "git-r0")
         self.packages["wireless-regdb-static"] = ("all", "2026.05.30-r0")
         self.write()
 
@@ -27,7 +27,7 @@ class RadioManifestTest(unittest.TestCase):
         self.assertTrue(report["not_hardware_tested"])
 
     def test_missing_nvram_fails(self):
-        self.packages.pop("carlinkit-mini-nvram")
+        self.packages.pop("aic8800-nvram")
         self.write()
         with self.assertRaisesRegex(ManifestError, "rootfs missing radio packages"):
             inspect_manifest(self.path)

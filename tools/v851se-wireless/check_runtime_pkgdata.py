@@ -22,7 +22,7 @@ HCI_MODULE_NAMES = ("hci-uart", "btrtl", "crc-ccitt")
 RADIO_MODULE_PATTERN = re.compile(r"^kernel-module-(?:aic8800-(?:bsp|fdrv|btlpm)|hci-uart|btrtl|crc-ccitt)-(.+)$")
 MODULE_PKG_NAMES = tuple(f"kernel-module-{name}-{KERNEL_VERSION}" for name in MODULE_NAMES)
 FIRMWARE_PKG = "aic8800-fw-aic8800d80"
-NVRAM_PKG = "carlinkit-mini-nvram"
+NVRAM_PKG = "aic8800-nvram"
 # The real C2A rootfs package manifest uses dbus-1, not a `dbus` binary
 # package. Require the actual DBus daemon + library and static regdb, and
 # separately the kernel's UART HCI transport expected by the AIC chipset.

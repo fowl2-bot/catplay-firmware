@@ -15,7 +15,7 @@ import shutil
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
-RECIPE = ROOT / "meta-carlinkit-mini/recipes-bsp/aic8800/aic8800_git.bb"
+RECIPE = ROOT / "meta-carplay/recipes-radio/drivers/aic8800_git.bb"
 UPSTREAM_REV = "6e076049b719ac2ff7ce5c92786a680407b11cdb"
 FAMILY_DIR = "src/SDIO/driver_fw/fw"
 FIRMWARE_PREFIX = "/lib/firmware/aic8800_fw/SDIO/aic8800D80/"
@@ -145,11 +145,11 @@ class WirelessRecipeTest(unittest.TestCase):
         self.assertIn('MACHINEOVERRIDES:append = ":armv7ve"', workflow)
         self.assertIn('PREFERRED_PROVIDER_libgcc:v851se = "compiler-rt"', workflow)
         self.assertIn('--config-dir "$RUNNER_TEMP/wireless-bitbake-config"', workflow)
-        self.assertIn('RM_WORK_EXCLUDE:append = " aic8800 carlinkit-mini-nvram"', workflow)
+        self.assertIn('RM_WORK_EXCLUDE:append = " aic8800 aic8800-nvram"', workflow)
         # Retention alone is insufficient when sstate restored a package from
         # a previous build with no install image left. Force these two only.
         self.assertIn('--unglitch-recipe aic8800', workflow)
-        self.assertIn('--unglitch-recipe carlinkit-mini-nvram', workflow)
+        self.assertIn('--unglitch-recipe aic8800-nvram', workflow)
         self.assertEqual(2, workflow.count('--unglitch-recipe '))
         orchestrator = (ROOT / '.ci/main.py').read_text()
         self.assertIn('"-f", "-c", "cleansstate", recipe', orchestrator)
@@ -169,7 +169,7 @@ class WirelessRecipeTest(unittest.TestCase):
         self.assertIn('bash meta-catplay/scripts/create-src-bundle.sh "$GITHUB_WORKSPACE/catplay-source"', workflow)
         self.assertIn("test -s \"meta-catplay/recipes-apps/files/$bundle\"", workflow)
         self.assertIn("if: github.event_name == 'workflow_dispatch'", workflow)
-        for target in ("aic8800", "hostapd", "bluez5", "busybox", "carlinkit-mini-nvram"):
+        for target in ("aic8800", "hostapd", "bluez5", "busybox", "aic8800-nvram"):
             self.assertIn(f"--target {target}", workflow)
         self.assertNotIn("--target catplay", workflow)
         self.assertNotIn("--artifacts-pattern", workflow)
@@ -190,7 +190,7 @@ class WirelessRecipeTest(unittest.TestCase):
         self.assertNotIn("--pack-artifacts", workflow)
 
     def test_nvram_package_installs_only_runtime_configs(self) -> None:
-        nvram_recipe = (ROOT / "meta-carlinkit-mini/recipes-bsp/carlinkit-mini-nvram/carlinkit-mini-nvram_git.bb").read_text()
+        nvram_recipe = (ROOT / "meta-carplay/recipes-radio/firmware/aic8800-nvram_git.bb").read_text()
         files = re.search(r'^AIC_D80_CONFIG_FILES\s*=\s*"([^"]+)"', nvram_recipe, re.M)
         self.assertIsNotNone(files)
         expected = {"aic_userconfig_8800d80.txt", "aic_rf_calib.bin"}
@@ -241,7 +241,7 @@ class WirelessRecipeTest(unittest.TestCase):
         self.assertIn("${MACHINE_FIRMWARE}", image)
         self.assertIn("kernel-modules", image)
         machine = (ROOT / "meta-sunxi/conf/machine/include/v851s3/shared.conf").read_text()
-        for package in ("aic8800", "aic8800-fw-aic8800d80", "carlinkit-mini-nvram"):
+        for package in ("aic8800", "aic8800-fw-aic8800d80", "aic8800-nvram"):
             self.assertIn(package, machine)
         # OE-Core module.bbclass makes the empty aic8800 PN depend on all
         # auto-split kernel-module-* subpackages. A full image must still prove
@@ -291,7 +291,7 @@ class PinnedVendorSourceTest(unittest.TestCase):
 
     def test_64m_bsp_prealloc_txq_off_patch_and_memory_budget(self) -> None:
         base = self.root / "src/SDIO/driver_fw/driver/aic8800"
-        patch = ROOT / "meta-carlinkit-mini/recipes-bsp/aic8800/files/bsp-prealloc-txq-off.patch"
+        patch = ROOT / "meta-carplay/recipes-radio/drivers/aic8800/bsp-prealloc-txq-off.patch"
         self.assertIn("file://bsp-prealloc-txq-off.patch", RECIPE.read_text())
         root_make = (base / "Makefile").read_text()
         fdrv_make = (base / "aic8800_fdrv/Makefile").read_text()
@@ -344,7 +344,7 @@ class PinnedVendorSourceTest(unittest.TestCase):
         # handles the separate UART transport; no SDIO BT data module claimed.
 
     def test_he_radiotap_zero_init_backport_applies(self) -> None:
-        patch = ROOT / "meta-carlinkit-mini/recipes-bsp/aic8800/files/he-radiotap-zero-init.patch"
+        patch = ROOT / "meta-carplay/recipes-radio/drivers/aic8800/he-radiotap-zero-init.patch"
         self.assertIn("file://he-radiotap-zero-init.patch", RECIPE.read_text())
         src = self.root / "src/SDIO/driver_fw/driver/aic8800/aic8800_fdrv/rwnx_rx.c"
         self.assertIn("struct ieee80211_radiotap_he he;", src.read_text())
@@ -365,7 +365,7 @@ class PinnedVendorSourceTest(unittest.TestCase):
     def test_logger_name_security_backport_applies_to_pinned_vendor(self) -> None:
         # Backport of upstream ronnyf commits abca4eb18256 and d5ac2e268db5;
         # exercise the actual patch instead of pretending to compile a module.
-        patch = ROOT / "meta-carlinkit-mini/recipes-bsp/aic8800/files/logger-ring-name-safety.patch"
+        patch = ROOT / "meta-carplay/recipes-radio/drivers/aic8800/logger-ring-name-safety.patch"
         recipe = RECIPE.read_text()
         self.assertIn("file://logger-ring-name-safety.patch", recipe)
         src = self.root / "src/SDIO/driver_fw/driver/aic8800/aic8800_fdrv/aic_vendor.c"

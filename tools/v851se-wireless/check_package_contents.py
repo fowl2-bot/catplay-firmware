@@ -55,7 +55,7 @@ def index_exports(root: Path) -> dict[tuple[str, str, str, tuple[str, ...]], Pat
     # Limit scanning to two recipe workdirs. Walking all of /cache/build also
     # traverses populated Yocto downloads/sstate and is much slower and less
     # predictable on warm runners.
-    for recipe in ("aic8800", "carlinkit-mini-nvram"):
+    for recipe in ("aic8800", "aic8800-nvram"):
         for workdir in root.glob(f"tmp*/work/*/{recipe}/*"):
             for stage in ("image", "packages-split"):
                 stage_dir = workdir / stage
@@ -163,15 +163,15 @@ def inspect_packages(
     # warm sstate-only hit. RM_WORK_EXCLUDE preserves existing workdirs, but
     # cannot reconstruct one skipped by do_install. Diagnose that specific
     # failure before reporting a misleading NVRAM packaging defect.
-    nvram_workdirs = sorted(root.glob("tmp*/work/*/carlinkit-mini-nvram/*"))
+    nvram_workdirs = sorted(root.glob("tmp*/work/*/aic8800-nvram/*"))
     if not nvram_workdirs:
         raise PackageError(
             "NVRAM workdir absent after successful BitBake: sstate-only task reuse "
-            "or rm_work; force --unglitch-recipe carlinkit-mini-nvram and "
+            "or rm_work; force --unglitch-recipe aic8800-nvram and "
             "retain it with RM_WORK_EXCLUDE"
         )
-    verify_exclusive_firmware_owner(index, "carlinkit-mini-nvram", "carlinkit-mini-nvram", D80_CONFIG)
-    configs = verify_pair(index, "carlinkit-mini-nvram", "carlinkit-mini-nvram", D80_PATH, D80_CONFIG)
+    verify_exclusive_firmware_owner(index, "aic8800-nvram", "aic8800-nvram", D80_CONFIG)
+    configs = verify_pair(index, "aic8800-nvram", "aic8800-nvram", D80_PATH, D80_CONFIG)
     if nvram_reference is not None:
         if not nvram_reference.is_dir():
             raise PackageError(f"NVRAM reference source directory missing: {nvram_reference}")

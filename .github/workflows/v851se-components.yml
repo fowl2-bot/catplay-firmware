@@ -88,7 +88,7 @@ jobs:
           case '${{ inputs.group || 'kernel-dtb' }}' in
             kernel-dtb) targets=(virtual/kernel v851s3-dtb) ;;
             bootloader) targets=(virtual/bootloader) ;;
-            wireless) targets=(aic8800 hostapd bluez5 busybox carlinkit-mini-nvram) ;;
+            wireless) targets=(aic8800 hostapd bluez5 busybox aic8800-nvram) ;;
             apps) targets=(catplay catplay-g-iphone) ;;
             *) echo 'Unknown group' >&2; exit 2 ;;
           esac

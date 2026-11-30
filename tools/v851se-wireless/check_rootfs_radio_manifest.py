@@ -20,7 +20,7 @@ from radio_kernel_release import LEGACY_RELEASE, validate_release, read_release
 KERNEL_RELEASE = LEGACY_RELEASE
 ARCH_MACHINE = "v851se_yunlian"
 RADIO_RUNTIME = frozenset({
-    "aic8800", "aic8800-fw-aic8800d80", "carlinkit-mini-nvram",
+    "aic8800", "aic8800-fw-aic8800d80", "aic8800-nvram",
     "carlinkit-init", "carlinkit-otalib", "hostapd", "bluez5",
     "busybox", "dbus-1", "wireless-regdb-static",
 })
@@ -74,7 +74,7 @@ def inspect_manifest(path: Path, kernel_release: str = LEGACY_RELEASE) -> dict:
         arch, _ = packages[pkg]
         if arch != ARCH_MACHINE:
             raise ManifestError(f"radio kernel module {pkg} has wrong architecture {arch}")
-    if packages["carlinkit-mini-nvram"][0] not in ("all", ARCH_MACHINE):
+    if packages["aic8800-nvram"][0] not in ("all", ARCH_MACHINE):
         raise ManifestError("NVRAM package has unexpected target architecture")
 
     return {

@@ -18,8 +18,8 @@ import sys
 import tempfile
 
 REPO = Path(__file__).resolve().parents[2]
-RECIPE = REPO / 'meta-carlinkit-mini/recipes-bsp/aic8800/aic8800_git.bb'
-PRODUCT_PATCHES = REPO / 'meta-carlinkit-mini/recipes-bsp/aic8800/files'
+RECIPE = REPO / 'meta-carplay/recipes-radio/drivers/aic8800_git.bb'
+PRODUCT_PATCHES = REPO / 'meta-carplay/recipes-radio/drivers/aic8800'
 VERSION_PATTERN = re.compile(r'^SRCREV\s*=\s*"([0-9a-f]{40})"', re.M)
 FILE_PATCH = re.compile(r'file://([A-Za-z0-9_+.-]+\.patch)')
 

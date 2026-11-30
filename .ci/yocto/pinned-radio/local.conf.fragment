@@ -1,6 +1,6 @@
 # ISSUE238 private data-only NVRAM package split proof; no ELF/script payload.
-SKIP_FILEDEPS:pn-carlinkit-mini-nvram = "1"
-PACKAGE_DEPENDS:remove:pn-carlinkit-mini-nvram = "rpm-native dwarfsrcfiles-native"
+SKIP_FILEDEPS:pn-aic8800-nvram = "1"
+PACKAGE_DEPENDS:remove:pn-aic8800-nvram = "rpm-native dwarfsrcfiles-native"
 
 # ISSUE238 private pinned Kbuild and component split only.
 INHIBIT_DEFAULT_DEPS:pn-aic8800 = "1"

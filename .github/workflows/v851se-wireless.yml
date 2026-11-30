@@ -6,8 +6,8 @@ on:
       - work/v851se-wireless
     paths:
       - .github/workflows/v851se-wireless.yml
-      - meta-carlinkit-mini/recipes-bsp/aic8800/**
-      - meta-carlinkit-mini/recipes-bsp/carlinkit-mini-nvram/**
+      - meta-carplay/recipes-radio/drivers/aic8800/**
+      - meta-carplay/recipes-radio/firmware/aic8800-nvram/**
       - tools/v851se-wireless/**
       - docs/V851SE-WIRELESS-*
   workflow_dispatch:
@@ -142,7 +142,7 @@ jobs:
           # until the private, text-only ABI/package checks have inspected
           # their real compiled/install artifacts. Do not disable rm_work for
           # the toolchain or unrelated packages and do not upload binaries.
-          RM_WORK_EXCLUDE:append = " aic8800 carlinkit-mini-nvram"
+          RM_WORK_EXCLUDE:append = " aic8800 aic8800-nvram"
           EOF
           grep -F 'PREFERRED_PROVIDER_libgcc:v851se = "compiler-rt"' "$RUNNER_TEMP/wireless-bitbake-config/local.conf"
 
@@ -166,12 +166,12 @@ jobs:
             --config-dir "$RUNNER_TEMP/wireless-bitbake-config" \
             --machine "$MACHINE" \
             --unglitch-recipe aic8800 \
-            --unglitch-recipe carlinkit-mini-nvram \
+            --unglitch-recipe aic8800-nvram \
             --target aic8800 \
             --target hostapd \
             --target bluez5 \
             --target busybox \
-            --target carlinkit-mini-nvram \
+            --target aic8800-nvram \
             --no-keep-container \
             2>&1 | tee "$RUNNER_TEMP/v851se-wireless-build.log"
 
@@ -199,7 +199,7 @@ jobs:
           docker run --rm --user "$(id -u):$(id -g)" \
             --mount "type=volume,src=catplay-bitbake-${ALIAS}-cache,dst=/cache,readonly" \
             --mount "type=bind,src=$GITHUB_WORKSPACE/tools/v851se-wireless,dst=/verify,readonly" \
-            --mount "type=bind,src=$GITHUB_WORKSPACE/meta-carlinkit-mini/recipes-bsp/carlinkit-mini-nvram/files,dst=/nvram-reference,readonly" \
+            --mount "type=bind,src=$GITHUB_WORKSPACE/meta-carplay/recipes-radio/firmware/aic8800-nvram,dst=/nvram-reference,readonly" \
             --mount "type=bind,src=$RUNNER_TEMP/wireless-report,dst=/report" \
             catplay-bitbake:ci python3 /verify/check_package_contents.py \
             --root /cache/build --nvram-reference /nvram-reference \

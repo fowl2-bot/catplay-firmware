@@ -1,0 +1,3 @@
+# Vendored and product kernel patch files carry the upstream authors'
+# whitespace verbatim; blob identity of reviewed patches must not drift.
+*.patch -whitespace

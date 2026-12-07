@@ -56,3 +56,29 @@ No `AW_MPI_VDEC_*`, `CreateVideoDecoder`, `InitializeVideoDecoder`, `DecodeVideo
 2. Audit kernel/DTS and public V853/V851SE BSP decode drivers, especially actual HEVC decode support and hardware/driver scheduling across channels; distinguish mainline Cedrus stateless decode from vendor encoding APIs.
 3. Inspect actual AVC/HEVC stream capabilities with CatPlay #805 diagnostics; compare requested display dimensions, IDR cadence, slice topology and boundary/reference constraints. Encoded passthrough does not require local decode support.
 4. Design small synthetic encode/decode/G2D benchmarks and memory budgets, then later validate on hardware with explicit approval and recovery readiness. No physical two-phone test is required to develop the fixtures and analysis.
+
+## Follow-up: local screen encoder consumer
+
+Static consumer evidence from the same three verified OTAs resolves why the encoder is bundled. Extract `usr/lib/libSdCommon.so` using the same `unsquashfs -offset ... -cat` procedure above. SHA-256:
+
+| Version | libSdCommon.so SHA-256 |
+|---|---|
+| V851SE | `7f8994c71a85f908cd24eef466a73f30b4204bee3aa101f3952384646fa93f00` |
+| AX1800 CP-only | `e8c94ba18d3a9a8accb7aab48ac7e1adb81ff63acd8fc3574823354d9fb1cf9b` |
+| AX1800 combined | `f59f35ca855e151bb7bdab9f7aca2807e35b1f15fb9383cf607ff49d7c3eaba5` |
+
+- All three `sdDongle` executables have undefined dynamic symbols for the `ScreenRecord` constructor (accepting `IScreenRecordCallbacks*` and three integers) and destructor. `libSdCommon.so` defines those symbols and `ScreenRecordPrivate::run_encode_alltime`, `run_encode_parttime`, `CaptureH264Screen::getH264Data`, `new_video_encoder_handle_ext`, `encode_video_frame` and `destroy_video_encoder_handle`.
+- `libSdCommon.so` imports `dlopen` and `dlsym`, and contains exact strings `/usr/lib/libsdvenc.so`, `h264_context_create`, `h264_context_destroy`, `h264_encode`, and `start lvgl app at encoder` in all three images. Thus the lack of a DT_NEEDED dependency on libsdvenc is not evidence that the encoder is unused. Dynamic loading is strongly supported; runtime invocation and exact control flow are not yet traced.
+- Both AX `sdDongle` builds also export `FakeCarplay::ui_video_start`, `ui_video_stop`, `CarplayVideoDataProc`, and separate CarPlay start/stop methods. Earlier AX/V851SE `libAirPlay.so` imports `ScreenStreamSetAVCC` and `ScreenStreamProcessData`, provided by `libScreenStream.so`; the newer AX `sdDongle` incorporates AirPlay session-screen symbols. These are distinct from the local screen recorder symbols.
+- All three encoder libraries define actual nonzero-size `x264_encoder_encode` and `h264_soft_encode_video_frame` functions (not merely codec names or import stubs). This is a bundled software H.264 encoder implementation, not evidence of a dedicated AX video engine or a decoder.
+
+Reproduction without executing any vendor ELF:
+
+```sh
+readelf --dyn-syms --wide sdDongle | c++filt | grep -E 'ScreenRecord|FakeCarplay::(ui_video|CarplayVideoDataProc)'
+readelf --dyn-syms --wide libSdCommon.so | c++filt | grep -E 'ScreenRecord|CaptureH264Screen|video_encoder_handle|encode_video_frame|dlopen|dlsym'
+strings -a libSdCommon.so | grep -E '^(/usr/lib/libsdvenc.so|h264_context_create|h264_context_destroy|h264_encode|start lvgl app at encoder)$'
+readelf --dyn-syms --wide libsdvenc.so | grep -E 'x264_encoder_encode|h264_soft_encode_video_frame|h264_context_create|h264_encode'
+```
+
+Most likely use: encoding the dongle-generated LVGL UI into AVC for a head unit expecting a projection video stream. This is substantially stronger than a library-presence inference, but is still static evidence; it does not establish ordinary iPhone projection transcoding, encoder throughput, selection of hardware versus software on V851SE, or exact conditions for starting/stopping the UI stream. Next trace `ScreenRecord` call sites and wrapper dispatch with an architecture-aware disassembler, then compare disconnected/connected stream observations without changing firmware.

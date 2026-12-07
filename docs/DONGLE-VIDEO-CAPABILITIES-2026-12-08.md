@@ -82,3 +82,29 @@ readelf --dyn-syms --wide libsdvenc.so | grep -E 'x264_encoder_encode|h264_soft_
 ```
 
 Most likely use: encoding the dongle-generated LVGL UI into AVC for a head unit expecting a projection video stream. This is substantially stronger than a library-presence inference, but is still static evidence; it does not establish ordinary iPhone projection transcoding, encoder throughput, selection of hardware versus software on V851SE, or exact conditions for starting/stopping the UI stream. Next trace `ScreenRecord` call sites and wrapper dispatch with an architecture-aware disassembler, then compare disconnected/connected stream observations without changing firmware.
+
+## Follow-up: actual encoder dispatch, and replacement-kernel limits
+
+Disassembled the three previously hashed libsdvenc ELFs with GNU binutils 2.44 (Debian signed APT packages `binutils-mipsel-linux-gnu` and `binutils-arm-linux-gnueabihf`, extracted into private scratch, not installed globally). No vendor code executed.
+
+| Stock image | `h264_context_create` software-constructor call | `h264_encode` software dispatch | Software wrapper x264 call |
+|---|---|---|---|
+| AX CP-only | `0x835c8` loads GOT `-31824(gp)` | `0x8389c` loads `-32288(gp)` then tail-calls | `0x83104` loads `-31900(gp)` |
+| AX combined | `0x77ef8` loads GOT `-31896(gp)` | `0x781cc` loads `-32320(gp)` then tail-calls | `0x77a34` loads `-31964(gp)` |
+| V851SE | `0x190dc0` calls `h264_soft_new_video_encoder_handle` | `0x1918dc` calls `h264_soft_encode_video_frame` | `0x18aac4` calls `x264_encoder_encode` |
+
+Addresses refer to ELF virtual addresses, not file offsets. MIPS GOT slots resolve respectively to the software constructor, software frame wrapper and `x264_encoder_encode` in `readelf -A`. The V851SE constructor explicitly stores zero to context offset `0x68` at `0x190d9c`, reloads that value and only branches into the hardware initialization at `0x190e2c` if nonzero. There is no intervening call/store to that field. Thus this constructor selects software unconditionally in this particular stock build. The alternative hardware branch calls G2D and the vendor MPI; `h264_encode` selects software if the software handle is non-null, otherwise it contains G2D color conversion, cache flushes, `AW_MPI_VENC_SendFrame`, `GetStream`, SPS/PPS retrieval and `ReleaseStream`. This proves that a usable-looking hardware path is compiled but not selected by the observed constructor. Other entry points, actual runtime screen-recorder invocation and the reason for disabling hardware remain unverified. Software encoding may still use a hardware-assisted color conversion when available; do not conflate that with hardware AVC encoding.
+
+Reproduce with architecture-appropriate objdump:
+
+```sh
+for symbol in h264_context_create h264_encode h264_soft_encode_video_frame; do
+    mipsel-linux-gnu-objdump -d --disassemble="$symbol" libsdvenc.so
+ done
+readelf -A libsdvenc.so  # MIPS GOT slots, match signed offsets from gp
+# Use arm-linux-gnueabihf-objdump for the V851SE image.
+```
+
+Replacement kernel source at firmware base `a54baa3` already contains `0001-media-cedrus-add-V853-support.patch`, `0002-media-cedrus-port-Bootlin-H264-encoder-to-V853.patch`, `0003-media-cedrus-add-v2-h264-encoder.patch` under `meta-sunxi/recipes-kernel/linux-sunxi/files/drivers/staging/media/sunxi/`. The V853 variant advertises untiled surfaces and H.264 decode; patch 2 adds H.264 encode. HEVC capability definitions shared by other SoCs do not enable HEVC on this variant. Patch 3 adds RGBA32 input and H.264 controls including force-keyframe/GOP/QP; the new path needs independent hardware validation. Board DTS enables `&ve`; the shared defconfig enables Cedrus and specifies 32 MiB CMA, while the documented Yunlian machine override reduces that to 16 MiB (resolved boot config not yet measured). DRM/FB are disabled. A prior stock runtime capture documented zero G2D/Cedar IRQ counts at capture time and a virtual framebuffer, consistent with but not proof of the software selection above. See `tools/carlinkit-diag/docs/V851SE-G2D-CEDAR-PLAN.md`.
+
+Recommended first benchmark after an approved RAM-only boot: enumerate V4L2 formats and controls, verify RGBA32/NV12-to-H.264 and H.264-to-NV12 independently, compare output against a known synthetic frame and x264 CPU baseline, measure first-output/steady-state latency, CPU, memory and concurrent codec context behavior. Prefer the existing V4L2 API over porting the private vendor MPI ABI. Do not advertise HEVC encode/decode on this replacement kernel without capability and actual decode/encode tests. The current useful milestone is hardware-assisted dashboard generation, not dual-phone composition.

@@ -1,0 +1,58 @@
+# Dongle video engine inventory — 2026-12-08 (#808)
+
+Offline stock OTA evidence, not a device test. Related: firmware #736/#737/#739; CatPlay #805 (bitstream topology), #806 (low-delay encoder configuration). No live radios, firmware changes, vendor code execution or publication of vendor binaries.
+
+## Reproducible inputs
+
+Private `catplay-reference` commit `ae51f5cadbfcb7f4478ca3662aea966de2eda254`; files under `vendor/firmware/`. The packages are unchanged vendor reference images recovered from user-supplied files, not raw NAND backups and not evidence of current installed versions. Verified SHA-256 and SquashFS offsets:
+
+| File | SHA-256 | Rootfs offset (decimal bytes) | Compression |
+|---|---|---:|---|
+| `v851se/se_202507291728.swu` | `f85bf6c8630376fe52619d6de5dc9a31c7b1a046dd8873bb60c6837e3b085c60` | 9904632 | gzip |
+| `ax1800/ax_202510270944.swu` | `300a6b2048270c0bd8ffd9ff58d7f125407f117188ef4125151433ceff4fb89f` | 3219520 | LZO |
+| `ax1800/ax_202603120932.swu` | `ecf63d9e6d878a020fb7e204d9407c213d379eebee661816ae09de2ae9eac22e` | 3219520 | LZO |
+
+The V851SE rootfs is a CPIO member; AX1800 OTA headers specify kernel and rootfs image sizes and MD5 values. SquashFS 4.0 superblocks at the offsets above were parsed, and all three filesystems listed successfully. Only selected executable/library entries were extracted into a private scratch directory using Debian trixie `unsquashfs` 4.6.1, with `liblzo2-2`, acquired using signed APT metadata and unpacked without installing system packages. No extracted binaries belong in this repository.
+
+Example commands (private scratch directory; set `image` and `offset` per table):
+
+```sh
+sha256sum "$image"
+unsquashfs -offset "$offset" -ll "$image"
+unsquashfs -processors 1 -offset "$offset" -cat "$image" usr/lib/libsdvenc.so > libsdvenc.so
+sha256sum libsdvenc.so
+file libsdvenc.so
+readelf -d libsdvenc.so
+readelf --dyn-syms --wide libsdvenc.so
+strings -a libsdvenc.so | grep -E '^/dev/(cedar_dev|g2d|ion|video|vpu|jpu)'
+```
+
+## Actual stock codec library
+
+All three contain `usr/lib/libsdvenc.so`. This is stronger evidence than SoC feature marketing; it is not proof of a runtime call path or supported negotiated codec.
+
+| Version | ELF | Bytes | SHA-256 |
+|---|---|---:|---|
+| V851SE | ARM EABI5, stripped | 1933224 | `a99a503831a6216c62aa92f19cccc0380aaafdb84390c6c2c3cbf176df8eb594` |
+| AX1800 CP-only | MIPS32r2 LE, not stripped | 724396 | `26833ecdae42331d1cb49c25022644105b7d496bdd31ec23520352f257ba0583` |
+| AX1800 combined | MIPS32r2 LE, stripped | 561248 | `afcf1978a68e0bd5c80343fa30faf698b296487a78bc2c18bd42178f359e1d79` |
+
+Both AX builds export `h264_soft_new_video_encoder_handle`, `h264_soft_encode_video_frame`, `h264_soft_get_video_sps_pps`, `x264_encoder_open_152`, `x264_encoder_intra_refresh`, `h264_context_create`, and `h264_encode`. Only libc is listed as a dynamic dependency of libsdvenc. This supports the presence of a bundled software AVC encoder; no dedicated video engine path was identified in the inspected AX libraries. The `g2d_RGB32ToYUV420Ext` symbol alone does not demonstrate a hardware G2D engine. No throughput or live CarPlay codec negotiation was measured.
+
+V851SE contains the same x264 wrapper family **plus** Allwinner vendor MPP encoder exports, including `AW_MPI_VENC_CreateChn`, `AW_MPI_VENC_SendFrame`, `AW_MPI_VENC_GetStream`, `AW_MPI_VENC_ReleaseStream`, `AW_MPI_VENC_SetFrameRate`, `AW_MPI_VENC_SetH264SliceSplit`, `AW_MPI_VENC_SetH265SliceSplit`, `AW_MPI_VENC_SetRoiCfg`, `H264EncOpen`, `H265EncOpen`, `H265EncEncode`, `VideoEncRequestIDR`, `VideoEncGetJpegParam`, `VeInitialize`, `g2d_init` and `g2d_allocMem`. Device path strings include `/dev/cedar_dev`, `/dev/g2d`, `/dev/ion`. These are static evidence of a hardware-oriented encode and graphics path with AVC/HEVC configuration APIs. Whether the hardware accepts particular profiles or concurrent channels, whether the stock relay invokes these APIs, and whether HEVC can be negotiated remain untested.
+
+No `AW_MPI_VDEC_*`, `CreateVideoDecoder`, `InitializeVideoDecoder`, `DecodeVideoStream` or common libavcodec decode entry points were found in the selected libraries/binaries. This negative observation is bounded by the exported-symbol search; it is not proof of absence of a decoder, especially in stripped or statically linked code. The AX combined build no longer has separately named `libAirPlay.so`, `libScreenStream.so` or `libSdCarplay.so` in the listing; its `sdDongle` executable grew from 127932 to 1411044 bytes. Do not equate that packaging change with codec removal or addition. No clear HEVC negotiation evidence emerged from the inspected binaries.
+
+## Integration implications
+
+- V851SE: separate stock vendor ABI from CatPlay's newer kernel. Existing board notes describe `&ve`/Cedrus configuration, 64 MiB DDR2, provisional 16 MiB CMA and disabled DRM/FB; see [board configuration](V851SE-KERNEL-BOARD-2026-11-19.md). Presence of stock device nodes (see `tools/carlinkit-diag/README.md`) does not prove ioctl compatibility. Vendor MPP exports do not prove the newer kernel has equivalent encoding or G2D APIs.
+- AX1800: start with encoded stream relay/switching. Software H.264 is an option for small UI regions or idle dashboard, not yet demonstrated at a useful rate for two-phone transcoding. Avoid assuming no encoder simply because the X1600 datasheet lacks a codec-engine specification.
+- Decode/composite/encode is the difficult path. NV12 at 1280x720 costs ~1.32 MiB per surface; 1920x1080 costs ~2.97 MiB. Example budget of four surfaces per phone and two output surfaces is ~13.2 MiB at 720p or ~29.7 MiB at 1080p, before stride/alignment, encoder references, bitstream buffers and runtime RAM. This is an illustrative budget, not actual CMA usage or a measured requirement.
+- If both sides negotiate a compatible codec, keyframe-aligned switching can avoid full-frame surfaces and transcoding. Native head-unit composition or safe compressed-domain combination would reduce the memory burden further, but requires protocol/bitstream evidence.
+
+## Next offline tests
+
+1. Map vendor encoding wrapper callers (`libsdvenc` dynamic imports/dlopen and screen generation); determine whether it drives the disconnected UI rather than normal projection. Identify the public BSP headers matching MPP/G2D and VE driver ABI. Do not link or distribute private firmware libraries in CatPlay.
+2. Audit kernel/DTS and public V853/V851SE BSP decode drivers, especially actual HEVC decode support and hardware/driver scheduling across channels; distinguish mainline Cedrus stateless decode from vendor encoding APIs.
+3. Inspect actual AVC/HEVC stream capabilities with CatPlay #805 diagnostics; compare requested display dimensions, IDR cadence, slice topology and boundary/reference constraints. Encoded passthrough does not require local decode support.
+4. Design small synthetic encode/decode/G2D benchmarks and memory budgets, then later validate on hardware with explicit approval and recovery readiness. No physical two-phone test is required to develop the fixtures and analysis.

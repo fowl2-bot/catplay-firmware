@@ -108,3 +108,54 @@ readelf -A libsdvenc.so  # MIPS GOT slots, match signed offsets from gp
 Replacement kernel source at firmware base `a54baa3` already contains `0001-media-cedrus-add-V853-support.patch`, `0002-media-cedrus-port-Bootlin-H264-encoder-to-V853.patch`, `0003-media-cedrus-add-v2-h264-encoder.patch` under `meta-sunxi/recipes-kernel/linux-sunxi/files/drivers/staging/media/sunxi/`. The V853 variant advertises untiled surfaces and H.264 decode; patch 2 adds H.264 encode. HEVC capability definitions shared by other SoCs do not enable HEVC on this variant. Patch 3 adds RGBA32 input and H.264 controls including force-keyframe/GOP/QP; the new path needs independent hardware validation. Board DTS enables `&ve`; the shared defconfig enables Cedrus and specifies 32 MiB CMA, while the documented Yunlian machine override reduces that to 16 MiB (resolved boot config not yet measured). DRM/FB are disabled. A prior stock runtime capture documented zero G2D/Cedar IRQ counts at capture time and a virtual framebuffer, consistent with but not proof of the software selection above. See `tools/carlinkit-diag/docs/V851SE-G2D-CEDAR-PLAN.md`.
 
 Recommended first benchmark after an approved RAM-only boot: enumerate V4L2 formats and controls, verify RGBA32/NV12-to-H.264 and H.264-to-NV12 independently, compare output against a known synthetic frame and x264 CPU baseline, measure first-output/steady-state latency, CPU, memory and concurrent codec context behavior. Prefer the existing V4L2 API over porting the private vendor MPI ABI. Do not advertise HEVC encode/decode on this replacement kernel without capability and actual decode/encode tests. The current useful milestone is hardware-assisted dashboard generation, not dual-phone composition.
+
+## Follow-up: practical V4L2 dashboard validation and integration
+
+### Prior art and interface choice
+
+Bootlin's [Cedrus encoder test utility](https://github.com/bootlin/v4l2-cedrus-enc-test) and [V3/V3s/S3 encoder work](https://bootlin.com/blog/open-source-linux-kernel-support-for-the-allwinner-v3-v3s-s3-h-264-video-encoder/comment-page-1/) are useful prior art, not V851SE hardware validation. Prefer the standard [stateful V4L2 encoder API](https://docs.kernel.org/userspace-api/media/v4l/dev-encoder.html) and stock `v4l2-ctl` for the first encoding smoke test. The decoder is a separate stateless request-API path (`H264_SLICE`); do not assume `v4l2-ctl` can feed ordinary Annex B directly to that decoder.
+
+Our patch 2 registers a **single-plane** `V4L2_CAP_VIDEO_M2M | V4L2_CAP_STREAMING` device with `VIDEO_OUTPUT` (raw) and `VIDEO_CAPTURE` (compressed) queues. Patch 3 offers `V4L2_PIX_FMT_RGBA32` (`AB24`, R/G/B/A bytes), NV12, and H264 (Annex B). RGBA stride must be 64-byte aligned; NV12 stride 16-byte aligned. Returned format/stride/sizeimage are authoritative. Do not infer pixel byte order from a FOURCC's spelling. The driver advertises headers joined with the first encoded frame. Query minimum queue depth and actual controls; do not assume a particular buffer count, profile, or rate-control feature. Patch 4 allows USERPTR only on a translating DMA IOMMU. First use MMAP; attempt USERPTR/DMABUF only after baseline output is correct. Even direct RGBA avoids a CPU colour-conversion pass, not necessarily all memory copies.
+
+### Small, reproducible fixtures (host only)
+
+In a fresh scratch directory on a host with FFmpeg:
+
+```sh
+for fmt in rgba nv12; do
+    ffmpeg -nostdin -v error -f lavfi -i 'testsrc=size=320x240:rate=10' \
+      -frames:v 8 -threads 1 -pix_fmt "$fmt" -f rawvideo "$fmt.raw"
+done
+ffmpeg -nostdin -v error -f rawvideo -pixel_format rgba \
+  -video_size 320x240 -framerate 10 -i rgba.raw -frames:v 8 \
+  -c:v libx264 -preset ultrafast -tune zerolatency -pix_fmt yuv420p \
+  -threads 1 -f h264 cpu.h264
+wc -c rgba.raw nv12.raw
+ffprobe -v error -count_frames -select_streams v:0 \
+  -show_entries stream=width,height,pix_fmt,nb_read_frames -of default=nw=1 cpu.h264
+```
+
+Executed on an x86 host: RGBA 2,457,600 bytes, NV12 921,600 bytes; CPU output decodes as 320x240 yuv420p, eight frames. Host encoding is a fixture sanity check, not a dongle speed baseline. At these dimensions both tight input strides satisfy the patch alignments. Generate files on demand, not in Git.
+
+### Future controlled device test — not executed
+
+After explicit approval and an isolated RAM-only boot of the matching experimental kernel, with no active phone or head unit session, inspect `/proc/meminfo` and `/proc/interrupts`; verify `/tmp` or the chosen work directory really is tmpfs and has room. Identify the actual Cedrus **encoder** node with `v4l2-ctl --list-devices`, `-D`, `--list-formats-out`, `--list-formats`, `--list-ctrls-menus`. Do not guess `/dev/video0`. Opening the node may power the engine. If a required format or control is absent, record that result and stop rather than forcing it. Check `--try-fmt-video-out` for each raw format and the compressed capture format; account for padding and reported buffer sizes. Select a bounded buffer count at or above the driver's minima and check the CMA budget first.
+
+Illustrative command for the selected single-plane encoder, if the enumerated formats, negotiated dimensions/stride and minimum counts match this example (consult installed `v4l2-ctl --help-streaming`):
+
+```sh
+# dev is the verified encoder node; run only in isolated RAM-only test.
+timeout 20 v4l2-ctl -d "$dev" \
+  --set-fmt-video=width=320,height=240,pixelformat=H264 \
+  --set-fmt-video-out=width=320,height=240,pixelformat=AB24 \
+  --stream-out-mmap=4 --stream-mmap=4 --stream-poll \
+  --stream-from=rgba.raw --stream-to=rgba.h264 --stream-count=8
+```
+
+Repeat with NV12 and its fixture if the first test succeeds. Do not treat a successful ioctl or exit status as encode success: retrieve the synthetic output to the host, require eight decodable 320x240 frames, inspect NAL types/SPS/PPS/IDR and compare decoded colours/geometry against the source. Check driver logs for DMA/timeout errors and before/after memory and IRQ counters; release all queues/FDs on every exit. If v4l2-ctl cannot drain the last frames, use an explicit queue/drain harness rather than accepting a partial result. Then compare latency and CPU time at the dashboard's real 800x480 and 1280x720 sizes, both sparse changes and animation, with the same input and IDR cadence. Separate cold initialization from per-frame latency. Do not increase resolution/queue depth until the small test is reliable. Raw input and output stay in private RAM/scratch; no flash writes, boot changes, vendor binary execution, or active projection injection.
+
+### CatPlay userspace integration seam
+
+CatPlay main `11f7782d4902acfd382901b59a5598f44e72e165`: `c2a/catplay_fb/src/h264.rs` already has `H264Encoder::{update_rgba,get_headers}`; `lib.rs` aliases `H264FrameBuffer` at compile time and `c2a/catplay_c2a/src/ui/ui_renderer.rs` constructs it. Both existing x264 and OpenH264 paths force intra/IDR on each UI update. The x264 path also rewrites SPS/IDR for CarPlay semantics. Keep the current independent-frame and header contract initially; do not copy the x264-specific rewrite onto arbitrary hardware bitstreams or switch to P-frames merely because the hardware supports them. Existing cache/switching semantics need to remain intact.
+
+A Linux-only V4L2 backend should sit behind this interface, not the phone relay. Probe codec output and actual header/IDR behaviour before selecting hardware, preserve CPU fallback when unavailable or invalid, respect stride and negotiated sizeimage, separate headers from payload exactly as expected by the current consumer, and fence fallback/reinitialization to a new independent stream with matching headers. Test hardware bitstream semantics against the existing CarPlay fixtures before enabling it by default. This avoids dependence on private MPI libraries and avoids conflating local dashboard encoding with decoding or transcoding the phone stream.

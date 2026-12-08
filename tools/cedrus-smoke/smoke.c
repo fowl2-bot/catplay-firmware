@@ -103,6 +103,9 @@ static int configure(int fd, struct queue *q, uint32_t fmt, struct v4l2_pix_form
     f.fmt.pix.pixelformat = fmt;
     f.fmt.pix.field = V4L2_FIELD_NONE;
     if (xio(fd, VIDIOC_S_FMT, &f)) return fail("S_FMT");
+    fprintf(stderr, "S_FMT type=%u width=%u height=%u fourcc=%08x stride=%u size=%u\n",
+            q->type, f.fmt.pix.width, f.fmt.pix.height, f.fmt.pix.pixelformat,
+            f.fmt.pix.bytesperline, f.fmt.pix.sizeimage);
     if (f.fmt.pix.width != W || f.fmt.pix.height != H ||
         f.fmt.pix.pixelformat != fmt || !f.fmt.pix.sizeimage ||
         f.fmt.pix.sizeimage > MAX_IMAGE) return invalid("unexpected negotiated format");
@@ -204,8 +207,9 @@ static int run(const char *dev, uint32_t fmt)
         invalid("requires single-plane streaming M2M"); goto done;
     }
     fprintf(stderr, "driver=%.16s card=%.32s\n", cap.driver, cap.card);
-    if (configure(fd, &out, V4L2_PIX_FMT_H264, &compressed) ||
-        configure(fd, &in, fmt, &raw)) goto done;
+    /* Cedrus derives coded dimensions from the configured raw picture. */
+    if (configure(fd, &in, fmt, &raw) ||
+        configure(fd, &out, V4L2_PIX_FMT_H264, &compressed)) goto done;
     /* OUTPUT S_FMT may change CAPTURE; re-read both before allocating. */
     struct v4l2_format check = { .type = out.type };
     if (xio(fd, VIDIOC_G_FMT, &check)) { fail("G_FMT capture"); goto done; }

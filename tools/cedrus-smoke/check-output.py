@@ -16,6 +16,8 @@ def check(path, require_idr=False):
         raise ValueError("missing or oversized bitstream")
     data = path.read_bytes()
     units = [u for u in re.split(rb"\x00\x00\x00?\x01", data) if u]
+    if any(u[0] & 0x80 for u in units):
+        raise ValueError("invalid NAL forbidden_zero_bit")
     types = [u[0]&31 for u in units]
     if not data.startswith((b"\x00\x00\x01", b"\x00\x00\x00\x01")):
         raise ValueError("not Annex B")

@@ -363,7 +363,7 @@ configure the V853 ISP, and accept pixman-compatible RGBA input.
  {
 --- a/drivers/staging/media/sunxi/cedrus/cedrus_enc_h264_v2.c
 +++ b/drivers/staging/media/sunxi/cedrus/cedrus_enc_h264_v2.c
-@@ -0,0 +1,1942 @@
+@@ -0,0 +1,1962 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Cedrus Video Engine Driver
@@ -375,6 +375,7 @@ configure the V853 ISP, and accept pixman-compatible RGBA input.
 +#include <linux/align.h>
 +#include <linux/of.h>
 +#include <linux/dma-mapping.h>
++#include <linux/limits.h>
 +#include <linux/string.h>
 +#include <linux/sizes.h>
 +#include <linux/types.h>
@@ -592,22 +593,40 @@ configure the V853 ISP, and accept pixman-compatible RGBA input.
 +	}
 +}
 +
-+static void cedrus_enc_h264_coded_append(struct cedrus_device *dev,
++/* Latch the first header-port error and suppress subsequent MMIO. */
++struct cedrus_header_writer {
++	struct cedrus_device *dev;
++	int error;
++	bool pending;
++};
++
++static int cedrus_enc_h264_coded_wait(struct cedrus_header_writer *writer)
++{
++	if (!writer->error)
++		writer->error = cedrus_poll(writer->dev, CEDRUS_E230_AVC_STATUS,
++					    VE_ENC_AVC_STATUS_PUT_BITS_READY);
++	if (!writer->error)
++		writer->pending = false;
++	return writer->error;
++}
++
++static void cedrus_enc_h264_coded_append(struct cedrus_header_writer *writer,
 +					 unsigned int value, unsigned int count)
 +{
 +
 +
-+	cedrus_poll(dev, CEDRUS_E230_AVC_STATUS,
-+		    VE_ENC_AVC_STATUS_PUT_BITS_READY);
++	if (cedrus_enc_h264_coded_wait(writer))
++		return;
 +
-+	cedrus_write(dev, CEDRUS_E230_AVC_PUT_BITS_DATA, value);
++	cedrus_write(writer->dev, CEDRUS_E230_AVC_PUT_BITS_DATA, value);
 +
-+	cedrus_write(dev, CEDRUS_E230_AVC_START_TRIGGER,
++	cedrus_write(writer->dev, CEDRUS_E230_AVC_START_TRIGGER,
 +		     VE_ENC_AVC_STARTTRIG_NUM_BITS(count) |
 +		     VE_ENC_AVC_STARTTRIG_TYPE_PUT_BITS);
++	writer->pending = true;
 +}
 +
-+static void cedrus_enc_h264_coded_ue(struct cedrus_device *dev,
++static void cedrus_enc_h264_coded_ue(struct cedrus_header_writer *writer,
 +				     unsigned int value)
 +{
 +	unsigned int bits_count;
@@ -619,10 +638,10 @@ configure the V853 ISP, and accept pixman-compatible RGBA input.
 +	 */
 +	bits_count = 2 * __fls(value + 1) + 1;
 +
-+	cedrus_enc_h264_coded_append(dev, value + 1, bits_count);
++	cedrus_enc_h264_coded_append(writer, value + 1, bits_count);
 +}
 +
-+static void cedrus_enc_h264_coded_se(struct cedrus_device *dev, int value)
++static void cedrus_enc_h264_coded_se(struct cedrus_header_writer *writer, int value)
 +{
 +	unsigned int value_ue;
 +
@@ -637,10 +656,10 @@ configure the V853 ISP, and accept pixman-compatible RGBA input.
 +	else
 +		value_ue = -2 * value;
 +
-+	return cedrus_enc_h264_coded_ue(dev, value_ue);
++	return cedrus_enc_h264_coded_ue(writer, value_ue);
 +}
 +
-+static void cedrus_enc_h264_coded_bytes(struct cedrus_device *dev, u32 value,
++static void cedrus_enc_h264_coded_bytes(struct cedrus_header_writer *writer, u32 value,
 +					unsigned int bytes_count)
 +{
 +	unsigned int bits = 8 * bytes_count;
@@ -648,59 +667,64 @@ configure the V853 ISP, and accept pixman-compatible RGBA input.
 +	while (bits > 0) {
 +		u8 value_slice = (value >> (bits - 8)) & GENMASK(7, 0);
 +
-+		cedrus_enc_h264_coded_append(dev, value_slice, 8);
++		cedrus_enc_h264_coded_append(writer, value_slice, 8);
 +		bits -= 8;
 +	}
 +}
 +
-+static void cedrus_enc_h264_coded_u32(struct cedrus_device *dev, u32 value)
++static void cedrus_enc_h264_coded_u32(struct cedrus_header_writer *writer, u32 value)
 +{
-+	cedrus_enc_h264_coded_bytes(dev, value, 4);
++	cedrus_enc_h264_coded_bytes(writer, value, 4);
 +}
 +
-+static void cedrus_enc_h264_coded_u16(struct cedrus_device *dev, u16 value)
++static void cedrus_enc_h264_coded_u16(struct cedrus_header_writer *writer, u16 value)
 +{
-+	cedrus_enc_h264_coded_append(dev, value, 16);
++	cedrus_enc_h264_coded_append(writer, value, 16);
 +}
 +
-+static void cedrus_enc_h264_coded_u8(struct cedrus_device *dev, u8 value)
++static void cedrus_enc_h264_coded_u8(struct cedrus_header_writer *writer, u8 value)
 +{
-+	cedrus_enc_h264_coded_append(dev, value, 8);
++	cedrus_enc_h264_coded_append(writer, value, 8);
 +}
 +
-+static void cedrus_enc_h264_coded_bit(struct cedrus_device *dev,
++static void cedrus_enc_h264_coded_bit(struct cedrus_header_writer *writer,
 +				      unsigned int value)
 +{
-+	cedrus_enc_h264_coded_append(dev, value, 1);
++	cedrus_enc_h264_coded_append(writer, value, 1);
 +}
 +
 +
-+static void cedrus_enc_h264_coded_align(struct cedrus_device *dev)
++static void cedrus_enc_h264_coded_align(struct cedrus_header_writer *writer)
 +{
 +	unsigned int bits_count;
 +	u32 value;
 +
-+	value = cedrus_read(dev, CEDRUS_E230_AVC_STREAM_BIT_LENGTH);
++	/* The preceding put-bits operation must finish before reading length. */
++	if (writer->error || (writer->pending && cedrus_enc_h264_coded_wait(writer)))
++		return;
++	value = cedrus_read(writer->dev, CEDRUS_E230_AVC_STREAM_BIT_LENGTH);
 +
 +	bits_count = value % 8;
 +	if (!bits_count)
 +		return;
 +
-+	cedrus_enc_h264_coded_append(dev, 0, 8 - bits_count);
++	cedrus_enc_h264_coded_append(writer, 0, 8 - bits_count);
 +}
 +
-+static void cedrus_enc_h264_coded_eptb(struct cedrus_device *dev, bool enable)
++static void cedrus_enc_h264_coded_eptb(struct cedrus_header_writer *writer, bool enable)
 +{
 +	u32 value;
 +
-+	value = cedrus_read(dev, CEDRUS_E230_AVC_PARAM_0);
++	if (writer->error || (writer->pending && cedrus_enc_h264_coded_wait(writer)))
++		return;
++	value = cedrus_read(writer->dev, CEDRUS_E230_AVC_PARAM_0);
 +
 +	if (enable)
 +		value &= ~VE_ENC_AVC_PARA0_EPTB_DIS;
 +	else
 +		value |= VE_ENC_AVC_PARA0_EPTB_DIS;
 +
-+	cedrus_write(dev, CEDRUS_E230_AVC_PARAM_0, value);
++	cedrus_write(writer->dev, CEDRUS_E230_AVC_PARAM_0, value);
 +}
 +
 +/* Ctrl */
@@ -1101,6 +1125,14 @@ configure the V853 ISP, and accept pixman-compatible RGBA input.
 +	struct cedrus_enc_h264_job *job = cedrus_ctx->engine_job;
 +	struct v4l2_ctrl_handler *ctrl_handler = &cedrus_ctx->v4l2.ctrl_handler;
 +
++	/* V4L2 supplies seconds per frame; H.264 uses two ticks per frame.
++	 * Reject zero and an unrepresentable doubled denominator.
++	 */
++	if (!cedrus_ctx->v4l2.timeperframe_coded.numerator ||
++	    !cedrus_ctx->v4l2.timeperframe_coded.denominator ||
++	    cedrus_ctx->v4l2.timeperframe_coded.denominator > U32_MAX / 2)
++		return -EINVAL;
++
 +	/* Sample a coherent state of the controls. */
 +	mutex_lock(ctrl_handler->lock);
 +
@@ -1217,7 +1249,8 @@ configure the V853 ISP, and accept pixman-compatible RGBA input.
 +	return 0;
 +}
 +
-+static void cedrus_enc_h264_job_configure_sps(struct cedrus_context *cedrus_ctx)
++static void cedrus_enc_h264_job_configure_sps(struct cedrus_context *cedrus_ctx,
++					    struct cedrus_header_writer *writer)
 +{
 +	struct cedrus_device *dev = cedrus_ctx->proc->dev;
 +	struct cedrus_enc_h264_job *job = cedrus_ctx->engine_job;
@@ -1231,29 +1264,27 @@ configure the V853 ISP, and accept pixman-compatible RGBA input.
 +	u8 header;
 +
 +	/* Syntax element: Annex-B start code. */
-+	cedrus_enc_h264_coded_u32(dev, 0x1);
++	cedrus_enc_h264_coded_u32(writer, 0x1);
 +
 +	header = cedrus_enc_h264_nalu_header(CENDRUS_ENC_H264_NALU_TYPE_SPS, 3);
 +
 +	/* Syntax element: NALU header. */
-+	cedrus_enc_h264_coded_u8(dev, header);
++	cedrus_enc_h264_coded_u8(writer, header);
 +	if (cedrus_enc_h264_is_e230(dev)) {
-+		cedrus_poll(dev, CEDRUS_E230_AVC_STATUS,
-+			    VE_ENC_AVC_STATUS_PUT_BITS_READY);
-+		cedrus_enc_h264_coded_eptb(dev, 1);
++		cedrus_enc_h264_coded_eptb(writer, 1);
 +	}
 +
 +	/* Syntax element: profile_idc. */
-+	cedrus_enc_h264_coded_u8(dev, job->profile_idc);
++	cedrus_enc_h264_coded_u8(writer, job->profile_idc);
 +
 +	/* Syntax elements: constraint_set*_flag, reserved_zero_2bits. */
-+	cedrus_enc_h264_coded_u8(dev, job->constraint_set_flags);
++	cedrus_enc_h264_coded_u8(writer, job->constraint_set_flags);
 +
 +	/* Syntax element: level_idc. */
-+	cedrus_enc_h264_coded_u8(dev, job->level_idc);
++	cedrus_enc_h264_coded_u8(writer, job->level_idc);
 +
 +	/* Syntax element: seq_parameter_set_id. */
-+	cedrus_enc_h264_coded_ue(dev, job->seq_parameter_set_id);
++	cedrus_enc_h264_coded_ue(writer, job->seq_parameter_set_id);
 +
 +	if (profile_idc == 100 || profile_idc == 110 || profile_idc == 122 ||
 +	    profile_idc == 244 || profile_idc == 44 || profile_idc == 83 ||
@@ -1261,47 +1292,47 @@ configure the V853 ISP, and accept pixman-compatible RGBA input.
 +	    profile_idc == 138 || profile_idc == 139 || profile_idc == 134 ||
 +	    profile_idc == 135) {
 +		/* Syntax element: chroma_format_idc, always YUV 4:2:0 (1). */
-+		cedrus_enc_h264_coded_ue(dev, 1);
++		cedrus_enc_h264_coded_ue(writer, 1);
 +
 +		/* Syntax element: bit_depth_luma_minus8. */
-+		cedrus_enc_h264_coded_ue(dev, 0);
++		cedrus_enc_h264_coded_ue(writer, 0);
 +
 +		/* Syntax element: bit_depth_chroma_minus8. */
-+		cedrus_enc_h264_coded_ue(dev, 0);
++		cedrus_enc_h264_coded_ue(writer, 0);
 +
 +		/* Syntax element: qpprime_y_zero_transform_bypass_flag. */
-+		cedrus_enc_h264_coded_bit(dev, 0);
++		cedrus_enc_h264_coded_bit(writer, 0);
 +
 +		/* Syntax element: seq_scaling_matrix_present_flag. */
-+		cedrus_enc_h264_coded_bit(dev, 0);
++		cedrus_enc_h264_coded_bit(writer, 0);
 +	}
 +
 +	/* Syntax element: log2_max_frame_num_minus4. */
-+	cedrus_enc_h264_coded_ue(dev, h264_ctx->log2_max_frame_num - 4);
++	cedrus_enc_h264_coded_ue(writer, h264_ctx->log2_max_frame_num - 4);
 +
 +	/* Syntax element: pic_order_cnt_type. */
-+	cedrus_enc_h264_coded_ue(dev, 0);
++	cedrus_enc_h264_coded_ue(writer, 0);
 +
 +	/* Syntax element: log2_max_pic_order_cnt_lsb_minus4. */
-+	cedrus_enc_h264_coded_ue(dev, h264_ctx->log2_max_pic_order_cnt_lsb - 4);
++	cedrus_enc_h264_coded_ue(writer, h264_ctx->log2_max_pic_order_cnt_lsb - 4);
 +
 +	/* Syntax element: max_num_ref_frames. */
-+	cedrus_enc_h264_coded_ue(dev, h264_ctx->max_num_ref_frames);
++	cedrus_enc_h264_coded_ue(writer, h264_ctx->max_num_ref_frames);
 +
 +	/* Syntax element: gaps_in_frame_num_value_allowed_flag. */
-+	cedrus_enc_h264_coded_bit(dev, 0);
++	cedrus_enc_h264_coded_bit(writer, 0);
 +
 +	/* Syntax element: pic_width_in_mbs_minus1. */
-+	cedrus_enc_h264_coded_ue(dev, h264_ctx->width_mbs - 1);
++	cedrus_enc_h264_coded_ue(writer, h264_ctx->width_mbs - 1);
 +
 +	/* Syntax element: pic_height_in_map_units_minus1. */
-+	cedrus_enc_h264_coded_ue(dev, h264_ctx->height_mbs - 1);
++	cedrus_enc_h264_coded_ue(writer, h264_ctx->height_mbs - 1);
 +
 +	/* Syntax element: frame_mbs_only_flag. */
-+	cedrus_enc_h264_coded_bit(dev, 1);
++	cedrus_enc_h264_coded_bit(writer, 1);
 +
 +	/* Syntax element: direct_8x8_inference_flag. */
-+	cedrus_enc_h264_coded_bit(dev, 0);
++	cedrus_enc_h264_coded_bit(writer, 0);
 +
 +	if (selection->width != pix_format->width ||
 +	    selection->height != pix_format->height) {
@@ -1313,175 +1344,173 @@ configure the V853 ISP, and accept pixman-compatible RGBA input.
 +			      selection->top;
 +
 +		/* Syntax element: frame_cropping_flag. */
-+		cedrus_enc_h264_coded_bit(dev, 1);
++		cedrus_enc_h264_coded_bit(writer, 1);
 +
 +		/* Syntax element: frame_crop_left_offset. */
-+		cedrus_enc_h264_coded_ue(dev, crop_left / 2);
++		cedrus_enc_h264_coded_ue(writer, crop_left / 2);
 +
 +		/* Syntax element: frame_crop_right_offset. */
-+		cedrus_enc_h264_coded_ue(dev, crop_right / 2);
++		cedrus_enc_h264_coded_ue(writer, crop_right / 2);
 +
 +		/* Syntax element: frame_crop_top_offset. */
-+		cedrus_enc_h264_coded_ue(dev, crop_top / 2);
++		cedrus_enc_h264_coded_ue(writer, crop_top / 2);
 +
 +		/* Syntax element: frame_crop_bottom_offset. */
-+		cedrus_enc_h264_coded_ue(dev, crop_bottom / 2);
++		cedrus_enc_h264_coded_ue(writer, crop_bottom / 2);
 +
 +	} else {
 +		/* Syntax element: frame_cropping_flag. */
-+		cedrus_enc_h264_coded_bit(dev, 0);
++		cedrus_enc_h264_coded_bit(writer, 0);
 +	}
 +
 +	/* Syntax element: vui_parameters_present_flag. */
-+	cedrus_enc_h264_coded_bit(dev, 1);
++	cedrus_enc_h264_coded_bit(writer, 1);
 +
 +	if (h264_ctx->vui_sar_enable) {
 +		u8 vui_sar_idc =
 +			cedrus_enc_h264_vui_sar_idc(h264_ctx->vui_sar_idc);
 +
 +		/* Syntax element: aspect_ratio_info_present_flag. */
-+		cedrus_enc_h264_coded_bit(dev, 1);
++		cedrus_enc_h264_coded_bit(writer, 1);
 +
 +		/* Syntax element: aspect_ratio_idc. */
-+		cedrus_enc_h264_coded_u8(dev, vui_sar_idc);
++		cedrus_enc_h264_coded_u8(writer, vui_sar_idc);
 +
 +		if (h264_ctx->vui_sar_idc ==
 +		    V4L2_MPEG_VIDEO_H264_VUI_SAR_IDC_EXTENDED) {
 +			/* Syntax element: sar_width. */
-+			cedrus_enc_h264_coded_u16(dev,
++			cedrus_enc_h264_coded_u16(writer,
 +						  h264_ctx->vui_ext_sar_width);
 +
 +			/* Syntax element: sar_height. */
-+			cedrus_enc_h264_coded_u16(dev,
++			cedrus_enc_h264_coded_u16(writer,
 +						  h264_ctx->vui_ext_sar_height);
 +		}
 +	} else {
 +		/* Syntax element: aspect_ratio_info_present_flag. */
-+		cedrus_enc_h264_coded_bit(dev, 0);
++		cedrus_enc_h264_coded_bit(writer, 0);
 +	}
 +
 +	/* Syntax element: overscan_info_present_flag. */
-+	cedrus_enc_h264_coded_bit(dev, 0);
++	cedrus_enc_h264_coded_bit(writer, 0);
 +
 +	/* Syntax element: video_signal_type_present_flag. */
-+	cedrus_enc_h264_coded_bit(dev, 0);
++	cedrus_enc_h264_coded_bit(writer, 0);
 +
 +	/* Syntax element: chroma_loc_info_present_flag. */
-+	cedrus_enc_h264_coded_bit(dev, 0);
++	cedrus_enc_h264_coded_bit(writer, 0);
 +
 +	/* Syntax element: timing_info_present_flag. */
-+	cedrus_enc_h264_coded_bit(dev, 1);
++	cedrus_enc_h264_coded_bit(writer, 1);
 +
 +	/* Syntax element: num_units_in_tick. */
-+	cedrus_enc_h264_coded_u32(dev, timeperframe->numerator);
++	cedrus_enc_h264_coded_u32(writer, timeperframe->numerator);
 +
 +	/* A frame requires two ticks in H.264. */
 +	/* Syntax element: time_scale. */
-+	cedrus_enc_h264_coded_u32(dev, timeperframe->denominator * 2);
++	cedrus_enc_h264_coded_u32(writer, timeperframe->denominator * 2);
 +
 +	/* Syntax element: fixed_frame_rate_flag. */
-+	cedrus_enc_h264_coded_bit(dev, 1);
++	cedrus_enc_h264_coded_bit(writer, 1);
 +
 +	/* Syntax element: nal_hrd_parameters_present_flag. */
-+	cedrus_enc_h264_coded_bit(dev, 0);
++	cedrus_enc_h264_coded_bit(writer, 0);
 +
 +	/* Syntax element: vcl_hrd_parameters_present_flag. */
-+	cedrus_enc_h264_coded_bit(dev, 0);
++	cedrus_enc_h264_coded_bit(writer, 0);
 +
 +	/* Syntax element: pic_struct_present_flag. */
-+	cedrus_enc_h264_coded_bit(dev, 0);
++	cedrus_enc_h264_coded_bit(writer, 0);
 +
 +	/* Syntax element: bitstream_restriction_flag. */
-+	cedrus_enc_h264_coded_bit(dev, 0);
++	cedrus_enc_h264_coded_bit(writer, 0);
 +
 +	/* Syntax element: rbsp_stop_one_bit. */
-+	cedrus_enc_h264_coded_bit(dev, 1);
++	cedrus_enc_h264_coded_bit(writer, 1);
 +
-+	cedrus_enc_h264_coded_align(dev);
++	cedrus_enc_h264_coded_align(writer);
 +	if (cedrus_enc_h264_is_e230(dev)) {
-+		cedrus_poll(dev, CEDRUS_E230_AVC_STATUS,
-+			    VE_ENC_AVC_STATUS_PUT_BITS_READY);
-+		cedrus_enc_h264_coded_eptb(dev, 0);
++		cedrus_enc_h264_coded_eptb(writer, 0);
 +	}
 +}
 +
-+static void cedrus_enc_h264_job_configure_pps(struct cedrus_context *cedrus_ctx)
++static void cedrus_enc_h264_job_configure_pps(struct cedrus_context *cedrus_ctx,
++					    struct cedrus_header_writer *writer)
 +{
-+	struct cedrus_device *dev = cedrus_ctx->proc->dev;
 +	struct cedrus_enc_h264_job *job = cedrus_ctx->engine_job;
 +	struct cedrus_enc_h264_context *h264_ctx = cedrus_ctx->engine_ctx;
 +	struct cedrus_enc_h264_state *state = &h264_ctx->state;
 +	u8 header;
 +
 +	/* Syntax element: Annex-B start code. */
-+	cedrus_enc_h264_coded_u32(dev, 0x1);
++	cedrus_enc_h264_coded_u32(writer, 0x1);
 +
 +	header = cedrus_enc_h264_nalu_header(CENDRUS_ENC_H264_NALU_TYPE_PPS, 3);
 +
 +	/* Syntax element: NALU header. */
-+	cedrus_enc_h264_coded_u8(dev, header);
++	cedrus_enc_h264_coded_u8(writer, header);
 +
 +	/* Syntax element: pic_parameter_set_id. */
-+	cedrus_enc_h264_coded_ue(dev, job->pic_parameter_set_id);
++	cedrus_enc_h264_coded_ue(writer, job->pic_parameter_set_id);
 +
 +	/* Syntax element: seq_parameter_set_id. */
-+	cedrus_enc_h264_coded_ue(dev, job->seq_parameter_set_id);
++	cedrus_enc_h264_coded_ue(writer, job->seq_parameter_set_id);
 +
 +	/* Syntax element: entropy_coding_mode_flag. */
-+	cedrus_enc_h264_coded_bit(dev, job->entropy_coding_mode_flag);
++	cedrus_enc_h264_coded_bit(writer, job->entropy_coding_mode_flag);
 +
 +	/* Syntax element: bottom_field_pic_order_in_frame_present_flag. */
-+	cedrus_enc_h264_coded_bit(dev, 0);
++	cedrus_enc_h264_coded_bit(writer, 0);
 +
 +	/* Syntax element: num_slice_groups_minus1. */
-+	cedrus_enc_h264_coded_ue(dev, 0);
++	cedrus_enc_h264_coded_ue(writer, 0);
 +
 +	/* Syntax element: num_ref_idx_l0_default_active_minus1. */
-+	cedrus_enc_h264_coded_ue(dev, 0);
++	cedrus_enc_h264_coded_ue(writer, 0);
 +
 +	/* Syntax element: num_ref_idx_l1_default_active_minus1. */
-+	cedrus_enc_h264_coded_ue(dev, 0);
++	cedrus_enc_h264_coded_ue(writer, 0);
 +
 +	/* Syntax element: weighted_pred_flag. */
-+	cedrus_enc_h264_coded_bit(dev, 0);
++	cedrus_enc_h264_coded_bit(writer, 0);
 +
 +	/* Syntax element: weighted_bipred_idc. */
-+	cedrus_enc_h264_coded_append(dev, 0, 2);
++	cedrus_enc_h264_coded_append(writer, 0, 2);
 +
 +	/* Syntax element: pic_init_qp_minus26. */
-+	cedrus_enc_h264_coded_se(dev, state->qp_init - 26);
++	cedrus_enc_h264_coded_se(writer, state->qp_init - 26);
 +
 +	/* Syntax element: pic_init_qs_minus26. */
-+	cedrus_enc_h264_coded_se(dev, state->qp_init - 26);
++	cedrus_enc_h264_coded_se(writer, state->qp_init - 26);
 +
 +	/* Syntax element: chroma_qp_index_offset. */
-+	cedrus_enc_h264_coded_se(dev, job->chroma_qp_index_offset);
++	cedrus_enc_h264_coded_se(writer, job->chroma_qp_index_offset);
 +
 +	/* Syntax element: deblocking_filter_control_present_flag. */
-+	cedrus_enc_h264_coded_bit(dev, 1);
++	cedrus_enc_h264_coded_bit(writer, 1);
 +
 +	/* Syntax element: constrained_intra_pred_flag. */
-+	cedrus_enc_h264_coded_bit(dev, 0);
++	cedrus_enc_h264_coded_bit(writer, 0);
 +
 +	/* Syntax element: redundant_pic_cnt_present_flag. */
-+	cedrus_enc_h264_coded_bit(dev, 0);
++	cedrus_enc_h264_coded_bit(writer, 0);
 +	if (cedrus_enc_h264_is_e230(dev) && h264_ctx->transform_8x8) {
 +		/* High Profile PPS extension. */
-+		cedrus_enc_h264_coded_bit(dev, 1); /* transform_8x8_mode_flag */
-+		cedrus_enc_h264_coded_bit(dev, 0); /* pic_scaling_matrix_present_flag */
-+		cedrus_enc_h264_coded_se(dev, job->chroma_qp_index_offset);
++		cedrus_enc_h264_coded_bit(writer, 1); /* transform_8x8_mode_flag */
++		cedrus_enc_h264_coded_bit(writer, 0); /* pic_scaling_matrix_present_flag */
++		cedrus_enc_h264_coded_se(writer, job->chroma_qp_index_offset);
 +	}
 +
 +	/* Syntax element: rbsp_stop_one_bit. */
-+	cedrus_enc_h264_coded_bit(dev, 1);
++	cedrus_enc_h264_coded_bit(writer, 1);
 +
-+	cedrus_enc_h264_coded_align(dev);
++	cedrus_enc_h264_coded_align(writer);
 +}
 +
 +static void
-+cedrus_enc_h264_job_configure_slice_header(struct cedrus_context *cedrus_ctx)
++cedrus_enc_h264_job_configure_slice_header(struct cedrus_context *cedrus_ctx,
++					    struct cedrus_header_writer *writer)
 +{
-+	struct cedrus_device *dev = cedrus_ctx->proc->dev;
 +	struct cedrus_enc_h264_job *job = cedrus_ctx->engine_job;
 +	struct cedrus_enc_h264_context *h264_ctx = cedrus_ctx->engine_ctx;
 +	struct cedrus_enc_h264_state *state = &h264_ctx->state;
@@ -1490,7 +1519,7 @@ configure the V853 ISP, and accept pixman-compatible RGBA input.
 +	u8 header;
 +
 +	/* Syntax element: Annex-B start code. */
-+	cedrus_enc_h264_coded_u32(dev, 0x1);
++	cedrus_enc_h264_coded_u32(writer, 0x1);
 +
 +	if (job->frame_type == CEDRUS_ENC_H264_FRAME_TYPE_IDR)
 +		nalu_type = CENDRUS_ENC_H264_NALU_TYPE_SLICE_IDR;
@@ -1500,10 +1529,10 @@ configure the V853 ISP, and accept pixman-compatible RGBA input.
 +	header = cedrus_enc_h264_nalu_header(nalu_type, job->nal_ref_idc);
 +
 +	/* Syntax element: NALU header. */
-+	cedrus_enc_h264_coded_u8(dev, header);
++	cedrus_enc_h264_coded_u8(writer, header);
 +
 +	/* Syntax element: first_mb_in_slice. */
-+	cedrus_enc_h264_coded_ue(dev, 0);
++	cedrus_enc_h264_coded_ue(writer, 0);
 +
 +	/* Syntax element: slice_type. */
 +	if (job->frame_type == CEDRUS_ENC_H264_FRAME_TYPE_IDR ||
@@ -1512,64 +1541,64 @@ configure the V853 ISP, and accept pixman-compatible RGBA input.
 +	else
 +		slice_type = CEDRUS_ENC_H264_SLICE_TYPE_P;
 +
-+	cedrus_enc_h264_coded_ue(dev, slice_type);
++	cedrus_enc_h264_coded_ue(writer, slice_type);
 +
 +	/* Syntax element: pic_parameter_set_id. */
-+	cedrus_enc_h264_coded_ue(dev, job->pic_parameter_set_id);
++	cedrus_enc_h264_coded_ue(writer, job->pic_parameter_set_id);
 +
 +	/* Syntax element: frame_num. */
-+	cedrus_enc_h264_coded_append(dev, job->frame_num,
++	cedrus_enc_h264_coded_append(writer, job->frame_num,
 +				    h264_ctx->log2_max_frame_num);
 +
 +	if (job->frame_type == CEDRUS_ENC_H264_FRAME_TYPE_IDR) {
 +		/* Syntax element: idr_pic_id. */
-+		cedrus_enc_h264_coded_ue(dev, job->idr_pic_id);
++		cedrus_enc_h264_coded_ue(writer, job->idr_pic_id);
 +	}
 +
 +	if (h264_ctx->pic_order_cnt_type == 0) {
 +		/* Syntax element: pic_order_cnt_lsb. */
-+		cedrus_enc_h264_coded_append(dev, job->pic_order_cnt_lsb,
++		cedrus_enc_h264_coded_append(writer, job->pic_order_cnt_lsb,
 +					    h264_ctx->log2_max_pic_order_cnt_lsb);
 +	}
 +
 +	if (slice_type == CEDRUS_ENC_H264_SLICE_TYPE_P) {
 +		/* Syntax element: num_ref_idx_active_override_flag. */
-+		cedrus_enc_h264_coded_bit(dev, 0);
++		cedrus_enc_h264_coded_bit(writer, 0);
 +
 +		/* Syntax element: ref_pic_list_modification_flag_l0. */
-+		cedrus_enc_h264_coded_bit(dev, 0);
++		cedrus_enc_h264_coded_bit(writer, 0);
 +	}
 +
 +	/* XXX: only for pictures marked as reference. */
 +	if (job->frame_type == CEDRUS_ENC_H264_FRAME_TYPE_IDR) {
 +		/* Syntax element: no_output_of_prior_pics_flag. */
-+		cedrus_enc_h264_coded_bit(dev, 0);
++		cedrus_enc_h264_coded_bit(writer, 0);
 +
 +		/* Syntax element: long_term_reference_flag. */
-+		cedrus_enc_h264_coded_bit(dev, 0);
++		cedrus_enc_h264_coded_bit(writer, 0);
 +	} else {
 +		/* Syntax element: adaptive_ref_pic_marking_mode_flag. */
-+		cedrus_enc_h264_coded_bit(dev, 0);
++		cedrus_enc_h264_coded_bit(writer, 0);
 +	}
 +
 +	if (slice_type != CEDRUS_ENC_H264_SLICE_TYPE_I &&
 +	    job->entropy_coding_mode_flag) {
 +		/* Syntax element: cabac_init_idc. */
-+		cedrus_enc_h264_coded_ue(dev, job->cabac_init_idc);
++		cedrus_enc_h264_coded_ue(writer, job->cabac_init_idc);
 +	}
 +
 +	/* Syntax element: slice_qp_delta. */
-+	cedrus_enc_h264_coded_se(dev, job->qp - state->qp_init);
++	cedrus_enc_h264_coded_se(writer, job->qp - state->qp_init);
 +
 +	/* Syntax element: disable_deblocking_filter_idc. */
-+	cedrus_enc_h264_coded_ue(dev, job->disable_deblocking_filter_idc);
++	cedrus_enc_h264_coded_ue(writer, job->disable_deblocking_filter_idc);
 +
 +	if (job->disable_deblocking_filter_idc != 1) {
 +		/* Syntax element: slice_alpha_c0_offset_div2. */
-+		cedrus_enc_h264_coded_se(dev, job->slice_alpha_c0_offset_div2);
++		cedrus_enc_h264_coded_se(writer, job->slice_alpha_c0_offset_div2);
 +
 +		/* Syntax element: slice_beta_offset_div2. */
-+		cedrus_enc_h264_coded_se(dev, job->slice_beta_offset_div2);
++		cedrus_enc_h264_coded_se(writer, job->slice_beta_offset_div2);
 +	}
 +}
 +
@@ -1578,28 +1607,29 @@ configure the V853 ISP, and accept pixman-compatible RGBA input.
 +	struct cedrus_device *dev = ctx->proc->dev;
 +	struct cedrus_enc_h264_context *h264_ctx = ctx->engine_ctx;
 +	struct cedrus_enc_h264_state *state = &h264_ctx->state;
++	struct cedrus_header_writer writer = { .dev = dev };
 +	bool active = true;
 +
 +
 +
 +	/* Disable emulation-prevention 0x3 byte. */
-+	cedrus_enc_h264_coded_eptb(dev, 0);
++	cedrus_enc_h264_coded_eptb(&writer, 0);
 +
-+	while (active) {
++	while (active && !writer.error) {
 +		switch (state->step) {
 +		case CEDRUS_ENC_H264_STEP_START:
 +			state->step = CEDRUS_ENC_H264_STEP_SPS;
 +			break;
 +		case CEDRUS_ENC_H264_STEP_SPS:
-+			cedrus_enc_h264_job_configure_sps(ctx);
++			cedrus_enc_h264_job_configure_sps(ctx, &writer);
 +			state->step = CEDRUS_ENC_H264_STEP_PPS;
 +			break;
 +		case CEDRUS_ENC_H264_STEP_PPS:
-+			cedrus_enc_h264_job_configure_pps(ctx);
++			cedrus_enc_h264_job_configure_pps(ctx, &writer);
 +			state->step = CEDRUS_ENC_H264_STEP_SLICE;
 +			break;
 +		case CEDRUS_ENC_H264_STEP_SLICE:
-+			cedrus_enc_h264_job_configure_slice_header(ctx);
++			cedrus_enc_h264_job_configure_slice_header(ctx, &writer);
 +			active = false;
 +			break;
 +		}
@@ -1608,21 +1638,19 @@ configure the V853 ISP, and accept pixman-compatible RGBA input.
 +
 +
 +	/* Enable emulation-prevention 0x3 byte. */
-+	cedrus_enc_h264_coded_eptb(dev, 1);
++	cedrus_enc_h264_coded_eptb(&writer, 1);
 +
-+	/* Finish the final header put-bits operation before AVC start. */
-+	if (cedrus_enc_h264_is_e230(dev)) {
-+		cedrus_poll(dev, CEDRUS_E230_AVC_STATUS,
-+			    VE_ENC_AVC_STATUS_PUT_BITS_READY);
-+
++	/* Do not trigger encode if header generation or cache sync failed. */
++	if (!writer.error)
++		writer.error = cedrus_poll(dev, CEDRUS_VE_TOP_RESET,
++					   VE_RESET_CACHE_SYNC_IDLE |
++					   VE_RESET_SYNC_IDLE);
++	if (writer.error) {
++		/* The failed frame was never delivered. Restart at an IDR with SPS/PPS. */
++		state->step = CEDRUS_ENC_H264_STEP_START;
++		state->gop_index = 0;
 +	}
-+
-+	/* Wait for sync idle. */
-+	cedrus_poll(dev, CEDRUS_VE_TOP_RESET,
-+		    VE_RESET_CACHE_SYNC_IDLE |
-+		    VE_RESET_SYNC_IDLE);
-+
-+	return 0;
++	return writer.error;
 +}
 +
 +static int cedrus_enc_h264_job_configure(struct cedrus_context *cedrus_ctx)
@@ -1640,14 +1668,6 @@ configure the V853 ISP, and accept pixman-compatible RGBA input.
 +	dma_addr_t addr;
 +	u32 value;
 +	int ret;
-+
-+	/* V4L2 supplies seconds per frame; H.264 uses two ticks per frame.
-+	 * Reject zero and an unrepresentable doubled denominator.
-+	 */
-+	if (!cedrus_ctx->v4l2.timeperframe_coded.numerator ||
-+	    !cedrus_ctx->v4l2.timeperframe_coded.denominator ||
-+	    cedrus_ctx->v4l2.timeperframe_coded.denominator > U32_MAX / 2)
-+		return -EINVAL;
 +
 +	/* E230 defaults to reconstruction LBC mode 1. Its TOP parameters are
 +	 * programmed by CedarX before the AVC registers, including on the first

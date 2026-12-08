@@ -1,0 +1,248 @@
+#!/usr/bin/env python3
+"""Host-only AVC dashboard comparison. Reject incomparable runs, never touch devices."""
+import argparse
+import json
+import math
+import re
+import statistics
+import subprocess
+import sys
+from pathlib import Path
+from hashlib import sha256
+
+from fixture import FIXTURES, digest, frames, marker, write, luma
+
+MAX_STREAM = 32*1024*1024
+
+
+def require(condition, message):
+    if not condition:
+        raise ValueError(message)
+
+
+def command(*args):
+    result = subprocess.run(args, capture_output=True, timeout=120, check=True)
+    require(not result.stderr.strip(), result.stderr.decode(errors="replace"))
+    return result.stdout
+
+
+def nal_types(data):
+    require(data.startswith((b"\x00\x00\x01", b"\x00\x00\x00\x01")),
+            "not Annex B")
+    units = re.split(rb"\x00\x00\x00?\x01", data)[1:]
+    require(all(u and not u[0]&128 for u in units), "invalid NAL")
+    return [u[0]&31 for u in units]
+
+
+def quality(name, raw):
+    w, h, n, _ = FIXTURES[name]
+    ysize = w*h
+    fsize = ysize*3//2
+    require(len(raw) == n*fsize, "decoded byte count mismatch")
+    errors = []
+    # Identify the moving bar from independent top-row means. Overlapping marker
+    # windows are distinguished by their full row pattern, not just peak value.
+    templates = []
+    expected = list(frames(name))
+    for y, _, _ in expected:
+        templates.append([sum(y[r*w+x] for r in range(8, 24))/16 for x in range(w)])
+    for i, planes in enumerate(expected):
+        actual = raw[i*fsize:(i+1)*fsize]
+        row = [sum(actual[r*w+x] for r in range(8, 24))/16 for x in range(w)]
+        scores = [sum(abs(a-b) for a,b in zip(row,t)) for t in templates]
+        require(scores[i] < min(scores[:i]+scores[i+1:]), f"frame {i}: marker/order mismatch")
+        errors.append([sum(abs(a-b) for a,b in zip(actual[start:start+len(p)], p))/len(p)
+                       for start,p in zip((0,ysize,ysize+ysize//4), planes)])
+    return {"mean_mae": [statistics.mean(v) for v in zip(*errors)],
+            "worst_mae": [max(v) for v in zip(*errors)], "frame_mae": errors}
+
+
+def inspect(name, path):
+    w,h,n,fps = FIXTURES[name]
+    require(0 < path.stat().st_size <= MAX_STREAM, "invalid stream size")
+    data = path.read_bytes()
+    types = nal_types(data)
+    require({5,7,8} <= set(types), "missing SPS/PPS/IDR")
+    probe = json.loads(command("ffprobe","-v","error","-f","h264","-show_streams",
+                              "-show_packets","-show_frames","-of","json",str(path)))
+    streams = probe["streams"]
+    require(len(streams)==1 and streams[0]["codec_name"]=="h264", "not single AVC stream")
+    s = streams[0]
+    require(s["pix_fmt"]=="yuv420p" and (s["width"],s["height"])==(w,h),
+            "unexpected coded pixel format or dimensions")
+    # ffprobe interleaves packet/frame records when both requested.
+    records = probe.get("packets_and_frames", [])
+    packets = [r for r in records if r["type"]=="packet"] or probe.get("packets", [])
+    decoded = [r for r in records if r["type"]=="frame"] or probe.get("frames", [])
+    require(len(packets)==len(decoded)==n, "access unit or frame count mismatch")
+    offset = 0
+    all_idr = True
+    for p in packets:
+        pos,size = int(p["pos"]),int(p["size"])
+        require(pos==offset and size>0 and pos+size<=len(data), "incomplete packet coverage")
+        au = nal_types(data[pos:pos+size])
+        all_idr &= 5 in au and not any(t in au for t in (1,2,3,4,19,20,21))
+        offset += size
+    require(offset==len(data), "unparsed stream bytes")
+    require(all((f["width"],f["height"])==(w,h) for f in decoded), "frame dimension change")
+    all_idr &= all(f["key_frame"]==1 and f["pict_type"]=="I" for f in decoded)
+    raw = command("ffmpeg","-nostdin","-v","error","-xerror","-err_detect","explode",
+                  "-f","h264","-i",str(path),"-map","0:v:0","-fps_mode","passthrough",
+                  "-frames:v",str(n+1),"-pix_fmt","yuv420p","-f","rawvideo","-")
+    q = quality(name,raw)
+    return {"sha256":sha256(data).hexdigest(),"bytes":len(data),"frames":n,
+            "all_idr":bool(all_idr),"profile":s.get("profile"),"level":s.get("level"),
+            "color_range":s.get("color_range","unknown"),
+            "color_space":s.get("color_space","unknown"),
+            "color_primaries":s.get("color_primaries","unknown"),
+            "color_transfer":s.get("color_transfer","unknown"),
+            "signalled_fps":s.get("r_frame_rate"),"quality":q,
+            "ffmpeg":command("ffmpeg","-version").decode().splitlines()[0]}
+
+
+def metrics(path,n,size):
+    """Parse actual stderr from cedrus-smoke and x264-smoke without inventing data."""
+    setup = None
+    summary = None
+    latencies = []
+    unit = None
+    for line in path.read_text().splitlines():
+        kv = dict(re.findall(r"(\w+)=([^\s]+)",line))
+        if "setup_us" in kv or "setup_ms" in kv:
+            require(setup is None,"duplicate setup")
+            unit = "us" if "setup_us" in kv else "ms"
+            setup = int(kv["setup_"+unit])*(1000 if unit=="ms" else 1)
+        if "frame" in kv:
+            require(unit is not None and int(kv["frame"])==len(latencies),
+                    "invalid frame metric order")
+            latencies.append((int(kv["latency_"+unit])*(1000 if unit=="ms" else 1),
+                              int(kv["bytes"])))
+        if "status" in kv and "encoded_bytes" in kv:
+            require(summary is None,"duplicate summary")
+            summary = kv
+    require(summary is not None and summary["status"]=="unverified", "failed or missing summary")
+    require(setup is not None and len(latencies)==n and int(summary["frames"])==n,
+            "incomplete timing metrics")
+    require(int(summary["encoded_bytes"])==size==sum(b for _,b in latencies),
+            "metric byte count mismatch")
+    result = {"setup_us":setup,"frame_us":[t for t,_ in latencies],
+              "wall_us":int(summary["wall_"+unit])*(1000 if unit=="ms" else 1),
+              **{k:int(summary[k]) for k in ("user_us","sys_us","maxrss_kib")}}
+    require(all(v>=0 for k,v in result.items() if k!="frame_us")
+            and all(t>=0 and b>0 for t,b in latencies)
+            and result["wall_us"]>0 and result["maxrss_kib"]>0,
+            "invalid resource/timing values")
+    result["cpu_us"] = result["user_us"]+result["sys_us"]
+    result["frame_median_us"] = statistics.median(result["frame_us"])
+    result["frame_max_us"] = max(result["frame_us"])
+    result["timing_resolution_us"] = 1000 if unit=="ms" else 1
+    return result
+
+
+def load_run(directory):
+    meta = json.loads((directory/"run.json").read_text())
+    name = meta["fixture"]
+    w,h,n,fps = FIXTURES[name]
+    require(meta["source_sha256"]==digest(name), "canonical fixture hash mismatch")
+    require(meta["input_sha256"]==digest(name,meta["input_format"]), "input hash mismatch")
+    require(meta["fps"]==fps and meta["width"]==w and meta["height"]==h
+            and meta["frames"]==n,"workload mismatch")
+    require(meta["raw_output"] is True,"repaired output is not eligible")
+    require(meta["exit_code"]==0,"encoder failed")
+    require(meta["backend"] in ("hardware","software"),"unknown backend")
+    require(meta["input_format"] in ("nv12","yuv420p"),"unsupported input format")
+    require(meta["color_range"]=="limited","fixture is limited range")
+    require(meta["environment"] in ("stock","experimental","host"),"unknown environment")
+    for key in ("device","kernel","firmware","encoder_build","rate_control","settings",
+                "measurement_protocol","timing_boundary","setup_boundary","wall_boundary"):
+        require(isinstance(meta[key],str) and meta[key].strip(),f"missing {key}")
+    require(meta["gop"]==1 and meta["b_frames"]==0,"not configured all-IDR")
+    result = inspect(name,directory/"output.h264")
+    require(result["all_idr"],"not independently verified all-IDR")
+    require(result["color_range"] in ("unknown","tv"),"decoded range incompatible")
+    require(result["profile"]==meta["profile"],"signalled profile mismatch")
+    require(result["signalled_fps"]==f"{fps}/1","signalled frame rate mismatch")
+    require(meta["output_sha256"]==result["sha256"],"stream hash mismatch")
+    result["metrics"] = metrics(directory/"metrics.txt",n,result["bytes"])
+    # Observed memory, not process attribution: samples must be taken with the
+    # same protocol on an idle system, and may be unavailable on stock kernels.
+    for key in ("cma_free_before_kib","cma_free_min_kib","cma_free_after_kib",
+                "dma_before_kib","dma_peak_kib","dma_after_kib","irq_delta"):
+        value = meta.get(key)
+        require(value is None or (type(value) is int and value>=0),f"invalid {key}")
+    cma = [meta.get(k) for k in ("cma_free_before_kib","cma_free_min_kib","cma_free_after_kib")]
+    dma = [meta.get(k) for k in ("dma_before_kib","dma_peak_kib","dma_after_kib")]
+    if all(v is not None for v in cma):
+        require(cma[1]<=min(cma[0],cma[2]),"invalid CMA minimum")
+    if all(v is not None for v in dma):
+        require(dma[1]>=max(dma[0],dma[2]),"invalid DMA peak")
+    result["metadata"] = meta
+    return result
+
+
+def compare(a,b,thresholds,tolerance):
+    require(all(math.isfinite(v) and v>=0 for v in (*thresholds,tolerance)),
+            "invalid quality limits")
+    am,bm = a["metadata"],b["metadata"]
+    require({am["backend"],bm["backend"]}=={"software","hardware"},"need both backends")
+    for key in ("fixture","source_sha256","input_sha256","input_format","fps","width","height",
+                "frames","device","kernel","firmware","environment","color_range","profile",
+                "rate_control","gop","b_frames","measurement_protocol"):
+        require(am[key]==bm[key],f"incomparable {key}")
+    for key in ("profile","level","color_range","color_space","color_primaries","color_transfer",
+                "signalled_fps","ffmpeg"):
+        require(a[key]==b[key],f"incomparable bitstream {key}")
+    for run in (a,b):
+        require(all(v<=t for v,t in zip(run["quality"]["worst_mae"],thresholds)),
+                "decoded quality exceeds per-plane limit")
+    require(all(abs(x-y)<=tolerance for x,y in
+                zip(a["quality"]["mean_mae"],b["quality"]["mean_mae"])),
+            "mean decoded quality not matched")
+    require(am["environment"]!="host","host-only result is not target performance")
+    # Do not ratio heterogeneous timing boundaries or unknown kernel memory.
+    comparable = ["bytes","cpu_us","maxrss_kib"]
+    for field,boundary in (("setup_us","setup_boundary"),("wall_us","wall_boundary"),
+                           ("frame_median_us","timing_boundary"),("frame_max_us","timing_boundary")):
+        if am[boundary]==bm[boundary]:
+            comparable.append(field)
+    for key in ("cma_free_before_kib","cma_free_min_kib","cma_free_after_kib",
+                "dma_before_kib","dma_peak_kib","dma_after_kib","irq_delta"):
+        if am.get(key) is None or bm.get(key) is None:
+            raise ValueError(f"missing resource evidence: {key}")
+    return {"status":"matched_target_comparison","comparable_metrics":comparable,
+            "quality_limits":thresholds,"quality_tolerance":tolerance,"runs":[a,b]}
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    sub = p.add_subparsers(dest="cmd",required=True)
+    f = sub.add_parser("fixture")
+    f.add_argument("name",choices=FIXTURES)
+    f.add_argument("format",choices=("nv12","yuv420p"))
+    f.add_argument("output",type=Path)
+    i = sub.add_parser("inspect")
+    i.add_argument("name",choices=FIXTURES)
+    i.add_argument("stream",type=Path)
+    c = sub.add_parser("compare")
+    c.add_argument("a",type=Path)
+    c.add_argument("b",type=Path)
+    c.add_argument("--max-mae",type=float,nargs=3,required=True,metavar=("Y","U","V"))
+    c.add_argument("--quality-tolerance",type=float,required=True)
+    args = p.parse_args()
+    if args.cmd=="fixture":
+        write(args.name,args.format,args.output)
+        result = {"sha256":digest(args.name,args.format),"source_sha256":digest(args.name),
+                  "fixture":args.name,"format":args.format,"geometry":FIXTURES[args.name]}
+    elif args.cmd=="inspect":
+        result = inspect(args.name,args.stream)
+    else:
+        result = compare(load_run(args.a),load_run(args.b),args.max_mae,args.quality_tolerance)
+    print(json.dumps(result,indent=2,allow_nan=False))
+
+
+if __name__=="__main__":
+    try:
+        main()
+    except (ValueError,KeyError,OSError,TypeError,subprocess.SubprocessError) as exc:
+        print(f"rejected: {exc}",file=sys.stderr)
+        sys.exit(2)

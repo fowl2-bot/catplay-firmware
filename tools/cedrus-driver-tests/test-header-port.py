@@ -85,10 +85,27 @@ static u32 cedrus_read(struct cedrus_device *d, u32 reg)
 STUBS = r"""
 enum { CEDRUS_ENC_H264_STEP_START, CEDRUS_ENC_H264_STEP_SPS,
        CEDRUS_ENC_H264_STEP_PPS, CEDRUS_ENC_H264_STEP_SLICE };
-struct cedrus_enc_h264_state { int step, gop_index; };
-struct cedrus_enc_h264_context { struct cedrus_enc_h264_state state; };
+struct cedrus_enc_h264_state { int step, gop_index, qp_init; };
+struct cedrus_enc_h264_context {
+    struct cedrus_enc_h264_state state;
+    bool transform_8x8;
+};
+struct cedrus_enc_h264_job {
+    int pic_parameter_set_id, seq_parameter_set_id, entropy_coding_mode_flag;
+    int chroma_qp_index_offset;
+};
+#define CENDRUS_ENC_H264_NALU_TYPE_PPS 8
+static u8 cedrus_enc_h264_nalu_header(u8 type, u8 ref_idc)
+{
+    return (ref_idc << 5) | type;
+}
+static bool cedrus_enc_h264_is_e230(struct cedrus_device *dev)
+{
+    (void)dev;
+    return true;
+}
 struct proc { struct cedrus_device *dev; };
-struct cedrus_context { struct proc *proc; void *engine_ctx; };
+struct cedrus_context { struct proc *proc; void *engine_ctx; void *engine_job; };
 static void cedrus_enc_h264_job_configure_sps(struct cedrus_context *ctx,
                                                struct cedrus_header_writer *w)
 {
@@ -96,12 +113,6 @@ static void cedrus_enc_h264_job_configure_sps(struct cedrus_context *ctx,
     cedrus_enc_h264_coded_u8(w, 0x67);
     cedrus_enc_h264_coded_bit(w, 1);
     cedrus_enc_h264_coded_align(w);
-}
-static void cedrus_enc_h264_job_configure_pps(struct cedrus_context *ctx,
-                                               struct cedrus_header_writer *w)
-{
-    (void)ctx;
-    cedrus_enc_h264_coded_u8(w, 0x68);
 }
 static void cedrus_enc_h264_job_configure_slice_header(struct cedrus_context *ctx,
                                                struct cedrus_header_writer *w)
@@ -116,11 +127,12 @@ int main(void)
 {
     struct cedrus_device d = {0};
     struct proc proc = { .dev = &d };
-    struct cedrus_enc_h264_context h = {0};
-    struct cedrus_context ctx = { .proc = &proc, .engine_ctx = &h };
+    struct cedrus_enc_h264_context h = { .state = { .qp_init = 26 } };
+    struct cedrus_enc_h264_job job = {0};
+    struct cedrus_context ctx = { .proc = &proc, .engine_ctx = &h, .engine_job = &job };
     h.state.gop_index = 4;
     assert(cedrus_enc_h264_job_configure_headers(&ctx) == 0);
-    assert(d.bits == 32 && !d.busy && d.param == 0);
+    assert(d.bits == 88 && !d.busy && d.param == 0);
     assert(h.state.step == CEDRUS_ENC_H264_STEP_SLICE);
     int polls = d.polls;
     /* Fail each individual wait, including the final cache-sync wait. */
@@ -147,7 +159,9 @@ class HeaderPortTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)
             src = path / "test.c"
-            src.write_text(MOCK + helpers + STUBS + code[start:end] + MAIN)
+            pps_start = code.index("static void cedrus_enc_h264_job_configure_pps")
+            pps_end = code.index("static void\ncedrus_enc_h264_job_configure_slice_header", pps_start)
+            src.write_text(MOCK + helpers + STUBS + code[pps_start:pps_end] + code[start:end] + MAIN)
             subprocess.run(["cc", "-std=gnu11", "-Wall", "-Wextra", "-Werror",
                             "-Wno-unused-function", str(src), "-o", str(path/"test")], check=True)
             subprocess.run([str(path/"test")], check=True)

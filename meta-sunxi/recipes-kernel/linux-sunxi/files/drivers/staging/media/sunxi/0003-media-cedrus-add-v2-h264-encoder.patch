@@ -1494,7 +1494,7 @@ configure the V853 ISP, and accept pixman-compatible RGBA input.
 +
 +	/* Syntax element: redundant_pic_cnt_present_flag. */
 +	cedrus_enc_h264_coded_bit(writer, 0);
-+	if (cedrus_enc_h264_is_e230(dev) && h264_ctx->transform_8x8) {
++	if (cedrus_enc_h264_is_e230(writer->dev) && h264_ctx->transform_8x8) {
 +		/* High Profile PPS extension. */
 +		cedrus_enc_h264_coded_bit(writer, 1); /* transform_8x8_mode_flag */
 +		cedrus_enc_h264_coded_bit(writer, 0); /* pic_scaling_matrix_present_flag */

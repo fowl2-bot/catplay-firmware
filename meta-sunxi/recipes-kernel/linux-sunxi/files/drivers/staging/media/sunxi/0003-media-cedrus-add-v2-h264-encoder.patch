@@ -363,7 +363,7 @@ configure the V853 ISP, and accept pixman-compatible RGBA input.
  {
 --- a/drivers/staging/media/sunxi/cedrus/cedrus_enc_h264_v2.c
 +++ b/drivers/staging/media/sunxi/cedrus/cedrus_enc_h264_v2.c
-@@ -0,0 +1,1934 @@
+@@ -0,0 +1,1942 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Cedrus Video Engine Driver
@@ -1373,11 +1373,11 @@ configure the V853 ISP, and accept pixman-compatible RGBA input.
 +	cedrus_enc_h264_coded_bit(dev, 1);
 +
 +	/* Syntax element: num_units_in_tick. */
-+	cedrus_enc_h264_coded_u32(dev, timeperframe->denominator);
++	cedrus_enc_h264_coded_u32(dev, timeperframe->numerator);
 +
 +	/* A frame requires two ticks in H.264. */
 +	/* Syntax element: time_scale. */
-+	cedrus_enc_h264_coded_u32(dev, timeperframe->numerator * 2);
++	cedrus_enc_h264_coded_u32(dev, timeperframe->denominator * 2);
 +
 +	/* Syntax element: fixed_frame_rate_flag. */
 +	cedrus_enc_h264_coded_bit(dev, 1);
@@ -1640,6 +1640,14 @@ configure the V853 ISP, and accept pixman-compatible RGBA input.
 +	dma_addr_t addr;
 +	u32 value;
 +	int ret;
++
++	/* V4L2 supplies seconds per frame; H.264 uses two ticks per frame.
++	 * Reject zero and an unrepresentable doubled denominator.
++	 */
++	if (!cedrus_ctx->v4l2.timeperframe_coded.numerator ||
++	    !cedrus_ctx->v4l2.timeperframe_coded.denominator ||
++	    cedrus_ctx->v4l2.timeperframe_coded.denominator > U32_MAX / 2)
++		return -EINVAL;
 +
 +	/* E230 defaults to reconstruction LBC mode 1. Its TOP parameters are
 +	 * programmed by CedarX before the AVC registers, including on the first

@@ -3,6 +3,22 @@
 static int cedrus_started;
 static int cedrus_done;
 
+/* Even if SIGKILL cannot stop a task blocked in kernel I/O, never resume
+ * commands after losing supervision. Physical recovery is required. */
+static void cedrus_fail_stop(int fd, long child)
+{
+    if (child > 0) {
+        syscall3(37, -child, 9, 0); /* kill isolated process group */
+        syscall3(37, child, 9, 0);  /* also cover pre-setsid child */
+    }
+    write_text(fd, "ENCODE_END recovery_required\n");
+    for (;;) {
+        int status;
+        syscall5(114, -1, (long)&status, 1, 0, 0);
+        sys_sleep_ms(100);
+    }
+}
+
 static int cedrus_command(int fd, const char *cmd)
 {
     if (c_streq(cmd, "ENCODE")) {
@@ -14,6 +30,10 @@ static int cedrus_command(int fd, const char *cmd)
         write_text(fd, "ENCODE_BEGIN\n");
         long child = syscall1(2, 0); /* ARM EABI fork */
         if (child == 0) {
+            if (syscall1(66, 0) < 0) { /* setsid: private process group */
+                syscall1(1, 126);
+                for (;;) {}
+            }
             char *argv[] = {"/cedrus-runner", 0};
             char *env[] = {0};
             syscall3(11, (long)argv[0], (long)argv, (long)env);
@@ -31,7 +51,12 @@ static int cedrus_command(int fd, const char *cmd)
                 sys_sleep_ms(100);
             }
         }
-        if (cedrus_done && status == 0)
+        if (child > 0 && !cedrus_done)
+            cedrus_fail_stop(fd, child);
+        /* Encoded wait status: low byte zero is normal exit, high byte
+         * zero is success. Any signal or nonzero exit fails. */
+        if (cedrus_done && (status & 0xff) == 0 &&
+            ((status >> 8) & 0xff) == 0)
             write_text(fd, "ENCODE_END unverified\n");
         else
             write_text(fd, "ENCODE_END failed_no_retry\n");
@@ -42,19 +67,22 @@ static int cedrus_command(int fd, const char *cmd)
     const char *path = cmd[2] == 'C' ? "/capture.h264" :
                        cmd[2] == 'M' ? "/metrics.txt" :
                        cmd[2] == 'T' ? "/trace.txt" : 0;
+    unsigned long limit = cmd[2] == 'T' ? 65536UL : 1048576UL;
     unsigned long offset = 0;
     const char *p = cmd+4;
     if (!path || !cedrus_done || !*p) goto bad;
     while (*p) {
-        if (*p < '0' || *p > '9' || offset > 1048576UL/10) goto bad;
-        offset = offset*10 + (*p++ - '0');
+        if (*p < '0' || *p > '9') goto bad;
+        unsigned long digit = (unsigned long)(*p++ - '0');
+        if (offset > (limit - digit)/10) goto bad;
+        offset = offset*10 + digit;
     }
-    if (offset > 1048576UL) goto bad;
+    if (offset == limit) { write_text(fd, "EOF\n"); return 1; }
     long in = sys_open(path, O_RDONLY, 0);
     if (in < 0) goto bad;
     unsigned char buf[256];
     long n = syscall3(19, in, offset, 0) == (long)offset ?
-             sys_read((int)in, buf, sizeof(buf)) : -1;
+             sys_read((int)in, buf, limit-offset < sizeof(buf) ? limit-offset : sizeof(buf)) : -1;
     sys_close((int)in);
     if (n < 0) goto bad;
     if (!n) {

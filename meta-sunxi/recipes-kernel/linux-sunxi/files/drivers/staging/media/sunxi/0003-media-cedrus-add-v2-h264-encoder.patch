@@ -363,7 +363,7 @@ configure the V853 ISP, and accept pixman-compatible RGBA input.
  {
 --- a/drivers/staging/media/sunxi/cedrus/cedrus_enc_h264_v2.c
 +++ b/drivers/staging/media/sunxi/cedrus/cedrus_enc_h264_v2.c
-@@ -0,0 +1,1998 @@
+@@ -0,0 +1,2004 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Cedrus Video Engine Driver
@@ -1886,7 +1886,13 @@ configure the V853 ISP, and accept pixman-compatible RGBA input.
 +
 +	cedrus_write(dev, CEDRUS_E230_AVC_PARAM_0, value);
 +
-+	stride_mbs_div_48 = DIV_ROUND_UP(pix_format->bytesperline / 16, 48);
++	/* Stock V851SE V2 initializer uses encoded width in groups of 4 MBs,
++	 * then groups of 48. Do not feed the packed input byte stride here.
++	 */
++	if (cedrus_enc_h264_is_e230(dev))
++		stride_mbs_div_48 = DIV_ROUND_UP(DIV_ROUND_UP(h264_ctx->width_mbs, 4), 48);
++	else
++		stride_mbs_div_48 = DIV_ROUND_UP(pix_format->bytesperline / 16, 48);
 +
 +	value = VE_ENC_AVC_PARA1_QP_CHROMA_OFFSET0(job->chroma_qp_index_offset) |
 +		VE_ENC_AVC_PARA1_STRIDE_MBS_DIV_48(stride_mbs_div_48) |

@@ -179,6 +179,7 @@ def audit(log, fmt, width, height, metrics=None):
                   "isp_stride_mbs": stride//step,
                   "avc_stride_div48_source": (stride//16+47)//48,
                   "avc_stride_div48_pixel_candidate": (stride//step+47)//48,
+                  "avc_para1_vendor_initial_candidate": (width+3071)//3072,
                   "raw_bytes": raw_size, "coded_bytes": coded.size,
                   "status": "incomplete"}
         if len(j) == 4 and "error" in j[3]:

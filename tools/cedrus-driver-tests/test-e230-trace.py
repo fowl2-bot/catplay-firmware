@@ -67,7 +67,8 @@ class TestTrace(unittest.TestCase):
         r=self.audit(job(stride=3200),fmt="rgba")
         j=r["jobs"][0]
         self.assertEqual((j["raw_bytes"], j["isp_stride_mbs"], j["avc_stride_div48_source"],
-                          j["avc_stride_div48_pixel_candidate"]),(1536000,50,5,2))
+                          j["avc_stride_div48_pixel_candidate"],
+                          j["avc_para1_vendor_initial_candidate"]),(1536000,50,5,2,1))
         self.assertEqual(r["result"],"trace-consistent")
 
     def test_bad_geometry(self):

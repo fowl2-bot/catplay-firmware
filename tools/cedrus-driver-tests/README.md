@@ -67,3 +67,44 @@ present. Source SHA256 f30adba295a282975d86afab9c4c7e650b9381df4d646e9be09260f39
 Host header-port regressions also pass. Not a production Clang/LTO kernel
 build, boot, or hardware verification. Keep #835 open until raw bitstreams
 pass the capture-index and decode gates.
+
+## Offline trace correlation (#864, #835)
+
+Run the host-only audit against the complete, ordered log of one encoder
+context and one allocation lifetime. No hardware access, register writes,
+booting, or firmware builds are involved.
+
+    python3 tools/cedrus-driver-tests/audit-e230-trace.py trace.log \\
+      --format nv12 --width 320 --height 240 --metrics metrics.log
+    python3 tools/cedrus-driver-tests/test-e230-trace.py
+
+The trace reader consumes the exact #459 E230 debug fields, rejects
+interleaved or missing records, and correlates completion bit lengths with
+DQBUF packet size and capture index when the supplied metrics have the
+archived stress-harness format. It checks intended raw, coded, MB, MV,
+deblock, aux, coefficient and immediately preceding reference allocations
+for half-open interval overlap, 256-byte address-unit representability,
+auxiliary offsets, and stable capture index identity. IOMMU page faults
+are associated only with an active trace job; addresses at a known end
+are reported separately from those within a known interval. Preserve raw
+logs locally; DMA addresses are sensitive diagnostic information.
+
+For a 3200-byte RGBA stride at width 800, the existing source's AVC
+stride field evaluates to ceil((3200/16)/48) = 5. The ISP stride uses
+3200/64 = 50 macroblocks; the corresponding pixel-based AVC candidate
+is ceil(50/48) = 2, the same as 800-byte NV12. The audit reports both
+values but does not establish the hardware field's unit or change it.
+
+Exit 0 means the logged subset is internally consistent, not that the
+hardware wrote to those addresses or that the capture decodes correctly.
+Exit 1 flags inconsistent or incomplete traces, failed headers, IOMMU
+faults or metrics mismatches; exit 2 rejects malformed input. The input
+format and dimensions must be explicit. The raw interval is derived
+from format/stride/height, not a measured IOMMU mapping length. The
+reference check assumes the previous completed picture, not arbitrary
+reference histories. Unlogged allocations (legacy reconstruction,
+subpixel, hidden hardware ranges) and actual register readback are not
+proved. Fault reports are hypotheses about intended address extents;
+page-granularity faults and missing trace records limit attribution.
+Run the independent bitstream verifier separately. The 18 synthetic
+regression cases are not live hardware evidence.

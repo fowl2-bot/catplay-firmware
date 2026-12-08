@@ -59,8 +59,11 @@ color-sharing
 d3de50fe05047b9c99281cbb6e2adc3b4a408d281e6590e6e2074bc2ab357161.
 The archived cleanup paths were exercised only on successful runs;
 review teardown on errors before any further device execution.
-The duplicate USERPTR and DMABUF raw captures are represented by the
-canonical RGBA hex plus their independent hash/metrics files.
+All four small raw synthetic captures are stored as actual .h264 files,
+with their independently recorded raw SHA-256 sidecars. Run
+`(cd evidence && sha256sum -c *.sha256)` to verify every archived file.
+The verifier additionally checks each capture against its original pinned
+digest before packet parsing.
 
 ## Outstanding
 

@@ -29,14 +29,19 @@ def require(ok, reason):
     if not ok:
         raise ValueError(reason)
 
+def read_verified(name, pinned=None):
+    data = (ROOT / name).read_bytes()
+    fields = (ROOT / (name + ".sha256")).read_text().split()
+    require(len(fields) == 2 and fields[1] == name, f"{name} sidecar target")
+    digest = hashlib.sha256(data).hexdigest()
+    require(digest == fields[0], f"{name} sidecar hash")
+    if pinned is not None:
+        require(digest == pinned, f"{name} pinned capture hash")
+    return data
+
 def read_capture(name):
-    # The identical RGBA/USERPTR/DMABUF captures use a single stored hex file.
-    canonical = name if name == "nv12" else "rgba"
-    raw = bytes.fromhex((ROOT / f"{canonical}.h264.hex").read_text())
-    require(hashlib.sha256(raw).hexdigest() == HASHES[name], f"{name} capture hash")
-    metrics = (ROOT / f"{name}.metrics").read_text()
-    require(hashlib.sha256(metrics.encode()).hexdigest() ==
-            (ROOT / f"{name}.metrics.sha256").read_text().split()[0], "metrics hash")
+    raw = read_verified(f"{name}.h264", HASHES[name])
+    metrics = read_verified(f"{name}.metrics").decode()
     require(re.search(r"^headers=([0-9a-f]+)$", metrics, re.M)[1] == HEADERS.hex(),
             "software header readback")
     rows = re.findall(r"^frame=(\d+) latency_ms=(\d+) bytes=(\d+) flags=(0x[0-9a-f]+)(?: capture_index=(\d+))?$",
@@ -100,8 +105,7 @@ def main():
     p.add_argument("--decode", action="store_true", help="run FFmpeg independent pixel check")
     args = p.parse_args()
     for name in ("color.c", "color-sharing.c"):
-        require(hashlib.sha256((ROOT / name).read_bytes()).hexdigest() ==
-                (ROOT / f"{name}.sha256").read_text().split()[0], "source hash")
+        read_verified(name)
     streams = {}
     for name in HASHES:
         streams[name], bad = read_capture(name)

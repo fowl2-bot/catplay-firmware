@@ -363,7 +363,7 @@ configure the V853 ISP, and accept pixman-compatible RGBA input.
  {
 --- a/drivers/staging/media/sunxi/cedrus/cedrus_enc_h264_v2.c
 +++ b/drivers/staging/media/sunxi/cedrus/cedrus_enc_h264_v2.c
-@@ -0,0 +1,1962 @@
+@@ -0,0 +1,1998 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Cedrus Video Engine Driver
@@ -1711,6 +1711,24 @@ configure the V853 ISP, and accept pixman-compatible RGBA input.
 +	cedrus_job_buffer_coded_dma(cedrus_ctx, &addr, &size);
 +
 +	if (cedrus_enc_h264_is_e230(dev)) {
++		dma_addr_t luma, chroma;
++
++		cedrus_job_buffer_picture_dma(cedrus_ctx, &luma, &chroma);
++		dev_dbg(dev->dev,
++			"e230 dma pic=%u cap=%u coded=%pad size=%u y=%pad c=%pad stride=%u height=%u\n",
++			cedrus_ctx->job.buffer_picture->vb2_buf.index,
++			cedrus_ctx->job.buffer_coded->vb2_buf.index,
++			&addr, size, &luma, &chroma,
++			pix_format->bytesperline, pix_format->height);
++		dev_dbg(dev->dev,
++			"e230 dma cap=%u mb=%pad/%u mv=%pad/%u deblock=%pad/%u\n",
++			cedrus_ctx->job.buffer_coded->vb2_buf.index,
++			&h264_ctx->mb_info_dma, h264_ctx->mb_info_size,
++			&h264_ctx->mv_info_dma, h264_ctx->mv_info_size,
++			&h264_ctx->e230_deblock_dma, h264_ctx->e230_deblock_size);
++	}
++
++	if (cedrus_enc_h264_is_e230(dev)) {
 +		cedrus_write(dev, CEDRUS_E230_AVC_STREAM_START_ADDR, addr >> 8);
 +		cedrus_write(dev, CEDRUS_E230_AVC_STREAM_END_ADDR,
 +			     (addr + size - 1) >> 8);
@@ -1781,6 +1799,15 @@ configure the V853 ISP, and accept pixman-compatible RGBA input.
 +			ref_lbc = h264_ctx->e230_lbc_last_dma;
 +			ref_3d_coef = h264_ctx->e230_3d_coef_last_dma;
 +		}
++
++		dev_dbg(dev->dev,
++			"e230 dma cap=%u aux=%pad/%u qdata=%pad qinfo=%pad lbc=%pad coef=%pad/%u refqdata=%pad refqinfo=%pad reflbc=%pad refcoef=%pad\n",
++			cedrus_ctx->job.buffer_coded->vb2_buf.index,
++			&h264_buffer->e230_aux_dma, h264_buffer->e230_aux_size,
++			&h264_buffer->e230_qsub_data_dma,
++			&h264_buffer->e230_qsub_info_dma, &h264_buffer->e230_lbc_dma,
++			&h264_buffer->e230_3d_coef_dma, h264_buffer->e230_3d_coef_size,
++			&ref_qsub_data, &ref_qsub_info, &ref_lbc, &ref_3d_coef);
 +
 +		cedrus_enc_h264_e230_write(dev,
 +			CEDRUS_E230_AVC_PORT_FORE_3D_COEF_IN, ref_3d_coef);
@@ -1944,8 +1971,14 @@ configure the V853 ISP, and accept pixman-compatible RGBA input.
 +
 +		/* E230 writes the slice header after all AVC parameters. */
 +		ret = cedrus_enc_h264_job_configure_headers(cedrus_ctx);
-+		if (ret)
++		if (ret) {
++			dev_dbg(dev->dev, "e230 header cap=%u error=%d\n",
++				cedrus_ctx->job.buffer_coded->vb2_buf.index, ret);
 +			return ret;
++		}
++		dev_dbg(dev->dev, "e230 header cap=%u bits=%u\n",
++			cedrus_ctx->job.buffer_coded->vb2_buf.index,
++			cedrus_read(dev, CEDRUS_E230_AVC_STREAM_BIT_LENGTH));
 +	}
 +
 +	return 0;
@@ -1997,6 +2030,9 @@ configure the V853 ISP, and accept pixman-compatible RGBA input.
 +			h264_buffer->e230_3d_coef_dma;
 +	}
 +	length = cedrus_read(dev, CEDRUS_E230_AVC_STREAM_BIT_LENGTH);
++	if (cedrus_enc_h264_is_e230(dev))
++		dev_dbg(dev->dev, "e230 done cap=%u bits=%u size=%lu\n",
++			vb2_buffer->index, length, vb2_plane_size(vb2_buffer, 0));
 +
 +	WARN_ON(length % 8);
 +	length /= 8;

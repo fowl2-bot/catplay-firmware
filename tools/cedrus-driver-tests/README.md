@@ -29,3 +29,41 @@ When instrumentation is available, record poll results and stream-bit
 length after SPS/PPS/slice and completion, with no CPU access to a
 device-owned buffer. Do not substitute headers for a passing capture.
 No speculative register or DMA changes in this patch.
+
+## E230 DMA trace (#835)
+
+An instrumented kernel built with CONFIG_DYNAMIC_DEBUG=y exposes six
+dev_dbg callsites in cedrus_enc_h264_v2.c. Disabled by default.
+For a separately approved, bounded RAM-only run on the identified kernel,
+enable only the E230 trace format prefix through the dynamic-debug control
+file (usually /sys/kernel/debug/dynamic_debug/control, alternatively
+/proc/dynamic_debug/control):
+
+    echo 'file cedrus_enc_h264_v2.c format "e230 " +p' > "$control"
+
+Capture the kernel log during a single encoder context's short NV12 test;
+disable the same callsites with -p immediately afterward (including error
+paths). Do not enable globally or publish raw DMA addresses outside the
+trusted diagnostic environment. Do not benchmark with tracing enabled.
+
+Correlate pic/cap indices with DQBUF records and the raw captured bytes.
+Compare coded [base, base+size) with the active MB, MV, deblock, aux and
+coefficient allocation ranges. Check qdata/qinfo/lbc lie in aux and
+reference addresses refer to still-live buffers; adjacent ranges are not
+overlaps. The trace records DMA addresses supplied to the programming
+path, not hardware readback: E230 stream and auxiliary address registers
+use 256-byte units. Check alignment and expected address encoding.
+Compare header bits (after successful header-port/cache sync) and done
+bits against packet length; header errors must not trigger a frame.
+No additional MMIO writes, DMA-owned memory reads, or new address
+assumptions are introduced. The extra bit-length read is opt-in through
+dynamic debug and does not establish actual DMA write destinations.
+
+Tested on jLap against the pinned Linux 7.2.13 archive plus the four
+Cedrus patches (one existing patch-4 hunk required byte-exact context
+application). ARM GCC 15.2, sunxi_defconfig with IOMMU_SUPPORT and
+DYNAMIC_DEBUG enabled; encoder object compiled and all six format strings
+present. Source SHA256 f30adba295a282975d86afab9c4c7e650b9381df4d646e9be09260f39563ea94.
+Host header-port regressions also pass. Not a production Clang/LTO kernel
+build, boot, or hardware verification. Keep #835 open until raw bitstreams
+pass the capture-index and decode gates.

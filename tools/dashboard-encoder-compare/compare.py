@@ -145,7 +145,16 @@ def metrics(path,n,size):
     latencies = []
     unit = None
     for line in path.read_text().splitlines():
-        kv = dict(re.findall(r"(\w+)=([^\s]+)",line))
+        pairs = re.findall(r"(\w+)=([^\s]+)",line)
+        kv = dict(pairs)
+        timing_keys = {"setup_us", "setup_ms", "latency_us", "latency_ms",
+                       "wall_us", "wall_ms"}
+        timing_pairs = [k for k, _ in pairs if k in timing_keys]
+        require(len(timing_pairs) == len(set(timing_pairs)),
+                "duplicate timing metric")
+        units = {k.rsplit("_", 1)[1] for k in timing_pairs}
+        require(len(units) <= 1 and (unit is None or not units or unit in units),
+                "mixed timing units")
         if "setup_us" in kv or "setup_ms" in kv:
             require(setup is None,"duplicate setup")
             unit = "us" if "setup_us" in kv else "ms"

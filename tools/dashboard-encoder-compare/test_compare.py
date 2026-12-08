@@ -55,6 +55,20 @@ class Tests(unittest.TestCase):
             m=c.metrics(p,2,30)
             self.assertEqual(m["frame_us"],[1000,2000])
             self.assertEqual(m["cpu_us"],5000)
+            us = text.replace("setup_ms=3","setup_us=3000").replace(
+                "latency_ms=1","latency_us=1000").replace(
+                "latency_ms=2","latency_us=2000").replace("wall_ms=9","wall_us=9000")
+            p.write_text(us)
+            self.assertEqual(c.metrics(p,2,30),dict(m,timing_resolution_us=1))
+            for bad in (text.replace("setup_ms=3","setup_ms=3 setup_us=3"),
+                        text.replace("latency_ms=1","latency_ms=1 latency_us=1"),
+                        text.replace("wall_ms=9","wall_ms=9 wall_us=9"),
+                        text.replace("latency_ms=1","latency_us=1000"),
+                        text.replace("wall_ms=9","wall_us=9000"),
+                        text.replace("latency_ms=1","latency_ms=1 latency_ms=2")):
+                p.write_text(bad)
+                with self.assertRaisesRegex(ValueError,"mixed timing units|duplicate timing metric"):
+                    c.metrics(p,2,30)
             for bad in (text.replace("unverified","failed"),
                         text.replace("frame=1","frame=0"),
                         text.replace("encoded_bytes=30","encoded_bytes=29")):

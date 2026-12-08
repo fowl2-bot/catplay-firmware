@@ -10,7 +10,7 @@ import sys
 from pathlib import Path
 from hashlib import sha256
 
-from fixture import FIXTURES, digest, frames, marker, write, luma
+from fixture import FIXTURES, digest, frames, write
 
 MAX_STREAM = 32*1024*1024
 
@@ -21,8 +21,9 @@ def require(condition, message):
 
 
 def command(*args):
-    result = subprocess.run(args, capture_output=True, timeout=120, check=True)
-    require(not result.stderr.strip(), result.stderr.decode(errors="replace"))
+    result = subprocess.run(args, capture_output=True, timeout=120)
+    require(result.returncode == 0 and not result.stderr.strip(),
+            f"{args[0]} exited {result.returncode}: {result.stderr.decode(errors='replace')}")
     return result.stdout
 
 
@@ -96,7 +97,7 @@ def inspect(name, path):
             "color_space":s.get("color_space","unknown"),
             "color_primaries":s.get("color_primaries","unknown"),
             "color_transfer":s.get("color_transfer","unknown"),
-            "signalled_fps":s.get("r_frame_rate"),"quality":q,
+            "probed_fps":s.get("r_frame_rate"),"quality":q,
             "ffmpeg":command("ffmpeg","-version").decode().splitlines()[0]}
 
 
@@ -161,9 +162,16 @@ def load_run(directory):
     require(result["all_idr"],"not independently verified all-IDR")
     require(result["color_range"] in ("unknown","tv"),"decoded range incompatible")
     require(result["profile"]==meta["profile"],"signalled profile mismatch")
-    require(result["signalled_fps"]==f"{fps}/1","signalled frame rate mismatch")
+    require(result["probed_fps"]==f"{fps}/1","probed frame rate mismatch")
     require(meta["output_sha256"]==result["sha256"],"stream hash mismatch")
-    result["metrics"] = metrics(directory/"metrics.txt",n,result["bytes"])
+    metric_path = directory/"metrics.txt"
+    require(meta["metrics_sha256"]==sha256(metric_path.read_bytes()).hexdigest(), "metrics hash mismatch")
+    result["metrics"] = metrics(metric_path,n,result["bytes"])
+    # The original harnesses have deliberately different frame timing boundaries.
+    legacy_boundary = ("submit_to_capture_dequeue" if result["metrics"]["timing_resolution_us"] == 1000
+                       else "x264_encode_call")
+    if meta["measurement_protocol"] == "legacy-smoke-v1":
+        require(meta["timing_boundary"] == legacy_boundary, "incorrect legacy timing boundary")
     # Observed memory, not process attribution: samples must be taken with the
     # same protocol on an idle system, and may be unavailable on stock kernels.
     for key in ("cma_free_before_kib","cma_free_min_kib","cma_free_after_kib",
@@ -190,8 +198,10 @@ def compare(a,b,thresholds,tolerance):
                 "rate_control","gop","b_frames","measurement_protocol"):
         require(am[key]==bm[key],f"incomparable {key}")
     for key in ("profile","level","color_range","color_space","color_primaries","color_transfer",
-                "signalled_fps","ffmpeg"):
+                "probed_fps","ffmpeg"):
         require(a[key]==b[key],f"incomparable bitstream {key}")
+    caps = (12,8,8) if am["fixture"]=="smoke" else (8,8,8)
+    require(all(t<=cap for t,cap in zip(thresholds,caps)), "quality limits exceed fixture safety gate")
     for run in (a,b):
         require(all(v<=t for v,t in zip(run["quality"]["worst_mae"],thresholds)),
                 "decoded quality exceeds per-plane limit")
@@ -209,7 +219,19 @@ def compare(a,b,thresholds,tolerance):
                 "dma_before_kib","dma_peak_kib","dma_after_kib","irq_delta"):
         if am.get(key) is None or bm.get(key) is None:
             raise ValueError(f"missing resource evidence: {key}")
-    return {"status":"matched_target_comparison","comparable_metrics":comparable,
+    for run in (a,b):
+        m = run["metadata"]
+        run["observed_system_memory"] = {
+            "cma_free_drop_kib":m["cma_free_before_kib"]-m["cma_free_min_kib"],
+            "cma_free_after_delta_kib":m["cma_free_after_kib"]-m["cma_free_before_kib"],
+            "dma_peak_growth_kib":m["dma_peak_kib"]-m["dma_before_kib"],
+            "dma_after_delta_kib":m["dma_after_kib"]-m["dma_before_kib"],
+            "irq_delta":m["irq_delta"]}
+    comparable += ["cma_free_drop_kib","dma_peak_growth_kib","irq_delta"]
+    return {"status":"matched_target_comparison",
+            "colour_validated":am["fixture"]=="colour",
+            "synthetic_performance_only":True,"head_unit_acceptance_verified":False,
+            "comparable_metrics":comparable,
             "quality_limits":thresholds,"quality_tolerance":tolerance,"runs":[a,b]}
 
 

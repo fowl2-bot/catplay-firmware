@@ -141,3 +141,7 @@ Suggested #852 device sequence (RAM-only, approved lease):
 
 The hardware work remains #852; this tool is a design input, not a new
 driver, codec harness, live result, or admission controller.
+
+The E230 quarter-resolution allocation floor now includes the stock padding
+minimum; see ../cedrus-driver-tests/E230-QSUB-PADDING.md. The model preserves
+old per-region page-rounded sizes where already sufficient.

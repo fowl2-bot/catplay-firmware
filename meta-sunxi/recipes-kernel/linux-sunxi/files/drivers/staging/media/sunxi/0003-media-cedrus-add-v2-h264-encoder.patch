@@ -363,7 +363,7 @@ configure the V853 ISP, and accept pixman-compatible RGBA input.
  {
 --- a/drivers/staging/media/sunxi/cedrus/cedrus_enc_h264_v2.c
 +++ b/drivers/staging/media/sunxi/cedrus/cedrus_enc_h264_v2.c
-@@ -0,0 +1,2004 @@
+@@ -0,0 +1,2012 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Cedrus Video Engine Driver
@@ -998,7 +998,8 @@ configure the V853 ISP, and accept pixman-compatible RGBA input.
 +	unsigned int width_mbs, height_mbs;
 +	unsigned int subpix_size_width, subpix_size_height;
 +	unsigned int qsub_data_size, qsub_info_size, lbc_size;
-+	unsigned int qsub_w, qsub_h, qsub_info_offset, lbc_offset;
++	unsigned int qsub_w, qsub_h, stock_qsub_h, qsub_info_row_size;
++	unsigned int qsub_info_offset, lbc_offset;
 +	int ret;
 +
 +	width_mbs = DIV_ROUND_UP(pix_format->width, 16);
@@ -1046,9 +1047,16 @@ configure the V853 ISP, and accept pixman-compatible RGBA input.
 +	 */
 +	qsub_w = ALIGN(pix_format->width >> 2, 16);
 +	qsub_h = ALIGN((pix_format->height >> 2) + 9, 8);
-+	qsub_data_size = qsub_w * qsub_h;
-+	qsub_info_size = (ALIGN(qsub_w >> 4, 32) * 2 +
-+			   DIV_ROUND_UP(qsub_w >> 4, 48) * 32) * (qsub_h >> 3);
++	/* Stock E230 requests two extra KiB in each quarter-resolution area.
++	 * Preserve the existing larger-height allocation floor as well.
++	 */
++	stock_qsub_h = ALIGN((pix_format->height >> 2) + 2, 8);
++	qsub_data_size = max(qsub_w * qsub_h,
++			     qsub_w * stock_qsub_h + SZ_2K);
++	qsub_info_row_size = ALIGN(qsub_w >> 4, 32) * 2 +
++			     DIV_ROUND_UP(qsub_w >> 4, 48) * 32;
++	qsub_info_size = max(qsub_info_row_size * (qsub_h >> 3),
++			     qsub_info_row_size * (stock_qsub_h >> 3) + SZ_2K);
 +	lbc_size = ALIGN(pix_format->width * pix_format->height * 2,
 +			 SZ_4K);
 +	qsub_info_offset = ALIGN(qsub_data_size, SZ_4K);

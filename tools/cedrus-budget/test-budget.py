@@ -15,6 +15,14 @@ class BudgetTests(unittest.TestCase):
         self.assertEqual(x["encoder_context"], 3 * PAGE)
         self.assertEqual(x["encoder_e230_coef"], 4 * 8192)
 
+    def test_stock_qsub_padding_floor(self):
+        # At dashboard size the existing page-rounded regions suffice.
+        self.assertEqual(encoder(800, 480, 2, 2)["encoder_e230_aux"],
+                         2 * (28672 + 4096 + 770048))
+        # At 720p the vendor qinfo request is 4256 bytes, not 4096.
+        self.assertEqual(encoder(1280, 720, 2, 2)["encoder_e230_aux"],
+                         2 * (61440 + 8192 + 1843200))
+
     def test_shared_only_removes_raw_allocation(self):
         base = encoder(800, 480, 2, 2)
         shared = encoder(800, 480, 2, 2, shared=2)

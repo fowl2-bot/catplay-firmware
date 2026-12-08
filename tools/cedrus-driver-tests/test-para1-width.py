@@ -32,7 +32,7 @@ WORDS = {
 }
 
 
-def verify_elf(path):
+def verify_elf(path, words=WORDS):
     data = path.read_bytes()
     if hashlib.sha256(data).hexdigest() != SHA256:
         raise ValueError("unexpected stock ELF SHA256")
@@ -42,7 +42,7 @@ def verify_elf(path):
     entsize, count = struct.unpack_from("<HH", data, 42)
     if entsize != 32 or phoff + entsize * count > len(data):
         raise ValueError("invalid ELF program header table")
-    for address, expected in WORDS.items():
+    for address, expected in words.items():
         matches = []
         for i in range(count):
             typ, offset, vaddr, _, filesz, _, _, _ = struct.unpack_from(
@@ -53,7 +53,7 @@ def verify_elf(path):
                     matches.append(struct.unpack_from("<I", data, pos)[0])
         if matches != [expected]:
             raise ValueError(f"instruction mismatch at {address:#x}")
-    print(f"Verified {len(WORDS)} pinned stock ARM words", flush=True)
+    print(f"Verified {len(words)} pinned stock ARM words", flush=True)
 
 
 def main():

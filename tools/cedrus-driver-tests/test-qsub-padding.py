@@ -1,0 +1,103 @@
+#!/usr/bin/env python3
+"""Compile the actual E230 qsub allocation arithmetic; compare stock minima."""
+import argparse
+from pathlib import Path
+import re
+import runpy
+import subprocess
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[2]
+PATCH = next((ROOT / "meta-sunxi").rglob("0003-media-cedrus-add-v2-h264-encoder.patch"))
+WORDS = {
+    0x13e9ac: 0xe597b1d0, 0x13e9b0: 0xe597a1cc,
+    0x13e9b4: 0xe1a0312b, 0x13e9bc: 0xe2838002,
+    0x13e9c0: 0xe1a0012a, 0x13e9c4: 0xe2181007,
+    0x13e9c8: 0xe200200f, 0x13e9cc: 0x1283800a,
+    0x13e9d0: 0x10488001, 0x13e9d4: 0xe3520000,
+    0x13e9d8: 0x12800010, 0x13e9dc: 0xe3a01030,
+    0x13e9e0: 0x10400002, 0x13e9e4: 0xe0030098,
+    0x13e9e8: 0xe1a00240, 0x13e9ec: 0xe280901f,
+    0x13e9f0: 0xe2833b02, 0x13e9f4: 0xe3c9901f,
+    0x13e9f8: 0xe280002f, 0x13e9fc: 0xe58d3018,
+    0x13ea00: 0xebfb69ff, 0x13ea04: 0xe1a09089,
+    0x13ea08: 0xe0890280, 0x13ea0c: 0xe1a081c8,
+    0x13ea10: 0xe0000098, 0x13ea14: 0xe2803b02,
+    0x13ea18: 0xe58d301c, 0x13eb54: 0xe59d1018,
+    0x13eb58: 0xebfb6829,
+}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--vendor-elf", type=Path)
+    args = parser.parse_args()
+    if args.vendor_elf:
+        verify = runpy.run_path(str(Path(__file__).with_name("test-para1-width.py")))["verify_elf"]
+        verify(args.vendor_elf, WORDS)
+    text = "\n".join(line[1:] for line in PATCH.read_text().splitlines()
+                     if line.startswith("+") and not line.startswith("+++"))
+    match = re.search(r"(\tqsub_w = ALIGN\(pix_format->width >> 2, 16\);.*?"
+                      r"\tlbc_offset = qsub_info_offset \+ ALIGN\(qsub_info_size, SZ_4K\);)",
+                      text, re.S)
+    if not match:
+        raise ValueError("actual qsub region allocation arithmetic missing")
+    source = r"""
+#include <stdio.h>
+#define SZ_2K 2048u
+#define SZ_4K 4096u
+#define DIV_ROUND_UP(n,d) (((n)+(d)-1)/(d))
+#define ALIGN(n,d) (DIV_ROUND_UP(n,d)*(d))
+#define max(a,b) ((a)>(b)?(a):(b))
+struct pix { unsigned width,height; };
+static int check(unsigned w,unsigned h,unsigned *short_data,unsigned *short_info,unsigned *short_any) {
+    struct pix p = {w,h}, *pix_format = &p;
+    unsigned qsub_w,qsub_h,stock_qsub_h,qsub_info_row_size;
+    unsigned qsub_data_size,qsub_info_size,qsub_info_offset,lbc_offset,lbc_size;
+""" + match[1] + r"""
+    /* Independent translation of the stock ARM sequence.
+     * Input dimensions are already 16-aligned. */
+    unsigned qw = ((w/4+15)/16)*16;
+    unsigned vh = ((h/4+2+7)/8)*8;
+    unsigned col = qw/16;
+    unsigned row = ((col+31)/32)*64 + ((col+47)/48)*32;
+    unsigned vd = qw*vh + 2048;
+    unsigned vi = row*(vh/8) + 2048;
+    unsigned oh = ((h/4+9+7)/8)*8;
+    unsigned od = ((qw*oh+4095)/4096)*4096;
+    unsigned oi = ((row*(oh/8)+4095)/4096)*4096;
+    unsigned nd = ((vd+4095)/4096)*4096;
+    unsigned ni = ((vi+4095)/4096)*4096;
+    *short_data += od<vd;
+    *short_info += oi<vi;
+    *short_any += od<vd || oi<vi;
+    if (qsub_info_offset != max(od,nd) ||
+        lbc_offset-qsub_info_offset != max(oi,ni) ||
+        lbc_size != ALIGN(w*h*2,SZ_4K)) {
+        fprintf(stderr,"allocation mismatch %ux%u\n",w,h);
+        return 1;
+    }
+    return 0;
+}
+int main(void) {
+    unsigned n=0,sd=0,si=0,sa=0;
+    for (unsigned w=16;w<=4096;w+=16)
+        for (unsigned h=16;h<=4096;h+=16) {
+            if (check(w,h,&sd,&si,&sa)) return 1;
+            ++n;
+        }
+    if (n!=65536 || sd!=3840 || si!=30592 || sa!=32568) return 1;
+    printf("%u geometry cases passed; previous shortfalls data=%u info=%u either=%u\n",n,sd,si,sa);
+    return 0;
+}
+"""
+    with tempfile.TemporaryDirectory(prefix="cedrus-qsub-") as d:
+        p = Path(d)
+        (p/"test.c").write_text(source)
+        subprocess.run(["cc","-std=c11","-O2","-Wall","-Wextra","-Werror",
+                        str(p/"test.c"),"-o",str(p/"test")],check=True)
+        subprocess.run([str(p/"test")],check=True)
+
+
+if __name__ == "__main__":
+    main()

@@ -59,9 +59,11 @@ def encoder(w, h, pictures, coded, rgba=False, shared=0, stride=None):
     rec = align(align(x, 2) * 16 *
                 (align(y + 1, 4) + align(ceildiv(y, 2), 4)) * 16, PAGE)
     qw, qh = align(w // 4, 16), align(h // 4 + 9, 8)
-    aux = (align(qw * qh, PAGE)
-           + align((align(qw // 16, 32) * 2 + ceildiv(qw // 16, 48) * 32)
-                   * (qh // 8), PAGE)
+    stock_qh = align(h // 4 + 2, 8)
+    qinfo_row = align(qw // 16, 32) * 2 + ceildiv(qw // 16, 48) * 32
+    aux = (align(max(qw * qh, qw * stock_qh + 2048), PAGE)
+           + align(max(qinfo_row * (qh // 8),
+                       qinfo_row * (stock_qh // 8) + 2048), PAGE)
            + align(w * h * 2, PAGE))
     coef = align(20 * y * align(x, 8), PAGE)
     return {

@@ -149,3 +149,23 @@ These are recorded observations, not target results: smoke QP26 GOP1
 4215 bytes versus GOP8 1345 bytes; color QP26 GOP1 169070 bytes versus
 GOP30 13469 bytes. All frames decoded. The color GOP1 QP22/26/30/34
 sweep was 165965/169070/147153/149036 bytes. Builds can differ.
+
+### Independent re-run on jLap, 2026-12-08
+
+Ubuntu FFmpeg 8.0.1-3ubuntu2 (unpacked distro binaries in a temporary
+directory, no host package installation); x86-64, no target access.
+800x480/30fps/60 frames, planar source SHA-256
+`c8d5f3612861e1f7263251fe9e01e925929a462144936ac03dee9a233c8292fd`.
+
+| QP | GOP | Bytes | Mean Y MAE | Mean U MAE | Mean V MAE |
+|---|---|---:|---:|---:|---:|
+| 22 | 1 | 163231 | .00994 | .13500 | .10960 |
+| 26 | 1 | 146754 | .03847 | .24973 | .21948 |
+| 30 | 1 | 131701 | .11811 | .66488 | .59871 |
+| 34 | 1 | 129232 | .11195 | .79177 | .74685 |
+| 26 | 30 | 12261 | .04173 | .27997 | .26478 |
+
+All 60 decoded for each; GOP1 independently all-IDR, GOP30 not.
+QP26 size ratio 11.97x. Historical size and chroma error differ;
+the cause has not been isolated. Do not substitute host measurements
+for target results.

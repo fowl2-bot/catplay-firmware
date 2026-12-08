@@ -122,6 +122,44 @@ class Tests(unittest.TestCase):
             self.assertFalse(c.inspect("smoke",repaired)["all_idr"])
 
     @unittest.skipUnless(os.getenv("RUN_FFMPEG_TESTS")=="1","requires FFmpeg/libx264")
+    def test_load_run_attested_metadata(self):
+        # Test-only generated stream and fabricated metrics. Never a benchmark.
+        with tempfile.TemporaryDirectory() as tmp:
+            p=Path(tmp)
+            f.write("smoke","yuv420p",p/"input.yuv")
+            c.command("ffmpeg","-nostdin","-n","-v","error","-f","rawvideo",
+                      "-pixel_format","yuv420p","-video_size","320x240","-framerate","10",
+                      "-i",str(p/"input.yuv"),"-c:v","libx264","-threads","1",
+                      "-preset","ultrafast","-tune","zerolatency","-qp","26",
+                      "-g","1","-f","h264",str(p/"output.h264"))
+            observed=c.inspect("smoke",p/"output.h264")
+            size=observed["bytes"]
+            lengths=[size//8]*7+[size-7*(size//8)]
+            metric="setup_us=100\n"+"".join(
+                f"frame={i} latency_us=100 bytes={b}\n" for i,b in enumerate(lengths))
+            metric+=f"frames=8 encoded_bytes={size} wall_us=1000 user_us=500 sys_us=200 maxrss_kib=10 status=unverified\n"
+            (p/"metrics.txt").write_text(metric)
+            meta=dict(fixture="smoke",width=320,height=240,frames=8,fps=10,
+                      source_sha256=f.digest("smoke"),input_sha256=f.digest("smoke"),
+                      input_format="yuv420p",output_sha256=observed["sha256"],
+                      metrics_sha256=hashlib.sha256(metric.encode()).hexdigest(),
+                      backend="software",raw_output=True,exit_code=0,environment="host",
+                      device="synthetic test",kernel="test",firmware="test",encoder_build="test",
+                      rate_control="CQP",settings="test QP26",profile=observed["profile"],
+                      color_range="limited",gop=1,b_frames=0,measurement_protocol="legacy-smoke-v1",
+                      timing_boundary="x264_encode_call",setup_boundary="test",wall_boundary="test")
+            (p/"run.json").write_text(json.dumps(meta))
+            self.assertEqual(c.load_run(p)["metrics"]["cpu_us"],700)
+            for key,value,error in (("raw_output",False,"repaired"),("exit_code",1,"failed"),
+                                    ("input_sha256","bad","input hash"),("gop",30,"all-IDR"),
+                                    ("output_sha256","bad","stream hash"),
+                                    ("metrics_sha256","bad","metrics hash"),
+                                    ("timing_boundary","other","legacy timing")):
+                (p/"run.json").write_text(json.dumps(dict(meta,**{key:value})))
+                with self.assertRaisesRegex(ValueError,error):
+                    c.load_run(p)
+
+    @unittest.skipUnless(os.getenv("RUN_FFMPEG_TESTS")=="1","requires FFmpeg/libx264")
     def test_colour_real_encode(self):
         with tempfile.TemporaryDirectory() as tmp:
             p=Path(tmp)

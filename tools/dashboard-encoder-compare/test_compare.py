@@ -1,0 +1,140 @@
+"""Offline tests; FFmpeg integration when RUN_FFMPEG_TESTS=1."""
+import copy
+import hashlib
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+import compare as c
+import fixture as f
+
+HERE = Path(__file__).resolve().parent
+SMOKE = HERE.parent/"cedrus-smoke"
+
+
+class Tests(unittest.TestCase):
+    def test_fixture_matches_legacy_c(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            binary = Path(tmp)/"smoke"
+            subprocess.run(["cc","-std=c11","-O2",str(SMOKE/"smoke.c"),"-o",str(binary)],check=True)
+            data = subprocess.check_output([str(binary),"--fixture","nv12"])
+            self.assertEqual(hashlib.sha256(data).hexdigest(),f.digest("smoke","nv12"))
+
+    def test_order_and_chroma(self):
+        data = list(f.frames("smoke"))
+        raw = b"".join(f.packed(x,"yuv420p") for x in data)
+        self.assertEqual(c.quality("smoke",raw)["worst_mae"],[0,0,0])
+        data[0],data[1]=data[1],data[0]
+        with self.assertRaisesRegex(ValueError,"marker/order"):
+            c.quality("smoke",b"".join(f.packed(x,"yuv420p") for x in data))
+
+    def test_colour_swap_detected(self):
+        raw = b"".join(y+v+u for y,u,v in f.frames("colour"))
+        q = c.quality("colour",raw)
+        self.assertEqual(q["worst_mae"][0],0)
+        self.assertGreater(q["worst_mae"][1],8)
+        self.assertGreater(q["worst_mae"][2],8)
+
+    def test_nals(self):
+        self.assertEqual(c.nal_types(bytes.fromhex("00000001670100000168010000016501")),[7,8,5])
+        for data in (b"x",bytes.fromhex("0000018701"),bytes.fromhex("000001")):
+            with self.assertRaises(ValueError):
+                c.nal_types(data)
+
+    def test_metrics(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p=Path(tmp)/"metrics.txt"
+            text=("setup_ms=3\nframe=0 latency_ms=1 bytes=10\n"
+                  "frame=1 latency_ms=2 bytes=20\n"
+                  "frames=2 encoded_bytes=30 wall_ms=9 user_us=2000 sys_us=3000 maxrss_kib=10 status=unverified\n")
+            p.write_text(text)
+            m=c.metrics(p,2,30)
+            self.assertEqual(m["frame_us"],[1000,2000])
+            self.assertEqual(m["cpu_us"],5000)
+            for bad in (text.replace("unverified","failed"),
+                        text.replace("frame=1","frame=0"),
+                        text.replace("encoded_bytes=30","encoded_bytes=29")):
+                p.write_text(bad)
+                with self.assertRaises(ValueError):
+                    c.metrics(p,2,30)
+
+    def pair(self):
+        a={"metadata":dict(fixture="colour",source_sha256="a",input_sha256="b",
+            input_format="nv12",fps=30,width=800,height=480,frames=60,
+            device="test-device",kernel="test-build",firmware="test-firmware",
+            environment="experimental",color_range="limited",profile="Main",
+            rate_control="CQP",gop=1,b_frames=0,measurement_protocol="test",
+            backend="hardware",timing_boundary="submit_to_capture_dequeue",
+            setup_boundary="test",wall_boundary="test",
+            cma_free_before_kib=100,cma_free_min_kib=80,cma_free_after_kib=100,
+            dma_before_kib=0,dma_peak_kib=20,dma_after_kib=0,irq_delta=8),
+            profile="Main",level=31,color_range="tv",color_space="unknown",
+            color_primaries="unknown",color_transfer="unknown",probed_fps="30/1",ffmpeg="test",
+            quality={"mean_mae":[.1,.2,.3],"worst_mae":[.2,.3,.4]}}
+        b=copy.deepcopy(a)
+        b["metadata"].update(backend="software",timing_boundary="x264_encode_call")
+        return a,b
+
+    def test_compare_boundaries_and_resource_evidence(self):
+        a,b=self.pair()
+        r=c.compare(a,b,[2,2,2],1)
+        self.assertNotIn("frame_median_us",r["comparable_metrics"])
+        self.assertIn("cpu_us",r["comparable_metrics"])
+        self.assertEqual(r["runs"][0]["observed_system_memory"]["cma_free_drop_kib"],20)
+        b["metadata"]["dma_peak_kib"]=None
+        with self.assertRaisesRegex(ValueError,"missing resource"):
+            c.compare(a,b,[2,2,2],1)
+
+    def test_compare_rejects_mismatch(self):
+        for key,value in (("environment","stock"),("kernel","other"),
+                          ("input_sha256","other"),("gop",30),("profile","Baseline")):
+            a,b=self.pair()
+            b["metadata"][key]=value
+            with self.assertRaisesRegex(ValueError,"incomparable"):
+                c.compare(a,b,[2,2,2],1)
+        a,b=self.pair()
+        b["quality"]["mean_mae"][2]=7
+        with self.assertRaisesRegex(ValueError,"not matched"):
+            c.compare(a,b,[2,2,2],1)
+        with self.assertRaisesRegex(ValueError,"safety gate"):
+            c.compare(a,b,[255,255,255],255)
+
+    @unittest.skipUnless(os.getenv("RUN_FFMPEG_TESTS")=="1","requires FFmpeg/libx264")
+    def test_real_captures_and_sweep(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p=Path(tmp)
+            report=c.sweep("smoke",p/"sweep")
+            self.assertEqual(len(report["runs"]),5)
+            self.assertTrue(all(r["all_idr"] for r in report["runs"][:4]))
+            self.assertFalse(report["runs"][4]["all_idr"])
+            self.assertTrue(all(r["quality"]["worst_mae"][0]<2 for r in report["runs"]))
+            raw=p/"raw.h264"
+            raw.write_bytes(bytes.fromhex((SMOKE/"fixtures/v851se-20261208-nv12.hex").read_text()))
+            with self.assertRaises(ValueError):
+                c.inspect("smoke",raw)
+            repaired=p/"repaired.h264"
+            repaired.write_bytes(subprocess.check_output([sys.executable,
+                                 str(SMOKE/"reconstruct-captured-headers.py"),"nv12"]))
+            self.assertFalse(c.inspect("smoke",repaired)["all_idr"])
+
+    @unittest.skipUnless(os.getenv("RUN_FFMPEG_TESTS")=="1","requires FFmpeg/libx264")
+    def test_colour_real_encode(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p=Path(tmp)
+            f.write("colour","yuv420p",p/"input.yuv")
+            c.command("ffmpeg","-nostdin","-n","-v","error","-f","rawvideo",
+                      "-pixel_format","yuv420p","-video_size","800x480","-framerate","30",
+                      "-i",str(p/"input.yuv"),"-c:v","libx264","-profile:v","baseline",
+                      "-threads","1","-preset","ultrafast","-tune","zerolatency","-qp","26",
+                      "-g","1","-f","h264",str(p/"output.h264"))
+            r=c.inspect("colour",p/"output.h264")
+            self.assertTrue(r["all_idr"])
+            self.assertTrue(all(e<2 for e in r["quality"]["worst_mae"]))
+
+
+if __name__=="__main__":
+    unittest.main()

@@ -235,6 +235,32 @@ def compare(a,b,thresholds,tolerance):
             "quality_limits":thresholds,"quality_tolerance":tolerance,"runs":[a,b]}
 
 
+
+def sweep(name, directory):
+    """Reproduce #850's host-only x264 settings; never report device performance."""
+    directory.mkdir(parents=False,exist_ok=False)
+    source = directory/"source.yuv"
+    write(name,"yuv420p",source)
+    w,h,n,fps = FIXTURES[name]
+    results = []
+    for qp,gop in [(q,1) for q in (22,26,30,34)]+[(26,n if name=="smoke" else 30)]:
+        path = directory/f"x264-qp{qp}-gop{gop}.h264"
+        args = ["ffmpeg","-nostdin","-n","-v","error","-f","rawvideo",
+                "-pixel_format","yuv420p","-video_size",f"{w}x{h}",
+                "-framerate",str(fps),"-i",str(source),"-frames:v",str(n),
+                "-c:v","libx264","-profile:v","baseline","-preset","ultrafast",
+                "-tune","zerolatency","-qp",str(qp),"-g",str(gop),"-threads","1",
+                "-x264-params","scenecut=0:open-gop=0:repeat-headers=1:bframes=0",
+                "-pix_fmt","yuv420p","-f","h264",str(path)]
+        command(*args)
+        result = inspect(name,path)
+        require(result["all_idr"]==(gop==1),"unexpected random access workload")
+        results.append({"qp":qp,"gop":gop,"command":args,**result})
+    report = {"status":"host_only_quality_size","fixture":name,
+              "source_sha256":digest(name),"runs":results}
+    (directory/"results.json").write_text(json.dumps(report,indent=2,allow_nan=False)+"\n")
+    return report
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     sub = p.add_subparsers(dest="cmd",required=True)
@@ -245,6 +271,9 @@ def main():
     i = sub.add_parser("inspect")
     i.add_argument("name",choices=FIXTURES)
     i.add_argument("stream",type=Path)
+    sw = sub.add_parser("sweep")
+    sw.add_argument("name",choices=FIXTURES)
+    sw.add_argument("directory",type=Path)
     c = sub.add_parser("compare")
     c.add_argument("a",type=Path)
     c.add_argument("b",type=Path)
@@ -257,6 +286,8 @@ def main():
                   "fixture":args.name,"format":args.format,"geometry":FIXTURES[args.name]}
     elif args.cmd=="inspect":
         result = inspect(args.name,args.stream)
+    elif args.cmd=="sweep":
+        result = sweep(args.name,args.directory)
     else:
         result = compare(load_run(args.a),load_run(args.b),args.max_mae,args.quality_tolerance)
     print(json.dumps(result,indent=2,allow_nan=False))

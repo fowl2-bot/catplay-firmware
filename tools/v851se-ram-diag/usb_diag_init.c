@@ -686,11 +686,18 @@ static void emit_dmesg(int out_fd)
     write_text(out_fd, "DMESG_END\n");
 }
 
+#if defined(CEDRUS_DIAG) && !defined(HOST_TEST)
+#include "cedrus_diag_commands.h"
+#endif
+
 static void handle_command(int out_fd, char *cmd, const char *udc_name)
 {
     trim_trailing(cmd);
     if (cmd[0] == '\0')
         return;
+#if defined(CEDRUS_DIAG) && !defined(HOST_TEST)
+    if (cedrus_command(out_fd, cmd)) return;
+#endif
     if (c_streq(cmd, "PING")) {
         write_text(out_fd, "PONG catplay-v851se-ram-diag\n");
     } else if (c_streq(cmd, "STATUS")) {

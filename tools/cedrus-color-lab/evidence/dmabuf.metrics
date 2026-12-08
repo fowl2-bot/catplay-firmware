@@ -1,0 +1,24 @@
+input_memory=4
+driver=cedrus card=cedrus-enc
+S_FMT type=2 width=320 height=240 fourcc=34324241 stride=1280 size=307200
+S_FMT type=1 width=320 height=240 fourcc=34363248 stride=0 size=1048576
+stride=1280 raw_sizeimage=307200 capture_sizeimage=1048576
+queue=2 capabilities=0x1f mmap=1 userptr=1 dmabuf=1
+queue=1 capabilities=0x17 mmap=1 userptr=1 dmabuf=1
+control=0x9909cc value=1
+control=0x9909cb value=1
+control=0x990b84 value=1
+params=320x240 qp=26 chroma=4 rate=1/10
+headers=00000001674d401f96540a0f9080000003008000000a420000000168ce3112
+export queue=1 success
+S_FMT type=2 width=320 height=240 fourcc=34324241 stride=1280 size=307200
+setup_ms=18
+frame=0 latency_ms=3 bytes=430 flags=0x4009 capture_index=0
+frame=1 latency_ms=3 bytes=425 flags=0x4009 capture_index=1
+frame=2 latency_ms=3 bytes=427 flags=0x4009 capture_index=2
+frame=3 latency_ms=2 bytes=427 flags=0x4009 capture_index=3
+frame=4 latency_ms=2 bytes=429 flags=0x4009 capture_index=0
+frame=5 latency_ms=2 bytes=434 flags=0x4009 capture_index=1
+frame=6 latency_ms=2 bytes=421 flags=0x4009 capture_index=2
+frame=7 latency_ms=2 bytes=437 flags=0x4009 capture_index=3
+frames=8 encoded_bytes=3430 wall_ms=61 user_us=25191 sys_us=25191 maxrss_kib=6864 status=unverified

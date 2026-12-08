@@ -103,6 +103,23 @@ class Tests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"safety gate"):
             c.compare(a,b,[255,255,255],255)
 
+    def test_compare_rejects_malformed_quality_planes(self):
+        for values in ([], [0], [0,0], [0,0,0,0], [0,float("nan"),0],
+                       [0,float("inf"),0], [0,-1,0], [0,False,0], [0,"0",0]):
+            with self.subTest(values=values):
+                a,b=self.pair()
+                with self.assertRaisesRegex(ValueError,"quality limits"):
+                    c.compare(a,b,values,1)
+                for run_index in (0,1):
+                    for field in ("mean_mae","worst_mae"):
+                        pair=self.pair()
+                        pair[run_index]["quality"][field]=values
+                        with self.assertRaisesRegex(ValueError,field):
+                            c.compare(*pair,[2,2,2],1)
+        for tolerance in (float("nan"),float("inf"),-1,False,"1"):
+            with self.assertRaisesRegex(ValueError,"quality tolerance"):
+                c.compare(*self.pair(),[2,2,2],tolerance)
+
     @unittest.skipUnless(os.getenv("RUN_FFMPEG_TESTS")=="1","requires FFmpeg/libx264")
     def test_real_captures_and_sweep(self):
         with tempfile.TemporaryDirectory() as tmp:

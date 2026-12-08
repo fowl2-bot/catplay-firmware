@@ -225,9 +225,20 @@ def load_run(directory):
     return result
 
 
+def validate_planes(values, label):
+    require(isinstance(values, (list, tuple)) and len(values)==3,
+            f"{label}: expected exactly three Y/U/V values")
+    require(all(type(v) in (int, float) and math.isfinite(v) and v>=0 for v in values),
+            f"{label}: invalid quality value")
+
+
 def compare(a,b,thresholds,tolerance):
-    require(all(math.isfinite(v) and v>=0 for v in (*thresholds,tolerance)),
-            "invalid quality limits")
+    validate_planes(thresholds, "quality limits")
+    require(type(tolerance) in (int, float) and math.isfinite(tolerance) and tolerance>=0,
+            "invalid quality tolerance")
+    for run in (a,b):
+        for field in ("mean_mae","worst_mae"):
+            validate_planes(run["quality"][field], field)
     am,bm = a["metadata"],b["metadata"]
     require({am["backend"],bm["backend"]}=={"software","hardware"},"need both backends")
     for key in ("fixture","source_sha256","input_sha256","input_format","fps","width","height",

@@ -45,8 +45,9 @@ coverage, matching frame count/geometry, every picture in source order,
 and MAE separately for Y, U, V, per frame. All-IDR means every parsed
 access unit contains IDR and no other VCL type and every decoded picture
 is an I/key frame, not just a reported GOP or a count of IDR NALs.
-Reported FPS is ffprobe's interpretation (not proof of explicit SPS
-VUI timing); capture the actual negotiated FPS separately. A parsed
+Reported probe FPS is only ffprobe's interpretation; for target comparisons
+verify progressive fixed-rate VUI time_scale / (2*num_units_in_tick) across
+all SPS observed by FFmpeg trace_headers. Capture negotiated FPS separately. A parsed
 stream may be diagnostic-only, not necessarily eligible for comparison.
 
 ## Compare target captures

@@ -9,6 +9,7 @@ import subprocess
 import sys
 from pathlib import Path
 from hashlib import sha256
+from fractions import Fraction
 
 from fixture import FIXTURES, digest, frames, write
 
@@ -58,6 +59,42 @@ def quality(name, raw):
             "worst_mae": [max(v) for v in zip(*errors)], "frame_mae": errors}
 
 
+
+def sps_timing(path, n):
+    """Read VUI timing rather than trusting raw H264 demuxer FPS guesses."""
+    result = subprocess.run(["ffmpeg","-nostdin","-v","info","-xerror","-f","h264",
+                             "-i",str(path),"-map","0:v:0","-c:v","copy",
+                             "-bsf:v","trace_headers","-frames:v",str(n+1),
+                             "-f","null","-"], capture_output=True, timeout=120)
+    require(result.returncode==0, "SPS trace failed")
+    fields = ("frame_mbs_only_flag","vui_parameters_present_flag",
+              "timing_info_present_flag","num_units_in_tick","time_scale",
+              "fixed_frame_rate_flag")
+    sections = []
+    for line in result.stderr.decode(errors="replace").splitlines():
+        if not line.startswith("[trace_headers @"):
+            continue
+        if line.rstrip().endswith("Sequence Parameter Set"):
+            sections.append({})
+        if not sections:
+            continue
+        for field in fields:
+            match = re.search(r"\b"+field+r"\s+[01]+\s+=\s+(\d+)\s*$",line)
+            if match:
+                require(field not in sections[-1],f"duplicate SPS timing field {field}")
+                sections[-1][field] = int(match[1])
+    require(sections,"no parsed SPS timing evidence")
+    rates = set()
+    for s in sections:
+        if (s.get("frame_mbs_only_flag")==s.get("vui_parameters_present_flag")==
+            s.get("timing_info_present_flag")==s.get("fixed_frame_rate_flag")==1
+            and s.get("num_units_in_tick",0)>0 and s.get("time_scale",0)>0):
+            rates.add(str(Fraction(s["time_scale"],2*s["num_units_in_tick"])))
+        else:
+            rates.add(None)
+    return {"fixed_progressive_fps":next(iter(rates)) if len(rates)==1 else None,
+            "sps_count":len(sections)}
+
 def inspect(name, path):
     w,h,n,fps = FIXTURES[name]
     require(0 < path.stat().st_size <= MAX_STREAM, "invalid stream size")
@@ -97,7 +134,7 @@ def inspect(name, path):
             "color_space":s.get("color_space","unknown"),
             "color_primaries":s.get("color_primaries","unknown"),
             "color_transfer":s.get("color_transfer","unknown"),
-            "probed_fps":s.get("r_frame_rate"),"quality":q,
+            "probed_fps":s.get("r_frame_rate"),"sps_timing":sps_timing(path,n),"quality":q,
             "ffmpeg":command("ffmpeg","-version").decode().splitlines()[0]}
 
 
@@ -162,7 +199,7 @@ def load_run(directory):
     require(result["all_idr"],"not independently verified all-IDR")
     require(result["color_range"] in ("unknown","tv"),"decoded range incompatible")
     require(result["profile"]==meta["profile"],"signalled profile mismatch")
-    require(result["probed_fps"]==f"{fps}/1","probed frame rate mismatch")
+    require(result["sps_timing"]["fixed_progressive_fps"]==str(fps),"SPS fixed progressive frame rate mismatch")
     require(meta["output_sha256"]==result["sha256"],"stream hash mismatch")
     metric_path = directory/"metrics.txt"
     require(meta["metrics_sha256"]==sha256(metric_path.read_bytes()).hexdigest(), "metrics hash mismatch")
@@ -198,7 +235,7 @@ def compare(a,b,thresholds,tolerance):
                 "rate_control","gop","b_frames","measurement_protocol"):
         require(am[key]==bm[key],f"incomparable {key}")
     for key in ("profile","level","color_range","color_space","color_primaries","color_transfer",
-                "probed_fps","ffmpeg"):
+                "ffmpeg"):
         require(a[key]==b[key],f"incomparable bitstream {key}")
     caps = (12,8,8) if am["fixture"]=="smoke" else (8,8,8)
     require(all(t<=cap for t,cap in zip(thresholds,caps)), "quality limits exceed fixture safety gate")

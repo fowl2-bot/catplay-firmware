@@ -49,6 +49,35 @@ class BudgetTests(unittest.TestCase):
             estimate(800, 480, 1, 4, 2, 262144, 2, 2, shared=1,
                      decoder_width=400)
 
+    def test_driver_dimension_steps_and_linear_stride(self):
+        for w, h in ((642, 480), (640, 481), (1920, 1080), (799, 480)):
+            with self.assertRaises(ValueError):
+                decoder(w, h, 4, 2, 262144)
+            with self.assertRaises(ValueError):
+                encoder(w, h, 2, 2)
+        # Explicit negotiated macroblock width (not the unaligned request).
+        self.assertEqual(surface(656, 480), 475136)
+        self.assertEqual(surface(656, 480, stride=672), 487424)
+        self.assertEqual(decoder(656, 480, 4, 2, 262144, stride=672)["decoder_raw"],
+                         4 * 487424)
+        # Linear chroma is not rounded to 64 rows, unlike tiled NV12_32L32.
+        self.assertEqual(surface(800, 480), 577536)
+        with self.assertRaises(ValueError):
+            surface(656, 480, stride=650)
+        with self.assertRaises(ValueError):
+            estimate(800, 480, 1, 4, 2, 262144, 2, 2, shared=1,
+                     decoder_stride=832)
+
+    def test_direct_queue_validation(self):
+        for pictures, coded in ((-1, 2), (2, -1), (0, 2), (65, 2), (2, 0), (2, 65)):
+            with self.assertRaises(ValueError):
+                decoder(800, 480, pictures, coded, 262144)
+            with self.assertRaises(ValueError):
+                encoder(800, 480, pictures, coded)
+        for size in (-1, 0, 1023, 2**32):
+            with self.assertRaises(ValueError):
+                decoder(800, 480, 4, 2, size)
+
     def test_invalid_share_and_geometry(self):
         for kwargs in ({"rgba": True, "shared": 1}, {"shared": 3}):
             with self.assertRaises(ValueError):

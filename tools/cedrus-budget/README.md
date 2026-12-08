@@ -53,6 +53,8 @@ picture and two 256 KiB compressed slots per decoder. Both decoder
 contexts use identical input geometry. Model assumes progressive
 direct-8x8 streams, linear minimum stride, no additional DMA scratch
 unless supplied using --extra-dma-kib, and all decode slots used.
+Direct active encoder/decoder calls validate positive queue counts (1..64);
+scenario-level zero queue counts disable the corresponding encoder.
 
 | Encoder | Decoder geometry and count | 3 pictures/decoder | 4 | 6 |
 |---|---|---:|---:|---:|
@@ -66,8 +68,17 @@ real CMA usage: allocator alignment, fragmentation, negotiated stride and
 sizeimage, IOMMU, lazy allocation, driver/version changes, imported buffer
 backing, CPU RAM, other consumers and compositor scratch can change it.
 No claim that a phone accepts a given input geometry or that the codec
-can meet a given frame rate. Odd or >2048 geometry excluded from model;
-runtime constraints and rounded coded dimensions take precedence.
+can meet a given frame rate. Both H264 engines advertise 16-pixel width/height steps (patch 2
+cedrus_dec_h264_frmsize and patch 3 cedrus_enc_h264_frmsize). The
+model requires negotiated multiples of 16, limited to 16..2048.
+For example, a 642x480 request is rejected; supply actual negotiated
+dimensions (e.g. 656x480 if returned). For nominal 1080p use the
+actual coded height (e.g. 1088), not the visible crop height.
+Supply returned raw bytesperline via --encoder-stride / --decoder-stride
+when larger than the minimum; mismatched shared strides are rejected.
+Linear NV12 uses luma + luma/2 in both roles. The decoder's separate
+NV12_32L32 branch rounds height to 32 and chroma height to 64; that
+tiled layout is explicitly outside this model.
 
 --shared N subtracts only N identical existing decoder NV12 backing
 allocations; all encoder private allocations remain. This is a direct

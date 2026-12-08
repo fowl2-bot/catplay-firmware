@@ -63,7 +63,7 @@ class Tests(unittest.TestCase):
                     c.metrics(p,2,30)
 
     def pair(self):
-        a={"metadata":dict(fixture="colour",source_sha256="a",input_sha256="b",
+        a=dict(metadata=dict(fixture="colour",source_sha256="a",input_sha256="b",
             input_format="nv12",fps=30,width=800,height=480,frames=60,
             device="test-device",kernel="test-build",firmware="test-firmware",
             environment="experimental",color_range="limited",profile="Main",
@@ -74,7 +74,7 @@ class Tests(unittest.TestCase):
             dma_before_kib=0,dma_peak_kib=20,dma_after_kib=0,irq_delta=8),
             profile="Main",level=31,color_range="tv",color_space="unknown",
             color_primaries="unknown",color_transfer="unknown",probed_fps="30/1",ffmpeg="test",
-            quality={"mean_mae":[.1,.2,.3],"worst_mae":[.2,.3,.4]}}
+            quality={"mean_mae":[.1,.2,.3],"worst_mae":[.2,.3,.4]})
         b=copy.deepcopy(a)
         b["metadata"].update(backend="software",timing_boundary="x264_encode_call")
         return a,b

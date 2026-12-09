@@ -11,6 +11,42 @@ OUT=ROOT/'build/issue176-private'
 SPL=OUT/'fel-helper'
 RECORD=(0x40f00000,0x40f00080)
 
+def spl_payload_start(elf, binary, off, phys, filesz, memsz, align):
+    """Exclude ELF-only header padding, never bytes loaded from eGON."""
+    entry = 0x28060
+    if phys == entry:
+        return phys
+    # Newer GNU ld may map the ELF headers in its first PT_LOAD.
+    # The ROM loads the raw eGON image, not the ELF file.
+    if (off != 0 or not 0 < align <= 0x10000 or align & (align-1) or
+            phys != entry & ~(align-1) or phys >= entry or
+            filesz != memsz or filesz <= entry-phys):
+        raise ValueError('unexpected SPL header-aligned LOAD')
+    shoff = struct.unpack_from('<I', elf, 32)[0]
+    entsize, count = struct.unpack_from('<HH', elf, 46)
+    if entsize != 40 or not 0 < count < 4096 or shoff+entsize*count > len(elf):
+        raise ValueError('invalid SPL section headers')
+    text_entry = False
+    for i in range(count):
+        _, typ, flags, addr, sec_off, size, _, _, _, _ = struct.unpack_from(
+            '<10I', elf, shoff+i*entsize)
+        if not flags & 2 or not size:  # SHF_ALLOC
+            continue
+        if typ == 8:  # SHT_NOBITS: only allowed in bounded DDR BSS
+            if not 0x43e00000 <= addr < addr+size <= 0x43e80000:
+                raise ValueError('unexpected SPL NOBITS section')
+            continue
+        if (not entry <= addr < addr+size <= phys+filesz or
+                sec_off != addr-phys or sec_off+size > len(elf)):
+            raise ValueError('unexpected SPL allocated section')
+        if addr == entry and flags & 4:
+            text_entry = True
+    start = entry-phys
+    payload = elf[start:filesz]
+    if not text_entry or binary[96:96+len(payload)] != payload:
+        raise ValueError('SPL executable bytes differ from eGON payload')
+    return entry
+
 def check_spl(config,elf,binary):
     for flag in ('CONFIG_SPL=y','CONFIG_SPL_TEXT_BASE=0x28060',
                  'CONFIG_SPL_SUNXI_FORCE_BOOT_DEVICE_BOARD=y',
@@ -39,10 +75,15 @@ def check_spl(config,elf,binary):
         typ,off,virt,phys,filesz,memsz,flags,align=struct.unpack_from('<8I',elf,phoff+i*entsize)
         if typ!=1:continue
         end=phys+memsz
-        if virt!=phys or filesz>memsz or off+filesz>len(elf) or not (
-            0x28060<=phys<end<=0x40000 or 0x43e00000<=phys<end<=0x43e80000):
+        if virt!=phys or filesz>memsz or off+filesz>len(elf):
+            raise ValueError('invalid SPL LOAD')
+        start=phys
+        if phys<0x40000:
+            start=spl_payload_start(elf,binary,off,phys,filesz,memsz,align)
+        if not (
+            0x28060<=start<end<=0x40000 or 0x43e00000<=start<end<=0x43e80000):
             raise ValueError('unexpected SPL LOAD range')
-        ranges.append([hex(phys),hex(end)])
+        ranges.append([hex(start),hex(end)])
     if len(ranges)!=2:raise ValueError('expected SRAM executable and DDR BSS')
     return {'spl_bytes':len(binary),'spl_sha256':hashlib.sha256(binary).hexdigest(),
             'spl_elf_sha256':hashlib.sha256(elf).hexdigest(),

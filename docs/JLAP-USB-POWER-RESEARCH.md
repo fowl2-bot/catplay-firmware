@@ -116,3 +116,46 @@ dongle at port 4 and separate mass storage at port 2. No device state
 changed. Linux documents that logical port state does not establish
 whether VBUS is actually supplied. The lack of a documented control
 is not proof that the hardware cannot switch it.
+
+## Board identity and independent power switches
+
+The V8RX3 Dell part is described by an authorized parts supplier as the
+E7250 i5-5300U base assembly, not a bare motherboard identifier.
+A resale listing associates V8RX3 with G9CNK, and multiple system-board
+suppliers associate G9CNK with ZBZ00 / LA-A971P. This is corroboration
+rather than a physical PCB identification. Other E7250 variants use
+LA-A972P; do not assume identical wiring across variants or revisions.
+
+Sources:
+- https://store.emprgroup.com.au/p-534581-dell-v8rx3-assembly-base-assembly-or-group-i5-5300u-single-channel-e7250.aspx
+- https://www.ebay.com/itm/115713912461
+- https://central-parts.com/products/as-is-dell-oem-latitude-e7250-motherboard-w-intel-i5-5300u-sr23x-ivc03-g9cnk
+- https://www.waresphere.com/store/g9cnk-dell-latitude-e7250-motherboard-w-i5-5300u-la-a971p.html
+
+Candidate LA-A971P schematic, dated March 19 2014, shows separate
+USB power-switch circuits on sheets 31–32 and EC-related signals
+on sheet 35. The TPS2544 PowerShare controller is distinct from the
+ordinary USB switches. TI's February 2013 datasheet confirms that
+the TPS2544 supports actual output discharge, not merely data
+disconnect. Component population and physical routing on jLap
+have not been inspected. The candidate schematic also contains dock
+multiplexing and alternate component markings; the physical board
+revision and connector routing remain open questions.
+
+- https://manualmachine.com/compal/laa971pgoliadmlk12uma/3831875-schematic/
+- https://www.ti.com/product/TPS2544
+- https://www.dell.com/support/kbdoc/en-bg/000125548/latitude-7250-e7250-visual-guide-to-your-computer
+
+Read-only sysfs inventory on jLap confirms ACPI RHUB.HS01, HS02 and
+HS04 as hotplug ports with USB3 companions 1, 2 and 4 respectively.
+The dongle remains on HS04; USB mass storage is on HS02. The
+port-location values match the corresponding companion numbers.
+Other port descriptors include unused/internal/dock possibilities;
+they do not uniquely identify external socket positions. No USB
+devices were disconnected during this inventory.
+
+Conclusion: separate hardware VBUS switching is plausible and
+supported by the candidate board documentation. Neither the
+Linux root-hub descriptor nor the documented BIOS setup policy
+establishes an OS-accessible in-session switching API. The exact
+socket mapping and a supported runtime control remain unverified.

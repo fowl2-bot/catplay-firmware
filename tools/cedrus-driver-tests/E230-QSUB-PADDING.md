@@ -39,7 +39,9 @@ vendor allocation-floor correction, not evidence that the extra
 padding is accessed by the hardware. It cannot explain the
 observed 800x480 fault by itself because the old allocation
 already met both vendor minima at that geometry. LBC and 3D
-coefficient sizes are unchanged and not validated by this work.
+coefficient sizes are unchanged and not hardware-validated by this
+work; the host test compiles their arithmetic and checks that the
+auxiliary reservation ends after LBC (e230_aux_size).
 
 Host tests:
     python3 tools/cedrus-driver-tests/test-qsub-padding.py

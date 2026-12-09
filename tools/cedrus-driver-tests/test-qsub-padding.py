@@ -38,8 +38,8 @@ def main():
     text = "\n".join(line[1:] for line in PATCH.read_text().splitlines()
                      if line.startswith("+") and not line.startswith("+++"))
     match = re.search(r"(\tqsub_w = ALIGN\(pix_format->width >> 2, 16\);.*?"
-                      r"\tlbc_offset = qsub_info_offset \+ ALIGN\(qsub_info_size, SZ_4K\);)",
-                      text, re.S)
+                      r"\tlbc_offset = qsub_info_offset \+ ALIGN\(qsub_info_size, SZ_4K\);\n"
+                      r"\th264_buffer->e230_aux_size = lbc_offset \+ lbc_size;)", text, re.S)
     if not match:
         raise ValueError("actual qsub region allocation arithmetic missing")
     rec = re.search(r"(\th264_buffer->rec_luma_size = ALIGN\(width_mbs, 2\) \* 16 \*.*?"
@@ -58,7 +58,7 @@ def main():
 #define ALIGN(n,d) (DIV_ROUND_UP(n,d)*(d))
 #define max(a,b) ((a)>(b)?(a):(b))
 struct pix { unsigned width,height; };
-struct buf { unsigned rec_luma_size,rec_chroma_size,rec_size,e230_3d_coef_size; };
+struct buf { unsigned rec_luma_size,rec_chroma_size,rec_size,e230_3d_coef_size,e230_aux_size; };
 static int check(unsigned w,unsigned h,unsigned *short_data,unsigned *short_info,unsigned *short_any) {
     struct pix p = {w,h}, *pix_format = &p;
     struct buf b = {0}, *h264_buffer = &b;
@@ -88,16 +88,18 @@ static int check(unsigned w,unsigned h,unsigned *short_data,unsigned *short_info
         lbc_offset-qsub_info_offset != max(oi,ni) ||
         lbc_size != ALIGN(w*h*2,SZ_4K) ||
         qsub_info_offset % SZ_4K || lbc_offset % SZ_4K ||
-        lbc_offset + lbc_size != lbc_offset + ALIGN(w*h*2,SZ_4K) ||
         h264_buffer->rec_size != rec ||
         h264_buffer->e230_3d_coef_size != coef_expect ||
         h264_buffer->rec_size % SZ_4K || h264_buffer->e230_3d_coef_size % SZ_4K) {
         fprintf(stderr,"allocation mismatch %ux%u\n",w,h);
         return 1;
     }
-    /* Reference bounds: aux regions are disjoint and inside aux allocation. */
-    if (!(qsub_info_offset >= nd && lbc_offset >= qsub_info_offset + ni &&
-          lbc_offset + lbc_size <= qsub_info_offset + max(oi,ni) + lbc_size)) {
+    /* Aux layout: qsub data, qsub info and LBC are packed in order and the
+     * reserved allocation ends after LBC (e230_aux_size). */
+    if (qsub_data_size > qsub_info_offset ||
+        qsub_info_offset + qsub_info_size > lbc_offset ||
+        lbc_offset + lbc_size > h264_buffer->e230_aux_size ||
+        h264_buffer->e230_aux_size != max(od,nd) + max(oi,ni) + ALIGN(w*h*2,SZ_4K)) {
         fprintf(stderr,"aux layout mismatch %ux%u\n",w,h);
         return 1;
     }
@@ -116,7 +118,7 @@ int main(void) {
             ++n;
         }
     if (n!=65536 || sd!=3840 || si!=30592 || sa!=32568) return 1;
-    printf("%u geometry cases passed; previous shortfalls data=%u info=%u either=%u; 800x480 meets stock minima; rec/coef/lbc/aux bounds checked\n",n,sd,si,sa);
+    printf("%u geometry cases passed; previous shortfalls data=%u info=%u either=%u; 800x480 meets stock minima; rec/coef/lbc/aux allocation end checked\n",n,sd,si,sa);
     return 0;
 }
 """

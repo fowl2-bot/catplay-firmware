@@ -1,0 +1,161 @@
+# jLap USB power research (#905)
+
+## Scope and known baseline
+
+The Dell Latitude E7250 (board 0V8RX3 A01, BIOS A24) has Intel Wildcat
+Point-LP xHCI 8086:9cb1. Prior tests in #835 found that root-port disable
+and controller D3hot re-enumerate the dongle without resetting its uptime.
+The root hub advertises no power switching. Native RTC S3 did reset the
+dongle and remains the established fallback. Keep systemd sleep policy
+unchanged and coordinate whole-host suspend. This research is independent
+of the encoder work.
+
+A candidate board schematic suggests EC-controlled USB power switches,
+but exact board and physical socket mappings are unverified. Dell's
+published USB PowerShare documentation describes charging policy, not
+an established per-port VBUS runtime API. Do not equate USB logical
+disconnect with removal of VBUS.
+
+- Dell PowerShare: https://www.dell.com/support/kbdoc/en-am/000156341/usb-powershare-feature-on-dell-laptops
+- Dell E7250 system overview: https://www.dell.com/support/manuals/en-id/latitude-e7250-ultrabook/late7250om/system-overview?guid=guid-b6ffcab1-b71d-4d58-8261-96d7369aea2a&lang=en-us
+- USB hub power switching: https://github.com/mvp/uhubctl
+
+## Offline analysis setup, 2026-12-10
+
+On jLap, user-local REA 7.0.0, Ghidra 12.2, ARCompact extension
+ghidra-rare-v1.0.0, Temurin JDK 25.0.5.1 and Node 22.23.5 are installed
+under ~/.local/opt/rea-7.0.0. REA launcher: ~/.local/bin/rea.
+Ghidra provider doctor and a synthetic x86 raw-binary inspection passed.
+REA's raw import architecture enum does not include ARC; direct Ghidra
+is used instead. No MCP registration is required.
+
+- Ghidra: https://github.com/NationalSecurityAgency/ghidra/releases/tag/Ghidra_12.2_build
+- ARCompact: https://github.com/aleph-void/ghidra-arcompact
+- REA: https://github.com/morluto/rea
+
+The existing private EC artifact is a 262144-byte extraction from
+Dell's A24 update (see #905). Its SHA-256 is
+`1004c401223b4b4ad27367e2522bb9252aa8a9df44715b522335feb226adfb61`.
+Do not commit the vendor image or copy it to DawnHA.
+
+## Reproducing the headless analysis
+
+Run on jLap, with the existing private extraction and an unused project
+name. Ghidra rejects project paths containing hidden path components.
+
+```sh
+root="$HOME/.local/opt/rea-7.0.0"
+export JAVA_HOME="$root/jdk"
+export PATH="$JAVA_HOME/bin:$PATH"
+headless="$root/ghidra_12.2_PUBLIC/support/analyzeHeadless"
+image="$HOME/cedrus-835-compile/dell-a24-research/entries/01-3e3df348-70a6-4a5a-8b8f-a2d2f66dd02c.bin"
+project="$HOME/rea-smoke/905"
+mkdir -p "$project"
+sha256sum "$image"
+"$headless" "$project" ec-a24 -import "$image" -loader BinaryLoader \
+  -processor ARCompact:LE:32:default -cspec default -noanalysis -max-cpu 2
+"$headless" "$project" ec-a24 -process "$(basename "$image")" \
+  -analysisTimeoutPerFile 90 -max-cpu 2
+# Set repo to the checked-out repository location on this host.
+"$headless" "$project" ec-a24 -process "$(basename "$image")" \
+  -noanalysis -readOnly -scriptPath "$repo/tools/ghidra-offline" \
+  -postScript ProgramSummary.java
+```
+
+For the initial analysis the import and save succeeded, and the automatic
+analysis reported 19 seconds (analyzer total). The read-only summary
+reported language ARCompact:LE:32:default, image base ram:00000000,
+944 candidate functions, 35177 instructions, 1449 defined data items,
+and 278528 bytes of modeled memory. The modeled memory exceeds the
+file size by 16384 bytes; this is not additional extracted firmware.
+A read-only block inventory identifies the extra 16384 bytes as the
+uninitialized, non-executable AUX_REGS address space. The initialized
+ram block spans 00000000..0003ffff (262144 bytes).
+
+Counts are analyzer output, not proof of instruction or function
+correctness or of a physical EC flash mapping. A successful import
+does not establish that the target's actual entry point or memory
+layout matches the selected model.
+
+## Open questions
+
+- Confirm physical board and port-to-switch mapping.
+- Establish which documented, reversible controls (if any) affect VBUS
+  while the host is running.
+- Validate EC architecture and image mapping independently.
+- Keep the RTC S3 fallback; a verified switched external USB hub is
+  another potential solution if native independent VBUS control is not
+  available. Neither a new hub nor any EC or BIOS changes were tested.
+
+No firmware execution, flash, live EC/SMI/MMIO writes, BIOS changes, or
+device trials are authorized by this offline research.
+
+## Follow-up: 2026-12-10
+
+The read-only MemorySummary.java and StringReferenceSummary.java scripts
+can be substituted for ProgramSummary.java in the reproduction command.
+Both ran successfully against the saved project. String inventory found
+87 defined string objects, 70 with Ghidra references. One matched
+USB_SHARE and was referenced. This does not establish a runtime control
+path. Logs remain under ~/rea-smoke/905/ on jLap.
+
+Dell Command Configure 3.2.1 describes external USB control as an
+aggregate enable/disable setting, not a targeted physical power switch.
+Dell PowerShell Provider distinguishes USB functionality from devices
+that remain available. PowerShare documents charging policy. None of
+these sources establishes an in-session per-port VBUS toggle on E7250.
+
+- https://www.dell.com/support/manuals/en-us/command-configure-v3.2.1/dellcommandconfigure_cli_3.2.1/-usbportsexternal?guid=guid-f4e37dae-6cde-4b72-a5d0-3c8f5a34c5c8&lang=en-us
+- https://www.dell.com/support/manuals/en-us/command-powershell-provider/dcpp_2_9_1_rg/usbconfiguration?guid=guid-d4a58936-701f-40e8-acfc-4e3080b18844&lang=en-us
+- https://docs.kernel.org/driver-api/usb/power-management.html
+
+Read-only host inventory: Linux 7.0.0-44-generic; no firmware-attributes
+entries found; Dell laptop/WMI/SMBIOS/hwmon modules loaded; none of
+smbios-token-ctl, cctk or uhubctl on PATH. The xHCI USB2 tree has the
+dongle at port 4 and separate mass storage at port 2. No device state
+changed. Linux documents that logical port state does not establish
+whether VBUS is actually supplied. The lack of a documented control
+is not proof that the hardware cannot switch it.
+
+## Board identity and independent power switches
+
+The V8RX3 Dell part is described by an authorized parts supplier as the
+E7250 i5-5300U base assembly, not a bare motherboard identifier.
+A resale listing associates V8RX3 with G9CNK, and multiple system-board
+suppliers associate G9CNK with ZBZ00 / LA-A971P. This is corroboration
+rather than a physical PCB identification. Other E7250 variants use
+LA-A972P; do not assume identical wiring across variants or revisions.
+
+Sources:
+- https://store.emprgroup.com.au/p-534581-dell-v8rx3-assembly-base-assembly-or-group-i5-5300u-single-channel-e7250.aspx
+- https://www.ebay.com/itm/115713912461
+- https://central-parts.com/products/as-is-dell-oem-latitude-e7250-motherboard-w-intel-i5-5300u-sr23x-ivc03-g9cnk
+- https://www.waresphere.com/store/g9cnk-dell-latitude-e7250-motherboard-w-i5-5300u-la-a971p.html
+
+Candidate LA-A971P schematic, dated March 19 2014, shows separate
+USB power-switch circuits on sheets 31–32 and EC-related signals
+on sheet 35. The TPS2544 PowerShare controller is distinct from the
+ordinary USB switches. TI's February 2013 datasheet confirms that
+the TPS2544 supports actual output discharge, not merely data
+disconnect. Component population and physical routing on jLap
+have not been inspected. The candidate schematic also contains dock
+multiplexing and alternate component markings; the physical board
+revision and connector routing remain open questions.
+
+- https://manualmachine.com/compal/laa971pgoliadmlk12uma/3831875-schematic/
+- https://www.ti.com/product/TPS2544
+- https://www.dell.com/support/kbdoc/en-bg/000125548/latitude-7250-e7250-visual-guide-to-your-computer
+
+Read-only sysfs inventory on jLap confirms ACPI RHUB.HS01, HS02 and
+HS04 as hotplug ports with USB3 companions 1, 2 and 4 respectively.
+The dongle remains on HS04; USB mass storage is on HS02. The
+port-location values match the corresponding companion numbers.
+Other port descriptors include unused/internal/dock possibilities;
+they do not uniquely identify external socket positions. No USB
+devices were disconnected during this inventory.
+
+Conclusion: separate hardware VBUS switching is plausible and
+supported by the candidate board documentation. Neither the
+Linux root-hub descriptor nor the documented BIOS setup policy
+establishes an OS-accessible in-session switching API. The exact
+socket mapping and a supported runtime control remain unverified.

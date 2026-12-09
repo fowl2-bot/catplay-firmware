@@ -1,5 +1,7 @@
 # Yocto layer for CatPlay (Carplay2Air)
-  
+
+Current verified status and evidence boundaries: [STATUS.md](STATUS.md).
+
 Yocto version: scarthgap  
 Depdendencies:  
 - meta-clang@scarthgap

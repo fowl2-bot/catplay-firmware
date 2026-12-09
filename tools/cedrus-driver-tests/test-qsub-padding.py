@@ -42,6 +42,14 @@ def main():
                       text, re.S)
     if not match:
         raise ValueError("actual qsub region allocation arithmetic missing")
+    rec = re.search(r"(\th264_buffer->rec_luma_size = ALIGN\(width_mbs, 2\) \* 16 \*.*?"
+                    r"\th264_buffer->rec_size = ALIGN\(h264_buffer->rec_luma_size \+\n\s+h264_buffer->rec_chroma_size, SZ_4K\);)",
+                    text, re.S)
+    if not rec:
+        raise ValueError("actual reconstruction allocation arithmetic missing")
+    coef = re.search(r"(\th264_buffer->e230_3d_coef_size = ALIGN\(20 \* height_mbs \*\n\s+ALIGN\(width_mbs, 8\), SZ_4K\);)", text, re.S)
+    if not coef:
+        raise ValueError("actual 3D coef allocation arithmetic missing")
     source = r"""
 #include <stdio.h>
 #define SZ_2K 2048u
@@ -50,11 +58,14 @@ def main():
 #define ALIGN(n,d) (DIV_ROUND_UP(n,d)*(d))
 #define max(a,b) ((a)>(b)?(a):(b))
 struct pix { unsigned width,height; };
+struct buf { unsigned rec_luma_size,rec_chroma_size,rec_size,e230_3d_coef_size; };
 static int check(unsigned w,unsigned h,unsigned *short_data,unsigned *short_info,unsigned *short_any) {
     struct pix p = {w,h}, *pix_format = &p;
+    struct buf b = {0}, *h264_buffer = &b;
+    unsigned width_mbs = DIV_ROUND_UP(w,16), height_mbs = DIV_ROUND_UP(h,16);
     unsigned qsub_w,qsub_h,stock_qsub_h,qsub_info_row_size;
     unsigned qsub_data_size,qsub_info_size,qsub_info_offset,lbc_offset,lbc_size;
-""" + match[1] + r"""
+""" + match[1] + "\n" + rec[1] + "\n" + coef[1] + r"""
     /* Independent translation of the stock ARM sequence.
      * Input dimensions are already 16-aligned. */
     unsigned qw = ((w/4+15)/16)*16;
@@ -68,26 +79,44 @@ static int check(unsigned w,unsigned h,unsigned *short_data,unsigned *short_info
     unsigned oi = ((row*(oh/8)+4095)/4096)*4096;
     unsigned nd = ((vd+4095)/4096)*4096;
     unsigned ni = ((vi+4095)/4096)*4096;
+    unsigned rec = ((((width_mbs+1)/2)*2)*16 * ((((height_mbs+1)+3)/4)*4 + ((((height_mbs+1)/2)+3)/4)*4) * 16 + 4095) / 4096 * 4096;
+    unsigned coef_expect = ((20*height_mbs*(((width_mbs+7)/8)*8) + 4095)/4096)*4096;
     *short_data += od<vd;
     *short_info += oi<vi;
     *short_any += od<vd || oi<vi;
     if (qsub_info_offset != max(od,nd) ||
         lbc_offset-qsub_info_offset != max(oi,ni) ||
-        lbc_size != ALIGN(w*h*2,SZ_4K)) {
+        lbc_size != ALIGN(w*h*2,SZ_4K) ||
+        qsub_info_offset % SZ_4K || lbc_offset % SZ_4K ||
+        lbc_offset + lbc_size != lbc_offset + ALIGN(w*h*2,SZ_4K) ||
+        h264_buffer->rec_size != rec ||
+        h264_buffer->e230_3d_coef_size != coef_expect ||
+        h264_buffer->rec_size % SZ_4K || h264_buffer->e230_3d_coef_size % SZ_4K) {
         fprintf(stderr,"allocation mismatch %ux%u\n",w,h);
+        return 1;
+    }
+    /* Reference bounds: aux regions are disjoint and inside aux allocation. */
+    if (!(qsub_info_offset >= nd && lbc_offset >= qsub_info_offset + ni &&
+          lbc_offset + lbc_size <= qsub_info_offset + max(oi,ni) + lbc_size)) {
+        fprintf(stderr,"aux layout mismatch %ux%u\n",w,h);
         return 1;
     }
     return 0;
 }
 int main(void) {
     unsigned n=0,sd=0,si=0,sa=0;
+    /* Issue #864 / #889: 800x480 must meet stock minima (no shortfall). */
+    {
+        unsigned w=800,h=480; unsigned d=0,i=0,a=0;
+        if (check(w,h,&d,&i,&a) || d || i || a) return 2;
+    }
     for (unsigned w=16;w<=4096;w+=16)
         for (unsigned h=16;h<=4096;h+=16) {
             if (check(w,h,&sd,&si,&sa)) return 1;
             ++n;
         }
     if (n!=65536 || sd!=3840 || si!=30592 || sa!=32568) return 1;
-    printf("%u geometry cases passed; previous shortfalls data=%u info=%u either=%u\n",n,sd,si,sa);
+    printf("%u geometry cases passed; previous shortfalls data=%u info=%u either=%u; 800x480 meets stock minima; rec/coef/lbc/aux bounds checked\n",n,sd,si,sa);
     return 0;
 }
 """

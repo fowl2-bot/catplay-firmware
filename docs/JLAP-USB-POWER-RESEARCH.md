@@ -68,7 +68,9 @@ reported language ARCompact:LE:32:default, image base ram:00000000,
 944 candidate functions, 35177 instructions, 1449 defined data items,
 and 278528 bytes of modeled memory. The modeled memory exceeds the
 file size by 16384 bytes; this is not additional extracted firmware.
-The exact extra memory mapping has not yet been established.
+A read-only block inventory identifies the extra 16384 bytes as the
+uninitialized, non-executable AUX_REGS address space. The initialized
+ram block spans 00000000..0003ffff (262144 bytes).
 
 Counts are analyzer output, not proof of instruction or function
 correctness or of a physical EC flash mapping. A successful import
@@ -87,3 +89,30 @@ layout matches the selected model.
 
 No firmware execution, flash, live EC/SMI/MMIO writes, BIOS changes, or
 device trials are authorized by this offline research.
+
+## Follow-up: 2026-12-10
+
+The read-only MemorySummary.java and StringReferenceSummary.java scripts
+can be substituted for ProgramSummary.java in the reproduction command.
+Both ran successfully against the saved project. String inventory found
+87 defined string objects, 70 with Ghidra references. One matched
+USB_SHARE and was referenced. This does not establish a runtime control
+path. Logs remain under ~/rea-smoke/905/ on jLap.
+
+Dell Command Configure 3.2.1 describes external USB control as an
+aggregate enable/disable setting, not a targeted physical power switch.
+Dell PowerShell Provider distinguishes USB functionality from devices
+that remain available. PowerShare documents charging policy. None of
+these sources establishes an in-session per-port VBUS toggle on E7250.
+
+- https://www.dell.com/support/manuals/en-us/command-configure-v3.2.1/dellcommandconfigure_cli_3.2.1/-usbportsexternal?guid=guid-f4e37dae-6cde-4b72-a5d0-3c8f5a34c5c8&lang=en-us
+- https://www.dell.com/support/manuals/en-us/command-powershell-provider/dcpp_2_9_1_rg/usbconfiguration?guid=guid-d4a58936-701f-40e8-acfc-4e3080b18844&lang=en-us
+- https://docs.kernel.org/driver-api/usb/power-management.html
+
+Read-only host inventory: Linux 7.0.0-44-generic; no firmware-attributes
+entries found; Dell laptop/WMI/SMBIOS/hwmon modules loaded; none of
+smbios-token-ctl, cctk or uhubctl on PATH. The xHCI USB2 tree has the
+dongle at port 4 and separate mass storage at port 2. No device state
+changed. Linux documents that logical port state does not establish
+whether VBUS is actually supplied. The lack of a documented control
+is not proof that the hardware cannot switch it.

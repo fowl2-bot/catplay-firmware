@@ -1113,3 +1113,52 @@ References:
 https://www.microchip.com/en-us/product/ece5048
 https://www.dell.com/support/manuals/no-no/latitude-e7250-ultrabook/late7250om-v2/alternativer-i-system-setup-systemoppsett?guid=guid-044855d3-181e-470d-a876-4b0ce63f5a03&lang=no-no
 https://github.com/mvp/uhubctl
+
+## Extended public documentation and same-companion prior art
+
+Public searches on 2026-12-11 covered the exact ECE5048 part,
+package variants, legacy SMSC documentation, distributor and
+datasheet mirrors, related BC-Link companions, kernel drivers
+and coreboot. No full ECE5048 register specification located.
+Microchip lists the ECE5048 as end of life. Its 11-page brief
+DS00001807A (5 Aug 2014) supersedes SMSC rev 0.21 (27 Sep 2012).
+The earlier revision number supplies a more specific archive
+search term, not evidence that a full specification is public.
+ECE5028 DS00001800A is likewise a product brief (87 GPIOs
+rather than 101); it is not a substitute register map.
+
+New same-companion prior art: coreboot's Dell Latitude E7240
+documentation identifies the MEC5075 and ECE5048 combination
+on Compal LA-9431P, with USB and docking working but EC ACPI
+incomplete. The original platform port is preserved at
+22dc85ecf59e63e22b79d2302458975b71d5c393. This is evidence
+of platform interoperability, not a replacement EC firmware
+implementation or independent USB VBUS switching.
+
+Related-chip reference: ECE1099 DS00002624A (2018) and the
+2012 Linux MFD/GPIO driver patch provide independent evidence
+of distinct GPIO input, output, configuration and interrupt
+register groups. The driver is for a different companion
+and transport implementation; no register compatibility is
+established. The 2014 ECE5048 brief's block diagram places
+GPIO behind BC-Link, with the LPC docking/UART configuration
+path drawn separately.
+
+A credible next source is Microchip technical support: ask
+for the legacy ECE5048 full programming specification or
+public GPIO register description and whether any compatible
+companion documentation exists. Do not infer register
+compatibility merely from shared family terminology.
+No support case submitted. No hardware actions.
+
+References:
+https://www.microchip.com/en-us/product/ece5048
+https://ww1.microchip.com/downloads/en/DeviceDoc/00001807A.pdf
+https://www.microchip.com/en-us/product/ece5028
+https://ww1.microchip.com/downloads/aemDocuments/documents/OTH/ProductDocuments/DataSheets/00001800A.pdf
+https://doc.coreboot.org/mainboard/dell/e7240.html
+https://chromium.googlesource.com/chromiumos/third_party/coreboot/+/22dc85ecf59e63e22b79d2302458975b71d5c393%5E%21/
+https://ww1.microchip.com/downloads/en/DeviceDoc/00002624A.pdf
+https://lkml.iu.edu/1209.0/01548.html
+https://sources.debian.org/src/linux/4.9.25-1/include/linux/mfd/smsc.h
+https://www.microchip.com/en-us/support

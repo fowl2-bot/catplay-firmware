@@ -1071,3 +1071,45 @@ https://ww1.microchip.com/downloads/aemDocuments/documents/OTH/ProductDocuments/
 
 The two new analysis scripts and logs are identified by hashes
 in JLAP-USB-POWER-EVIDENCE.sha256.
+
+## Recheck schematic endpoint and narrow the evidence gap
+
+Reopened candidate drawing sheet 35 and visually traced both
+ordinary-port enable nets. The side-port endpoint appears to
+align with GPIOB2 rather than GPIOB3 in the available rendering.
+The resolution is insufficient to confirm this correction, so
+withdraw the earlier asserted B3/A41 association as a confirmed
+pin assignment. The rear-right candidate remains B0. Neither
+the physical PCB revision nor the encoded register-bank mapping
+is verified.
+
+A read-only Ghidra sensitivity run over the same 69 constant
+identifiers and 11 encoded groups finds one group containing
+bit positions 0 and 2, versus zero for positions 0 and 3.
+This is not a physical GPIO mapping. It demonstrates that the
+prior negative finding depends on an uncertain schematic
+endpoint, so neither the single-bit nor mask path is excluded.
+Do not infer register addresses or use them on live hardware.
+
+Microchip's current ECE5048 product documentation still lists
+the 2014 product brief, not a complete register specification.
+Dell's model-specific setup documentation describes USB boot,
+external USB, USB3 and PowerShare settings; generic Dell Command
+Configure rear/side/numbered USB options do not establish
+support on this model, physical VBUS behavior or an immediate
+runtime effect. This is consistent with the earlier advertised
+SMBIOS token audit and negative software-port-disable control.
+
+Goal-directed next evidence: confirm the schematic endpoint
+using a legible drawing and actual board revision, obtain the
+manufacturer's companion GPIO register specification, and
+separately verify VBUS with a noninvasive meter during already
+approved recovery tests. A software-controlled external hub
+with measured VBUS removal is a practical fallback, not proof
+of native EC control. No live tests or settings changes were
+performed. Preserve the known RTC S3 recovery workflow.
+
+References:
+https://www.microchip.com/en-us/product/ece5048
+https://www.dell.com/support/manuals/no-no/latitude-e7250-ultrabook/late7250om-v2/alternativer-i-system-setup-systemoppsett?guid=guid-044855d3-181e-470d-a876-4b0ce63f5a03&lang=no-no
+https://github.com/mvp/uhubctl

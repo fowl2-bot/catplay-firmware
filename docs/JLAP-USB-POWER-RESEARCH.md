@@ -719,7 +719,7 @@ or execution of firmware was performed.
 Reference:
 https://www.microchip.com/content/dam/mchp/documents/OTH/ProductDocuments/DataSheets/00002485A.pdf
 
-Existing private analysis artifact: ~/rea-smoke/905/ec-arc-disasm.txt.
+Existing private analysis artifact: the private offline analysis directory/ec-arc-disasm.txt.
 
 ## Companion bit-update abstraction and PowerShare connection
 
@@ -784,7 +784,7 @@ previous bounded disassembly. It does not establish the ordinary
 USB S3 path, as multi-call functions can also manage other devices.
 
 Local reproducibility: on jLap, scripts CompanionCallSummary.java
-and CompanionReachabilitySummary.java under ~/rea-smoke/905/scripts;
+and CompanionReachabilitySummary.java under the private offline analysis directory/scripts;
 logs companion-calls.log and companion-reachability.log in the
 parent directory. Both completed against the saved offline project
 using analyzeHeadless -noanalysis -readOnly. No live hardware
@@ -869,7 +869,7 @@ boundaries and correlation of the two state fields with the
 known USB policy roots, before classifying ordinary-port callers.
 
 Local analysis: scripts/StateWriterSummary.java and
-state-writer.log in ~/rea-smoke/905. Saved offline project
+state-writer.log in the private offline analysis directory. Saved offline project
 used with -noanalysis -readOnly. No live hardware activity,
 supported S0 command or physical pin mapping established.
 
@@ -942,7 +942,7 @@ host control operation have been established.
 Local reproducibility: scripts/CompanionGroupSummary.java,
 scripts/CompanionPairSummary.java, companion-site-groups.txt
 (opaque operation group labels), companion-groups.log and
-companion-pairs.log under ~/rea-smoke/905 on jLap. Both headless
+companion-pairs.log under the private offline analysis directory on jLap. Both headless
 runs completed in read-only mode, discarding temporary analysis
 changes. No firmware execution or live hardware operations.
 
@@ -952,15 +952,15 @@ Visually rechecked candidate LA-A971P sheets 31, 32 and 35.
 The ordinary rear-right switch enable USB_PWR_EN2# connects to
 ECE5048 GPIOB0 (package A33); the right-side switch enable
 USB_PWR_EN1# connects to GPIOB3 (A41). Both switches have
-+5V_ALW inputs. These are schematic assignments, not a verified
++5V_ALW inputs. This is a third-party schematic copy, not manufacturer-confirmed board provenance. These are schematic assignments, not a verified
 jLap physical board or ECE5048 register map.
 
 The shared single-bit helper takes an encoded operation identifier
 whose low byte selects the bit; the prior adjacent-argument scan
 resolves 64 sites, 28 identifiers across 11 candidate byte groups.
-All observed bit selections are 0..7. None of those groups contains
-both bit 0 and bit 3, so no candidate same-bank USB pair is identified
-by this scan. Independently, temporary read-only Ghidra decompilation
+All observed bit selections are 0..7. None of those encoded groups contains
+both bit 0 and bit 3, so the proposed encoded-group signature is not observed
+by this scan. The mapping from encoded groups to physical GPIO banks is unknown, making this inconclusive for USB. Independently, temporary read-only Ghidra decompilation
 completed for all 32 recovered callers, representing 70 recognised
 calls with two arguments. It resolved 57 constant Boolean argument
 pairs across eight candidate byte groups, again with no group
@@ -978,10 +978,47 @@ updating multiple outputs without the single-bit helper; it is not
 yet evidence that this mechanism controls either USB output.
 
 Local offline script: CompanionConstantCoverage.java, log
-companion-constant-coverage.log under ~/rea-smoke/905. The next
-priority is comparing the alternate update abstraction with
+companion-constant-coverage.log under the private offline analysis directory. The next
+priority is comparing both update abstractions with
 platform power transitions, rather than forcing a GPIO mapping
 from the single-bit helper. No hardware interaction, runtime
 command, or physical voltage measurement.
 
 Source: https://manuals.plus/m/ba8761573de708ba42a16a2d91af898f8aa934e649edceab47d43804b6fabb7d.pdf
+
+## Both update abstractions: comparative decompiler audit
+
+The ECE5048 physical bank-to-encoded-group mapping is unknown.
+Consequently the absence of a bit-0/bit-3 pair is inconclusive,
+not evidence that the single-bit helper cannot control USB.
+The schematic is a third-party candidate board drawing; the
+installed board revision and pin assignments remain unverified.
+Only the single previously recorded RTC S3 STATUS measurement
+establishes a dongle reboot. The eight journal observations
+establish re-enumeration only, not eight independent reboot proofs.
+
+A read-only Ghidra decompiler audit compared all four update
+helpers. Counts refer to recognized call references, not all
+possible indirect calls:
+
+| Helper | References | Assigned | Caller functions | Decompiled calls | Constant arguments |
+|---|---:|---:|---:|---:|---:|
+| Single-bit | 78 | 70 | 32 | 70 | 57 |
+| Clear-mask | 3 | 1 | 1 | 1 | 0 |
+| Set-mask | 5 | 2 | 2 | 2 | 0 |
+| Combined-mask | 3 | 3 | 3 | 3 | 0 |
+
+All recovered caller functions decompiled successfully. The
+three mask helpers have six distinct caller functions in total
+and zero immediate caller overlap with the single-bit helper.
+Six decompiled mask calls did not resolve to fully constant
+arguments under the current calling-convention model; this is
+not proof that their actual arguments are dynamic. Four additional
+mask references are outside recovered functions. Both abstractions
+remain under consideration. No physical pin mapping, supported
+S0 command or electrical VBUS measurement established.
+
+Evidence hashes are in JLAP-USB-POWER-EVIDENCE.sha256. They identify
+the exact local offline inputs and outputs; they do not substitute
+for independent reproduction. Vendor firmware and private host
+logs are not included in the repository. No hardware operations.

@@ -327,3 +327,37 @@ References:
 
 No firmware execution, flashing, setting changes, or hardware tests
 were performed.
+
+## EC timer scheduler recovery
+
+Returned to the EC A.8 image after decoding the BIOS setup metadata.
+GNU ARC disassembly establishes two function entry candidates at
+0x5084 and 0xb970, previously not assigned to functions by Ghidra.
+Explicitly disassembling and creating those functions in a temporary
+read-only analysis session increases the function count from 944 to
+946. Both decompile successfully (160 and 88 modeled bytes). Ghidra
+reports that the temporary database changes are discarded afterward.
+
+The first function checks expiry of four periodic records and
+processes pending timer entries. The decompiler shows a conditional
+indirect callback or event-flag operation; it does not fully recover
+the live pointer state. The second initializes the periodic records
+and invokes other initialization routines. It has an inferred data
+reference from an apparent function-pointer table. Direct raw-image
+parsing confirms the four interval fields contain 125, 250, 1000 and
+60000, with destinations outside the file mapping. Units, exact
+RAM mapping, callback identities and USB relevance remain unverified.
+
+The 35-entry diagnostic timer-name table is separate from these
+four periodic records; do not equate the USB sharing name index
+with one of the periodic records. The actual USB timer callback
+has not been identified. This is a concrete scheduling-code lead
+rather than additional evidence about the BIOS UI.
+
+Reproduce against the unchanged A.8 artifact by substituting
+TimerSeedSummary.java for ProgramSummary.java in the earlier
+headless command, retaining -noanalysis and -readOnly. The script
+was tested twice using the saved Ghidra project. Logs on jLap:
+~/rea-smoke/905/timer-seeded.log and timer-seed-summary.log.
+The image digest remains unchanged. No firmware or device execution,
+no live register access, and no hardware state changes occurred.

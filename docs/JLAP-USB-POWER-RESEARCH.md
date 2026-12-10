@@ -159,3 +159,381 @@ supported by the candidate board documentation. Neither the
 Linux root-hub descriptor nor the documented BIOS setup policy
 establishes an OS-accessible in-session switching API. The exact
 socket mapping and a supported runtime control remain unverified.
+
+## EC timer-table follow-up (2026-12-10)
+
+The original EC image digest was rechecked and is unchanged. Read-only
+Ghidra analysis shows that TMR_USB_SHARE_S5_INIT is referenced as data,
+not directly by an instruction. Independent byte-level parsing confirms
+a contiguous table of 35 little-endian string pointers starting at file
+offset 0x244c4, with INVALID_TIMER_ID and NUM_TIMERS as bookends and
+33 TMR_ names. The USB sharing label is entry 2. ACPI S5 is soft-off,
+not S0 working state; the name suggests shutdown charging initialization,
+but a name alone cannot prove the function's actual execution context.
+
+Reproduction (on the existing private image, no device access):
+
+```python
+import struct
+from pathlib import Path
+import sys
+
+image = Path(sys.argv[1]).read_bytes()
+for i in range(35):
+    ptr = struct.unpack_from("<I", image, 0x244c4 + 4*i)[0]
+    assert ptr < len(image)
+    name = image[ptr:ptr+100].split(b"\0", 1)[0]
+    assert name and all(32 <= c < 127 for c in name)
+    print(i, name.decode("ascii"))
+```
+
+Ghidra's inferred reference from a nearby function is to the preceding
+data, not the USB label. The reference was therefore a false lead for
+this purpose. A scan for the name-table base in both ordinary little
+endian and ARC halfword-swapped encodings finds two candidate instruction
+operands; GNU ARC objdump confirms both as genuine base loads. Both
+consumers address four records following the name-pointer table, rather
+than the USB label pointer. This supports timer-related code nearby but
+does not establish a link to a USB charging timer callback. Ghidra had
+not assigned either consumer to a function, and missed one instruction
+entirely; the raw-binary automatic-analysis counts are incomplete.
+
+Raw logs: ~/rea-smoke/905/share-refs.log, share-table.log,
+timer-function.log, timer-consumers.log on jLap. GNU ARC tools already
+exist in ~/cedrus-835-compile/dell-a24-research/arc-tools/.
+ACPI reference:
+https://uefi.org/htmlspecs/ACPI_Spec_6_4_html/16_Waking_and_Sleeping/sleeping-states.html
+
+No supported S0 per-port VBUS operation or verified USB timer handler
+has been identified. No hardware operations were performed. Continue
+with offline separation of timer diagnostics from actual scheduling,
+and mapping against documented Dell interfaces; retain S3 fallback.
+
+## Runtime interface and timer metadata audit
+
+Read-only Ghidra inventory of all 35 name-table slots confirms no
+recognized references to the pointer slots, and 35 references to the
+strings, all from data rather than instructions. This describes the
+current analysis database, not all possible computed references.
+The USB string alone is not evidence of a callable timer handler.
+Raw log: ~/rea-smoke/905/timer-name-summary.log.
+
+The upstream Wilco EC USB charging policy, documented for Linux 5.5
+(October 2019), supplies power unconditionally in S0; its policy
+affects low-power states. This is relevant Dell prior art but not
+proof of shared firmware with the E7250. jLap has no GOOG000C ACPI
+or platform device, no Wilco usb_charge attribute, and no loaded
+Wilco module. No GPIO character devices are exposed either.
+
+- https://git.zx2c4.com/wireguard-linux/commit/Documentation/ABI?id=fdf0fe2df3e32103dc87d4cd4d3be3653c0fd30d
+- https://docs.kernel.org/6.13/admin-guide/abi-testing.html
+- https://www.dell.com/support/kbdoc/en-us/000156341/usb-powershare-feature-on-dell-laptops?lang=en
+
+The saved DSDT and 13 SSDT disassemblies show the target HS04
+namespace declares _ADR, _UPC and _PLD, with no per-port power
+method. XHC has controller-wide _PS0/_PS3 and RHUB has _PS0/_PS2/_PS3
+wrappers which conditionally call optional platform hooks; no hook
+definitions were found in the saved disassembly set. This is a
+static namespace finding, not proof that the running AML namespace
+contains no dynamically loaded definitions. The controller remains
+active, with d3cold_allowed=1; no settings were changed.
+
+Linux exposes the ACPI physical_location directory for the ports.
+HS01 and HS02 report panel=back, horizontal_position=left;
+HS04 reports panel=unknown, horizontal_position=left. All three
+report dock=no and lid=no. The ambiguous descriptions do not
+establish which physical socket is the dedicated PowerShare port.
+
+Conclusion: the inspected standard OS interfaces provide no supported
+targeted VBUS toggle. Revisit only if a documented model-specific
+interface or stronger physical mapping emerges; do not infer a
+usable control from generic timer metadata or optional ACPI hooks.
+
+## Live SMBIOS token and xHCI capability cross-check
+
+The global libsmbios CSV has numbered USB port policy tokens for ports
+00 through 29 (60 enable/disable entries). This is a cross-model
+catalog, not a list of features supported by the E7250. Dell's attribute
+rename reference maps old USBPort04 to UsbPortsRear5 on applicable
+systems, so its numeric suffix is not necessarily the xHCI port number.
+
+Read-only enumeration of jLap's seven SMBIOS type 218 structures
+(/sys/firmware/dmi/entries/218-*/raw) returned 39, 39, 39, 39, 39, 37
+and 10 non-sentinel token IDs, respectively: 242 distinct IDs. The
+format is an 11-byte header followed by six-byte token records, as
+documented by the Linux dell-smbios parser. None of the 60 catalog
+numbered-port tokens occurs in these structures. The ten USB-related
+entries are the enable/disable pairs for USB boot emulation, USB wake,
+external USB ports (aggregate), USB PowerShare, and USB 3.0. This
+independently confirms the original #905 handoff. It does not measure
+the current settings or establish the physical effect of a setting.
+No SMI calls or firmware-setting changes were made.
+
+Both xHCI root-hub descriptors, USB2 and USB3, were re-read and report
+wHubCharacteristics=0x000a (no power switching, per-port overcurrent
+protection). Linux xhci_common_hub_descriptor derives the switching
+mode from HCC_PPC. Thus the root-hub declaration is not merely a missing
+userspace utility or a uhubctl compatibility issue. The USB core's
+runtime port power-off interface depends on the advertised switching
+capability. This remains consistent with the earlier negative runtime
+test. No port power or reset operation was performed in this audit.
+
+References:
+- https://github.com/dell/libsmbios/blob/master/doc/token_list.csv
+- https://www.dell.com/support/kbdoc/en-us/000146727/reference-list-for-updated-names-of-attributes-and-possible-values
+- https://github.com/torvalds/linux/blob/master/drivers/platform/x86/dell/dell-smbios-base.c
+- https://github.com/torvalds/linux/blob/master/drivers/usb/host/xhci-hub.c
+- https://docs.kernel.org/driver-api/usb/power-management.html
+
+The supported BIOS and USB interfaces are now independently checked
+against this particular host rather than inferred from generic Dell
+documentation. A hidden implementation cannot be ruled out, but no
+supported per-port S0 power control is established.
+
+## Actual A24 setup metadata extraction
+
+On jLap, BIOSUtilities 25.6.9 was installed into a private Python
+virtual environment under ~/rea-smoke/905/bios-inventory/venv.
+Its standard DellPfsExtract parser successfully unpacked the original
+vendor update without modifying or executing the update image.
+The output includes a 6 MiB system BIOS and the EC component identified
+as A.8. The independently extracted EC SHA-256 matches the original
+256 KiB artifact. The system BIOS SHA-256 is
+94b659e4bbe3cc0a89bfdfb09cb78a3d5df88f2eee73be1120b3895991dd0669.
+
+Ubuntu uefitool-cli 0.28.0+A73-1 was downloaded and checksum-verified
+against the package index, then unpacked locally (no system package
+installation). Its UEFIExtract NE A73 parser produced 2196 leaf
+body.bin files, occupying approximately 57 MiB. All artifacts and logs
+remain on jLap under ~/rea-smoke/905/bios-inventory.
+
+Case-insensitive ASCII and UTF-16LE scans of all leaf bodies locate
+USB Configuration, Enable External USB Port, Enable USB3.0 Controller
+and USB PowerShare exclusively in the SetupPrep PE32 section. Its
+English help strings describe PowerShare as off-state charging and
+its configurable battery cutoff. USB Port 04 and Selective USB were
+not found. The string inventory does not establish that all UI options
+are available on this configuration, nor rule out unlabelled firmware
+functionality.
+
+This independently confirms the actual BIOS UI metadata is consistent
+with the E7250 manual and advertised SMBIOS tokens. No model-specific
+in-session per-port power control was discovered.
+
+References:
+- https://github.com/platomav/BIOSUtilities
+- https://github.com/LongSoft/UEFITool
+- https://www.dell.com/support/product-details/en-au/product/latitude-e7250-ultrabook/resources/manuals
+
+No firmware execution, flashing, setting changes, or hardware tests
+were performed.
+
+## EC timer scheduler recovery
+
+Returned to the EC A.8 image after decoding the BIOS setup metadata.
+GNU ARC disassembly establishes two function entry candidates at
+0x5084 and 0xb970, previously not assigned to functions by Ghidra.
+Explicitly disassembling and creating those functions in a temporary
+read-only analysis session increases the function count from 944 to
+946. Both decompile successfully (160 and 88 modeled bytes). Ghidra
+reports that the temporary database changes are discarded afterward.
+
+The first function checks expiry of four periodic records and
+processes pending timer entries. The decompiler shows a conditional
+indirect callback or event-flag operation; it does not fully recover
+the live pointer state. The second initializes the periodic records
+and invokes other initialization routines. It has an inferred data
+reference from an apparent function-pointer table. Direct raw-image
+parsing confirms the four interval fields contain 125, 250, 1000 and
+60000, with destinations outside the file mapping. Units, exact
+RAM mapping, callback identities and USB relevance remain unverified.
+
+The 35-entry diagnostic timer-name table is separate from these
+four periodic records; do not equate the USB sharing name index
+with one of the periodic records. The actual USB timer callback
+has not been identified. This is a concrete scheduling-code lead
+rather than additional evidence about the BIOS UI.
+
+Reproduce against the unchanged A.8 artifact by substituting
+TimerSeedSummary.java for ProgramSummary.java in the earlier
+headless command, retaining -noanalysis and -readOnly. The script
+was tested twice using the saved Ghidra project. Logs on jLap:
+~/rea-smoke/905/timer-seeded.log and timer-seed-summary.log.
+The image digest remains unchanged. No firmware or device execution,
+no live register access, and no hardware state changes occurred.
+
+## EC RAM and compiler model experiment
+
+GNU ARC disassembly of the reset entry confirms initialization of
+the stack and global pointer; both lie in the candidate DCCM region.
+The public MEC1609 and MEC1632 documentation describes 16 KiB DCCM
+at 0x800000. This is corroborating evidence from related chips,
+not an authoritative MEC5085 datasheet. No exact MEC5085 RAM map
+was located.
+
+In a temporary Ghidra session, added an uninitialized 16 KiB
+non-executable candidate DCCM block and applied the startup global
+pointer value to the analysis context. The latter is a working
+assumption for ordinary application code, not proof that the
+register remains constant everywhere. Both seeded timer routines
+again decompiled. The scheduler no longer contains the unaff_gp
+placeholder, although extraout_r2 and the indirect callback remain
+unresolved. The initializer has neither placeholder. The experiment
+does not populate live RAM or reveal actual callback contents.
+
+The ARCompact extension's default compiler specification marks r2
+as killed by calls. Independent GNU ARC disassembly of the small
+timer-comparison helper shows it is a leaf routine that does not
+modify r2. This explains one possible source of unnecessary
+unknowns in scheduler decompilation. It does not justify treating
+r2 as preserved globally. Prefer narrowly verified callee-specific
+analysis over changing the processor-wide ABI.
+
+Reproduce by substituting RamModelSummary.java in the earlier
+Ghidra command, with -noanalysis -readOnly. It completed on jLap;
+the temporary program changes were discarded. Output log:
+~/rea-smoke/905/ram-model.log. No peripheral models or live
+controller access used. USB-specific timer handler remains unknown.
+
+Related chip documentation:
+- https://www.alldatasheet.jp/html-pdf/1451560/MICROCHIP/MEC1632-AUE/32882/57/MEC1632-AUE.html
+- https://device.report/m/a33f8f01cb5088facb111829eeaf246b10d0d2553294a35ae2cc2aa53c0a815d
+
+## EC timer queue structural recovery
+
+A callee-specific Ghidra inline experiment on the verified small
+timer comparator did not remove the extraout_r2 placeholder in
+the scheduler. Both inline and non-inline versions decompiled,
+but neither resolved the indirect callback. The generic ABI and
+extension should not be globally modified on that evidence.
+The temporary experiment was discarded; log on jLap:
+~/rea-smoke/905/comparator-inline.log.
+
+Independent GNU ARC disassembly is more informative here. The
+timer insertion routine at 0x1934 rejects an insertion once the
+queue count reaches 34, compares deadlines, shifts existing
+records and copies four words into the insertion position.
+The scheduler consumes records of the same 16-byte size.
+The removal routine at 0x60e8 shifts subsequent records and
+decrements the count. The lookup at 0x5ea4 compares the first
+word of each record and returns an index or a not-found sentinel.
+The remaining-time routine at 0x12bb0 distinguishes periodic
+and queued timers. These relationships support the following
+provisional record interpretation: ID, deadline, callback,
+callback argument or event flag destination.
+
+The structure is inferred from multiple independent consumers,
+not from the timer-name strings. In particular, the 34-record
+capacity is consistent with the initialization size of 544 bytes,
+but does not establish a one-to-one correspondence with names.
+A raw image scan found 13 halfword-aligned ARC immediate
+encodings of the queue base and no aligned ordinary little-endian
+encoding. Computed references may exist beyond those candidates.
+
+The timer-specific callback has not yet been recovered. No
+host-accessible control is established by the queue structure.
+No EC operations or device state changes were performed.
+
+## USB sharing timer registration candidate
+
+GNU ARC linear disassembly of the unchanged EC A.8 image identified
+one direct call candidate to the queue insertion routine. Its caller
+builds a four-word timer record from an ID, callback, argument and
+relative delay, replaces a prior timer with the same ID and inserts
+the result. A second wrapper inserts only when the ID is absent.
+There are 21 direct branch/call candidates to these two wrappers
+in the linear disassembly; this is not a complete control-flow graph.
+
+One registration site explicitly supplies ID 2, matching the index
+of TMR_USB_SHARE_S5_INIT in the timer-name table. It supplies a
+non-null callback, a zero argument and a relative delay of 200
+timer units (units unverified). The callback contains several
+conditional paths and calls two shared subordinate routines also
+called by the registration routine. This is stronger evidence of
+a USB-sharing-related execution path than the name pointer alone.
+The correspondence between the name index and runtime ID is still
+an inference, although the explicit registration supports it.
+
+The remaining question is whether the two shared routines act on
+the physical USB switch signals, and whether their caller context
+is limited to shutdown/charging state. No GPIO mapping or S0
+host-command interface has been established. Do not invoke the
+callback or attempt arbitrary controller operations on this basis.
+
+Reproduction: the full GNU ARC disassembly is retained privately
+at ~/rea-smoke/905/ec-arc-disasm.txt. The relevant registration
+and callback were checked against bounded disassembly from their
+candidate function entries. No firmware image changes, device
+execution, or hardware changes occurred.
+
+## S3 versus S5 power-path comparison
+
+Prior RTC S3 recovery actually restarted the V851SE (uptime reset).
+Read-only journal inspection on December 10 confirms repeated native
+ACPI S3 entries/exits, and mem_sleep is still deep. Uptime reset is
+strong operational evidence of a dongle reset, not a direct electrical
+measurement of VBUS.
+
+The saved DSDT declares different S3/S5 sleep types and a shared
+_PTS preparation chain. RPTS has S3-specific USB controller wake
+status handling, conditional on power and OS policy, and an S5-only
+branch; the shared sleep event is distinct from both. RWAK has S3
+controller restoration paths. These AML branches are system power
+management, not an isolated VBUS command.
+
+The candidate schematic (sheets 4, 31, 35–36) distinguishes always-on
+and run supplies, separately switched USB charging and ordinary
+USB power branches, and PCH-to-EC sleep-state signals. Sheet 31
+includes always-on 5 V around the USB switch circuitry. This makes
+an EC-controlled switch transition during S3 plausible rather than
+assuming that losing the run supply necessarily explains the reset.
+Actual PCB revision, physical connector mapping, and rail voltages
+are not yet measured. Dell's general PowerShare guidance also
+distinguishes S3 from S4/S5 and notes dependence on BIOS policy.
+
+Sources:
+- https://manualmachine.com/compal/laa971pgoliadmlk12uma/3831875-schematic/
+- https://www.dell.com/support/kbdoc/en-ca/000156341/usb-powershare-feature-on-dell-laptops
+
+Research priority: compare the existing S3 entry/exit path with the
+candidate S5 USB charging path and identify a common switch-control
+operation, if present. Do not equate controller wake-status changes
+with electrical power removal. A future separately approved physical
+measurement at the dongle connector, compared with a PowerShare
+socket and a known ordinary socket, would distinguish the hypotheses.
+No new suspend, shutdown, firmware command or live device test was
+performed in this audit; preserve other workers' active USB tests.
+
+## Candidate connector mapping and historical S3 comparison
+
+The March 2014 LA-A971P schematic sheets 31–32 associate USBP0
+with the PowerShare circuit, USBP1 / SuperSpeed 2 with the
+ordinary side branch, and USBP3 / SuperSpeed 4 with the ordinary
+right branch. Both ordinary branches have a +5V_ALW input and
+independent EC-related enables. This agrees with the live
+HS01/SSP1, HS02/SSP2 and HS04/SSP4 companion topology if the
+PCH USB2 signal numbers are zero-based. Consequently HS04, the
+dongle port, is a strong candidate for the ordinary right branch,
+not the PowerShare branch. Board variants, dock mux routing,
+and actual socket identity remain unverified. The schematic
+itself flags port mapping for checking; do not treat this as
+physical confirmation.
+
+Sources:
+- https://manualmachine.com/compal/laa971pgoliadmlk12uma/3831875-schematic/
+- https://manuals.plus/m/ba8761573de708ba42a16a2d91af898f8aa934e649edceab47d43804b6fabb7d
+
+Historical kernel journal (Dec 9, 2026, 23:02 local):
+native S3 began at 23:02:05 and resumed at 23:02:47. USB2 ports
+2 and 5 were reset in place on resume; port 4 enumerated a new
+device at 23:02:54. These events reinforce the known dongle
+recovery observation, but neither reset nor re-enumeration is
+itself a VBUS measurement. No new sleep or device operations
+were performed. The distinction makes ordinary USB switch
+policy during S3 more relevant than the S5 PowerShare timer.
+
+Next evidence needed: physical socket identity and, during a
+separately coordinated approved test, voltage observation at the
+target connector versus another ordinary connector and PowerShare.
+The independent native S3 recovery remains available; no supported
+in-session host control has been demonstrated.

@@ -828,3 +828,47 @@ Next research: establish the meaning of the state variable from
 its writers, then compare relevant companion callers across
 state transitions. No supported S0 interface, physical pin mapping
 or VBUS measurement has been established. No live operations.
+
+## Candidate state writers and separate transition field
+
+Bounded inspection of the six candidate stores from the previous
+GNU ARC scan establishes two assignments each of values 0, 1 and
+3. No direct store of 2 was found; indirect stores are not excluded.
+One value-0 path resets the stack and clears working memory, and
+the other conditionally initializes state. One value-3 path resets
+the stack and enters a recurring service loop. The two value-1
+stores occur among event-dispatch blocks whose enclosing function
+was not recovered by Ghidra. Do not label this byte as the literal
+ACPI sleep state solely because value 3 occurs.
+
+A second nearby state byte has four direct candidate stores and
+two direct reads in the linear disassembly. One input-derived
+assignment is followed by distinct handling of values 3 and 4.
+Another assignment takes a function argument. This is a separate
+candidate transition field, not established as an ACPI state or
+a host-accessible interface. It warrants tracing alongside the
+first state byte.
+
+A bounded read-only Ghidra traversal (four call edges) of the
+four recovered writer functions found the following candidate
+companion caller coverage, in ascending writer-address order
+excluding the two unrecovered blocks:
+
+| Assigned value | Functions visited | Companion callers | Multi-call |
+|---|---:|---:|---:|
+| 3 | 88 | 5 | 4 |
+| 3 | 16 | 0 | 0 |
+| 0 | 117 | 6 | 3 |
+| 0 | 94 | 3 | 1 |
+
+These are function-level reachability counts, not proof of
+execution after a specific store, or path-sensitive dataflow.
+The unrecovered event-dispatch blocks remain an analysis gap.
+The next useful work is recovery of the event-dispatch function
+boundaries and correlation of the two state fields with the
+known USB policy roots, before classifying ordinary-port callers.
+
+Local analysis: scripts/StateWriterSummary.java and
+state-writer.log in ~/rea-smoke/905. Saved offline project
+used with -noanalysis -readOnly. No live hardware activity,
+supported S0 command or physical pin mapping established.

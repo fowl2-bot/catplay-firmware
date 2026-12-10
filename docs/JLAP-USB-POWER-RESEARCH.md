@@ -361,3 +361,40 @@ was tested twice using the saved Ghidra project. Logs on jLap:
 ~/rea-smoke/905/timer-seeded.log and timer-seed-summary.log.
 The image digest remains unchanged. No firmware or device execution,
 no live register access, and no hardware state changes occurred.
+
+## EC RAM and compiler model experiment
+
+GNU ARC disassembly of the reset entry confirms initialization of
+the stack and global pointer; both lie in the candidate DCCM region.
+The public MEC1609 and MEC1632 documentation describes 16 KiB DCCM
+at 0x800000. This is corroborating evidence from related chips,
+not an authoritative MEC5085 datasheet. No exact MEC5085 RAM map
+was located.
+
+In a temporary Ghidra session, added an uninitialized 16 KiB
+non-executable candidate DCCM block and applied the startup global
+pointer value to the analysis context. The latter is a working
+assumption for ordinary application code, not proof that the
+register remains constant everywhere. Both seeded timer routines
+again decompiled. The scheduler no longer contains the unaff_gp
+placeholder, although extraout_r2 and the indirect callback remain
+unresolved. The initializer has neither placeholder. The experiment
+does not populate live RAM or reveal actual callback contents.
+
+The ARCompact extension's default compiler specification marks r2
+as killed by calls. Independent GNU ARC disassembly of the small
+timer-comparison helper shows it is a leaf routine that does not
+modify r2. This explains one possible source of unnecessary
+unknowns in scheduler decompilation. It does not justify treating
+r2 as preserved globally. Prefer narrowly verified callee-specific
+analysis over changing the processor-wide ABI.
+
+Reproduce by substituting RamModelSummary.java in the earlier
+Ghidra command, with -noanalysis -readOnly. It completed on jLap;
+the temporary program changes were discarded. Output log:
+~/rea-smoke/905/ram-model.log. No peripheral models or live
+controller access used. USB-specific timer handler remains unknown.
+
+Related chip documentation:
+- https://www.alldatasheet.jp/html-pdf/1451560/MICROCHIP/MEC1632-AUE/32882/57/MEC1632-AUE.html
+- https://device.report/m/a33f8f01cb5088facb111829eeaf246b10d0d2553294a35ae2cc2aa53c0a815d

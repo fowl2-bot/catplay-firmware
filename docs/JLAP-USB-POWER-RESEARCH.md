@@ -720,3 +720,37 @@ Reference:
 https://www.microchip.com/content/dam/mchp/documents/OTH/ProductDocuments/DataSheets/00002485A.pdf
 
 Existing private analysis artifact: ~/rea-smoke/905/ec-arc-disasm.txt.
+
+## Companion bit-update abstraction and PowerShare connection
+
+Independent bounded GNU ARC disassembly links the previously
+identified USB sharing timer callback to two different peripheral
+paths. One subordinate routine directly updates a main-controller
+peripheral; the other calls a shared companion bit-update routine.
+The latter obtains a byte through the candidate BC-Link read
+wrapper, modifies a selected bit, and passes the byte through
+the candidate write wrapper. The byte helpers share the same
+controller-instance selection routine. This supports the existence
+of a generic companion GPIO abstraction, not just the raw
+communication layer.
+
+A direct branch/call target scan of the linear disassembly found
+91 candidates to the shared bit-update routine. The two byte
+helpers have two and one direct references respectively. The
+PowerShare-specific subordinate routines have four and two
+direct references. These are static literal branch matches,
+not a verified complete call graph; computed calls, misdecoded
+data, and inlined operations can alter the counts.
+
+The PowerShare timer path therefore uses both local and
+companion peripherals. This does not yet establish which physical
+pin or ordinary USB port any generic companion operation controls.
+No trustworthy explicit S3/resume diagnostic label was found
+in the image's printable strings. The next step is distinguishing
+ordinary-port policy callers from PowerShare and other peripheral
+uses of the shared abstraction, supported by the actual schematic
+rather than guessed register semantics.
+
+No device interaction, firmware execution or state change was
+performed. The exact MEC5085/ECE5048 register maps and supported
+S0 host control remain unverified.

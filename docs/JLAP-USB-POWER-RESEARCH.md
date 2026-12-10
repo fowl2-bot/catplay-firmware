@@ -564,3 +564,38 @@ References:
 Prioritize understanding the companion device role in S3 and
 the supported interface boundary; avoid assuming a native EC
 GPIO mapping based on the firmware timer names.
+
+## ECE5048 documented interface boundary
+
+Microchip product brief DS00001807A, August 2014, pp. 1 and 3,
+confirms all 101 GPIOs are BC-bus addressable. Figure 1 places
+GPIO/PWM/tachometer registers behind the BC-Link slave and
+shows LPC serving the UART and docking port switch/configuration.
+This is stronger than merely noting that both interfaces are
+present: no direct LPC GPIO path is depicted. The brief does
+not provide a detailed ECE5048 register map, and does not rule
+out undocumented functionality.
+
+Linux prior art for the related ECE1099 is not portable without
+further evidence. Its historical driver documentation describes
+host access via SMBus, although the ECE1099 also supports BC-Link.
+The ECE5048 product brief does not advertise the same SMBus host
+interface. Neither the ECE1099 register map nor another MEC
+generation's BC-Link master map should be assumed compatible.
+
+Read-only live jLap inventory: four PNP devices (keyboard, touchpad,
+parallel-port declaration, TPM); none bound to a companion GPIO
+driver. No gpiochip device nodes or registered GPIO devices.
+The current kernel has generic SCH, ICH and SCH311x GPIO support
+available as modules, which is not evidence of ECE5048 support.
+No probing, driver loading or hardware changes performed.
+
+References:
+- https://ww1.microchip.com/downloads/aemDocuments/documents/OTH/ProductDocuments/DataSheets/00001807A.pdf
+- https://docs.kernel.org/5.4/driver-api/smsc_ece1099.html
+- https://github.com/torvalds/linux/blob/master/drivers/gpio/Kconfig
+
+Conclusion: native host-side Super I/O GPIO access is not
+established. The likely path remains the EC's companion bus,
+under firmware ownership. The public documentation currently
+does not establish a safe model-specific runtime operation.

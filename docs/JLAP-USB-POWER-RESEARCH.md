@@ -945,3 +945,43 @@ scripts/CompanionPairSummary.java, companion-site-groups.txt
 companion-pairs.log under ~/rea-smoke/905 on jLap. Both headless
 runs completed in read-only mode, discarding temporary analysis
 changes. No firmware execution or live hardware operations.
+
+## Schematic GPIO-bank correlation and alternative update abstraction
+
+Visually rechecked candidate LA-A971P sheets 31, 32 and 35.
+The ordinary rear-right switch enable USB_PWR_EN2# connects to
+ECE5048 GPIOB0 (package A33); the right-side switch enable
+USB_PWR_EN1# connects to GPIOB3 (A41). Both switches have
++5V_ALW inputs. These are schematic assignments, not a verified
+jLap physical board or ECE5048 register map.
+
+The shared single-bit helper takes an encoded operation identifier
+whose low byte selects the bit; the prior adjacent-argument scan
+resolves 64 sites, 28 identifiers across 11 candidate byte groups.
+All observed bit selections are 0..7. None of those groups contains
+both bit 0 and bit 3, so no candidate same-bank USB pair is identified
+by this scan. Independently, temporary read-only Ghidra decompilation
+completed for all 32 recovered callers, representing 70 recognised
+calls with two arguments. It resolved 57 constant Boolean argument
+pairs across eight candidate byte groups, again with no group
+containing both bit positions. These are different, incomplete
+populations; neither negative result excludes dynamic arguments,
+other code paths, or a different interpretation of the identifier.
+
+Bounded ARC disassembly additionally confirms a separate byte-mask
+read-modify-write abstraction using the same BC-Link communication
+wrappers, with set-mask and clear-mask helpers. Linear branch scans
+find three candidate calls to the clear-mask helper, five to the
+set-mask helper and three to the combined-mask operation (including
+the wrappers). This supplies an alternative firmware mechanism for
+updating multiple outputs without the single-bit helper; it is not
+yet evidence that this mechanism controls either USB output.
+
+Local offline script: CompanionConstantCoverage.java, log
+companion-constant-coverage.log under ~/rea-smoke/905. The next
+priority is comparing the alternate update abstraction with
+platform power transitions, rather than forcing a GPIO mapping
+from the single-bit helper. No hardware interaction, runtime
+command, or physical voltage measurement.
+
+Source: https://manuals.plus/m/ba8761573de708ba42a16a2d91af898f8aa934e649edceab47d43804b6fabb7d.pdf

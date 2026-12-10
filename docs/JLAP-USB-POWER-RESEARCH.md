@@ -503,3 +503,37 @@ measurement at the dongle connector, compared with a PowerShare
 socket and a known ordinary socket, would distinguish the hypotheses.
 No new suspend, shutdown, firmware command or live device test was
 performed in this audit; preserve other workers' active USB tests.
+
+## Candidate connector mapping and historical S3 comparison
+
+The March 2014 LA-A971P schematic sheets 31–32 associate USBP0
+with the PowerShare circuit, USBP1 / SuperSpeed 2 with the
+ordinary side branch, and USBP3 / SuperSpeed 4 with the ordinary
+right branch. Both ordinary branches have a +5V_ALW input and
+independent EC-related enables. This agrees with the live
+HS01/SSP1, HS02/SSP2 and HS04/SSP4 companion topology if the
+PCH USB2 signal numbers are zero-based. Consequently HS04, the
+dongle port, is a strong candidate for the ordinary right branch,
+not the PowerShare branch. Board variants, dock mux routing,
+and actual socket identity remain unverified. The schematic
+itself flags port mapping for checking; do not treat this as
+physical confirmation.
+
+Sources:
+- https://manualmachine.com/compal/laa971pgoliadmlk12uma/3831875-schematic/
+- https://manuals.plus/m/ba8761573de708ba42a16a2d91af898f8aa934e649edceab47d43804b6fabb7d
+
+Historical kernel journal (Dec 9, 2026, 23:02 local):
+native S3 began at 23:02:05 and resumed at 23:02:47. USB2 ports
+2 and 5 were reset in place on resume; port 4 enumerated a new
+device at 23:02:54. These events reinforce the known dongle
+recovery observation, but neither reset nor re-enumeration is
+itself a VBUS measurement. No new sleep or device operations
+were performed. The distinction makes ordinary USB switch
+policy during S3 more relevant than the S5 PowerShare timer.
+
+Next evidence needed: physical socket identity and, during a
+separately coordinated approved test, voltage observation at the
+target connector versus another ordinary connector and PowerShare.
+The independent native S3 recovery remains available; no supported
+in-session host control has been demonstrated.

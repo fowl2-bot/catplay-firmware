@@ -465,3 +465,41 @@ at ~/rea-smoke/905/ec-arc-disasm.txt. The relevant registration
 and callback were checked against bounded disassembly from their
 candidate function entries. No firmware image changes, device
 execution, or hardware changes occurred.
+
+## S3 versus S5 power-path comparison
+
+Prior RTC S3 recovery actually restarted the V851SE (uptime reset).
+Read-only journal inspection on December 10 confirms repeated native
+ACPI S3 entries/exits, and mem_sleep is still deep. Uptime reset is
+strong operational evidence of a dongle reset, not a direct electrical
+measurement of VBUS.
+
+The saved DSDT declares different S3/S5 sleep types and a shared
+_PTS preparation chain. RPTS has S3-specific USB controller wake
+status handling, conditional on power and OS policy, and an S5-only
+branch; the shared sleep event is distinct from both. RWAK has S3
+controller restoration paths. These AML branches are system power
+management, not an isolated VBUS command.
+
+The candidate schematic (sheets 4, 31, 35–36) distinguishes always-on
+and run supplies, separately switched USB charging and ordinary
+USB power branches, and PCH-to-EC sleep-state signals. Sheet 31
+includes always-on 5 V around the USB switch circuitry. This makes
+an EC-controlled switch transition during S3 plausible rather than
+assuming that losing the run supply necessarily explains the reset.
+Actual PCB revision, physical connector mapping, and rail voltages
+are not yet measured. Dell's general PowerShare guidance also
+distinguishes S3 from S4/S5 and notes dependence on BIOS policy.
+
+Sources:
+- https://manualmachine.com/compal/laa971pgoliadmlk12uma/3831875-schematic/
+- https://www.dell.com/support/kbdoc/en-ca/000156341/usb-powershare-feature-on-dell-laptops
+
+Research priority: compare the existing S3 entry/exit path with the
+candidate S5 USB charging path and identify a common switch-control
+operation, if present. Do not equate controller wake-status changes
+with electrical power removal. A future separately approved physical
+measurement at the dongle connector, compared with a PowerShare
+socket and a known ordinary socket, would distinguish the hypotheses.
+No new suspend, shutdown, firmware command or live device test was
+performed in this audit; preserve other workers' active USB tests.

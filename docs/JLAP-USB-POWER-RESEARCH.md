@@ -872,3 +872,38 @@ Local analysis: scripts/StateWriterSummary.java and
 state-writer.log in ~/rea-smoke/905. Saved offline project
 used with -noanalysis -readOnly. No live hardware activity,
 supported S0 command or physical pin mapping established.
+
+## Recovered input-driven dispatcher
+
+The two previously unassigned value-1 state stores belong to
+one bounded dispatcher with an indirect jump through a constant
+table. GNU ARC linear disassembly was interpreting that table
+as instructions. Independent little-endian parsing of its 43
+entries yields 12 distinct, aligned in-region targets, of which
+the default target occupies 32 entries. Two additional explicit
+branches precede the table dispatch. Seeding the independently
+identified function entry in a read-only Ghidra analysis recovered
+all 12 table targets in its body and both missing state stores.
+
+A second read-only traversal of the recovered function's call
+graph visited 60 functions within four edges, including five
+functions which call the companion bit-update abstraction.
+Two of the four secondary-state store locations belong to
+functions in this visited set. This connects the two state
+fields and companion I/O at the function-graph level, but does
+not establish the execution path for any individual input,
+the origin or meaning of the inputs, or an ordinary USB
+power-switch operation. Do not treat the dispatch table as
+a supported host API.
+
+Local offline artifacts on jLap:
+- scripts/DispatchCoverageSummary.java; dispatch-coverage.log
+- scripts/DispatchReachSummary.java; dispatch-reach.log
+
+Both ran against the saved EC A.8 project using analyzeHeadless
+-noanalysis -readOnly, with temporary function recovery discarded.
+Next: compare the existing PowerShare policy with the recovered
+state-transition paths at a behavioral level, looking for
+ordinary-port policy separately from general platform sequencing.
+Actual switch mapping, supported S0 operation and electrical
+VBUS behavior remain unverified. No live operations.

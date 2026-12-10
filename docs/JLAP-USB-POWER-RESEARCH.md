@@ -289,3 +289,41 @@ The supported BIOS and USB interfaces are now independently checked
 against this particular host rather than inferred from generic Dell
 documentation. A hidden implementation cannot be ruled out, but no
 supported per-port S0 power control is established.
+
+## Actual A24 setup metadata extraction
+
+On jLap, BIOSUtilities 25.6.9 was installed into a private Python
+virtual environment under ~/rea-smoke/905/bios-inventory/venv.
+Its standard DellPfsExtract parser successfully unpacked the original
+vendor update without modifying or executing the update image.
+The output includes a 6 MiB system BIOS and the EC component identified
+as A.8. The independently extracted EC SHA-256 matches the original
+256 KiB artifact. The system BIOS SHA-256 is
+94b659e4bbe3cc0a89bfdfb09cb78a3d5df88f2eee73be1120b3895991dd0669.
+
+Ubuntu uefitool-cli 0.28.0+A73-1 was downloaded and checksum-verified
+against the package index, then unpacked locally (no system package
+installation). Its UEFIExtract NE A73 parser produced 2196 leaf
+body.bin files, occupying approximately 57 MiB. All artifacts and logs
+remain on jLap under ~/rea-smoke/905/bios-inventory.
+
+Case-insensitive ASCII and UTF-16LE scans of all leaf bodies locate
+USB Configuration, Enable External USB Port, Enable USB3.0 Controller
+and USB PowerShare exclusively in the SetupPrep PE32 section. Its
+English help strings describe PowerShare as off-state charging and
+its configurable battery cutoff. USB Port 04 and Selective USB were
+not found. The string inventory does not establish that all UI options
+are available on this configuration, nor rule out unlabelled firmware
+functionality.
+
+This independently confirms the actual BIOS UI metadata is consistent
+with the E7250 manual and advertised SMBIOS tokens. No model-specific
+in-session per-port power control was discovered.
+
+References:
+- https://github.com/platomav/BIOSUtilities
+- https://github.com/LongSoft/UEFITool
+- https://www.dell.com/support/product-details/en-au/product/latitude-e7250-ultrabook/resources/manuals
+
+No firmware execution, flashing, setting changes, or hardware tests
+were performed.

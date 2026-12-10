@@ -159,3 +159,52 @@ supported by the candidate board documentation. Neither the
 Linux root-hub descriptor nor the documented BIOS setup policy
 establishes an OS-accessible in-session switching API. The exact
 socket mapping and a supported runtime control remain unverified.
+
+## EC timer-table follow-up (2026-12-10)
+
+The original EC image digest was rechecked and is unchanged. Read-only
+Ghidra analysis shows that TMR_USB_SHARE_S5_INIT is referenced as data,
+not directly by an instruction. Independent byte-level parsing confirms
+a contiguous table of 35 little-endian string pointers starting at file
+offset 0x244c4, with INVALID_TIMER_ID and NUM_TIMERS as bookends and
+33 TMR_ names. The USB sharing label is entry 2. ACPI S5 is soft-off,
+not S0 working state; the name suggests shutdown charging initialization,
+but a name alone cannot prove the function's actual execution context.
+
+Reproduction (on the existing private image, no device access):
+
+```python
+import struct
+from pathlib import Path
+import sys
+
+image = Path(sys.argv[1]).read_bytes()
+for i in range(35):
+    ptr = struct.unpack_from("<I", image, 0x244c4 + 4*i)[0]
+    assert ptr < len(image)
+    name = image[ptr:ptr+100].split(b"\0", 1)[0]
+    assert name and all(32 <= c < 127 for c in name)
+    print(i, name.decode("ascii"))
+```
+
+Ghidra's inferred reference from a nearby function is to the preceding
+data, not the USB label. The reference was therefore a false lead for
+this purpose. A scan for the name-table base in both ordinary little
+endian and ARC halfword-swapped encodings finds two candidate instruction
+operands; GNU ARC objdump confirms both as genuine base loads. Both
+consumers address four records following the name-pointer table, rather
+than the USB label pointer. This supports timer-related code nearby but
+does not establish a link to a USB charging timer callback. Ghidra had
+not assigned either consumer to a function, and missed one instruction
+entirely; the raw-binary automatic-analysis counts are incomplete.
+
+Raw logs: ~/rea-smoke/905/share-refs.log, share-table.log,
+timer-function.log, timer-consumers.log on jLap. GNU ARC tools already
+exist in ~/cedrus-835-compile/dell-a24-research/arc-tools/.
+ACPI reference:
+https://uefi.org/htmlspecs/ACPI_Spec_6_4_html/16_Waking_and_Sleeping/sleeping-states.html
+
+No supported S0 per-port VBUS operation or verified USB timer handler
+has been identified. No hardware operations were performed. Continue
+with offline separation of timer diagnostics from actual scheduling,
+and mapping against documented Dell interfaces; retain S3 fallback.

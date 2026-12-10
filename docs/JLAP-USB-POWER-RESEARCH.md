@@ -754,3 +754,42 @@ rather than guessed register semantics.
 No device interaction, firmware execution or state change was
 performed. The exact MEC5085/ECE5048 register maps and supported
 S0 host control remain unverified.
+
+## Companion call-graph coverage
+
+The original EC A.8 SHA256 remains unchanged. Rechecked the
+candidate board schematic sheet 35 against the two ordinary-port
+enable nets; both terminate on the companion controller, consistent
+with the earlier architecture correction. Printable firmware
+diagnostics include GPIO state-change messages but do not name
+either ordinary USB enable output. The USB card-detect diagnostic
+is not evidence of a power-control mapping.
+
+A read-only Ghidra call-reference audit of the previously identified
+companion bit-update routine found 78 recognised call references,
+70 assigned to 32 caller functions, 16 of which contain multiple
+calls. The earlier GNU ARC count of 91 is for direct branch/call
+candidates, not the same population as recognised Ghidra calls.
+Eight recognised calls are outside recovered functions. Proximity
+clustering of the raw 91 candidates is sensitive to the arbitrary
+distance threshold and is not a substitute for function recovery.
+
+A separate read-only call-graph traversal, with the independently
+identified PowerShare entries seeded if necessary, found 22 of the
+32 caller functions have a recognised parent, 19 have a grandparent,
+and 18 have at least three levels of ancestry. Both known PowerShare
+registration and callback roots reach the companion abstraction in
+two recognised call edges. This independently corroborates the
+previous bounded disassembly. It does not establish the ordinary
+USB S3 path, as multi-call functions can also manage other devices.
+
+Local reproducibility: on jLap, scripts CompanionCallSummary.java
+and CompanionReachabilitySummary.java under ~/rea-smoke/905/scripts;
+logs companion-calls.log and companion-reachability.log in the
+parent directory. Both completed against the saved offline project
+using analyzeHeadless -noanalysis -readOnly. No live hardware
+access or firmware changes. Next, classify the remaining multi-call
+functions by power-state context and recover missing caller boundaries
+where justified. No supported host command has been established.
+
+Schematic: https://manuals.plus/m/ba8761573de708ba42a16a2d91af898f8aa934e649edceab47d43804b6fabb7d.pdf

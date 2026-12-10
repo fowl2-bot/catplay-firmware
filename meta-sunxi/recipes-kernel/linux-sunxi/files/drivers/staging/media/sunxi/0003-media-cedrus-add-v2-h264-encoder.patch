@@ -309,7 +309,7 @@ configure the V853 ISP, and accept pixman-compatible RGBA input.
  void cedrus_enc_cleanup(struct cedrus_device *dev)
 --- a/drivers/staging/media/sunxi/cedrus/cedrus_enc_h264.h
 +++ b/drivers/staging/media/sunxi/cedrus/cedrus_enc_h264.h
-@@ -81,11 +81,21 @@
+@@ -81,11 +81,24 @@
  	void				*mb_info;
  	dma_addr_t			mb_info_dma;
  	unsigned int			mb_info_size;
@@ -319,6 +319,9 @@ configure the V853 ISP, and accept pixman-compatible RGBA input.
 +	void				*e230_deblock;
 +	dma_addr_t			e230_deblock_dma;
 +	unsigned int			e230_deblock_size;
++	void				*e230_mb_rc;
++	dma_addr_t			e230_mb_rc_dma;
++	unsigned int			e230_mb_rc_size;
  
  	dma_addr_t			subpix_last_dma;
  
@@ -331,7 +334,7 @@ configure the V853 ISP, and accept pixman-compatible RGBA input.
  
  	unsigned int			width_mbs;
  	unsigned int			height_mbs;
-@@ -102,6 +112,8 @@
+@@ -102,6 +115,8 @@
  	int				vui_ext_sar_width;
  	int				vui_ext_sar_height;
  	int				entropy_mode;
@@ -340,7 +343,7 @@ configure the V853 ISP, and accept pixman-compatible RGBA input.
  	int				chroma_qp_index_offset;
  	int				loop_filter_mode;
  	int				loop_filter_alpha;
-@@ -128,9 +140,20 @@
+@@ -128,9 +143,20 @@
  	void		*subpix;
  	dma_addr_t	subpix_dma;
  	unsigned int	subpix_size;
@@ -363,7 +366,7 @@ configure the V853 ISP, and accept pixman-compatible RGBA input.
  {
 --- a/drivers/staging/media/sunxi/cedrus/cedrus_enc_h264_v2.c
 +++ b/drivers/staging/media/sunxi/cedrus/cedrus_enc_h264_v2.c
-@@ -0,0 +1,2019 @@
+@@ -0,0 +1,2052 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Cedrus Video Engine Driver
@@ -919,6 +922,22 @@ configure the V853 ISP, and accept pixman-compatible RGBA input.
 +			ret = -ENOMEM;
 +			goto error_dma;
 +		}
++
++		/*
++		 * E230 writes per-MB-row rate-control MAD stats to
++		 * CEDRUS_E230_AVC_MB_RC_ADDR (AVC + 0xbc). Leaving it at 0
++		 * collides with capture buffer 0 at IOVA 0 and overwrites the
++		 * first 2 * height_mbs bytes of the coded bitstream.
++		 */
++		h264_ctx->e230_mb_rc_size =
++			ALIGN(512 + h264_ctx->height_mbs * 12, SZ_4K);
++		h264_ctx->e230_mb_rc = dma_alloc_coherent(dev,
++			h264_ctx->e230_mb_rc_size,
++			&h264_ctx->e230_mb_rc_dma, GFP_KERNEL);
++		if (!h264_ctx->e230_mb_rc) {
++			ret = -ENOMEM;
++			goto error_dma;
++		}
 +	}
 +
 +	/* State */
@@ -958,6 +977,10 @@ configure the V853 ISP, and accept pixman-compatible RGBA input.
 +	return 0;
 +
 +error_dma:
++	if (h264_ctx->e230_mb_rc)
++		dma_free_coherent(dev, h264_ctx->e230_mb_rc_size,
++				  h264_ctx->e230_mb_rc,
++				  h264_ctx->e230_mb_rc_dma);
 +	if (h264_ctx->e230_deblock)
 +		dma_free_attrs(dev, h264_ctx->e230_deblock_size,
 +			       h264_ctx->e230_deblock,
@@ -977,6 +1000,10 @@ configure the V853 ISP, and accept pixman-compatible RGBA input.
 +	struct device *dev = cedrus_ctx->proc->dev->dev;
 +	struct cedrus_enc_h264_context *h264_ctx = cedrus_ctx->engine_ctx;
 +
++	if (h264_ctx->e230_mb_rc)
++		dma_free_coherent(dev, h264_ctx->e230_mb_rc_size,
++				  h264_ctx->e230_mb_rc,
++				  h264_ctx->e230_mb_rc_dma);
 +	if (h264_ctx->e230_deblock)
 +		dma_free_attrs(dev, h264_ctx->e230_deblock_size,
 +			       h264_ctx->e230_deblock,
@@ -1654,11 +1681,13 @@ configure the V853 ISP, and accept pixman-compatible RGBA input.
 +
 +	/* Do not trigger encode if header generation or cache sync failed. */
 +	if (!writer.error) {
-+		writer.error = cedrus_poll(dev, CEDRUS_VE_TOP_RESET,
-+					   VE_RESET_CACHE_SYNC_IDLE |
-+					   VE_RESET_SYNC_IDLE);
-+		if (writer.error && cedrus_enc_h264_is_e230(dev))
-+			dev_dbg(dev->dev, "e230 timeout stage=cache-sync\n");
++		if (cedrus_enc_h264_is_e230(dev)) {
++			cedrus_enc_h264_coded_wait(&writer);
++		} else {
++			writer.error = cedrus_poll(dev, CEDRUS_VE_TOP_RESET,
++						   VE_RESET_CACHE_SYNC_IDLE |
++						   VE_RESET_SYNC_IDLE);
++		}
 +	}
 +	if (writer.error) {
 +		/* The failed frame was never delivered. Restart at an IDR with SPS/PPS. */
@@ -1849,9 +1878,16 @@ configure the V853 ISP, and accept pixman-compatible RGBA input.
 +
 +	/* Configure subpixel buffers. */
 +
-+	if (!cedrus_enc_h264_is_e230(dev))
++	if (cedrus_enc_h264_is_e230(dev)) {
++		cedrus_write(dev, CEDRUS_E230_AVC_MB_RC_ADDR,
++			     h264_ctx->e230_mb_rc_dma >> 8);
++		dev_dbg(dev->dev, "e230 mbrc cap=%u mb_rc=%pad/%u\n",
++			cedrus_ctx->job.buffer_coded->vb2_buf.index,
++			&h264_ctx->e230_mb_rc_dma, h264_ctx->e230_mb_rc_size);
++	} else {
 +		cedrus_write(dev, CEDRUS_V2_AVC_SUBPIX_NEW_ADDR,
 +			     h264_buffer->subpix_dma);
++	}
 +
 +	if (!h264_ctx->subpix_last_dma)
 +		h264_ctx->subpix_last_dma = h264_buffer->subpix_dma;

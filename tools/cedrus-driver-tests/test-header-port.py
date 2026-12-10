@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Compile the real V2 patch's header-port code against a fake MMIO engine."""
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 import unittest
@@ -45,10 +46,10 @@ typedef uint8_t u8;
 #define VE_RESET_SYNC_IDLE 2
 
 struct cedrus_device {
-    int polls, fail_poll, reads, writes, after_failure;
+    int polls, fail_poll, top_reset_polls, reads, writes, after_failure;
     struct cedrus_device *dev;
     int timeout_stage, timeout_pending;
-    bool busy, failed, fail_sync;
+    bool busy, failed, fail_sync, is_e230;
     u32 bits, param, pending_bits;
 };
 static bool cedrus_enc_h264_is_e230(struct cedrus_device *dev);
@@ -57,19 +58,17 @@ static void dev_dbg(struct cedrus_device *d, const char *fmt, ...)
     va_list args;
     va_start(args, fmt);
     assert(d->timeout_stage == 0);
-    if (strstr(fmt, "stage=put-bits")) {
-        d->timeout_stage = 1;
-        d->timeout_pending = va_arg(args, unsigned int);
-    } else {
-        assert(strstr(fmt, "stage=cache-sync"));
-        d->timeout_stage = 2;
-    }
+    assert(strstr(fmt, "stage=put-bits"));
+    d->timeout_stage = 1;
+    d->timeout_pending = va_arg(args, unsigned int);
     va_end(args);
 }
 static int cedrus_poll(struct cedrus_device *d, u32 reg, u32 mask)
 {
     (void)mask;
     d->polls++;
+    if (reg == CEDRUS_VE_TOP_RESET)
+        d->top_reset_polls++;
     if (d->polls == d->fail_poll || (reg == CEDRUS_VE_TOP_RESET && d->fail_sync)) {
         d->failed = true;
         return -ETIMEDOUT;
@@ -119,8 +118,7 @@ static u8 cedrus_enc_h264_nalu_header(u8 type, u8 ref_idc)
 }
 static bool cedrus_enc_h264_is_e230(struct cedrus_device *dev)
 {
-    (void)dev;
-    return true;
+    return dev->is_e230;
 }
 struct proc { struct cedrus_device *dev; };
 struct cedrus_context { struct proc *proc; void *engine_ctx; void *engine_job; };
@@ -145,28 +143,49 @@ int main(void)
 {
     struct cedrus_device d = {0};
     d.dev = &d;
+    d.is_e230 = true;
     struct proc proc = { .dev = &d };
     struct cedrus_enc_h264_context h = { .state = { .qp_init = 26 } };
     struct cedrus_enc_h264_job job = {0};
     struct cedrus_context ctx = { .proc = &proc, .engine_ctx = &h, .engine_job = &job };
     h.state.gop_index = 4;
     assert(cedrus_enc_h264_job_configure_headers(&ctx) == 0);
-    assert(d.bits == 88 && !d.busy && d.param == 0 && d.timeout_stage == 0);
+    assert(d.bits == 88 && !d.busy && d.param == 0 && d.timeout_stage == 0 && d.top_reset_polls == 0);
     assert(h.state.step == CEDRUS_ENC_H264_STEP_SLICE);
     int polls = d.polls;
-    /* Fail each individual wait, including the final cache-sync wait. */
+    /* E230: fail each put-bits wait without touching VE_TOP_RESET. */
     for (int fail = 1; fail <= polls; fail++) {
         memset(&d, 0, sizeof(d));
         d.dev = &d;
+        d.is_e230 = true;
         d.fail_poll = fail;
         h.state.step = CEDRUS_ENC_H264_STEP_START;
         h.state.gop_index = 4;
         assert(cedrus_enc_h264_job_configure_headers(&ctx) == -ETIMEDOUT);
-        assert(d.failed && d.polls == fail && d.after_failure == 0);
-        assert(d.timeout_stage == (fail == polls ? 2 : 1));
+        assert(d.failed && d.polls == fail && d.top_reset_polls == 0 && d.after_failure == 0);
+        assert(d.timeout_stage == 1);
         if (fail == 1) assert(d.timeout_pending == 0);
         assert(h.state.step == CEDRUS_ENC_H264_STEP_START && h.state.gop_index == 0);
     }
+
+    /* Non-E230 V2: still polls VE_TOP_RESET once after put-bits completes. */
+    memset(&d, 0, sizeof(d));
+    d.dev = &d;
+    d.is_e230 = false;
+    h.state.step = CEDRUS_ENC_H264_STEP_START;
+    h.state.gop_index = 4;
+    assert(cedrus_enc_h264_job_configure_headers(&ctx) == 0);
+    assert(d.top_reset_polls == 1 && d.timeout_stage == 0);
+
+    memset(&d, 0, sizeof(d));
+    d.dev = &d;
+    d.is_e230 = false;
+    d.fail_sync = true;
+    h.state.step = CEDRUS_ENC_H264_STEP_START;
+    h.state.gop_index = 4;
+    assert(cedrus_enc_h264_job_configure_headers(&ctx) == -ETIMEDOUT);
+    assert(d.top_reset_polls == 1 && d.after_failure == 0);
+    assert(h.state.step == CEDRUS_ENC_H264_STEP_START && h.state.gop_index == 0);
     return 0;
 }
 """
@@ -200,6 +219,67 @@ class HeaderPortTest(unittest.TestCase):
         prepare = code.index("static int cedrus_enc_h264_job_prepare")
         self.assertLess(prepare, guard)
         self.assertLess(guard, code.index("state->gop_index++", prepare))
+
+    def test_e230_mb_rc_allocation_and_programming(self):
+        patch = PATCH.read_text()
+        hdr_hunk = patch.split("+++ b/drivers/staging/media/sunxi/cedrus/cedrus_enc_h264.h\n", 1)[1]
+        hdr_hunk = hdr_hunk.split("\n--- a/", 1)[0]
+        for field in ("e230_mb_rc", "e230_mb_rc_dma", "e230_mb_rc_size"):
+            self.assertIn(field, hdr_hunk)
+
+        code = source()
+        setup_block = code[code.index("static int cedrus_enc_h264_setup("):code.index("error_dma:")]
+        error_block = code[code.index("error_dma:"):code.index("static void cedrus_enc_h264_cleanup(")]
+        cleanup_block = code[code.index("static void cedrus_enc_h264_cleanup("):code.index("static int cedrus_enc_h264_buffer_setup(")]
+        configure_block = code[code.index("static int cedrus_enc_h264_job_configure("):]
+
+        self.assertIn("dma_alloc_coherent(dev,\n\t\t\th264_ctx->e230_mb_rc_size,\n\t\t\t&h264_ctx->e230_mb_rc_dma", setup_block)
+        self.assertIn("dma_free_coherent(dev, h264_ctx->e230_mb_rc_size,\n\t\t\t\t  h264_ctx->e230_mb_rc,", error_block)
+        self.assertIn("dma_free_coherent(dev, h264_ctx->e230_mb_rc_size,\n\t\t\t\t  h264_ctx->e230_mb_rc,", cleanup_block)
+
+        mbrc_match = re.search(
+            r"if \(cedrus_enc_h264_is_e230\(dev\)\) \{\s*"
+            r"cedrus_write\(dev, CEDRUS_E230_AVC_MB_RC_ADDR,\s*"
+            r"h264_ctx->e230_mb_rc_dma >> 8\);.*?"
+            r"\} else \{\s*"
+            r"cedrus_write\(dev, CEDRUS_V2_AVC_SUBPIX_NEW_ADDR,",
+            configure_block,
+            re.S,
+        )
+        self.assertIsNotNone(mbrc_match)
+
+        alloc_match = re.search(
+            r"(h264_ctx->e230_mb_rc_size =\s*ALIGN\(512 \+ h264_ctx->height_mbs \* 12, SZ_4K\);)",
+            setup_block,
+            re.S,
+        )
+        self.assertIsNotNone(alloc_match)
+        c_src = f"""
+#include <assert.h>
+#define SZ_4K 4096u
+#define DIV_ROUND_UP(n, d) (((n) + (d) - 1u) / (d))
+#define ALIGN(n, d) (DIV_ROUND_UP((n), (d)) * (d))
+struct h264_ctx {{ unsigned height_mbs, e230_mb_rc_size; }};
+int main(void)
+{{
+    const unsigned heights[] = {{ 240u, 480u, 720u, 1088u }};
+    struct h264_ctx ctx, *h264_ctx = &ctx;
+    for (unsigned i = 0; i < 4u; i++) {{
+        h264_ctx->height_mbs = DIV_ROUND_UP(heights[i], 16u);
+        {alloc_match.group(1)}
+        assert(h264_ctx->e230_mb_rc_size >= 512u + 12u * h264_ctx->height_mbs);
+        assert(h264_ctx->e230_mb_rc_size >= 500u + 12u * h264_ctx->height_mbs);
+        assert((h264_ctx->e230_mb_rc_size % 4096u) == 0u);
+    }}
+    return 0;
+}}
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            src = path / "mbrc_size.c"
+            src.write_text(c_src)
+            subprocess.run(["cc", "-std=gnu11", "-Wall", "-Wextra", "-Werror", str(src), "-o", str(path / "mbrc_size")], check=True)
+            subprocess.run([str(path / "mbrc_size")], check=True)
 
 
 if __name__ == "__main__":

@@ -631,3 +631,573 @@ Conclusion: native host-side Super I/O GPIO access is not
 established. The likely path remains the EC's companion bus,
 under firmware ownership. The public documentation currently
 does not establish a safe model-specific runtime operation.
+
+## Follow-up #945: rail retention and repeated S3 observations
+
+The candidate LA-A971P schematic sheet 3 power-state table keeps
++5V_ALW on in S3 on AC, but turns off +5V_RUN. Sheets 31–32 place
+both ordinary USB switches on the always-on supply. The same
+sheet 3 connector table corroborates the candidate mapping:
+JUSB1 rear left (USB2 index 0, PowerShare), JUSB3 right side
+(index 1), JUSB2 rear right (index 3). This matches HS01, HS02,
+HS04 assuming the standard one-based hub numbering, but the
+actual board revision and physical socket have not been verified.
+Source: https://manuals.plus/m/ba8761573de708ba42a16a2d91af898f8aa934e649edceab47d43804b6fabb7d.pdf
+
+Read-only kernel journal audit on December 10, covering December
+9–10 local time, found eight completed native S3 cycles.
+Every cycle had a new USB2 port 4 device within 5–7 seconds of
+resume, while ports 2 and 5 reset in place. Sleep intervals were
+42–44 seconds. Explicit port 4 disconnect appeared within the
+resume window for five cycles. The other three may have started
+with an already absent device; journal silence is not evidence
+of electrical continuity. Data (AEDT):
+
+| Entry | Suspend duration (s) | Port 4 new after exit (s) |
+|---|---:|---:|
+| Dec 9 18:51:38 | 44 | 5 |
+| Dec 9 23:02:05 | 42 | 7 |
+| Dec 10 12:49:10 | 43 | 6 |
+| Dec 10 14:17:51 | 42 | 7 |
+| Dec 10 14:38:08 | 44 | 5 |
+| Dec 10 18:50:39 | 44 | 6 |
+| Dec 10 19:29:25 | 44 | 5 |
+| Dec 10 19:52:42 | 44 | 5 |
+
+Reproduction: journalctl -k --since '2026-12-09 00:00:00'
+--no-pager -o short-iso (as one command), group by PM suspend
+entry, require ACPI S3 wake and PM suspend exit, count the first
+USB 2-4 new-device event within 30 seconds and in-window reset
+events for USB 2-2 and 2-5.
+
+Contrast with the previous controlled #835 experiments from
+December 9, documented by the original operator:
+
+- Port disable for six seconds: new enumeration; dongle uptime
+  12062.80 -> 12069.81 seconds (no reboot).
+- Controller runtime D3hot for twelve seconds: new enumeration;
+  uptime 12778.22 -> 12841.59 seconds (no reboot).
+- Native RTC S3: uptime 29106.32 -> 30.83 seconds (confirmed
+  dongle reboot; host boot ID unchanged).
+
+This comparison supports a system-level recovery mechanism beyond
+USB deauthorization or controller runtime suspension. Repeated
+enumeration alone cannot prove all eight were dongle cold boots;
+only the earlier recorded STATUS sample establishes a reboot.
+Even that is not a direct VBUS measurement. Different devices may
+respond differently to a shared power interruption. No new hardware
+tests were performed, and no supported S0 power command was found.
+
+## Follow-up #945: candidate BC-Link firmware communication layer
+
+Returned to the EC A.8 offline disassembly. Microchip MEC1609/1609i
+data sheet DS00002485A (2017), chapter 37, pp. 465–471, provides a
+related ARC EC reference for BC-Link master instances, register
+layout and transaction semantics. This is architectural prior art,
+not an authoritative MEC5085 register map.
+
+The existing GNU ARC linear disassembly contains 56 matches to
+the related-chip master-instance base literals (42 for instance A,
+14 for instance D). No matches for B/C were found by this literal
+scan. This does not exclude computed addresses or incidental
+matches in data. Nearby direct calls cluster around common
+functions. Independent bounded disassembly of those functions
+shows a low-level read-like path with two data reads, a write-like
+path with address/data transfers, bounded completion polling,
+and error handling. These patterns match the related-chip
+manual and support identification of a candidate BC-Link
+communication layer. Higher-level wrappers share the same
+lower-level functions and add selection and status handling.
+
+The next useful analysis is to compare call sites in the S3
+policy path and the previously identified USB sharing path.
+Do not infer actual companion register meaning or an S0 host
+command from related-chip documentation. The exact MEC5085
+and ECE5048 maps are still unverified. No hardware access
+or execution of firmware was performed.
+
+Reference:
+https://www.microchip.com/content/dam/mchp/documents/OTH/ProductDocuments/DataSheets/00002485A.pdf
+
+Existing private analysis artifact: the private offline analysis directory/ec-arc-disasm.txt.
+
+## Companion bit-update abstraction and PowerShare connection
+
+Independent bounded GNU ARC disassembly links the previously
+identified USB sharing timer callback to two different peripheral
+paths. One subordinate routine directly updates a main-controller
+peripheral; the other calls a shared companion bit-update routine.
+The latter obtains a byte through the candidate BC-Link read
+wrapper, modifies a selected bit, and passes the byte through
+the candidate write wrapper. The byte helpers share the same
+controller-instance selection routine. This supports the existence
+of a generic companion GPIO abstraction, not just the raw
+communication layer.
+
+A direct branch/call target scan of the linear disassembly found
+91 candidates to the shared bit-update routine. The two byte
+helpers have two and one direct references respectively. The
+PowerShare-specific subordinate routines have four and two
+direct references. These are static literal branch matches,
+not a verified complete call graph; computed calls, misdecoded
+data, and inlined operations can alter the counts.
+
+The PowerShare timer path therefore uses both local and
+companion peripherals. This does not yet establish which physical
+pin or ordinary USB port any generic companion operation controls.
+No trustworthy explicit S3/resume diagnostic label was found
+in the image's printable strings. The next step is distinguishing
+ordinary-port policy callers from PowerShare and other peripheral
+uses of the shared abstraction, supported by the actual schematic
+rather than guessed register semantics.
+
+No device interaction, firmware execution or state change was
+performed. The exact MEC5085/ECE5048 register maps and supported
+S0 host control remain unverified.
+
+## Companion call-graph coverage
+
+The original EC A.8 SHA256 remains unchanged. Rechecked the
+candidate board schematic sheet 35 against the two ordinary-port
+enable nets; both terminate on the companion controller, consistent
+with the earlier architecture correction. Printable firmware
+diagnostics include GPIO state-change messages but do not name
+either ordinary USB enable output. The USB card-detect diagnostic
+is not evidence of a power-control mapping.
+
+A read-only Ghidra call-reference audit of the previously identified
+companion bit-update routine found 78 recognised call references,
+70 assigned to 32 caller functions, 16 of which contain multiple
+calls. The earlier GNU ARC count of 91 is for direct branch/call
+candidates, not the same population as recognised Ghidra calls.
+Eight recognised calls are outside recovered functions. Proximity
+clustering of the raw 91 candidates is sensitive to the arbitrary
+distance threshold and is not a substitute for function recovery.
+
+A separate read-only call-graph traversal, with the independently
+identified PowerShare entries seeded if necessary, found 22 of the
+32 caller functions have a recognised parent, 19 have a grandparent,
+and 18 have at least three levels of ancestry. Both known PowerShare
+registration and callback roots reach the companion abstraction in
+two recognised call edges. This independently corroborates the
+previous bounded disassembly. It does not establish the ordinary
+USB S3 path, as multi-call functions can also manage other devices.
+
+Local reproducibility: on jLap, scripts CompanionCallSummary.java
+and CompanionReachabilitySummary.java under the private offline analysis directory/scripts;
+logs companion-calls.log and companion-reachability.log in the
+parent directory. Both completed against the saved offline project
+using analyzeHeadless -noanalysis -readOnly. No live hardware
+access or firmware changes. Next, classify the remaining multi-call
+functions by power-state context and recover missing caller boundaries
+where justified. No supported host command has been established.
+
+Schematic: https://manuals.plus/m/ba8761573de708ba42a16a2d91af898f8aa934e649edceab47d43804b6fabb7d.pdf
+
+## State-dependent companion caller prioritization
+
+The initial Ghidra operand-object scan undercounted gp-relative
+references compared with independent ARC disassembly of the known
+PowerShare registration and callback. Its zero-overlap result is
+therefore not usable as negative evidence.
+
+The alternative GNU ARC literal operand scan identifies a candidate
+shared state byte used by the callback, with 113 references
+(107 loads and six stores). Nearby comparison constants are
+predominantly 1 and 3; 19 and 60 candidate comparisons respectively
+within three disassembly lines of a load. This is a heuristic,
+not register-level dataflow. The meaning of the values, including
+whether they correspond to ACPI states, is unverified.
+
+Correlating the 113 addresses with the saved Ghidra project found
+89 decoded instructions, 57 assigned to 43 recovered functions,
+and four of six candidate stores assigned to four functions.
+Of the 16 known multi-call companion functions, four access the
+candidate state directly, three have an immediate caller that does,
+and seven in total access it themselves or through a caller up to
+two levels above. These seven are priority candidates, not proof
+that the remaining nine cannot perform USB power switching.
+
+Local read-only analysis artifacts on jLap:
+- scripts/CompanionStateSummary.java and companion-state.log
+  (incomplete operand extraction; superseded for this analysis)
+- state-ref-candidates.txt
+- scripts/StateReferenceCoverage.java and state-coverage.log
+
+Next research: establish the meaning of the state variable from
+its writers, then compare relevant companion callers across
+state transitions. No supported S0 interface, physical pin mapping
+or VBUS measurement has been established. No live operations.
+
+## Candidate state writers and separate transition field
+
+Bounded inspection of the six candidate stores from the previous
+GNU ARC scan establishes two assignments each of values 0, 1 and
+3. No direct store of 2 was found; indirect stores are not excluded.
+One value-0 path resets the stack and clears working memory, and
+the other conditionally initializes state. One value-3 path resets
+the stack and enters a recurring service loop. The two value-1
+stores occur among event-dispatch blocks whose enclosing function
+was not recovered by Ghidra. Do not label this byte as the literal
+ACPI sleep state solely because value 3 occurs.
+
+A second nearby state byte has four direct candidate stores and
+two direct reads in the linear disassembly. One input-derived
+assignment is followed by distinct handling of values 3 and 4.
+Another assignment takes a function argument. This is a separate
+candidate transition field, not established as an ACPI state or
+a host-accessible interface. It warrants tracing alongside the
+first state byte.
+
+A bounded read-only Ghidra traversal (four call edges) of the
+four recovered writer functions found the following candidate
+companion caller coverage, in ascending writer-address order
+excluding the two unrecovered blocks:
+
+| Assigned value | Functions visited | Companion callers | Multi-call |
+|---|---:|---:|---:|
+| 3 | 88 | 5 | 4 |
+| 3 | 16 | 0 | 0 |
+| 0 | 117 | 6 | 3 |
+| 0 | 94 | 3 | 1 |
+
+These are function-level reachability counts, not proof of
+execution after a specific store, or path-sensitive dataflow.
+The unrecovered event-dispatch blocks remain an analysis gap.
+The next useful work is recovery of the event-dispatch function
+boundaries and correlation of the two state fields with the
+known USB policy roots, before classifying ordinary-port callers.
+
+Local analysis: scripts/StateWriterSummary.java and
+state-writer.log in the private offline analysis directory. Saved offline project
+used with -noanalysis -readOnly. No live hardware activity,
+supported S0 command or physical pin mapping established.
+
+## Recovered input-driven dispatcher
+
+The two previously unassigned value-1 state stores belong to
+one bounded dispatcher with an indirect jump through a constant
+table. GNU ARC linear disassembly was interpreting that table
+as instructions. Independent little-endian parsing of its 43
+entries yields 12 distinct, aligned in-region targets, of which
+the default target occupies 32 entries. Two additional explicit
+branches precede the table dispatch. Seeding the independently
+identified function entry in a read-only Ghidra analysis recovered
+all 12 table targets in its body and both missing state stores.
+
+A second read-only traversal of the recovered function's call
+graph visited 60 functions within four edges, including five
+functions which call the companion bit-update abstraction.
+Two of the four secondary-state store locations belong to
+functions in this visited set. This connects the two state
+fields and companion I/O at the function-graph level, but does
+not establish the execution path for any individual input,
+the origin or meaning of the inputs, or an ordinary USB
+power-switch operation. Do not treat the dispatch table as
+a supported host API.
+
+Local offline artifacts on jLap:
+- scripts/DispatchCoverageSummary.java; dispatch-coverage.log
+- scripts/DispatchReachSummary.java; dispatch-reach.log
+
+Both ran against the saved EC A.8 project using analyzeHeadless
+-noanalysis -readOnly, with temporary function recovery discarded.
+Next: compare the existing PowerShare policy with the recovered
+state-transition paths at a behavioral level, looking for
+ordinary-port policy separately from general platform sequencing.
+Actual switch mapping, supported S0 operation and electrical
+VBUS behavior remain unverified. No live operations.
+
+## Companion operation pairing and dispatcher separation
+
+A deliberately conservative adjacent-instruction constant-argument
+scan of the GNU ARC disassembly resolves 64 of the 91 previously
+identified direct companion bit-update call/branch candidates.
+These 64 sites use 28 distinct operation identifiers; 12 occur
+with both Boolean values, five with zero only, eleven with one
+only. Excluding delay-slot branch forms does not change the
+resolved count. The known PowerShare subordinate helper contains
+one of these identifiers and no other resolved site matches it.
+Unresolved arguments, computed calls, data misdecodes and
+shared wrappers prevent treating absence as proof.
+
+Grouping the same sites by recovered Ghidra function ownership,
+after seeding the dispatcher in a temporary read-only analysis:
+
+| Region (four call edges) | Sites | Identifiers | Both values |
+|---|---:|---:|---:|
+| Recovered dispatcher | 10 | 10 | 0 |
+| Known PowerShare roots | 1 | 1 | 0 |
+| Function overlap of these regions | 0 | 0 | 0 |
+| All recovered function bodies | 52 | 26 | 9 |
+
+Six of the ten dispatcher-region identifiers have a matching
+opposite-value site in a recovered function outside that region.
+These are useful priority candidates for paired peripheral state
+changes, not proof of a USB operation or path-sensitive
+reversibility. A real board pin mapping remains necessary;
+neither the physical USB power outputs nor a supported S0
+host control operation have been established.
+
+Local reproducibility: scripts/CompanionGroupSummary.java,
+scripts/CompanionPairSummary.java, companion-site-groups.txt
+(opaque operation group labels), companion-groups.log and
+companion-pairs.log under the private offline analysis directory on jLap. Both headless
+runs completed in read-only mode, discarding temporary analysis
+changes. No firmware execution or live hardware operations.
+
+## Schematic GPIO-bank correlation and alternative update abstraction
+
+Visually rechecked candidate LA-A971P sheets 31, 32 and 35.
+The ordinary rear-right switch enable USB_PWR_EN2# connects to
+ECE5048 GPIOB0 (package A33); the right-side switch enable
+USB_PWR_EN1# connects to GPIOB3 (A41). Both switches have
++5V_ALW inputs. This is a third-party schematic copy, not manufacturer-confirmed board provenance. These are schematic assignments, not a verified
+jLap physical board or ECE5048 register map.
+
+The shared single-bit helper takes an encoded operation identifier
+whose low byte selects the bit; the prior adjacent-argument scan
+resolves 64 sites, 28 identifiers across 11 candidate byte groups.
+All observed bit selections are 0..7. None of those encoded groups contains
+both bit 0 and bit 3, so the proposed encoded-group signature is not observed
+by this scan. The mapping from encoded groups to physical GPIO banks is unknown, making this inconclusive for USB. Independently, temporary read-only Ghidra decompilation
+completed for all 32 recovered callers, representing 70 recognised
+calls with two arguments. It resolved 57 constant Boolean argument
+pairs across eight candidate byte groups, again with no group
+containing both bit positions. These are different, incomplete
+populations; neither negative result excludes dynamic arguments,
+other code paths, or a different interpretation of the identifier.
+
+Bounded ARC disassembly additionally confirms a separate byte-mask
+read-modify-write abstraction using the same BC-Link communication
+wrappers, with set-mask and clear-mask helpers. Linear branch scans
+find three candidate calls to the clear-mask helper, five to the
+set-mask helper and three to the combined-mask operation (including
+the wrappers). This supplies an alternative firmware mechanism for
+updating multiple outputs without the single-bit helper; it is not
+yet evidence that this mechanism controls either USB output.
+
+Local offline script: CompanionConstantCoverage.java, log
+companion-constant-coverage.log under the private offline analysis directory. The next
+priority is comparing both update abstractions with
+platform power transitions, rather than forcing a GPIO mapping
+from the single-bit helper. No hardware interaction, runtime
+command, or physical voltage measurement.
+
+Source: https://manuals.plus/m/ba8761573de708ba42a16a2d91af898f8aa934e649edceab47d43804b6fabb7d.pdf
+
+## Both update abstractions: comparative decompiler audit
+
+The ECE5048 physical bank-to-encoded-group mapping is unknown.
+Consequently the absence of a bit-0/bit-3 pair is inconclusive,
+not evidence that the single-bit helper cannot control USB.
+The schematic is a third-party candidate board drawing; the
+installed board revision and pin assignments remain unverified.
+Only the single previously recorded RTC S3 STATUS measurement
+establishes a dongle reboot. The eight journal observations
+establish re-enumeration only, not eight independent reboot proofs.
+
+A read-only Ghidra decompiler audit compared all four update
+helpers. Counts refer to recognized call references, not all
+possible indirect calls:
+
+| Helper | References | Assigned | Caller functions | Decompiled calls | Constant arguments |
+|---|---:|---:|---:|---:|---:|
+| Single-bit | 78 | 70 | 32 | 70 | 57 |
+| Clear-mask | 3 | 1 | 1 | 1 | 0 |
+| Set-mask | 5 | 2 | 2 | 2 | 0 |
+| Combined-mask | 3 | 3 | 3 | 3 | 0 |
+
+All recovered caller functions decompiled successfully. The
+three mask helpers have six distinct caller functions in total
+and zero immediate caller overlap with the single-bit helper.
+Six decompiled mask calls did not resolve to fully constant
+arguments under the current calling-convention model; this is
+not proof that their actual arguments are dynamic. Four additional
+mask references are outside recovered functions. Both abstractions
+remain under consideration. No physical pin mapping, supported
+S0 command or electrical VBUS measurement established.
+
+Evidence hashes are in JLAP-USB-POWER-EVIDENCE.sha256. They identify
+the exact local offline inputs and outputs; they do not substitute
+for independent reproduction. Vendor firmware and private host
+logs are not included in the repository. No hardware operations.
+
+## Argument-quality audit and alternate register semantics
+
+The previous fully-constant-argument criterion unnecessarily
+excluded single-bit calls with a constant operation identifier
+but a runtime Boolean value. A second read-only decompiler
+audit recovers the following argument shapes (C = constant,
+V = not recovered as constant):
+
+| Helper | Argument shapes and counts |
+|---|---|
+| Single-bit | CC 57; CV 12; VV 1 |
+| Clear-mask | VCC 1 |
+| Set-mask | VCC 2 |
+| Combined-mask | VVCV 1; VVVV 1; zero arguments recovered 1 |
+
+Thus 69 of 70 decompiled single-bit calls have a constant
+identifier. Repeating the group test without requiring a
+constant Boolean increases the recovered byte groups from
+eight to eleven, still with no group containing both candidate
+bit positions. Physical bank mapping is unknown; this remains
+inconclusive. The set/clear-mask calls have constant second
+and third arguments in all three recovered calls, while the
+controller-selection argument is not resolved. The combined
+helper has at least one argument-recovery failure. Do not
+interpret that call as a real zero-argument function.
+
+Microchip ECE1117 DS00001860E (2020), sections 7.1.1–7.1.3,
+pp.47–48, documents separate GPIO input, output and pin
+configuration registers, including direction and polarity.
+This is related-chip architectural prior art only. It supplies
+a plausible alternative interpretation of the mask helpers:
+pin configuration or other peripheral register updates, rather
+than necessarily grouped output switching. The ECE5048 product
+brief DS00001807A (2014), figure 1, confirms GPIO is behind
+BC-Link but does not establish a compatible register map.
+
+Both abstractions remain candidates; neither is a demonstrated
+ordinary-port control path. The unresolved physical mapping,
+exact silicon register semantics and absence of a documented
+S0 interface are more consequential than simply increasing
+call-graph coverage. No hardware operations.
+
+References:
+https://www.microchip.com/content/dam/mchp/documents/CPG/ProductDocuments/DataSheets/ECE1117-Data-Sheet-DS00001860E.pdf
+https://ww1.microchip.com/downloads/aemDocuments/documents/OTH/ProductDocuments/DataSheets/00001807A.pdf
+
+The two new analysis scripts and logs are identified by hashes
+in JLAP-USB-POWER-EVIDENCE.sha256.
+
+## Recheck schematic endpoint and narrow the evidence gap
+
+Reopened candidate drawing sheet 35 and visually traced both
+ordinary-port enable nets. The side-port endpoint appears to
+align with GPIOB2 rather than GPIOB3 in the available rendering.
+The resolution is insufficient to confirm this correction, so
+withdraw the earlier asserted B3/A41 association as a confirmed
+pin assignment. The rear-right candidate remains B0. Neither
+the physical PCB revision nor the encoded register-bank mapping
+is verified.
+
+A read-only Ghidra sensitivity run over the same 69 constant
+identifiers and 11 encoded groups finds one group containing
+bit positions 0 and 2, versus zero for positions 0 and 3.
+This is not a physical GPIO mapping. It demonstrates that the
+prior negative finding depends on an uncertain schematic
+endpoint, so neither the single-bit nor mask path is excluded.
+Do not infer register addresses or use them on live hardware.
+
+Microchip's current ECE5048 product documentation still lists
+the 2014 product brief, not a complete register specification.
+Dell's model-specific setup documentation describes USB boot,
+external USB, USB3 and PowerShare settings; generic Dell Command
+Configure rear/side/numbered USB options do not establish
+support on this model, physical VBUS behavior or an immediate
+runtime effect. This is consistent with the earlier advertised
+SMBIOS token audit and negative software-port-disable control.
+
+Goal-directed next evidence: confirm the schematic endpoint
+using a legible drawing and actual board revision, obtain the
+manufacturer's companion GPIO register specification, and
+separately verify VBUS with a noninvasive meter during already
+approved recovery tests. A software-controlled external hub
+with measured VBUS removal is a practical fallback, not proof
+of native EC control. No live tests or settings changes were
+performed. Preserve the known RTC S3 recovery workflow.
+
+References:
+https://www.microchip.com/en-us/product/ece5048
+https://www.dell.com/support/manuals/no-no/latitude-e7250-ultrabook/late7250om-v2/alternativer-i-system-setup-systemoppsett?guid=guid-044855d3-181e-470d-a876-4b0ce63f5a03&lang=no-no
+https://github.com/mvp/uhubctl
+
+## Extended public documentation and same-companion prior art
+
+Public searches on 2026-12-11 covered the exact ECE5048 part,
+package variants, legacy SMSC documentation, distributor and
+datasheet mirrors, related BC-Link companions, kernel drivers
+and coreboot. No full ECE5048 register specification located.
+Microchip lists the ECE5048 as end of life. Its 11-page brief
+DS00001807A (5 Aug 2014) supersedes SMSC rev 0.21 (27 Sep 2012).
+The earlier revision number supplies a more specific archive
+search term, not evidence that a full specification is public.
+ECE5028 DS00001800A is likewise a product brief (87 GPIOs
+rather than 101); it is not a substitute register map.
+
+New same-companion prior art: coreboot's Dell Latitude E7240
+documentation identifies the MEC5075 and ECE5048 combination
+on Compal LA-9431P, with USB and docking working but EC ACPI
+incomplete. The original platform port is preserved at
+22dc85ecf59e63e22b79d2302458975b71d5c393. This is evidence
+of platform interoperability, not a replacement EC firmware
+implementation or independent USB VBUS switching.
+
+Related-chip reference: ECE1099 DS00002624A (2018) and the
+2012 Linux MFD/GPIO driver patch provide independent evidence
+of distinct GPIO input, output, configuration and interrupt
+register groups. The driver is for a different companion
+and transport implementation; no register compatibility is
+established. The 2014 ECE5048 brief's block diagram places
+GPIO behind BC-Link, with the LPC docking/UART configuration
+path drawn separately.
+
+A credible next source is Microchip technical support: ask
+for the legacy ECE5048 full programming specification or
+public GPIO register description and whether any compatible
+companion documentation exists. Do not infer register
+compatibility merely from shared family terminology.
+No support case submitted. No hardware actions.
+
+References:
+https://www.microchip.com/en-us/product/ece5048
+https://ww1.microchip.com/downloads/en/DeviceDoc/00001807A.pdf
+https://www.microchip.com/en-us/product/ece5028
+https://ww1.microchip.com/downloads/aemDocuments/documents/OTH/ProductDocuments/DataSheets/00001800A.pdf
+https://doc.coreboot.org/mainboard/dell/e7240.html
+https://chromium.googlesource.com/chromiumos/third_party/coreboot/+/22dc85ecf59e63e22b79d2302458975b71d5c393%5E%21/
+https://ww1.microchip.com/downloads/en/DeviceDoc/00002624A.pdf
+https://lkml.iu.edu/1209.0/01548.html
+https://sources.debian.org/src/linux/4.9.25-1/include/linux/mfd/smsc.h
+https://www.microchip.com/en-us/support
+
+## Further mirror search: specific unresolved attachment
+
+A more targeted search of legacy SMSC filenames, distributor
+mirrors and Polish, Russian and Chinese repair terminology found
+a concrete attachment lead: Elektroda topic 3722271, post
+18879608 (#5), 20 Aug 2020, lists ECE5048.pdf (778.66 KB).
+The attachment requires normal forum login; its contents,
+revision and page count have not been verified. Do not treat
+this as a full register specification until inspected.
+
+Scribd document 508960589, indexed as smsc-ceece5048,
+contains the familiar DS00001807A product brief. Microchip's
+Chinese cn571588.pdf likewise contains the 2014 brief.
+The official 11-page brief's page 7 explicitly says it
+replaces SMSC Rev 0.21, 27 Sep 2012; the revision history
+is for the product brief, not evidence of a full datasheet.
+
+AllDataSheet returned unrelated parts. GlobalSpec points
+to manufacturer documentation; Y-IC's ECE5048-LZY.pdf is
+a sales/inventory sheet, not a programming reference.
+Jotrin advertises technical documentation but no accessible
+document link was exposed. Internet Archive CDX and item
+search requests were inaccessible in this search environment;
+this is not a finding that their archive has no copies.
+
+Additional comparison platform: the E7470 LA-C461P
+schematic listing identifies both MEC5085 and ECE5048.
+A comparison of independently documented board designs
+could help validate physical pin naming, not register
+compatibility. No live operations.
+
+References:
+https://www.elektroda.pl/rtvforum/topic3722271.html
+https://www.scribd.com/document/508960589/smsc-ceece5048
+https://ww1.microchip.com/downloads/cn/DeviceDoc/cn571588.pdf
+https://www.jotrin.com/product/parts/ECE5048_LZY
+https://www.y-ic.com/pdf/30c5313436/ECE5048-LZY.pdf
+https://eletronicabr.com/en/files/file/66450-service-manual-dell-latitude-e7470-board-and-e7470-la-c461p-ls-rev-10-schematic-board-mec5085-ece5048/

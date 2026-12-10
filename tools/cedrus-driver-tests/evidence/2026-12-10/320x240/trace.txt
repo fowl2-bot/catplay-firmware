@@ -1,0 +1,144 @@
+7,140,187769898,-;cedrus 1c0e000.video-codec: e230 dma pic=0 cap=0 coded=0x00000000 size=1048576 y=0x00200000 c=0x00212c00 stride=320 height=240
+ SUBSYSTEM=platform
+ DEVICE=+platform:1c0e000.video-codec
+7,141,187769953,-;cedrus 1c0e000.video-codec: e230 dma cap=0 mb=0x0023f000/4096 mv=0x00269000/4096 deblock=0x0026c000/2560
+ SUBSYSTEM=platform
+ DEVICE=+platform:1c0e000.video-codec
+7,142,187769989,-;cedrus 1c0e000.video-codec: e230 dma cap=0 aux=0x00240000/167936 qdata=0x00240000 qinfo=0x00242000 lbc=0x00243000 coef=0x0021e000/8192 refqdata=0x00240000 refqinfo=0x00242000 reflbc=0x00243000 refcoef=0x0021e000
+ SUBSYSTEM=platform
+ DEVICE=+platform:1c0e000.video-codec
+7,143,187770026,-;cedrus 1c0e000.video-codec: e230 mbrc cap=0 mb_rc=0x0026d000/4096
+ SUBSYSTEM=platform
+ DEVICE=+platform:1c0e000.video-codec
+7,144,187770101,-;cedrus 1c0e000.video-codec: e230 header cap=0 bits=316
+ SUBSYSTEM=platform
+ DEVICE=+platform:1c0e000.video-codec
+7,145,187770674,-;cedrus 1c0e000.video-codec: e230 done cap=0 bits=3360 size=1048576
+ SUBSYSTEM=platform
+ DEVICE=+platform:1c0e000.video-codec
+7,146,187804965,-;cedrus 1c0e000.video-codec: e230 dma pic=1 cap=1 coded=0x00100000 size=1048576 y=0x00280000 c=0x00292c00 stride=320 height=240
+ SUBSYSTEM=platform
+ DEVICE=+platform:1c0e000.video-codec
+7,147,187805057,-;cedrus 1c0e000.video-codec: e230 dma cap=1 mb=0x0023f000/4096 mv=0x00269000/4096 deblock=0x0026c000/2560
+ SUBSYSTEM=platform
+ DEVICE=+platform:1c0e000.video-codec
+7,148,187805132,-;cedrus 1c0e000.video-codec: e230 dma cap=1 aux=0x002c0000/167936 qdata=0x002c0000 qinfo=0x002c2000 lbc=0x002c3000 coef=0x0026a000/8192 refqdata=0x002c0000 refqinfo=0x002c2000 reflbc=0x002c3000 refcoef=0x0026a000
+ SUBSYSTEM=platform
+ DEVICE=+platform:1c0e000.video-codec
+7,149,187805212,-;cedrus 1c0e000.video-codec: e230 mbrc cap=1 mb_rc=0x0026d000/4096
+ SUBSYSTEM=platform
+ DEVICE=+platform:1c0e000.video-codec
+7,150,187805349,-;cedrus 1c0e000.video-codec: e230 header cap=1 bits=316
+ SUBSYSTEM=platform
+ DEVICE=+platform:1c0e000.video-codec
+7,151,187805945,-;cedrus 1c0e000.video-codec: e230 done cap=1 bits=3376 size=1048576
+ SUBSYSTEM=platform
+ DEVICE=+platform:1c0e000.video-codec
+7,152,187838190,-;cedrus 1c0e000.video-codec: e230 dma pic=0 cap=0 coded=0x00000000 size=1048576 y=0x00200000 c=0x00212c00 stride=320 height=240
+ SUBSYSTEM=platform
+ DEVICE=+platform:1c0e000.video-codec
+7,153,187838272,-;cedrus 1c0e000.video-codec: e230 dma cap=0 mb=0x0023f000/4096 mv=0x00269000/4096 deblock=0x0026c000/2560
+ SUBSYSTEM=platform
+ DEVICE=+platform:1c0e000.video-codec
+7,154,187838346,-;cedrus 1c0e000.video-codec: e230 dma cap=0 aux=0x00240000/167936 qdata=0x00240000 qinfo=0x00242000 lbc=0x00243000 coef=0x0021e000/8192 refqdata=0x00240000 refqinfo=0x00242000 reflbc=0x00243000 refcoef=0x0021e000
+ SUBSYSTEM=platform
+ DEVICE=+platform:1c0e000.video-codec
+7,155,187838425,-;cedrus 1c0e000.video-codec: e230 mbrc cap=0 mb_rc=0x0026d000/4096
+ SUBSYSTEM=platform
+ DEVICE=+platform:1c0e000.video-codec
+7,156,187838558,-;cedrus 1c0e000.video-codec: e230 header cap=0 bits=316
+ SUBSYSTEM=platform
+ DEVICE=+platform:1c0e000.video-codec
+7,157,187839150,-;cedrus 1c0e000.video-codec: e230 done cap=0 bits=3360 size=1048576
+ SUBSYSTEM=platform
+ DEVICE=+platform:1c0e000.video-codec
+7,158,187870568,-;cedrus 1c0e000.video-codec: e230 dma pic=1 cap=1 coded=0x00100000 size=1048576 y=0x00280000 c=0x00292c00 stride=320 height=240
+ SUBSYSTEM=platform
+ DEVICE=+platform:1c0e000.video-codec
+7,159,187870633,-;cedrus 1c0e000.video-codec: e230 dma cap=1 mb=0x0023f000/4096 mv=0x00269000/4096 deblock=0x0026c000/2560
+ SUBSYSTEM=platform
+ DEVICE=+platform:1c0e000.video-codec
+7,160,187870685,-;cedrus 1c0e000.video-codec: e230 dma cap=1 aux=0x002c0000/167936 qdata=0x002c0000 qinfo=0x002c2000 lbc=0x002c3000 coef=0x0026a000/8192 refqdata=0x002c0000 refqinfo=0x002c2000 reflbc=0x002c3000 refcoef=0x0026a000
+ SUBSYSTEM=platform
+ DEVICE=+platform:1c0e000.video-codec
+7,161,187870740,-;cedrus 1c0e000.video-codec: e230 mbrc cap=1 mb_rc=0x0026d000/4096
+ SUBSYSTEM=platform
+ DEVICE=+platform:1c0e000.video-codec
+7,162,187870839,-;cedrus 1c0e000.video-codec: e230 header cap=1 bits=316
+ SUBSYSTEM=platform
+ DEVICE=+platform:1c0e000.video-codec
+7,163,187871412,-;cedrus 1c0e000.video-codec: e230 done cap=1 bits=3384 size=1048576
+ SUBSYSTEM=platform
+ DEVICE=+platform:1c0e000.video-codec
+7,164,187904839,-;cedrus 1c0e000.video-codec: e230 dma pic=0 cap=0 coded=0x00000000 size=1048576 y=0x00200000 c=0x00212c00 stride=320 height=240
+ SUBSYSTEM=platform
+ DEVICE=+platform:1c0e000.video-codec
+7,165,187904924,-;cedrus 1c0e000.video-codec: e230 dma cap=0 mb=0x0023f000/4096 mv=0x00269000/4096 deblock=0x0026c000/2560
+ SUBSYSTEM=platform
+ DEVICE=+platform:1c0e000.video-codec
+7,166,187904999,-;cedrus 1c0e000.video-codec: e230 dma cap=0 aux=0x00240000/167936 qdata=0x00240000 qinfo=0x00242000 lbc=0x00243000 coef=0x0021e000/8192 refqdata=0x00240000 refqinfo=0x00242000 reflbc=0x00243000 refcoef=0x0021e000
+ SUBSYSTEM=platform
+ DEVICE=+platform:1c0e000.video-codec
+7,167,187905077,-;cedrus 1c0e000.video-codec: e230 mbrc cap=0 mb_rc=0x0026d000/4096
+ SUBSYSTEM=platform
+ DEVICE=+platform:1c0e000.video-codec
+7,168,187905211,-;cedrus 1c0e000.video-codec: e230 header cap=0 bits=316
+ SUBSYSTEM=platform
+ DEVICE=+platform:1c0e000.video-codec
+7,169,187905800,-;cedrus 1c0e000.video-codec: e230 done cap=0 bits=3368 size=1048576
+ SUBSYSTEM=platform
+ DEVICE=+platform:1c0e000.video-codec
+7,170,187938205,-;cedrus 1c0e000.video-codec: e230 dma pic=1 cap=1 coded=0x00100000 size=1048576 y=0x00280000 c=0x00292c00 stride=320 height=240
+ SUBSYSTEM=platform
+ DEVICE=+platform:1c0e000.video-codec
+7,171,187938294,-;cedrus 1c0e000.video-codec: e230 dma cap=1 mb=0x0023f000/4096 mv=0x00269000/4096 deblock=0x0026c000/2560
+ SUBSYSTEM=platform
+ DEVICE=+platform:1c0e000.video-codec
+7,172,187938369,-;cedrus 1c0e000.video-codec: e230 dma cap=1 aux=0x002c0000/167936 qdata=0x002c0000 qinfo=0x002c2000 lbc=0x002c3000 coef=0x0026a000/8192 refqdata=0x002c0000 refqinfo=0x002c2000 reflbc=0x002c3000 refcoef=0x0026a000
+ SUBSYSTEM=platform
+ DEVICE=+platform:1c0e000.video-codec
+7,173,187938449,-;cedrus 1c0e000.video-codec: e230 mbrc cap=1 mb_rc=0x0026d000/4096
+ SUBSYSTEM=platform
+ DEVICE=+platform:1c0e000.video-codec
+7,174,187938582,-;cedrus 1c0e000.video-codec: e230 header cap=1 bits=316
+ SUBSYSTEM=platform
+ DEVICE=+platform:1c0e000.video-codec
+7,175,187939175,-;cedrus 1c0e000.video-codec: e230 done cap=1 bits=3456 size=1048576
+ SUBSYSTEM=platform
+ DEVICE=+platform:1c0e000.video-codec
+7,176,187970570,-;cedrus 1c0e000.video-codec: e230 dma pic=0 cap=0 coded=0x00000000 size=1048576 y=0x00200000 c=0x00212c00 stride=320 height=240
+ SUBSYSTEM=platform
+ DEVICE=+platform:1c0e000.video-codec
+7,177,187970635,-;cedrus 1c0e000.video-codec: e230 dma cap=0 mb=0x0023f000/4096 mv=0x00269000/4096 deblock=0x0026c000/2560
+ SUBSYSTEM=platform
+ DEVICE=+platform:1c0e000.video-codec
+7,178,187970687,-;cedrus 1c0e000.video-codec: e230 dma cap=0 aux=0x00240000/167936 qdata=0x00240000 qinfo=0x00242000 lbc=0x00243000 coef=0x0021e000/8192 refqdata=0x00240000 refqinfo=0x00242000 reflbc=0x00243000 refcoef=0x0021e000
+ SUBSYSTEM=platform
+ DEVICE=+platform:1c0e000.video-codec
+7,179,187970742,-;cedrus 1c0e000.video-codec: e230 mbrc cap=0 mb_rc=0x0026d000/4096
+ SUBSYSTEM=platform
+ DEVICE=+platform:1c0e000.video-codec
+7,180,187970842,-;cedrus 1c0e000.video-codec: e230 header cap=0 bits=316
+ SUBSYSTEM=platform
+ DEVICE=+platform:1c0e000.video-codec
+7,181,187971416,-;cedrus 1c0e000.video-codec: e230 done cap=0 bits=3296 size=1048576
+ SUBSYSTEM=platform
+ DEVICE=+platform:1c0e000.video-codec
+7,182,188004839,-;cedrus 1c0e000.video-codec: e230 dma pic=1 cap=1 coded=0x00100000 size=1048576 y=0x00280000 c=0x00292c00 stride=320 height=240
+ SUBSYSTEM=platform
+ DEVICE=+platform:1c0e000.video-codec
+7,183,188004924,-;cedrus 1c0e000.video-codec: e230 dma cap=1 mb=0x0023f000/4096 mv=0x00269000/4096 deblock=0x0026c000/2560
+ SUBSYSTEM=platform
+ DEVICE=+platform:1c0e000.video-codec
+7,184,188004998,-;cedrus 1c0e000.video-codec: e230 dma cap=1 aux=0x002c0000/167936 qdata=0x002c0000 qinfo=0x002c2000 lbc=0x002c3000 coef=0x0026a000/8192 refqdata=0x002c0000 refqinfo=0x002c2000 reflbc=0x002c3000 refcoef=0x0026a000
+ SUBSYSTEM=platform
+ DEVICE=+platform:1c0e000.video-codec
+7,185,188005078,-;cedrus 1c0e000.video-codec: e230 mbrc cap=1 mb_rc=0x0026d000/4096
+ SUBSYSTEM=platform
+ DEVICE=+platform:1c0e000.video-codec
+7,186,188005212,-;cedrus 1c0e000.video-codec: e230 header cap=1 bits=316
+ SUBSYSTEM=platform
+ DEVICE=+platform:1c0e000.video-codec
+7,187,188005801,-;cedrus 1c0e000.video-codec: e230 done cap=1 bits=3464 size=1048576
+ SUBSYSTEM=platform
+ DEVICE=+platform:1c0e000.video-codec

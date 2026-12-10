@@ -108,3 +108,9 @@ proved. Fault reports are hypotheses about intended address extents;
 page-granularity faults and missing trace records limit attribution.
 Run the independent bitstream verifier separately. The 18 synthetic
 regression cases are not live hardware evidence.
+
+## Live validation and upstream evidence
+
+See [E230 live-validation record](E230-LIVE-VALIDATION.md), including
+hash-verified raw synthetic capture fixtures, decoder reports, measured
+memory and the unresolved RGBA input boundary fault.

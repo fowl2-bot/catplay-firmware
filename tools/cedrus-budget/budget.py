@@ -74,7 +74,8 @@ def encoder(w, h, pictures, coded, rgba=False, shared=0, stride=None):
         "encoder_e230_aux": pictures * aux,
         "encoder_e230_coef": pictures * coef,
         "encoder_context": ceildiv(x, 32) * PAGE
-        + align(y * 8 * align(x, 4), PAGE) + align(align(w, 16) * 8, PAGE),
+        + align(y * 8 * align(x, 4), PAGE) + align(align(w, 16) * 8, PAGE)
+        + align(512 + y * 12, PAGE),
     }
 
 

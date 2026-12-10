@@ -1,0 +1,210 @@
+{
+  "capture_path": "/home/fowl/cedrus-835-compile/live-fix835-cachesync-mbrc-t3-f2e78069-evidence/capture.h264",
+  "capture_bytes": 3383,
+  "capture_sha256": "88ef3f2d0c0f5ca8d15d14c562fbf6a73a15bd684f00b196242764e77b2ebf8a",
+  "library_versions": {
+    "avutil": "60.8.100",
+    "avcodec": "62.11.100",
+    "avformat": "62.3.100"
+  },
+  "abi_self_check": {
+    "get_buffer_rc": 0,
+    "linesize_0_1_2": [
+      320,
+      160,
+      160
+    ],
+    "is_writable": 1,
+    "status": "PASS"
+  },
+  "positive_decode": {
+    "frames_decoded": 8,
+    "dims_formats_unique": [
+      {
+        "w": 320,
+        "h": 240,
+        "format": 0
+      }
+    ],
+    "err_codes": [],
+    "read_frame_final_rc": -541478725,
+    "err_detect": {
+      "opt_set_rc": 0,
+      "opt_get_rc": 0,
+      "err_detect_flags": 8
+    },
+    "stderr": ""
+  },
+  "fixture_color_bars": {
+    "pass": true,
+    "matched_patches": 64,
+    "total_patches": 64,
+    "maxerr_yuv": [
+      0.0,
+      1,
+      1
+    ],
+    "frame0_cols_yuv": [
+      [
+        82,
+        90,
+        241
+      ],
+      [
+        145,
+        54,
+        34
+      ],
+      [
+        41,
+        241,
+        111
+      ],
+      [
+        210,
+        16,
+        145
+      ],
+      [
+        170,
+        167,
+        17
+      ],
+      [
+        107,
+        201,
+        222
+      ],
+      [
+        235,
+        129,
+        128
+      ],
+      [
+        16,
+        129,
+        128
+      ]
+    ],
+    "per_frame": [
+      {
+        "frame": 0,
+        "matched": 8,
+        "max_dYUV": [
+          0.0,
+          1,
+          1
+        ]
+      },
+      {
+        "frame": 1,
+        "matched": 8,
+        "max_dYUV": [
+          0.0,
+          1,
+          1
+        ]
+      },
+      {
+        "frame": 2,
+        "matched": 8,
+        "max_dYUV": [
+          0.0,
+          1,
+          1
+        ]
+      },
+      {
+        "frame": 3,
+        "matched": 8,
+        "max_dYUV": [
+          0.0,
+          1,
+          1
+        ]
+      },
+      {
+        "frame": 4,
+        "matched": 8,
+        "max_dYUV": [
+          0.0,
+          1,
+          1
+        ]
+      },
+      {
+        "frame": 5,
+        "matched": 8,
+        "max_dYUV": [
+          0.0,
+          1,
+          1
+        ]
+      },
+      {
+        "frame": 6,
+        "matched": 8,
+        "max_dYUV": [
+          0.0,
+          1,
+          1
+        ]
+      },
+      {
+        "frame": 7,
+        "matched": 8,
+        "max_dYUV": [
+          0.0,
+          1,
+          1
+        ]
+      }
+    ]
+  },
+  "fixture_grayscale_marker": {
+    "pass": false,
+    "marker_cols": [
+      5,
+      4,
+      7,
+      5,
+      4,
+      2,
+      0,
+      7
+    ],
+    "luma_mae_by_frame": [
+      76.338,
+      85.748,
+      72.608,
+      96.985,
+      72.117,
+      67.117,
+      66.325,
+      45.945
+    ],
+    "chroma_mae_by_frame": [
+      56.084,
+      55.775,
+      56.194,
+      55.834,
+      56.112,
+      55.837,
+      55.959,
+      55.75
+    ]
+  },
+  "negative_control": {
+    "overwrite_range": "4..30",
+    "rejected": true,
+    "frames_decoded": 7,
+    "err_codes": [
+      {
+        "stage": "avcodec_send_packet",
+        "rc": -1094995529
+      }
+    ],
+    "read_frame_final_rc": -541478725,
+    "stderr": "[h264 @ 0x3c435d40] Format h264 detected only with low score of 1, misdetection possible!\n[h264 @ 0x3c4372c0] log2_max_frame_num_minus4 out of range (0-12): 27\n[h264 @ 0x3c4372c0] non-existing PPS 0 referenced\n[extract_extradata @ 0x3c4365c0] Failed to parse header of NALU (type 0): \"Invalid data found when processing input\". Skipping NALU.\n[h264 @ 0x3c4372c0] Failed to parse header of NALU (type 0): \"Invalid data found when processing input\". Skipping NALU.\n[h264 @ 0x3c4372c0] non-existing PPS 0 referenced\n[h264 @ 0x3c4372c0] no frame!\n[h264 @ 0x3c4372c0] Failed to parse header of NALU (type 0): \"Invalid data found when processing input\". Skipping NALU.\n[h264 @ 0x3c4372c0] non-existing PPS 0 referenced\n[h264 @ 0x3c4372c0] decode_slice_header error\n"
+  }
+}

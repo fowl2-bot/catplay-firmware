@@ -1,0 +1,13 @@
+[ 1974.599137] cedrus 1c0e000.video-codec: e230 dma pic=0 cap=0 coded=0x00000000 size=1048576 y=0x00200000 c=0x00377000 stride=3200 height=480
+[ 1974.599195] cedrus 1c0e000.video-codec: e230 dma cap=0 mb=0x0038a000/8192 mv=0x0038c000/16384 deblock=0x0039a000/6400
+[ 1974.599231] cedrus 1c0e000.video-codec: e230 dma cap=0 aux=0x00500000/802816 qdata=0x00500000 qinfo=0x00507000 lbc=0x00508000 coef=0x00380000/36864 refqdata=0x00500000 refqinfo=0x00507000 reflbc=0x00508000 refcoef=0x00380000
+[ 1974.599268] cedrus 1c0e000.video-codec: e230 mbrc cap=0 mb_rc=0x00377000/4096
+[ 1974.599346] cedrus 1c0e000.video-codec: e230 header cap=0 bits=332
+[ 1974.602226] cedrus 1c0e000.video-codec: e230 done cap=0 bits=11288 size=1048576
+[ 1974.639084] cedrus 1c0e000.video-codec: e230 dma pic=1 cap=1 coded=0x00100000 size=1048576 y=0x00600000 c=0x00777000 stride=3200 height=480
+[ 1974.639138] cedrus 1c0e000.video-codec: e230 dma cap=1 mb=0x0038a000/8192 mv=0x0038c000/16384 deblock=0x0039a000/6400
+[ 1974.639173] cedrus 1c0e000.video-codec: e230 dma cap=1 aux=0x00900000/802816 qdata=0x00900000 qinfo=0x00907000 lbc=0x00908000 coef=0x00390000/36864 refqdata=0x00900000 refqinfo=0x00907000 reflbc=0x00908000 refcoef=0x00390000
+[ 1974.639211] cedrus 1c0e000.video-codec: e230 mbrc cap=1 mb_rc=0x00377000/4096
+[ 1974.639287] cedrus 1c0e000.video-codec: e230 header cap=1 bits=332
+[ 1974.642117] sun50i-iommu 2010000.iommu: Page fault for 0x00777000 (master 0, dir rd)
+[ 1976.647851] cedrus 1c0e000.video-codec: frame processing timed out!

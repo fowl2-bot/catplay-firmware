@@ -398,3 +398,38 @@ controller access used. USB-specific timer handler remains unknown.
 Related chip documentation:
 - https://www.alldatasheet.jp/html-pdf/1451560/MICROCHIP/MEC1632-AUE/32882/57/MEC1632-AUE.html
 - https://device.report/m/a33f8f01cb5088facb111829eeaf246b10d0d2553294a35ae2cc2aa53c0a815d
+
+## EC timer queue structural recovery
+
+A callee-specific Ghidra inline experiment on the verified small
+timer comparator did not remove the extraout_r2 placeholder in
+the scheduler. Both inline and non-inline versions decompiled,
+but neither resolved the indirect callback. The generic ABI and
+extension should not be globally modified on that evidence.
+The temporary experiment was discarded; log on jLap:
+~/rea-smoke/905/comparator-inline.log.
+
+Independent GNU ARC disassembly is more informative here. The
+timer insertion routine at 0x1934 rejects an insertion once the
+queue count reaches 34, compares deadlines, shifts existing
+records and copies four words into the insertion position.
+The scheduler consumes records of the same 16-byte size.
+The removal routine at 0x60e8 shifts subsequent records and
+decrements the count. The lookup at 0x5ea4 compares the first
+word of each record and returns an index or a not-found sentinel.
+The remaining-time routine at 0x12bb0 distinguishes periodic
+and queued timers. These relationships support the following
+provisional record interpretation: ID, deadline, callback,
+callback argument or event flag destination.
+
+The structure is inferred from multiple independent consumers,
+not from the timer-name strings. In particular, the 34-record
+capacity is consistent with the initialization size of 544 bytes,
+but does not establish a one-to-one correspondence with names.
+A raw image scan found 13 halfword-aligned ARC immediate
+encodings of the queue base and no aligned ordinary little-endian
+encoding. Computed references may exist beyond those candidates.
+
+The timer-specific callback has not yet been recovered. No
+host-accessible control is established by the queue structure.
+No EC operations or device state changes were performed.

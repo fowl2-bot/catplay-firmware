@@ -907,3 +907,41 @@ state-transition paths at a behavioral level, looking for
 ordinary-port policy separately from general platform sequencing.
 Actual switch mapping, supported S0 operation and electrical
 VBUS behavior remain unverified. No live operations.
+
+## Companion operation pairing and dispatcher separation
+
+A deliberately conservative adjacent-instruction constant-argument
+scan of the GNU ARC disassembly resolves 64 of the 91 previously
+identified direct companion bit-update call/branch candidates.
+These 64 sites use 28 distinct operation identifiers; 12 occur
+with both Boolean values, five with zero only, eleven with one
+only. Excluding delay-slot branch forms does not change the
+resolved count. The known PowerShare subordinate helper contains
+one of these identifiers and no other resolved site matches it.
+Unresolved arguments, computed calls, data misdecodes and
+shared wrappers prevent treating absence as proof.
+
+Grouping the same sites by recovered Ghidra function ownership,
+after seeding the dispatcher in a temporary read-only analysis:
+
+| Region (four call edges) | Sites | Identifiers | Both values |
+|---|---:|---:|---:|
+| Recovered dispatcher | 10 | 10 | 0 |
+| Known PowerShare roots | 1 | 1 | 0 |
+| Function overlap of these regions | 0 | 0 | 0 |
+| All recovered function bodies | 52 | 26 | 9 |
+
+Six of the ten dispatcher-region identifiers have a matching
+opposite-value site in a recovered function outside that region.
+These are useful priority candidates for paired peripheral state
+changes, not proof of a USB operation or path-sensitive
+reversibility. A real board pin mapping remains necessary;
+neither the physical USB power outputs nor a supported S0
+host control operation have been established.
+
+Local reproducibility: scripts/CompanionGroupSummary.java,
+scripts/CompanionPairSummary.java, companion-site-groups.txt
+(opaque operation group labels), companion-groups.log and
+companion-pairs.log under ~/rea-smoke/905 on jLap. Both headless
+runs completed in read-only mode, discarding temporary analysis
+changes. No firmware execution or live hardware operations.

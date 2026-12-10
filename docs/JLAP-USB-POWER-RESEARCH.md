@@ -433,3 +433,35 @@ encoding. Computed references may exist beyond those candidates.
 The timer-specific callback has not yet been recovered. No
 host-accessible control is established by the queue structure.
 No EC operations or device state changes were performed.
+
+## USB sharing timer registration candidate
+
+GNU ARC linear disassembly of the unchanged EC A.8 image identified
+one direct call candidate to the queue insertion routine. Its caller
+builds a four-word timer record from an ID, callback, argument and
+relative delay, replaces a prior timer with the same ID and inserts
+the result. A second wrapper inserts only when the ID is absent.
+There are 21 direct branch/call candidates to these two wrappers
+in the linear disassembly; this is not a complete control-flow graph.
+
+One registration site explicitly supplies ID 2, matching the index
+of TMR_USB_SHARE_S5_INIT in the timer-name table. It supplies a
+non-null callback, a zero argument and a relative delay of 200
+timer units (units unverified). The callback contains several
+conditional paths and calls two shared subordinate routines also
+called by the registration routine. This is stronger evidence of
+a USB-sharing-related execution path than the name pointer alone.
+The correspondence between the name index and runtime ID is still
+an inference, although the explicit registration supports it.
+
+The remaining question is whether the two shared routines act on
+the physical USB switch signals, and whether their caller context
+is limited to shutdown/charging state. No GPIO mapping or S0
+host-command interface has been established. Do not invoke the
+callback or attempt arbitrary controller operations on this basis.
+
+Reproduction: the full GNU ARC disassembly is retained privately
+at ~/rea-smoke/905/ec-arc-disasm.txt. The relevant registration
+and callback were checked against bounded disassembly from their
+candidate function entries. No firmware image changes, device
+execution, or hardware changes occurred.

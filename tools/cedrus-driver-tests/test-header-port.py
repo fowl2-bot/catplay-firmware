@@ -25,6 +25,7 @@ MOCK = r"""
 #include <stdint.h>
 #include <errno.h>
 #include <string.h>
+#include <stdarg.h>
 typedef uint32_t u32;
 typedef uint16_t u16;
 typedef uint8_t u8;
@@ -45,9 +46,26 @@ typedef uint8_t u8;
 
 struct cedrus_device {
     int polls, fail_poll, reads, writes, after_failure;
+    struct cedrus_device *dev;
+    int timeout_stage, timeout_pending;
     bool busy, failed, fail_sync;
     u32 bits, param, pending_bits;
 };
+static bool cedrus_enc_h264_is_e230(struct cedrus_device *dev);
+static void dev_dbg(struct cedrus_device *d, const char *fmt, ...)
+{
+    va_list args;
+    va_start(args, fmt);
+    assert(d->timeout_stage == 0);
+    if (strstr(fmt, "stage=put-bits")) {
+        d->timeout_stage = 1;
+        d->timeout_pending = va_arg(args, unsigned int);
+    } else {
+        assert(strstr(fmt, "stage=cache-sync"));
+        d->timeout_stage = 2;
+    }
+    va_end(args);
+}
 static int cedrus_poll(struct cedrus_device *d, u32 reg, u32 mask)
 {
     (void)mask;
@@ -126,23 +144,27 @@ MAIN = r"""
 int main(void)
 {
     struct cedrus_device d = {0};
+    d.dev = &d;
     struct proc proc = { .dev = &d };
     struct cedrus_enc_h264_context h = { .state = { .qp_init = 26 } };
     struct cedrus_enc_h264_job job = {0};
     struct cedrus_context ctx = { .proc = &proc, .engine_ctx = &h, .engine_job = &job };
     h.state.gop_index = 4;
     assert(cedrus_enc_h264_job_configure_headers(&ctx) == 0);
-    assert(d.bits == 88 && !d.busy && d.param == 0);
+    assert(d.bits == 88 && !d.busy && d.param == 0 && d.timeout_stage == 0);
     assert(h.state.step == CEDRUS_ENC_H264_STEP_SLICE);
     int polls = d.polls;
     /* Fail each individual wait, including the final cache-sync wait. */
     for (int fail = 1; fail <= polls; fail++) {
         memset(&d, 0, sizeof(d));
+        d.dev = &d;
         d.fail_poll = fail;
         h.state.step = CEDRUS_ENC_H264_STEP_START;
         h.state.gop_index = 4;
         assert(cedrus_enc_h264_job_configure_headers(&ctx) == -ETIMEDOUT);
         assert(d.failed && d.polls == fail && d.after_failure == 0);
+        assert(d.timeout_stage == (fail == polls ? 2 : 1));
+        if (fail == 1) assert(d.timeout_pending == 0);
         assert(h.state.step == CEDRUS_ENC_H264_STEP_START && h.state.gop_index == 0);
     }
     return 0;

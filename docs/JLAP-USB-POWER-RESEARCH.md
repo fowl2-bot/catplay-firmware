@@ -569,3 +569,65 @@ separately coordinated approved test, voltage observation at the
 target connector versus another ordinary connector and PowerShare.
 The independent native S3 recovery remains available; no supported
 in-session host control has been demonstrated.
+
+## Split-controller architecture correction
+
+The candidate LA-A971P schematic block diagram (sheet 2) explicitly
+distinguishes ECE5048 (sheet 35) from MEC5085 (sheet 36), joined by
+BC-Link. The ordinary USB switch enable nets terminate on sheet 35,
+not the main MEC5085's native GPIO sheet. The PowerShare enable
+also crosses between the controller sheets. Earlier shorthand
+"EC GPIO" should therefore be understood as a split-controller
+system, not necessarily a native MEC5085 output.
+
+Microchip's ECE5048 product page identifies it as a companion
+Super I/O controller with 101 GPIOs, LPC and BC-Link, with a
+low-power standby mode. The architecture is consistent with the
+EC making system sleep policy decisions and the companion
+implementing peripheral I/O. It does not establish which access
+path is used by the actual A.8 code, nor any host-callable control.
+The schematic is still a candidate board variant, not physically
+verified. No register writes or live hardware tests performed.
+
+References:
+- https://manualmachine.com/compal/laa971pgoliadmlk12uma/3831875-schematic/
+- https://www.microchip.com/en-us/product/ece5048
+
+Prioritize understanding the companion device role in S3 and
+the supported interface boundary; avoid assuming a native EC
+GPIO mapping based on the firmware timer names.
+
+## ECE5048 documented interface boundary
+
+Microchip product brief DS00001807A, August 2014, pp. 1 and 3,
+confirms all 101 GPIOs are BC-bus addressable. Figure 1 places
+GPIO/PWM/tachometer registers behind the BC-Link slave and
+shows LPC serving the UART and docking port switch/configuration.
+This is stronger than merely noting that both interfaces are
+present: no direct LPC GPIO path is depicted. The brief does
+not provide a detailed ECE5048 register map, and does not rule
+out undocumented functionality.
+
+Linux prior art for the related ECE1099 is not portable without
+further evidence. Its historical driver documentation describes
+host access via SMBus, although the ECE1099 also supports BC-Link.
+The ECE5048 product brief does not advertise the same SMBus host
+interface. Neither the ECE1099 register map nor another MEC
+generation's BC-Link master map should be assumed compatible.
+
+Read-only live jLap inventory: four PNP devices (keyboard, touchpad,
+parallel-port declaration, TPM); none bound to a companion GPIO
+driver. No gpiochip device nodes or registered GPIO devices.
+The current kernel has generic SCH, ICH and SCH311x GPIO support
+available as modules, which is not evidence of ECE5048 support.
+No probing, driver loading or hardware changes performed.
+
+References:
+- https://ww1.microchip.com/downloads/aemDocuments/documents/OTH/ProductDocuments/DataSheets/00001807A.pdf
+- https://docs.kernel.org/5.4/driver-api/smsc_ece1099.html
+- https://github.com/torvalds/linux/blob/master/drivers/gpio/Kconfig
+
+Conclusion: native host-side Super I/O GPIO access is not
+established. The likely path remains the EC's companion bus,
+under firmware ownership. The public documentation currently
+does not establish a safe model-specific runtime operation.

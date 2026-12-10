@@ -6,7 +6,17 @@ import ghidra.program.model.listing.FunctionManager;
 import ghidra.app.decompiler.DecompInterface;
 import ghidra.app.decompiler.DecompileResults;
 public class TimerSeedSummary extends GhidraScript {
+    // Ghidra does not expose analyzeHeadless options to scripts. Fail closed unless the
+    // JVM command line (which carries the headless arguments) contains -readOnly.
+    private void requireReadOnlyHeadless() {
+        String command = System.getProperty("sun.java.command", "");
+        for (String token : command.trim().split("\\s+")) {
+            if (token.equals("-readOnly")) return;
+        }
+        throw new IllegalStateException("Refusing to run: start analyzeHeadless with -readOnly");
+    }
     public void run() throws Exception {
+        requireReadOnlyHeadless();
         FunctionManager fm=currentProgram.getFunctionManager();
         println("SEED_SUMMARY before="+fm.getFunctionCount());
         for(long offset:new long[]{0x5084,0xb970}) {

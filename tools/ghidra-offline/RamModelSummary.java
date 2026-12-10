@@ -8,7 +8,17 @@ import ghidra.program.model.lang.Register;
 import ghidra.app.decompiler.*;
 import java.math.BigInteger;
 public class RamModelSummary extends GhidraScript {
+    // Ghidra does not expose analyzeHeadless options to scripts. Fail closed unless the
+    // JVM command line (which carries the headless arguments) contains -readOnly.
+    private void requireReadOnlyHeadless() {
+        String command = System.getProperty("sun.java.command", "");
+        for (String token : command.trim().split("\\s+")) {
+            if (token.equals("-readOnly")) return;
+        }
+        throw new IllegalStateException("Refusing to run: start analyzeHeadless with -readOnly");
+    }
     public void run() throws Exception {
+        requireReadOnlyHeadless();
         MemoryBlock ram=currentProgram.getMemory().createUninitializedBlock("candidate_DCCM",toAddr(0x800000),0x4000,false);
         ram.setRead(true); ram.setWrite(true); ram.setExecute(false);
         Register gp=currentProgram.getRegister("gp");

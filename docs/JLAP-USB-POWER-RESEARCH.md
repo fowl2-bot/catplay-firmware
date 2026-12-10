@@ -44,23 +44,35 @@ Run on jLap, with the existing private extraction and an unused project
 name. Ghidra rejects project paths containing hidden path components.
 
 ```sh
+set -eu
 root="$HOME/.local/opt/rea-7.0.0"
 export JAVA_HOME="$root/jdk"
 export PATH="$JAVA_HOME/bin:$PATH"
 headless="$root/ghidra_12.2_PUBLIC/support/analyzeHeadless"
 image="$HOME/cedrus-835-compile/dell-a24-research/entries/01-3e3df348-70a6-4a5a-8b8f-a2d2f66dd02c.bin"
+expected_sha256=1004c401223b4b4ad27367e2522bb9252aa8a9df44715b522335feb226adfb61
 project="$HOME/rea-smoke/905"
+# Set repo to the checked-out repository location on this host.
+repo="${repo:?set repo to the checkout path}"
 mkdir -p "$project"
-sha256sum "$image"
+test "$(wc -c < "$image")" -eq 262144
+printf '%s  %s\n' "$expected_sha256" "$image" | sha256sum -c -
 "$headless" "$project" ec-a24 -import "$image" -loader BinaryLoader \
   -processor ARCompact:LE:32:default -cspec default -noanalysis -max-cpu 2
 "$headless" "$project" ec-a24 -process "$(basename "$image")" \
   -analysisTimeoutPerFile 90 -max-cpu 2
-# Set repo to the checked-out repository location on this host.
 "$headless" "$project" ec-a24 -process "$(basename "$image")" \
   -noanalysis -readOnly -scriptPath "$repo/tools/ghidra-offline" \
   -postScript ProgramSummary.java
 ```
+
+`sha256sum -c` exits non-zero on a digest mismatch, and `set -eu` then stops
+the run before any Ghidra step. `RamModelSummary.java` and
+`TimerSeedSummary.java` refuse to run unless the JVM command line contains
+`-readOnly`. The check has not been run against Ghidra 12.2 here, because
+neither Ghidra nor a JDK is installed in this environment. Before relying on
+it on jLap, run each script once with `-readOnly` (must proceed) and once
+without (must refuse).
 
 For the initial analysis the import and save succeeded, and the automatic
 analysis reported 19 seconds (analyzer total). The read-only summary
@@ -76,6 +88,26 @@ Counts are analyzer output, not proof of instruction or function
 correctness or of a physical EC flash mapping. A successful import
 does not establish that the target's actual entry point or memory
 layout matches the selected model.
+
+## Analysis assumption: gp = 0x800164
+
+`RamModelSummary.java` sets the ARCompact global pointer (`gp`) to
+`0x800164` for the initialized image range. The value lies inside the
+candidate 16 KiB DCCM block at `0x800000`. Status: **assumption, not
+reproduced**.
+
+- The commit that introduced it (`de90036`) says GNU ARC disassembly of the
+  reset entry initializes `gp`. That commit does not record the instruction,
+  its file offset, its encoding, or the decoded value.
+- The jLap log it cites (`~/rea-smoke/905/ram-model.log`) is not in this
+  repository.
+- Therefore `0x800164` is not derived from committed artifacts, and this
+  document does not claim a derivation. Model results that depend on `gp`
+  (for example, removal of the `unaff_gp` placeholder) are conditional on it.
+- To turn this into a derived value, cite the reset-entry instruction that
+  loads `gp` from the verified image, with its offset, encoding and decoded
+  immediate, and record the decoding step so it can be rerun. Until then, do
+  not cite `gp` as evidence.
 
 ## Open questions
 

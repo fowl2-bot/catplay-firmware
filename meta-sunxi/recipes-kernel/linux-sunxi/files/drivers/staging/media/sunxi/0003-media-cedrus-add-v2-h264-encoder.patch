@@ -363,7 +363,7 @@ configure the V853 ISP, and accept pixman-compatible RGBA input.
  {
 --- a/drivers/staging/media/sunxi/cedrus/cedrus_enc_h264_v2.c
 +++ b/drivers/staging/media/sunxi/cedrus/cedrus_enc_h264_v2.c
-@@ -0,0 +1,2012 @@
+@@ -0,0 +1,2019 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Cedrus Video Engine Driver
@@ -602,9 +602,13 @@ configure the V853 ISP, and accept pixman-compatible RGBA input.
 +
 +static int cedrus_enc_h264_coded_wait(struct cedrus_header_writer *writer)
 +{
-+	if (!writer->error)
++	if (!writer->error) {
 +		writer->error = cedrus_poll(writer->dev, CEDRUS_E230_AVC_STATUS,
 +					    VE_ENC_AVC_STATUS_PUT_BITS_READY);
++		if (writer->error && cedrus_enc_h264_is_e230(writer->dev))
++			dev_dbg(writer->dev->dev, "e230 timeout stage=put-bits pending=%u\n",
++				(unsigned int)writer->pending);
++	}
 +	if (!writer->error)
 +		writer->pending = false;
 +	return writer->error;
@@ -1649,10 +1653,13 @@ configure the V853 ISP, and accept pixman-compatible RGBA input.
 +	cedrus_enc_h264_coded_eptb(&writer, 1);
 +
 +	/* Do not trigger encode if header generation or cache sync failed. */
-+	if (!writer.error)
++	if (!writer.error) {
 +		writer.error = cedrus_poll(dev, CEDRUS_VE_TOP_RESET,
 +					   VE_RESET_CACHE_SYNC_IDLE |
 +					   VE_RESET_SYNC_IDLE);
++		if (writer.error && cedrus_enc_h264_is_e230(dev))
++			dev_dbg(dev->dev, "e230 timeout stage=cache-sync\n");
++	}
 +	if (writer.error) {
 +		/* The failed frame was never delivered. Restart at an IDR with SPS/PPS. */
 +		state->step = CEDRUS_ENC_H264_STEP_START;

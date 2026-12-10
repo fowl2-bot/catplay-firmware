@@ -631,3 +631,59 @@ Conclusion: native host-side Super I/O GPIO access is not
 established. The likely path remains the EC's companion bus,
 under firmware ownership. The public documentation currently
 does not establish a safe model-specific runtime operation.
+
+## Follow-up #945: rail retention and repeated S3 observations
+
+The candidate LA-A971P schematic sheet 3 power-state table keeps
++5V_ALW on in S3 on AC, but turns off +5V_RUN. Sheets 31–32 place
+both ordinary USB switches on the always-on supply. The same
+sheet 3 connector table corroborates the candidate mapping:
+JUSB1 rear left (USB2 index 0, PowerShare), JUSB3 right side
+(index 1), JUSB2 rear right (index 3). This matches HS01, HS02,
+HS04 assuming the standard one-based hub numbering, but the
+actual board revision and physical socket have not been verified.
+Source: https://manuals.plus/m/ba8761573de708ba42a16a2d91af898f8aa934e649edceab47d43804b6fabb7d.pdf
+
+Read-only kernel journal audit on December 10, covering December
+9–10 local time, found eight completed native S3 cycles.
+Every cycle had a new USB2 port 4 device within 5–7 seconds of
+resume, while ports 2 and 5 reset in place. Sleep intervals were
+42–44 seconds. Explicit port 4 disconnect appeared within the
+resume window for five cycles. The other three may have started
+with an already absent device; journal silence is not evidence
+of electrical continuity. Data (AEDT):
+
+| Entry | Suspend duration (s) | Port 4 new after exit (s) |
+|---|---:|---:|
+| Dec 9 18:51:38 | 44 | 5 |
+| Dec 9 23:02:05 | 42 | 7 |
+| Dec 10 12:49:10 | 43 | 6 |
+| Dec 10 14:17:51 | 42 | 7 |
+| Dec 10 14:38:08 | 44 | 5 |
+| Dec 10 18:50:39 | 44 | 6 |
+| Dec 10 19:29:25 | 44 | 5 |
+| Dec 10 19:52:42 | 44 | 5 |
+
+Reproduction: journalctl -k --since '2026-12-09 00:00:00'
+--no-pager -o short-iso (as one command), group by PM suspend
+entry, require ACPI S3 wake and PM suspend exit, count the first
+USB 2-4 new-device event within 30 seconds and in-window reset
+events for USB 2-2 and 2-5.
+
+Contrast with the previous controlled #835 experiments from
+December 9, documented by the original operator:
+
+- Port disable for six seconds: new enumeration; dongle uptime
+  12062.80 -> 12069.81 seconds (no reboot).
+- Controller runtime D3hot for twelve seconds: new enumeration;
+  uptime 12778.22 -> 12841.59 seconds (no reboot).
+- Native RTC S3: uptime 29106.32 -> 30.83 seconds (confirmed
+  dongle reboot; host boot ID unchanged).
+
+This comparison supports a system-level recovery mechanism beyond
+USB deauthorization or controller runtime suspension. Repeated
+enumeration alone cannot prove all eight were dongle cold boots;
+only the earlier recorded STATUS sample establishes a reboot.
+Even that is not a direct VBUS measurement. Different devices may
+respond differently to a shared power interruption. No new hardware
+tests were performed, and no supported S0 power command was found.

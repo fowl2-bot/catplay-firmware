@@ -793,3 +793,38 @@ functions by power-state context and recover missing caller boundaries
 where justified. No supported host command has been established.
 
 Schematic: https://manuals.plus/m/ba8761573de708ba42a16a2d91af898f8aa934e649edceab47d43804b6fabb7d.pdf
+
+## State-dependent companion caller prioritization
+
+The initial Ghidra operand-object scan undercounted gp-relative
+references compared with independent ARC disassembly of the known
+PowerShare registration and callback. Its zero-overlap result is
+therefore not usable as negative evidence.
+
+The alternative GNU ARC literal operand scan identifies a candidate
+shared state byte used by the callback, with 113 references
+(107 loads and six stores). Nearby comparison constants are
+predominantly 1 and 3; 19 and 60 candidate comparisons respectively
+within three disassembly lines of a load. This is a heuristic,
+not register-level dataflow. The meaning of the values, including
+whether they correspond to ACPI states, is unverified.
+
+Correlating the 113 addresses with the saved Ghidra project found
+89 decoded instructions, 57 assigned to 43 recovered functions,
+and four of six candidate stores assigned to four functions.
+Of the 16 known multi-call companion functions, four access the
+candidate state directly, three have an immediate caller that does,
+and seven in total access it themselves or through a caller up to
+two levels above. These seven are priority candidates, not proof
+that the remaining nine cannot perform USB power switching.
+
+Local read-only analysis artifacts on jLap:
+- scripts/CompanionStateSummary.java and companion-state.log
+  (incomplete operand extraction; superseded for this analysis)
+- state-ref-candidates.txt
+- scripts/StateReferenceCoverage.java and state-coverage.log
+
+Next research: establish the meaning of the state variable from
+its writers, then compare relevant companion callers across
+state transitions. No supported S0 interface, physical pin mapping
+or VBUS measurement has been established. No live operations.

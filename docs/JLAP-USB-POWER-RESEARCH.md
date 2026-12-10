@@ -208,3 +208,43 @@ No supported S0 per-port VBUS operation or verified USB timer handler
 has been identified. No hardware operations were performed. Continue
 with offline separation of timer diagnostics from actual scheduling,
 and mapping against documented Dell interfaces; retain S3 fallback.
+
+## Runtime interface and timer metadata audit
+
+Read-only Ghidra inventory of all 35 name-table slots confirms no
+recognized references to the pointer slots, and 35 references to the
+strings, all from data rather than instructions. This describes the
+current analysis database, not all possible computed references.
+The USB string alone is not evidence of a callable timer handler.
+Raw log: ~/rea-smoke/905/timer-name-summary.log.
+
+The upstream Wilco EC USB charging policy, documented for Linux 5.5
+(October 2019), supplies power unconditionally in S0; its policy
+affects low-power states. This is relevant Dell prior art but not
+proof of shared firmware with the E7250. jLap has no GOOG000C ACPI
+or platform device, no Wilco usb_charge attribute, and no loaded
+Wilco module. No GPIO character devices are exposed either.
+
+- https://git.zx2c4.com/wireguard-linux/commit/Documentation/ABI?id=fdf0fe2df3e32103dc87d4cd4d3be3653c0fd30d
+- https://docs.kernel.org/6.13/admin-guide/abi-testing.html
+- https://www.dell.com/support/kbdoc/en-us/000156341/usb-powershare-feature-on-dell-laptops?lang=en
+
+The saved DSDT and 13 SSDT disassemblies show the target HS04
+namespace declares _ADR, _UPC and _PLD, with no per-port power
+method. XHC has controller-wide _PS0/_PS3 and RHUB has _PS0/_PS2/_PS3
+wrappers which conditionally call optional platform hooks; no hook
+definitions were found in the saved disassembly set. This is a
+static namespace finding, not proof that the running AML namespace
+contains no dynamically loaded definitions. The controller remains
+active, with d3cold_allowed=1; no settings were changed.
+
+Linux exposes the ACPI physical_location directory for the ports.
+HS01 and HS02 report panel=back, horizontal_position=left;
+HS04 reports panel=unknown, horizontal_position=left. All three
+report dock=no and lid=no. The ambiguous descriptions do not
+establish which physical socket is the dedicated PowerShare port.
+
+Conclusion: the inspected standard OS interfaces provide no supported
+targeted VBUS toggle. Revisit only if a documented model-specific
+interface or stronger physical mapping emerges; do not infer a
+usable control from generic timer metadata or optional ACPI hooks.

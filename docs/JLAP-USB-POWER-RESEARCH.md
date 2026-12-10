@@ -1022,3 +1022,52 @@ Evidence hashes are in JLAP-USB-POWER-EVIDENCE.sha256. They identify
 the exact local offline inputs and outputs; they do not substitute
 for independent reproduction. Vendor firmware and private host
 logs are not included in the repository. No hardware operations.
+
+## Argument-quality audit and alternate register semantics
+
+The previous fully-constant-argument criterion unnecessarily
+excluded single-bit calls with a constant operation identifier
+but a runtime Boolean value. A second read-only decompiler
+audit recovers the following argument shapes (C = constant,
+V = not recovered as constant):
+
+| Helper | Argument shapes and counts |
+|---|---|
+| Single-bit | CC 57; CV 12; VV 1 |
+| Clear-mask | VCC 1 |
+| Set-mask | VCC 2 |
+| Combined-mask | VVCV 1; VVVV 1; zero arguments recovered 1 |
+
+Thus 69 of 70 decompiled single-bit calls have a constant
+identifier. Repeating the group test without requiring a
+constant Boolean increases the recovered byte groups from
+eight to eleven, still with no group containing both candidate
+bit positions. Physical bank mapping is unknown; this remains
+inconclusive. The set/clear-mask calls have constant second
+and third arguments in all three recovered calls, while the
+controller-selection argument is not resolved. The combined
+helper has at least one argument-recovery failure. Do not
+interpret that call as a real zero-argument function.
+
+Microchip ECE1117 DS00001860E (2020), sections 7.1.1–7.1.3,
+pp.47–48, documents separate GPIO input, output and pin
+configuration registers, including direction and polarity.
+This is related-chip architectural prior art only. It supplies
+a plausible alternative interpretation of the mask helpers:
+pin configuration or other peripheral register updates, rather
+than necessarily grouped output switching. The ECE5048 product
+brief DS00001807A (2014), figure 1, confirms GPIO is behind
+BC-Link but does not establish a compatible register map.
+
+Both abstractions remain candidates; neither is a demonstrated
+ordinary-port control path. The unresolved physical mapping,
+exact silicon register semantics and absence of a documented
+S0 interface are more consequential than simply increasing
+call-graph coverage. No hardware operations.
+
+References:
+https://www.microchip.com/content/dam/mchp/documents/CPG/ProductDocuments/DataSheets/ECE1117-Data-Sheet-DS00001860E.pdf
+https://ww1.microchip.com/downloads/aemDocuments/documents/OTH/ProductDocuments/DataSheets/00001807A.pdf
+
+The two new analysis scripts and logs are identified by hashes
+in JLAP-USB-POWER-EVIDENCE.sha256.

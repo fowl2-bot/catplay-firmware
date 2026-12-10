@@ -687,3 +687,36 @@ only the earlier recorded STATUS sample establishes a reboot.
 Even that is not a direct VBUS measurement. Different devices may
 respond differently to a shared power interruption. No new hardware
 tests were performed, and no supported S0 power command was found.
+
+## Follow-up #945: candidate BC-Link firmware communication layer
+
+Returned to the EC A.8 offline disassembly. Microchip MEC1609/1609i
+data sheet DS00002485A (2017), chapter 37, pp. 465–471, provides a
+related ARC EC reference for BC-Link master instances, register
+layout and transaction semantics. This is architectural prior art,
+not an authoritative MEC5085 register map.
+
+The existing GNU ARC linear disassembly contains 56 matches to
+the related-chip master-instance base literals (42 for instance A,
+14 for instance D). No matches for B/C were found by this literal
+scan. This does not exclude computed addresses or incidental
+matches in data. Nearby direct calls cluster around common
+functions. Independent bounded disassembly of those functions
+shows a low-level read-like path with two data reads, a write-like
+path with address/data transfers, bounded completion polling,
+and error handling. These patterns match the related-chip
+manual and support identification of a candidate BC-Link
+communication layer. Higher-level wrappers share the same
+lower-level functions and add selection and status handling.
+
+The next useful analysis is to compare call sites in the S3
+policy path and the previously identified USB sharing path.
+Do not infer actual companion register meaning or an S0 host
+command from related-chip documentation. The exact MEC5085
+and ECE5048 maps are still unverified. No hardware access
+or execution of firmware was performed.
+
+Reference:
+https://www.microchip.com/content/dam/mchp/documents/OTH/ProductDocuments/DataSheets/00002485A.pdf
+
+Existing private analysis artifact: ~/rea-smoke/905/ec-arc-disasm.txt.

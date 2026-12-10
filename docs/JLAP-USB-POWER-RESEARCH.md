@@ -1162,3 +1162,42 @@ https://ww1.microchip.com/downloads/en/DeviceDoc/00002624A.pdf
 https://lkml.iu.edu/1209.0/01548.html
 https://sources.debian.org/src/linux/4.9.25-1/include/linux/mfd/smsc.h
 https://www.microchip.com/en-us/support
+
+## Further mirror search: specific unresolved attachment
+
+A more targeted search of legacy SMSC filenames, distributor
+mirrors and Polish, Russian and Chinese repair terminology found
+a concrete attachment lead: Elektroda topic 3722271, post
+18879608 (#5), 20 Aug 2020, lists ECE5048.pdf (778.66 KB).
+The attachment requires normal forum login; its contents,
+revision and page count have not been verified. Do not treat
+this as a full register specification until inspected.
+
+Scribd document 508960589, indexed as smsc-ceece5048,
+contains the familiar DS00001807A product brief. Microchip's
+Chinese cn571588.pdf likewise contains the 2014 brief.
+The official 11-page brief's page 7 explicitly says it
+replaces SMSC Rev 0.21, 27 Sep 2012; the revision history
+is for the product brief, not evidence of a full datasheet.
+
+AllDataSheet returned unrelated parts. GlobalSpec points
+to manufacturer documentation; Y-IC's ECE5048-LZY.pdf is
+a sales/inventory sheet, not a programming reference.
+Jotrin advertises technical documentation but no accessible
+document link was exposed. Internet Archive CDX and item
+search requests were inaccessible in this search environment;
+this is not a finding that their archive has no copies.
+
+Additional comparison platform: the E7470 LA-C461P
+schematic listing identifies both MEC5085 and ECE5048.
+A comparison of independently documented board designs
+could help validate physical pin naming, not register
+compatibility. No live operations.
+
+References:
+https://www.elektroda.pl/rtvforum/topic3722271.html
+https://www.scribd.com/document/508960589/smsc-ceece5048
+https://ww1.microchip.com/downloads/cn/DeviceDoc/cn571588.pdf
+https://www.jotrin.com/product/parts/ECE5048_LZY
+https://www.y-ic.com/pdf/30c5313436/ECE5048-LZY.pdf
+https://eletronicabr.com/en/files/file/66450-service-manual-dell-latitude-e7470-board-and-e7470-la-c461p-ls-rev-10-schematic-board-mec5085-ece5048/

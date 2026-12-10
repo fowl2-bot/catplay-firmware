@@ -248,3 +248,44 @@ Conclusion: the inspected standard OS interfaces provide no supported
 targeted VBUS toggle. Revisit only if a documented model-specific
 interface or stronger physical mapping emerges; do not infer a
 usable control from generic timer metadata or optional ACPI hooks.
+
+## Live SMBIOS token and xHCI capability cross-check
+
+The global libsmbios CSV has numbered USB port policy tokens for ports
+00 through 29 (60 enable/disable entries). This is a cross-model
+catalog, not a list of features supported by the E7250. Dell's attribute
+rename reference maps old USBPort04 to UsbPortsRear5 on applicable
+systems, so its numeric suffix is not necessarily the xHCI port number.
+
+Read-only enumeration of jLap's seven SMBIOS type 218 structures
+(/sys/firmware/dmi/entries/218-*/raw) returned 39, 39, 39, 39, 39, 37
+and 10 non-sentinel token IDs, respectively: 242 distinct IDs. The
+format is an 11-byte header followed by six-byte token records, as
+documented by the Linux dell-smbios parser. None of the 60 catalog
+numbered-port tokens occurs in these structures. The ten USB-related
+entries are the enable/disable pairs for USB boot emulation, USB wake,
+external USB ports (aggregate), USB PowerShare, and USB 3.0. This
+independently confirms the original #905 handoff. It does not measure
+the current settings or establish the physical effect of a setting.
+No SMI calls or firmware-setting changes were made.
+
+Both xHCI root-hub descriptors, USB2 and USB3, were re-read and report
+wHubCharacteristics=0x000a (no power switching, per-port overcurrent
+protection). Linux xhci_common_hub_descriptor derives the switching
+mode from HCC_PPC. Thus the root-hub declaration is not merely a missing
+userspace utility or a uhubctl compatibility issue. The USB core's
+runtime port power-off interface depends on the advertised switching
+capability. This remains consistent with the earlier negative runtime
+test. No port power or reset operation was performed in this audit.
+
+References:
+- https://github.com/dell/libsmbios/blob/master/doc/token_list.csv
+- https://www.dell.com/support/kbdoc/en-us/000146727/reference-list-for-updated-names-of-attributes-and-possible-values
+- https://github.com/torvalds/linux/blob/master/drivers/platform/x86/dell/dell-smbios-base.c
+- https://github.com/torvalds/linux/blob/master/drivers/usb/host/xhci-hub.c
+- https://docs.kernel.org/driver-api/usb/power-management.html
+
+The supported BIOS and USB interfaces are now independently checked
+against this particular host rather than inferred from generic Dell
+documentation. A hidden implementation cannot be ruled out, but no
+supported per-port S0 power control is established.

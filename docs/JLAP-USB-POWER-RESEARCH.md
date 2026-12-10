@@ -537,3 +537,30 @@ separately coordinated approved test, voltage observation at the
 target connector versus another ordinary connector and PowerShare.
 The independent native S3 recovery remains available; no supported
 in-session host control has been demonstrated.
+
+## Split-controller architecture correction
+
+The candidate LA-A971P schematic block diagram (sheet 2) explicitly
+distinguishes ECE5048 (sheet 35) from MEC5085 (sheet 36), joined by
+BC-Link. The ordinary USB switch enable nets terminate on sheet 35,
+not the main MEC5085's native GPIO sheet. The PowerShare enable
+also crosses between the controller sheets. Earlier shorthand
+"EC GPIO" should therefore be understood as a split-controller
+system, not necessarily a native MEC5085 output.
+
+Microchip's ECE5048 product page identifies it as a companion
+Super I/O controller with 101 GPIOs, LPC and BC-Link, with a
+low-power standby mode. The architecture is consistent with the
+EC making system sleep policy decisions and the companion
+implementing peripheral I/O. It does not establish which access
+path is used by the actual A.8 code, nor any host-callable control.
+The schematic is still a candidate board variant, not physically
+verified. No register writes or live hardware tests performed.
+
+References:
+- https://manualmachine.com/compal/laa971pgoliadmlk12uma/3831875-schematic/
+- https://www.microchip.com/en-us/product/ece5048
+
+Prioritize understanding the companion device role in S3 and
+the supported interface boundary; avoid assuming a native EC
+GPIO mapping based on the firmware timer names.

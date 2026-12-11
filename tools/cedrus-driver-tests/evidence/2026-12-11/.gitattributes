@@ -1,0 +1,3 @@
+# Byte-exact kernel log and IRQ evidence, including kernel whitespace.
+irq_*.txt -whitespace
+trace_*.txt -whitespace

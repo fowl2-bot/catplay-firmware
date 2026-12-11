@@ -1,0 +1,188 @@
+[    0.000000] Booting Linux on physical CPU 0x0
+[    0.000000] Linux version 7.2.13-c2a-cedrus-diag (root@jLap) (arm-linux-gnueabihf-gcc (Ubuntu 15.2.0-16ubuntu1) 15.2.0, GNU ld (GNU Binutils for Ubuntu) 2.46) #6 Fri Dec 11 09:51:08 AEDT 2026
+[    0.000000] CPU: ARMv7 Processor [410fc075] revision 5 (ARMv7), cr=10c53c7d
+[    0.000000] CPU: PIPT / VIPT nonaliasing data cache, VIPT aliasing instruction cache
+[    0.000000] OF: fdt: Machine model: CatPlay experimental V851SE Yunlian dongle
+[    0.000000] Memory policy: Data cache writeback
+[    0.000000] cma: Reserved 16 MiB at 0x42c00000
+[    0.000000] OF: reserved mem: Reserved memory: No reserved-memory node in the DT
+[    0.000000] CPU: All CPU(s) started in HYP mode.
+[    0.000000] CPU: Virtualization extensions available.
+[    0.000000] Zone ranges:
+[    0.000000]   Normal   [mem 0x0000000040000000-0x0000000043ffffff]
+[    0.000000] Movable zone start for each node
+[    0.000000] Early memory node ranges
+[    0.000000]   node   0: [mem 0x0000000040000000-0x0000000043ffffff]
+[    0.000000] Initmem setup node 0 [mem 0x0000000040000000-0x0000000043ffffff]
+[    0.000000] pcpu-alloc: s0 r0 d32768 u32768 alloc=1*32768
+[    0.000000] pcpu-alloc: [0] 0 
+[    0.000000] Kernel command line: rdinit=/init
+[    0.000000] printk: log buffer data + meta data: 262144 + 819200 = 1081344 bytes
+[    0.000000] Dentry cache hash table entries: 8192 (order: 3, 32768 bytes, linear)
+[    0.000000] Inode-cache hash table entries: 4096 (order: 2, 16384 bytes, linear)
+[    0.000000] Built 1 zonelists, mobility grouping on.  Total pages: 16384
+[    0.000000] mem auto-init: stack:all(zero), heap alloc:off, heap free:off
+[    0.000000] SLUB: HWalign=64, Order=0-3, MinObjects=0, CPUs=1, Nodes=1
+[    0.000000] NR_IRQS: 16, nr_irqs: 16, preallocated irqs: 16
+[    0.000000] GIC: Using split EOI/Deactivate mode
+[    0.000000] clocksource: jiffies: mask: 0xffffffff max_cycles: 0xffffffff, max_idle_ns: 19112604462750000 ns
+[    0.000000] arch_timer: cp15 timer running at 24.00MHz (sec-phys).
+[    0.000000] clocksource: arch_sys_counter: mask: 0xffffffffffffff max_cycles: 0x588fe9dc0, max_idle_ns: 440795202592 ns
+[    0.000002] sched_clock: 56 bits at 24MHz, resolution 41ns, wraps every 4398046511097ns
+[    0.000019] Switching to timer-based delay loop, resolution 41ns
+[    0.000204] clocksource: timer: mask: 0xffffffff max_cycles: 0xffffffff, max_idle_ns: 79635851949 ns
+[    0.000573] Calibrating delay loop (skipped), value calculated using timer frequency.. 48.00 BogoMIPS (lpj=240000)
+[    0.000598] CPU: Testing write buffer coherency: ok
+[    0.000651] pid_max: default: 32768 minimum: 301
+[    0.000885] Mount-cache hash table entries: 1024 (order: 0, 4096 bytes, linear)
+[    0.000913] Mountpoint-cache hash table entries: 1024 (order: 0, 4096 bytes, linear)
+[    0.001363] VFS: Finished mounting rootfs on nullfs
+[    0.002958] Setting up static identity map for 0x40008240 - 0x4000827c
+[    0.003854] Memory: 39684K/65536K available (5046K kernel code, 1021K rwdata, 1124K rodata, 216K init, 321K bss, 8844K reserved, 16384K cma-reserved)
+[    0.004575] devtmpfs: initialized
+[    0.009257] VFP support v0.3: implementor 41 architecture 2 part 30 variant 7 rev 5
+[    0.009550] posixtimers hash table entries: 512 (order: 0, 2048 bytes, linear)
+[    0.009582] futex hash table entries: 256 (3072 bytes on 1 NUMA nodes, total 3 KiB, linear).
+[    0.012068] NET: Registered PF_NETLINK/PF_ROUTE protocol family
+[    0.012652] DMA: preallocated 256 KiB pool for atomic coherent allocations
+[    0.016458] /soc/clock-controller@2001000: Fixed dependency cycle(s) with /soc/rtc@7090000
+[    0.016598] /soc/interrupt-controller@3021000: Fixed dependency cycle(s) with /soc/interrupt-controller@3021000
+[    0.016685] /soc/clock-controller@7010000: Fixed dependency cycle(s) with /soc/clock-controller@2001000
+[    0.016704] /soc/clock-controller@7010000: Fixed dependency cycle(s) with /soc/rtc@7090000
+[    0.016727] /soc/rtc@7090000: Fixed dependency cycle(s) with /soc/clock-controller@7010000
+[    0.017276] /soc/clock-controller@2001000: Fixed dependency cycle(s) with /soc/rtc@7090000
+[    0.020945] /soc/clock-controller@7010000: Fixed dependency cycle(s) with /soc/clock-controller@2001000
+[    0.021065] /soc/clock-controller@7010000: Fixed dependency cycle(s) with /soc/rtc@7090000
+[    0.021251] /soc/clock-controller@7010000: Fixed dependency cycle(s) with /soc/rtc@7090000
+[    0.021436] /soc/clock-controller@2001000: Fixed dependency cycle(s) with /soc/rtc@7090000
+[    0.021613] /soc/rtc@7090000: Fixed dependency cycle(s) with /soc/clock-controller@7010000
+[    0.024831] iommu: Default domain type: Translated
+[    0.024853] iommu: DMA domain TLB invalidation policy: strict mode
+[    0.025132] usbcore: registered new interface driver usbfs
+[    0.025196] usbcore: registered new interface driver hub
+[    0.025258] usbcore: registered new device driver usb
+[    0.025692] mc: Linux media interface: v0.10
+[    0.025749] videodev: Linux video capture interface: v2.00
+[    0.026558] Bluetooth: Core ver 2.22
+[    0.026642] NET: Registered PF_BLUETOOTH protocol family
+[    0.026651] Bluetooth: HCI device and connection manager initialized
+[    0.026668] Bluetooth: HCI socket layer initialized
+[    0.026678] Bluetooth: L2CAP socket layer initialized
+[    0.026698] Bluetooth: SCO socket layer initialized
+[    0.027868] clocksource: Switched to clocksource arch_sys_counter
+[    0.030695] NET: Registered PF_INET protocol family
+[    0.030982] IP idents hash table entries: 2048 (order: 2, 16384 bytes, linear)
+[    0.031746] tcp_listen_portaddr_hash hash table entries: 1024 (order: 0, 4096 bytes, linear)
+[    0.031788] Table-perturb hash table entries: 65536 (order: 6, 262144 bytes, linear)
+[    0.031821] TCP established hash table entries: 1024 (order: 0, 4096 bytes, linear)
+[    0.031845] TCP bind hash table entries: 1024 (order: 1, 8192 bytes, linear)
+[    0.031876] TCP: Hash tables configured (established 1024 bind 1024)
+[    0.031998] UDP hash table entries: 256 (order: 1, 8192 bytes, linear)
+[    0.032213] NET: Registered PF_UNIX/PF_LOCAL protocol family
+[    0.035669] Trying to unpack rootfs image as initramfs...
+[    0.038071] initrd_blk: initrd size not aligned to page size: 0x00031644 (0x31644)
+[    0.039025] workingset: timestamp_bits=30 (anon: 25) max_order=14 bucket_order=0 (anon: 0)
+[    0.039627] NET: Registered PF_ALG protocol family
+[    0.063210] Freeing initrd memory: 200K
+[    0.065606] Serial: 8250/16550 driver, 4 ports, IRQ sharing disabled
+[    0.069893] platform 1c0e000.video-codec: Adding to iommu group 0
+[    0.071513] brd: module loaded
+[    0.073018] usbcore: registered new interface driver cdc_ether
+[    0.073101] usbcore: registered new interface driver cdc_ncm
+[    0.073179] usbcore: registered new interface driver r8153_ecm
+[    0.075721] sun6i-rtc 7090000.rtc: registered as rtc0
+[    0.076180] i2c_dev: i2c /dev entries driver
+[    0.079651] sun8i-ce 3040000.crypto: will run requests pump with realtime priority
+[    0.079981] sun8i-ce 3040000.crypto: will run requests pump with realtime priority
+[    0.080208] sun8i-ce 3040000.crypto: will run requests pump with realtime priority
+[    0.080437] sun8i-ce 3040000.crypto: will run requests pump with realtime priority
+[    0.080596] sun8i-ce 3040000.crypto: Register cbc(aes)
+[    0.080624] sun8i-ce 3040000.crypto: Register ctr(aes)
+[    0.080637] sun8i-ce 3040000.crypto: Register ecb(aes)
+[    0.080650] sun8i-ce 3040000.crypto: Register cbc(des3_ede)
+[    0.080662] sun8i-ce 3040000.crypto: Register ecb(des3_ede)
+[    0.080706] sun8i-ce 3040000.crypto: Crypto Engine version 00230200
+[    0.080868] sun8i-ce 3040000.crypto: CryptoEngine Die ID 0
+[    0.081619] random: crng init done
+[    0.082248] cedrus 1c0e000.video-codec: maximum DMA segment size 4294967295
+[    0.084749] NET: Registered PF_INET6 protocol family
+[    0.086367] Segment Routing with IPv6
+[    0.086440] In-situ OAM (IOAM) with IPv6
+[    0.086556] NET: Registered PF_PACKET protocol family
+[    0.086836] Bluetooth: RFCOMM socket layer initialized
+[    0.086887] Bluetooth: RFCOMM ver 1.11
+[    0.106877] gpio gpiochip0: Static allocation of GPIO base is deprecated, use dynamic allocation.
+[    0.121378] sun8i-v853-pinctrl 2000000.pinctrl: initialized sunXi PIO driver
+[    0.122105] sun8i-v853-pinctrl 2000000.pinctrl: supply vcc-pe not found, using dummy regulator
+[    0.123134] printk: legacy console [ttyS0] disabled
+[    0.123908] 2500800.serial: ttyS0 at MMIO 0x2500800 (irq = 292, base_baud = 1500000) is a 16550A
+[    0.125069] printk: legacy console [ttyS0] enabled
+[    9.158135] serial serial0: tty port ttyS0 registered
+[    9.219389] usb_phy_generic usb_phy_generic.1.auto: dummy supplies not allowed for exclusive requests (id=vbus)
+[    9.342528] sun8i-v853-pinctrl 2000000.pinctrl: supply vcc-pa not found, using dummy regulator
+[    9.447514] sun8i-v853-pinctrl 2000000.pinctrl: supply vcc-ph not found, using dummy regulator
+[    9.551455] i2c-gpio i2c-gpio: using lines 238 (SDA) and 237 (SCL)
+[    9.626917] clk: Disabling unused clocks
+[    9.674098] faux_driver regulatory: Direct firmware load for regulatory.db failed with error -2
+[    9.778546] PM: genpd: Disabling unused power domains
+[    9.839059] cfg80211: failed to load regulatory.db
+[    9.896698] dw-apb-uart 2500800.serial: forbid DMA for kernel console
+[    9.975358] Freeing unused kernel image (initmem) memory: 216K
+[   10.045269] Kernel memory protection not selected by kernel config.
+[   10.120354] Run /init as init process
+[   10.164182]   with arguments:
+[   10.164195]     /init
+[   10.164204]   with environment:
+[   10.164212]     HOME=/
+[   10.164221]     TERM=linux
+[   10.168718] configfs-gadget.catplay_diag gadget.0: HOST MAC 02:56:85:1e:00:01
+[   10.267129] configfs-gadget.catplay_diag gadget.0: MAC 02:56:85:1e:00:02
+[   92.941635] cedrus 1c0e000.video-codec: Cedrus DMA IOMMU: mapped (domain type 1)
+[   93.057695] cedrus 1c0e000.video-codec: e230 dma pic=0 cap=0 coded=0x00000000 size=1048576 y=0x00200000 c=0x0025dc00 stride=800 height=480
+[   93.057769] cedrus 1c0e000.video-codec: e230 dma cap=0 mb=0x0028e000/8192 mv=0x00298000/16384 deblock=0x0029c000/6400
+[   93.057821] cedrus 1c0e000.video-codec: e230 dma cap=0 aux=0x00400000/802816 qdata=0x00400000 qinfo=0x00407000 lbc=0x00408000 coef=0x002a0000/36864 refqdata=0x00400000 refqinfo=0x00407000 reflbc=0x00408000 refcoef=0x002a0000
+[   93.057926] cedrus 1c0e000.video-codec: e230 mbrc cap=0 mb_rc=0x0028d000/4096
+[   93.058033] cedrus 1c0e000.video-codec: e230 header cap=0 bits=332
+[   93.060675] cedrus 1c0e000.video-codec: e230 done cap=0 bits=11216 size=1048576
+[   93.090537] cedrus 1c0e000.video-codec: e230 dma pic=1 cap=1 coded=0x00100000 size=1048576 y=0x00500000 c=0x0055dc00 stride=800 height=480
+[   93.090607] cedrus 1c0e000.video-codec: e230 dma cap=1 mb=0x0028e000/8192 mv=0x00298000/16384 deblock=0x0029c000/6400
+[   93.090659] cedrus 1c0e000.video-codec: e230 dma cap=1 aux=0x00700000/802816 qdata=0x00700000 qinfo=0x00707000 lbc=0x00708000 coef=0x002b0000/36864 refqdata=0x00700000 refqinfo=0x00707000 reflbc=0x00708000 refcoef=0x002b0000
+[   93.090714] cedrus 1c0e000.video-codec: e230 mbrc cap=1 mb_rc=0x0028d000/4096
+[   93.090853] cedrus 1c0e000.video-codec: e230 header cap=1 bits=332
+[   93.093489] cedrus 1c0e000.video-codec: e230 done cap=1 bits=11352 size=1048576
+[   93.123539] cedrus 1c0e000.video-codec: e230 dma pic=0 cap=0 coded=0x00000000 size=1048576 y=0x00200000 c=0x0025dc00 stride=800 height=480
+[   93.123605] cedrus 1c0e000.video-codec: e230 dma cap=0 mb=0x0028e000/8192 mv=0x00298000/16384 deblock=0x0029c000/6400
+[   93.123658] cedrus 1c0e000.video-codec: e230 dma cap=0 aux=0x00400000/802816 qdata=0x00400000 qinfo=0x00407000 lbc=0x00408000 coef=0x002a0000/36864 refqdata=0x00400000 refqinfo=0x00407000 reflbc=0x00408000 refcoef=0x002a0000
+[   93.123713] cedrus 1c0e000.video-codec: e230 mbrc cap=0 mb_rc=0x0028d000/4096
+[   93.123814] cedrus 1c0e000.video-codec: e230 header cap=0 bits=332
+[   93.126442] cedrus 1c0e000.video-codec: e230 done cap=0 bits=11248 size=1048576
+[   93.157217] cedrus 1c0e000.video-codec: e230 dma pic=1 cap=1 coded=0x00100000 size=1048576 y=0x00500000 c=0x0055dc00 stride=800 height=480
+[   93.157285] cedrus 1c0e000.video-codec: e230 dma cap=1 mb=0x0028e000/8192 mv=0x00298000/16384 deblock=0x0029c000/6400
+[   93.157337] cedrus 1c0e000.video-codec: e230 dma cap=1 aux=0x00700000/802816 qdata=0x00700000 qinfo=0x00707000 lbc=0x00708000 coef=0x002b0000/36864 refqdata=0x00700000 refqinfo=0x00707000 reflbc=0x00708000 refcoef=0x002b0000
+[   93.157391] cedrus 1c0e000.video-codec: e230 mbrc cap=1 mb_rc=0x0028d000/4096
+[   93.157494] cedrus 1c0e000.video-codec: e230 header cap=1 bits=332
+[   93.160120] cedrus 1c0e000.video-codec: e230 done cap=1 bits=11432 size=1048576
+[   93.190521] cedrus 1c0e000.video-codec: e230 dma pic=0 cap=0 coded=0x00000000 size=1048576 y=0x00200000 c=0x0025dc00 stride=800 height=480
+[   93.190583] cedrus 1c0e000.video-codec: e230 dma cap=0 mb=0x0028e000/8192 mv=0x00298000/16384 deblock=0x0029c000/6400
+[   93.190635] cedrus 1c0e000.video-codec: e230 dma cap=0 aux=0x00400000/802816 qdata=0x00400000 qinfo=0x00407000 lbc=0x00408000 coef=0x002a0000/36864 refqdata=0x00400000 refqinfo=0x00407000 reflbc=0x00408000 refcoef=0x002a0000
+[   93.190688] cedrus 1c0e000.video-codec: e230 mbrc cap=0 mb_rc=0x0028d000/4096
+[   93.190790] cedrus 1c0e000.video-codec: e230 header cap=0 bits=332
+[   93.193421] cedrus 1c0e000.video-codec: e230 done cap=0 bits=11280 size=1048576
+[   93.223879] cedrus 1c0e000.video-codec: e230 dma pic=1 cap=1 coded=0x00100000 size=1048576 y=0x00500000 c=0x0055dc00 stride=800 height=480
+[   93.223945] cedrus 1c0e000.video-codec: e230 dma cap=1 mb=0x0028e000/8192 mv=0x00298000/16384 deblock=0x0029c000/6400
+[   93.223999] cedrus 1c0e000.video-codec: e230 dma cap=1 aux=0x00700000/802816 qdata=0x00700000 qinfo=0x00707000 lbc=0x00708000 coef=0x002b0000/36864 refqdata=0x00700000 refqinfo=0x00707000 reflbc=0x00708000 refcoef=0x002b0000
+[   93.224053] cedrus 1c0e000.video-codec: e230 mbrc cap=1 mb_rc=0x0028d000/4096
+[   93.224156] cedrus 1c0e000.video-codec: e230 header cap=1 bits=332
+[   93.226782] cedrus 1c0e000.video-codec: e230 done cap=1 bits=11368 size=1048576
+[   93.257176] cedrus 1c0e000.video-codec: e230 dma pic=0 cap=0 coded=0x00000000 size=1048576 y=0x00200000 c=0x0025dc00 stride=800 height=480
+[   93.257244] cedrus 1c0e000.video-codec: e230 dma cap=0 mb=0x0028e000/8192 mv=0x00298000/16384 deblock=0x0029c000/6400
+[   93.257297] cedrus 1c0e000.video-codec: e230 dma cap=0 aux=0x00400000/802816 qdata=0x00400000 qinfo=0x00407000 lbc=0x00408000 coef=0x002a0000/36864 refqdata=0x00400000 refqinfo=0x00407000 reflbc=0x00408000 refcoef=0x002a0000
+[   93.257351] cedrus 1c0e000.video-codec: e230 mbrc cap=0 mb_rc=0x0028d000/4096
+[   93.257453] cedrus 1c0e000.video-codec: e230 header cap=0 bits=332
+[   93.260096] cedrus 1c0e000.video-codec: e230 done cap=0 bits=11240 size=1048576
+[   93.290470] cedrus 1c0e000.video-codec: e230 dma pic=1 cap=1 coded=0x00100000 size=1048576 y=0x00500000 c=0x0055dc00 stride=800 height=480
+[   93.290539] cedrus 1c0e000.video-codec: e230 dma cap=1 mb=0x0028e000/8192 mv=0x00298000/16384 deblock=0x0029c000/6400
+[   93.290592] cedrus 1c0e000.video-codec: e230 dma cap=1 aux=0x00700000/802816 qdata=0x00700000 qinfo=0x00707000 lbc=0x00708000 coef=0x002b0000/36864 refqdata=0x00700000 refqinfo=0x00707000 reflbc=0x00708000 refcoef=0x002b0000
+[   93.290647] cedrus 1c0e000.video-codec: e230 mbrc cap=1 mb_rc=0x0028d000/4096
+[   93.290751] cedrus 1c0e000.video-codec: e230 header cap=1 bits=332
+[   93.293382] cedrus 1c0e000.video-codec: e230 done cap=1 bits=11568 size=1048576

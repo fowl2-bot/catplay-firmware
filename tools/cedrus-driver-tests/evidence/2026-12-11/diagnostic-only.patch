@@ -1,0 +1,17 @@
+--- a/drivers/staging/media/sunxi/cedrus/cedrus_enc.c
++++ b/drivers/staging/media/sunxi/cedrus/cedrus_enc.c
+@@ -143,6 +143,14 @@
+ 	case V4L2_PIX_FMT_RGBA32:
+ 		if (check_mul_overflow(bytesperline, height, &sizeimage))
+ 			return -EINVAL;
++		/* Diagnostic only: isolate the observed 800x480 RGBA tail read.
++		 * Keep logical geometry, stride and register programming unchanged.
++		 */
++		if (width == 800 && height == 480 && bytesperline == 3200 &&
++		    of_device_is_compatible(ctx->proc->dev->dev->of_node,
++					    "allwinner,sun8i-v853-video-engine") &&
++		    check_add_overflow(sizeimage, 4096U, &sizeimage))
++			return -EINVAL;
+ 		break;
+ 	default:
+ 		return -EINVAL;

@@ -114,3 +114,6 @@ regression cases are not live hardware evidence.
 See [E230 live-validation record](E230-LIVE-VALIDATION.md), including
 hash-verified raw synthetic capture fixtures, decoder reports, measured
 memory and the unresolved RGBA input boundary fault.
+
+For the controlled RGBA tail-padding result and the userspace-only
+CREATE_BUFS boundary experiment, see [E230-RGBA-TAIL.md](E230-RGBA-TAIL.md).

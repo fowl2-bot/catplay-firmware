@@ -1,0 +1,159 @@
+--- bench.c
++++ bench.c
+@@ -36,6 +36,32 @@
+ #endif
+ enum { W = TEST_WIDTH, H = TEST_HEIGHT, FRAMES = TEST_FRAMES, BUFS = TEST_BUFS,
+        MAX_IMAGE = TEST_MAX_IMAGE, DEADLINE_MS = 3000 };
++/* Diagnostic: vary backing allocation without changing negotiated sizeimage.
++ * The ARM32 bench uses 4 KiB pages. No production padding rule is implied. */
++#ifndef TEST_RGBA_STRIDE
++#define TEST_RGBA_STRIDE (W * 4)
++#endif
++#ifndef TEST_TAIL_BYTES
++#define TEST_TAIL_BYTES 0
++#endif
++_Static_assert(TEST_TAIL_BYTES >= 0 && TEST_TAIL_BYTES <= 4096,
++               "tail probe limited to one extra page");
++_Static_assert(W > 0 && H > 0 && W % 16 == 0 && H % 16 == 0,
++               "macroblock aligned geometry required");
++_Static_assert(TEST_RGBA_STRIDE >= W * 4 && TEST_RGBA_STRIDE <= W * 32 &&
++               TEST_RGBA_STRIDE % 64 == 0, "invalid RGBA stride");
++_Static_assert(BUFS == 2 && FRAMES > 0 && FRAMES <= 90,
++               "bounded two-buffer test only");
++_Static_assert((uint64_t)TEST_RGBA_STRIDE * H + TEST_TAIL_BYTES + 4095
++               <= (uint64_t)MAX_IMAGE + 4095, "raw allocation outside budget");
++
++static size_t rgba_backing_size(void)
++{
++    uint64_t n = (uint64_t)TEST_RGBA_STRIDE * H + TEST_TAIL_BYTES;
++    n = (n + 4095) & ~UINT64_C(4095);
++    return n <= MAX_IMAGE ? (size_t)n : 0;
++}
++
+ struct mapping { void *p; size_t n; };
+ struct queue {
+     enum v4l2_buf_type type;
+@@ -103,7 +129,7 @@
+ }
+ static int emit_fixture(uint32_t fmt)
+ {
+-    size_t stride = fmt == V4L2_PIX_FMT_NV12 ? W : W*4;
++    size_t stride = fmt == V4L2_PIX_FMT_NV12 ? W : TEST_RGBA_STRIDE;
+     size_t n = raw_size(fmt, stride);
+     unsigned char *p = malloc(n);
+     if (!p) return fail("malloc");
+@@ -121,6 +147,8 @@
+     f.fmt.pix.width = W;
+     f.fmt.pix.height = H;
+     f.fmt.pix.pixelformat = fmt;
++    if (fmt == V4L2_PIX_FMT_RGBA32)
++        f.fmt.pix.bytesperline = TEST_RGBA_STRIDE;
+     f.fmt.pix.field = V4L2_FIELD_NONE;
+     if (xio(fd, VIDIOC_S_FMT, &f)) return fail("S_FMT");
+     fprintf(stderr, "S_FMT type=%u width=%u height=%u fourcc=%08x stride=%u size=%u\n",
+@@ -154,19 +182,43 @@
+     if(emit)fprintf(stderr,"mem phase=%s available_kib=%lu cma_free_kib=%lu memfree_kib=%lu\n",phase,avail,cma,memfree);
+ }
+ static void memory_sample(const char *phase){memory_sample_ex(phase,1);}
+-static int allocate(int fd, struct queue *q, size_t minimum)
+-{
+-    struct v4l2_requestbuffers req = { .count = BUFS, .type = q->type,
+-                                       .memory = V4L2_MEMORY_MMAP };
+-    if (xio(fd, VIDIOC_REQBUFS, &req)) return fail("REQBUFS");
+-    q->allocated = 1;
+-    if (!req.count || req.count > BUFS) return invalid("buffer count outside budget");
+-    q->count = req.count;
++static int allocate(int fd, struct queue *q, size_t minimum,
++                    const struct v4l2_pix_format *raw)
++{
++    int rgba = raw && raw->pixelformat == V4L2_PIX_FMT_RGBA32;
++    if (rgba) {
++        size_t backing = rgba_backing_size();
++        if (!backing || backing < minimum || sysconf(_SC_PAGESIZE) != 4096)
++            return invalid("unexpected page size or backing size");
++        struct v4l2_create_buffers create = {
++            .count = BUFS, .memory = V4L2_MEMORY_MMAP,
++            .format = { .type = q->type, .fmt.pix = *raw },
++        };
++        create.format.fmt.pix.sizeimage = (uint32_t)backing;
++        if (xio(fd, VIDIOC_CREATE_BUFS, &create)) return fail("CREATE_BUFS");
++        q->allocated = 1;
++        if (create.index != 0 || create.count != BUFS ||
++            create.format.fmt.pix.sizeimage != backing)
++            return invalid("CREATE_BUFS unexpected index/count/size");
++        q->count = create.count;
++        fprintf(stderr, "rgba backing logical=%zu requested=%zu tail_request=%u mapped_slack=%zu\n",
++                minimum, backing, (unsigned)TEST_TAIL_BYTES, backing - minimum);
++        minimum = backing;
++    } else {
++        struct v4l2_requestbuffers req = { .count = BUFS, .type = q->type,
++                                           .memory = V4L2_MEMORY_MMAP };
++        if (xio(fd, VIDIOC_REQBUFS, &req)) return fail("REQBUFS");
++        q->allocated = 1;
++        if (!req.count || req.count > BUFS) return invalid("buffer count outside budget");
++        q->count = req.count;
++    }
+     fprintf(stderr,"allocated type=%u count=%u minimum=%zu\n",q->type,q->count,minimum);
+     for (unsigned i = 0; i < q->count; ++i) {
+         struct v4l2_buffer b = { .index = i, .type = q->type, .memory = V4L2_MEMORY_MMAP };
+         if (xio(fd, VIDIOC_QUERYBUF, &b)) return fail("QUERYBUF");
+-        if (b.length < minimum || b.length > MAX_IMAGE) return invalid("buffer length outside budget");
++        if (b.length < minimum || b.length > MAX_IMAGE ||
++            (rgba && b.length != minimum)) return invalid("buffer length outside budget");
++        fprintf(stderr, "querybuf type=%u index=%u length=%u\n", q->type, i, b.length);
+         void *p = mmap(NULL, b.length, PROT_READ | PROT_WRITE, MAP_SHARED, fd, b.m.offset);
+         if (p == MAP_FAILED) return fail("mmap");
+         q->buf[i] = (struct mapping){ p, b.length };
+@@ -288,6 +340,10 @@
+     size_t stride = raw.bytesperline;
+     if (stride < min_stride || stride > MAX_IMAGE/H ||
+         raw_size(fmt, stride) > raw.sizeimage) { invalid("invalid raw stride"); goto done; }
++    if (fmt == V4L2_PIX_FMT_RGBA32 &&
++        (stride != TEST_RGBA_STRIDE || raw.sizeimage != raw_size(fmt, stride))) {
++        invalid("requires baseline unpadded RGBA format"); goto done;
++    }
+     fprintf(stderr, "stride=%zu raw_sizeimage=%u capture_sizeimage=%u\n",
+             stride, raw.sizeimage, compressed.sizeimage);
+     if (probe_memory(fd,in.type)||probe_memory(fd,out.type))goto done;
+@@ -306,9 +362,9 @@
+     fprintf(stderr,"params=%ux%u qp=%u chroma=%d rate=%u/%u\n",ap.width,ap.height,ap.initial_qp,ap.chroma_qp_offset,ap.tick_num,ap.tick_den);
+     fprintf(stderr,"headers=");for(int i=0;i<hn;i++)fprintf(stderr,"%02x",hdr[i]);fprintf(stderr,"\n");
+     memory_sample("before_alloc");
+-    if (allocate(fd,&out,compressed.sizeimage))goto done;
++    if (allocate(fd,&out,compressed.sizeimage,NULL))goto done;
+     memory_sample("capture_alloc");
+-    if (allocate(fd,&in,raw.sizeimage))goto done;
++    if (allocate(fd,&in,raw.sizeimage,&raw))goto done;
+     memory_sample("output_alloc");
+     probe_export(fd,in.type);probe_export(fd,out.type);
+     for (unsigned i = 0; i < out.count; ++i)
+@@ -328,7 +384,10 @@
+             if(clock_nanosleep(CLOCK_MONOTONIC,TIMER_ABSTIME,&deadline,NULL))goto done;
+         }
+         unsigned idx = i % in.count;
+-        memset(in.buf[idx].p, 0, raw.sizeimage);
++        /* Initialize the complete requested backing, including the tail.
++         * Submit the logical image payload, not the enlarged allocation. */
++        memset(in.buf[idx].p, 0, fmt == V4L2_PIX_FMT_RGBA32 ?
++               in.buf[idx].n : raw.sizeimage);
+         fixture(in.buf[idx].p, stride, fmt, i);
+         int64_t t = now_ms();
+         if (t < 0 || enqueue(fd, &in, idx, raw.sizeimage, i)) goto done;
+@@ -380,8 +439,16 @@
+ }
+ int main(int argc, char **argv)
+ {
++    if (argc == 2 && !strcmp(argv[1], "--plan")) {
++        size_t backing = rgba_backing_size();
++        if (!backing) return 2;
++        printf("%u %u %u %zu %zu %zu\n", (unsigned)W, (unsigned)H,
++               (unsigned)TEST_RGBA_STRIDE, (size_t)TEST_RGBA_STRIDE * H,
++               backing, backing - (size_t)TEST_RGBA_STRIDE * H);
++        return 0;
++    }
+     if (argc != 3 || (strcmp(argv[2], "rgba") && strcmp(argv[2], "nv12"))) {
+-        fprintf(stderr, "usage: %s --fixture|/dev/videoN rgba|nv12 > OUTPUT\n", argv[0]);
++        fprintf(stderr, "usage: %s --plan OR --fixture|/dev/videoN rgba|nv12 > OUTPUT\n", argv[0]);
+         return 2;
+     }
+     uint32_t fmt = !strcmp(argv[2], "rgba") ? V4L2_PIX_FMT_RGBA32 : V4L2_PIX_FMT_NV12;

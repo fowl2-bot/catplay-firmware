@@ -1,0 +1,118 @@
+driver=cedrus card=cedrus-enc
+S_FMT type=2 width=800 height=480 fourcc=34324241 stride=3200 size=1540096
+S_FMT type=1 width=800 height=480 fourcc=34363248 stride=0 size=1048576
+stride=3200 raw_sizeimage=1540096 capture_sizeimage=1048576
+queue=2 capabilities=0x1f mmap=1 userptr=1 dmabuf=1
+queue=1 capabilities=0x17 mmap=1 userptr=1 dmabuf=1
+control=0x9909cc value=1
+control=0x9909cb value=1
+control=0x990b84 value=1
+params=800x480 qp=26 chroma=4 rate=1/30
+headers=00000001674d401f96540641e908000003000800000301e4200000000168ce3112
+mem phase=before_alloc available_kib=48852 cma_free_kib=16112 memfree_kib=49720
+allocated type=1 count=2 minimum=1048576
+mem phase=capture_alloc available_kib=46788 cma_free_kib=16112 memfree_kib=47656
+allocated type=2 count=2 minimum=1540096
+mem phase=output_alloc available_kib=40900 cma_free_kib=16112 memfree_kib=41768
+export queue=2 success
+export queue=1 success
+mem phase=capture_streamon available_kib=40864 cma_free_kib=16112 memfree_kib=41732
+setup_ms=14
+mem phase=output_streamon available_kib=40864 cma_free_kib=16112 memfree_kib=41732
+frame=0 latency_ms=3 bytes=1411 flags=0x4009 capture_index=0
+mem phase=first_frame available_kib=40856 cma_free_kib=16112 memfree_kib=41724
+frame=1 latency_ms=3 bytes=1414 flags=0x4009 capture_index=1
+frame=2 latency_ms=3 bytes=1396 flags=0x4009 capture_index=0
+frame=3 latency_ms=3 bytes=1442 flags=0x4009 capture_index=1
+frame=4 latency_ms=3 bytes=1410 flags=0x4009 capture_index=0
+frame=5 latency_ms=3 bytes=1421 flags=0x4009 capture_index=1
+frame=6 latency_ms=3 bytes=1406 flags=0x4009 capture_index=0
+frame=7 latency_ms=3 bytes=1452 flags=0x4009 capture_index=1
+frame=8 latency_ms=4 bytes=1411 flags=0x4009 capture_index=0
+frame=9 latency_ms=3 bytes=1414 flags=0x4009 capture_index=1
+frame=10 latency_ms=3 bytes=1396 flags=0x4009 capture_index=0
+frame=11 latency_ms=3 bytes=1442 flags=0x4009 capture_index=1
+frame=12 latency_ms=3 bytes=1410 flags=0x4009 capture_index=0
+frame=13 latency_ms=3 bytes=1421 flags=0x4009 capture_index=1
+frame=14 latency_ms=3 bytes=1406 flags=0x4009 capture_index=0
+frame=15 latency_ms=3 bytes=1452 flags=0x4009 capture_index=1
+frame=16 latency_ms=3 bytes=1411 flags=0x4009 capture_index=0
+frame=17 latency_ms=3 bytes=1414 flags=0x4009 capture_index=1
+frame=18 latency_ms=3 bytes=1396 flags=0x4009 capture_index=0
+frame=19 latency_ms=3 bytes=1442 flags=0x4009 capture_index=1
+frame=20 latency_ms=3 bytes=1410 flags=0x4009 capture_index=0
+frame=21 latency_ms=3 bytes=1421 flags=0x4009 capture_index=1
+frame=22 latency_ms=3 bytes=1406 flags=0x4009 capture_index=0
+frame=23 latency_ms=3 bytes=1452 flags=0x4009 capture_index=1
+frame=24 latency_ms=3 bytes=1411 flags=0x4009 capture_index=0
+frame=25 latency_ms=3 bytes=1414 flags=0x4009 capture_index=1
+frame=26 latency_ms=3 bytes=1396 flags=0x4009 capture_index=0
+frame=27 latency_ms=3 bytes=1442 flags=0x4009 capture_index=1
+frame=28 latency_ms=3 bytes=1410 flags=0x4009 capture_index=0
+frame=29 latency_ms=3 bytes=1421 flags=0x4009 capture_index=1
+frame=30 latency_ms=3 bytes=1406 flags=0x4009 capture_index=0
+frame=31 latency_ms=3 bytes=1452 flags=0x4009 capture_index=1
+frame=32 latency_ms=3 bytes=1411 flags=0x4009 capture_index=0
+frame=33 latency_ms=3 bytes=1414 flags=0x4009 capture_index=1
+frame=34 latency_ms=3 bytes=1396 flags=0x4009 capture_index=0
+frame=35 latency_ms=4 bytes=1442 flags=0x4009 capture_index=1
+frame=36 latency_ms=3 bytes=1410 flags=0x4009 capture_index=0
+frame=37 latency_ms=3 bytes=1421 flags=0x4009 capture_index=1
+frame=38 latency_ms=3 bytes=1406 flags=0x4009 capture_index=0
+frame=39 latency_ms=3 bytes=1452 flags=0x4009 capture_index=1
+frame=40 latency_ms=3 bytes=1411 flags=0x4009 capture_index=0
+frame=41 latency_ms=3 bytes=1414 flags=0x4009 capture_index=1
+frame=42 latency_ms=3 bytes=1396 flags=0x4009 capture_index=0
+frame=43 latency_ms=3 bytes=1442 flags=0x4009 capture_index=1
+frame=44 latency_ms=3 bytes=1410 flags=0x4009 capture_index=0
+frame=45 latency_ms=3 bytes=1421 flags=0x4009 capture_index=1
+mem phase=mid_run available_kib=40820 cma_free_kib=16112 memfree_kib=41688
+frame=46 latency_ms=3 bytes=1406 flags=0x4009 capture_index=0
+frame=47 latency_ms=3 bytes=1452 flags=0x4009 capture_index=1
+frame=48 latency_ms=4 bytes=1411 flags=0x4009 capture_index=0
+frame=49 latency_ms=3 bytes=1414 flags=0x4009 capture_index=1
+frame=50 latency_ms=3 bytes=1396 flags=0x4009 capture_index=0
+frame=51 latency_ms=3 bytes=1442 flags=0x4009 capture_index=1
+frame=52 latency_ms=3 bytes=1410 flags=0x4009 capture_index=0
+frame=53 latency_ms=3 bytes=1421 flags=0x4009 capture_index=1
+frame=54 latency_ms=4 bytes=1406 flags=0x4009 capture_index=0
+frame=55 latency_ms=3 bytes=1452 flags=0x4009 capture_index=1
+frame=56 latency_ms=3 bytes=1411 flags=0x4009 capture_index=0
+frame=57 latency_ms=3 bytes=1414 flags=0x4009 capture_index=1
+frame=58 latency_ms=3 bytes=1396 flags=0x4009 capture_index=0
+frame=59 latency_ms=3 bytes=1442 flags=0x4009 capture_index=1
+frame=60 latency_ms=4 bytes=1410 flags=0x4009 capture_index=0
+frame=61 latency_ms=3 bytes=1421 flags=0x4009 capture_index=1
+frame=62 latency_ms=3 bytes=1406 flags=0x4009 capture_index=0
+frame=63 latency_ms=3 bytes=1452 flags=0x4009 capture_index=1
+frame=64 latency_ms=3 bytes=1411 flags=0x4009 capture_index=0
+frame=65 latency_ms=3 bytes=1414 flags=0x4009 capture_index=1
+frame=66 latency_ms=4 bytes=1396 flags=0x4009 capture_index=0
+frame=67 latency_ms=3 bytes=1442 flags=0x4009 capture_index=1
+frame=68 latency_ms=3 bytes=1410 flags=0x4009 capture_index=0
+frame=69 latency_ms=4 bytes=1421 flags=0x4009 capture_index=1
+frame=70 latency_ms=3 bytes=1406 flags=0x4009 capture_index=0
+frame=71 latency_ms=3 bytes=1452 flags=0x4009 capture_index=1
+frame=72 latency_ms=3 bytes=1411 flags=0x4009 capture_index=0
+frame=73 latency_ms=3 bytes=1414 flags=0x4009 capture_index=1
+frame=74 latency_ms=3 bytes=1396 flags=0x4009 capture_index=0
+frame=75 latency_ms=3 bytes=1442 flags=0x4009 capture_index=1
+frame=76 latency_ms=3 bytes=1410 flags=0x4009 capture_index=0
+frame=77 latency_ms=3 bytes=1421 flags=0x4009 capture_index=1
+frame=78 latency_ms=4 bytes=1406 flags=0x4009 capture_index=0
+frame=79 latency_ms=3 bytes=1452 flags=0x4009 capture_index=1
+frame=80 latency_ms=3 bytes=1411 flags=0x4009 capture_index=0
+frame=81 latency_ms=3 bytes=1414 flags=0x4009 capture_index=1
+frame=82 latency_ms=3 bytes=1396 flags=0x4009 capture_index=0
+frame=83 latency_ms=3 bytes=1442 flags=0x4009 capture_index=1
+frame=84 latency_ms=3 bytes=1410 flags=0x4009 capture_index=0
+frame=85 latency_ms=3 bytes=1421 flags=0x4009 capture_index=1
+frame=86 latency_ms=3 bytes=1406 flags=0x4009 capture_index=0
+frame=87 latency_ms=3 bytes=1452 flags=0x4009 capture_index=1
+frame=88 latency_ms=3 bytes=1411 flags=0x4009 capture_index=0
+frame=89 latency_ms=4 bytes=1414 flags=0x4009 capture_index=1
+mem phase=last_frame available_kib=40752 cma_free_kib=16112 memfree_kib=41620
+mem phase=queues_freed available_kib=48728 cma_free_kib=16112 memfree_kib=49596
+mem phase=closed available_kib=48728 cma_free_kib=16112 memfree_kib=49596
+mem_peak min_available_kib=40752 min_memfree_kib=41620 min_cma_free_kib=16112 cma_total_kib=16384 peak_phase=last_frame
+frames=90 encoded_bytes=127697 wall_ms=3624 user_us=3310007 sys_us=48533 maxrss_kib=5472 status=unverified

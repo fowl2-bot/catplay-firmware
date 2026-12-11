@@ -33,7 +33,7 @@ Under meta-sunxi/recipes-kernel/linux-sunxi/files/drivers/staging/media/sunxi/:
   encoded frame size. Picture-buffer init allocates engine_buffer and calls
   engine buffer setup for every picture slot, independent of raw import.
 - Patch 3 (0003-media-cedrus-add-v2-h264-encoder.patch):
-  cedrus_enc_h264_setup allocates per-context macroblock, MV and E230
+  cedrus_enc_h264_setup allocates per-context macroblock, MV, MB-RC (PR592) and E230
   deblock buffers. cedrus_enc_h264_buffer_setup allocates per-picture
   subpixel, reconstruction, E230 qsub/LBC and 3D coefficient buffers.
   The model mirrors these formulae, including individual page rounding

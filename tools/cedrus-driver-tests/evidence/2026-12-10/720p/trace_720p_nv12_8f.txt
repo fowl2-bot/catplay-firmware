@@ -1,0 +1,48 @@
+[ 2477.657969] cedrus 1c0e000.video-codec: e230 dma pic=0 cap=0 coded=0x00000000 size=1048576 y=0x00200000 c=0x002e1000 stride=1280 height=720
+[ 2477.658026] cedrus 1c0e000.video-codec: e230 dma cap=0 mb=0x00354000/12288 mv=0x00398000/32768 deblock=0x00374000/10240
+[ 2477.658062] cedrus 1c0e000.video-codec: e230 dma cap=0 aux=0x00600000/1912832 qdata=0x00600000 qinfo=0x0060f000 lbc=0x00611000 coef=0x00360000/73728 refqdata=0x00600000 refqinfo=0x0060f000 reflbc=0x00611000 refcoef=0x00360000
+[ 2477.658099] cedrus 1c0e000.video-codec: e230 mbrc cap=0 mb_rc=0x00352000/4096
+[ 2477.658176] cedrus 1c0e000.video-codec: e230 header cap=0 bits=324
+[ 2477.664394] cedrus 1c0e000.video-codec: e230 done cap=0 bits=23456 size=1048576
+[ 2477.697766] cedrus 1c0e000.video-codec: e230 dma pic=1 cap=1 coded=0x00100000 size=1048576 y=0x00800000 c=0x008e1000 stride=1280 height=720
+[ 2477.697870] cedrus 1c0e000.video-codec: e230 dma cap=1 mb=0x00354000/12288 mv=0x00398000/32768 deblock=0x00374000/10240
+[ 2477.697911] cedrus 1c0e000.video-codec: e230 dma cap=1 aux=0x00c00000/1912832 qdata=0x00c00000 qinfo=0x00c0f000 lbc=0x00c11000 coef=0x00380000/73728 refqdata=0x00c00000 refqinfo=0x00c0f000 reflbc=0x00c11000 refcoef=0x00380000
+[ 2477.697948] cedrus 1c0e000.video-codec: e230 mbrc cap=1 mb_rc=0x00352000/4096
+[ 2477.698025] cedrus 1c0e000.video-codec: e230 header cap=1 bits=324
+[ 2477.704233] cedrus 1c0e000.video-codec: e230 done cap=1 bits=23448 size=1048576
+[ 2477.737116] cedrus 1c0e000.video-codec: e230 dma pic=0 cap=0 coded=0x00000000 size=1048576 y=0x00200000 c=0x002e1000 stride=1280 height=720
+[ 2477.737166] cedrus 1c0e000.video-codec: e230 dma cap=0 mb=0x00354000/12288 mv=0x00398000/32768 deblock=0x00374000/10240
+[ 2477.737200] cedrus 1c0e000.video-codec: e230 dma cap=0 aux=0x00600000/1912832 qdata=0x00600000 qinfo=0x0060f000 lbc=0x00611000 coef=0x00360000/73728 refqdata=0x00600000 refqinfo=0x0060f000 reflbc=0x00611000 refcoef=0x00360000
+[ 2477.737237] cedrus 1c0e000.video-codec: e230 mbrc cap=0 mb_rc=0x00352000/4096
+[ 2477.737312] cedrus 1c0e000.video-codec: e230 header cap=0 bits=324
+[ 2477.743528] cedrus 1c0e000.video-codec: e230 done cap=0 bits=23456 size=1048576
+[ 2477.779644] cedrus 1c0e000.video-codec: e230 dma pic=1 cap=1 coded=0x00100000 size=1048576 y=0x00800000 c=0x008e1000 stride=1280 height=720
+[ 2477.779714] cedrus 1c0e000.video-codec: e230 dma cap=1 mb=0x00354000/12288 mv=0x00398000/32768 deblock=0x00374000/10240
+[ 2477.779767] cedrus 1c0e000.video-codec: e230 dma cap=1 aux=0x00c00000/1912832 qdata=0x00c00000 qinfo=0x00c0f000 lbc=0x00c11000 coef=0x00380000/73728 refqdata=0x00c00000 refqinfo=0x00c0f000 reflbc=0x00c11000 refcoef=0x00380000
+[ 2477.779822] cedrus 1c0e000.video-codec: e230 mbrc cap=1 mb_rc=0x00352000/4096
+[ 2477.779925] cedrus 1c0e000.video-codec: e230 header cap=1 bits=324
+[ 2477.786144] cedrus 1c0e000.video-codec: e230 done cap=1 bits=23464 size=1048576
+[ 2477.820274] cedrus 1c0e000.video-codec: e230 dma pic=0 cap=0 coded=0x00000000 size=1048576 y=0x00200000 c=0x002e1000 stride=1280 height=720
+[ 2477.820328] cedrus 1c0e000.video-codec: e230 dma cap=0 mb=0x00354000/12288 mv=0x00398000/32768 deblock=0x00374000/10240
+[ 2477.820364] cedrus 1c0e000.video-codec: e230 dma cap=0 aux=0x00600000/1912832 qdata=0x00600000 qinfo=0x0060f000 lbc=0x00611000 coef=0x00360000/73728 refqdata=0x00600000 refqinfo=0x0060f000 reflbc=0x00611000 refcoef=0x00360000
+[ 2477.820400] cedrus 1c0e000.video-codec: e230 mbrc cap=0 mb_rc=0x00352000/4096
+[ 2477.820475] cedrus 1c0e000.video-codec: e230 header cap=0 bits=324
+[ 2477.826681] cedrus 1c0e000.video-codec: e230 done cap=0 bits=23456 size=1048576
+[ 2477.859621] cedrus 1c0e000.video-codec: e230 dma pic=1 cap=1 coded=0x00100000 size=1048576 y=0x00800000 c=0x008e1000 stride=1280 height=720
+[ 2477.859673] cedrus 1c0e000.video-codec: e230 dma cap=1 mb=0x00354000/12288 mv=0x00398000/32768 deblock=0x00374000/10240
+[ 2477.859709] cedrus 1c0e000.video-codec: e230 dma cap=1 aux=0x00c00000/1912832 qdata=0x00c00000 qinfo=0x00c0f000 lbc=0x00c11000 coef=0x00380000/73728 refqdata=0x00c00000 refqinfo=0x00c0f000 reflbc=0x00c11000 refcoef=0x00380000
+[ 2477.859746] cedrus 1c0e000.video-codec: e230 mbrc cap=1 mb_rc=0x00352000/4096
+[ 2477.859821] cedrus 1c0e000.video-codec: e230 header cap=1 bits=324
+[ 2477.866028] cedrus 1c0e000.video-codec: e230 done cap=1 bits=23464 size=1048576
+[ 2477.898939] cedrus 1c0e000.video-codec: e230 dma pic=0 cap=0 coded=0x00000000 size=1048576 y=0x00200000 c=0x002e1000 stride=1280 height=720
+[ 2477.898990] cedrus 1c0e000.video-codec: e230 dma cap=0 mb=0x00354000/12288 mv=0x00398000/32768 deblock=0x00374000/10240
+[ 2477.899026] cedrus 1c0e000.video-codec: e230 dma cap=0 aux=0x00600000/1912832 qdata=0x00600000 qinfo=0x0060f000 lbc=0x00611000 coef=0x00360000/73728 refqdata=0x00600000 refqinfo=0x0060f000 reflbc=0x00611000 refcoef=0x00360000
+[ 2477.899063] cedrus 1c0e000.video-codec: e230 mbrc cap=0 mb_rc=0x00352000/4096
+[ 2477.899138] cedrus 1c0e000.video-codec: e230 header cap=0 bits=324
+[ 2477.905342] cedrus 1c0e000.video-codec: e230 done cap=0 bits=23384 size=1048576
+[ 2477.938236] cedrus 1c0e000.video-codec: e230 dma pic=1 cap=1 coded=0x00100000 size=1048576 y=0x00800000 c=0x008e1000 stride=1280 height=720
+[ 2477.938286] cedrus 1c0e000.video-codec: e230 dma cap=1 mb=0x00354000/12288 mv=0x00398000/32768 deblock=0x00374000/10240
+[ 2477.938322] cedrus 1c0e000.video-codec: e230 dma cap=1 aux=0x00c00000/1912832 qdata=0x00c00000 qinfo=0x00c0f000 lbc=0x00c11000 coef=0x00380000/73728 refqdata=0x00c00000 refqinfo=0x00c0f000 reflbc=0x00c11000 refcoef=0x00380000
+[ 2477.938358] cedrus 1c0e000.video-codec: e230 mbrc cap=1 mb_rc=0x00352000/4096
+[ 2477.938435] cedrus 1c0e000.video-codec: e230 header cap=1 bits=324
+[ 2477.944642] cedrus 1c0e000.video-codec: e230 done cap=1 bits=23560 size=1048576

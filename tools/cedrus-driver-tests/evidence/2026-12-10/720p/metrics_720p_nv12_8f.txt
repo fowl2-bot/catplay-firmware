@@ -1,0 +1,36 @@
+driver=cedrus card=cedrus-enc
+S_FMT type=2 width=1280 height=720 fourcc=3231564e stride=1280 size=1382400
+S_FMT type=1 width=1280 height=720 fourcc=34363248 stride=0 size=1048576
+stride=1280 raw_sizeimage=1382400 capture_sizeimage=1048576
+queue=2 capabilities=0x1f mmap=1 userptr=1 dmabuf=1
+queue=1 capabilities=0x17 mmap=1 userptr=1 dmabuf=1
+control=0x9909cc value=1
+control=0x9909cb value=1
+control=0x990b84 value=1
+params=1280x720 qp=26 chroma=4 rate=1/30
+headers=00000001674d401f965402802d9080000003008000001e420000000168ce3112
+mem phase=before_alloc available_kib=48732 cma_free_kib=16112 memfree_kib=49592
+allocated type=1 count=2 minimum=1048576
+mem phase=capture_alloc available_kib=46668 cma_free_kib=16112 memfree_kib=47528
+allocated type=2 count=2 minimum=1382400
+mem phase=output_alloc available_kib=37136 cma_free_kib=16112 memfree_kib=37996
+export queue=2 success
+export queue=1 success
+mem phase=capture_streamon available_kib=37076 cma_free_kib=16112 memfree_kib=37936
+setup_ms=18
+mem phase=output_streamon available_kib=37076 cma_free_kib=16112 memfree_kib=37936
+frame=0 latency_ms=6 bytes=2932 flags=0x4009 capture_index=0
+mem phase=first_frame available_kib=37136 cma_free_kib=16112 memfree_kib=37996
+frame=1 latency_ms=7 bytes=2931 flags=0x4009 capture_index=1
+frame=2 latency_ms=6 bytes=2932 flags=0x4009 capture_index=0
+frame=3 latency_ms=7 bytes=2933 flags=0x4009 capture_index=1
+frame=4 latency_ms=6 bytes=2932 flags=0x4009 capture_index=0
+mem phase=mid_run available_kib=37124 cma_free_kib=16112 memfree_kib=37984
+frame=5 latency_ms=7 bytes=2933 flags=0x4009 capture_index=1
+frame=6 latency_ms=6 bytes=2923 flags=0x4009 capture_index=0
+frame=7 latency_ms=6 bytes=2945 flags=0x4009 capture_index=1
+mem phase=last_frame available_kib=37116 cma_free_kib=16112 memfree_kib=37976
+mem phase=queues_freed available_kib=48756 cma_free_kib=16112 memfree_kib=49616
+mem phase=closed available_kib=48756 cma_free_kib=16112 memfree_kib=49616
+mem_peak min_available_kib=37076 min_memfree_kib=37936 min_cma_free_kib=16112 cma_total_kib=16384 peak_phase=capture_streamon
+frames=8 encoded_bytes=23461 wall_ms=346 user_us=261812 sys_us=34908 maxrss_kib=5168 status=unverified

@@ -12,8 +12,16 @@ class BudgetTests(unittest.TestCase):
     def test_fixed_coded_and_context(self):
         x = encoder(320, 240, 4, 4)
         self.assertEqual(x["encoder_coded"], 4 * MIB)
-        self.assertEqual(x["encoder_context"], 3 * PAGE)
+        self.assertEqual(x["encoder_context"], 4 * PAGE)
         self.assertEqual(x["encoder_e230_coef"], 4 * 8192)
+
+    def test_live_candidate5_dma_budget(self):
+        # PR592 adds one page for MB-RC; compare requested DMA, not MemAvailable.
+        for w, h, rgba, kib in ((800, 480, False, 6084),
+                                 (800, 480, True, 7956),
+                                 (1280, 720, False, 11628)):
+            self.assertEqual(sum(encoder(w, h, 2, 2, rgba=rgba).values()),
+                             kib * 1024)
 
     def test_stock_qsub_padding_floor(self):
         # At dashboard size the existing page-rounded regions suffice.

@@ -1,0 +1,744 @@
+{
+  "library_versions": {
+    "avutil": "60.8.100",
+    "avcodec": "62.11.100",
+    "avformat": "62.3.100"
+  },
+  "abi_check": {
+    "status": "PASS",
+    "linesize_0_1_2": [
+      800,
+      416,
+      416
+    ]
+  },
+  "budget_estimates": {
+    "nv12_800x480_2in_2out": {
+      "requested_dma_bytes": {
+        "encoder_raw": 1155072,
+        "encoder_coded": 2097152,
+        "encoder_reconstruction": 1228800,
+        "encoder_subpixel": 32768,
+        "encoder_e230_aux": 1605632,
+        "encoder_e230_coef": 73728,
+        "encoder_context": 32768
+      },
+      "total_bytes": 6225920,
+      "total_mib": 5.938,
+      "budget_mib": 16,
+      "difference_mib": 10.062,
+      "warning": "Scenario estimate only; not observed CMA or proof of feasibility.",
+      "queue_warning": null,
+      "with_mb_rc_bytes": 6230016,
+      "with_mb_rc_kib": 6084
+    },
+    "rgba_800x480_2in_2out": {
+      "requested_dma_bytes": {
+        "encoder_raw": 3072000,
+        "encoder_coded": 2097152,
+        "encoder_reconstruction": 1228800,
+        "encoder_subpixel": 32768,
+        "encoder_e230_aux": 1605632,
+        "encoder_e230_coef": 73728,
+        "encoder_context": 32768
+      },
+      "total_bytes": 8142848,
+      "total_mib": 7.766,
+      "budget_mib": 16,
+      "difference_mib": 8.234,
+      "warning": "Scenario estimate only; not observed CMA or proof of feasibility.",
+      "queue_warning": null,
+      "with_mb_rc_bytes": 8146944,
+      "with_mb_rc_kib": 7956
+    }
+  },
+  "probes": {
+    "nv12_8f": {
+      "tag": "nv12_8f",
+      "capture_bytes": 11338,
+      "capture_sha256": "200eba67f5f042fdc1ecbf815603717ebffb781a78e99241b7e5f86b7a1aa302",
+      "metrics_sha256": "975f86c28702d17f394393aa1ca7b05dc5ffa5238c9da682f724aad10c4f05c0",
+      "stride": 800,
+      "raw_sizeimage": 576000,
+      "capture_sizeimage": 1048576,
+      "nals": {
+        "cap0_intact": 4,
+        "cap1_intact": 4,
+        "forbidden_bits": 0
+      },
+      "decode": {
+        "frames": 8,
+        "dims": {
+          "w": 800,
+          "h": 480,
+          "format": 0
+        },
+        "err_detect": {
+          "opt_set_rc": 0,
+          "err_detect_flags": 8
+        },
+        "matched_patches": "64/64",
+        "worst_yuv": [
+          0.0,
+          1.0,
+          1.0
+        ],
+        "frame0_cols_yuv": [
+          [
+            82.0,
+            90.0,
+            241.0
+          ],
+          [
+            145.0,
+            54.0,
+            34.0
+          ],
+          [
+            41.0,
+            239.0,
+            111.0
+          ],
+          [
+            210.0,
+            16.0,
+            147.0
+          ],
+          [
+            170.0,
+            167.0,
+            17.0
+          ],
+          [
+            107.0,
+            201.0,
+            222.0
+          ],
+          [
+            235.0,
+            129.0,
+            128.0
+          ],
+          [
+            16.0,
+            129.0,
+            128.0
+          ]
+        ]
+      },
+      "negative_control": {
+        "rejected": true,
+        "frames_decoded": 7,
+        "err_codes": [
+          {
+            "stage": "send_packet",
+            "rc": -1094995529
+          }
+        ],
+        "stderr": "[h264 @ 0xcbf2740] Format h264 detected only with low score of 1, misdetection possible!\n[h264 @ 0xcc0fc40] log2_max_frame_num_minus4 out of range (0-12): 27\n[h264 @ 0xcc0fc40] non-existing PPS 0 referenced\n[extract_extradata @ 0xcbf3380] Failed to parse header of NALU (type 0): \"Invalid data found when processing input\". Skipping NALU.\n[h264 @ 0xcc0fc40] Failed to parse header of NALU (type 0): \"Invalid data found when processing input\". Skipping NALU.\n[h264 @ 0xcc0fc40] non-existing PPS 0 referenced\n[h264 @ 0xcc0fc40] no frame!\n[h264 @ 0xcc0fc40] Failed to parse header of NALU (type 0): \"Invalid data found when processing input\". Skipping NALU.\n[h264 @ 0xcc0fc40] non-existing PPS 0 referenced\n[h264 @ 0xcc0fc40] decode_slice_header error\n"
+      },
+      "latency_ms": {
+        "min": 3,
+        "median": 3.0,
+        "p95": 4,
+        "max": 4
+      },
+      "perf": {
+        "frames": 8,
+        "encoded_bytes": 11338,
+        "wall_ms": 374,
+        "effective_fps": 21.39,
+        "user_us": 193117,
+        "sys_us": 38623,
+        "maxrss_kib": 3592,
+        "status_line": "unverified"
+      },
+      "memory": {
+        "phases": {
+          "before_alloc": {
+            "available_kib": 48904,
+            "cma_free_kib": 16112,
+            "memfree_kib": 49772
+          },
+          "capture_alloc": {
+            "available_kib": 46808,
+            "cma_free_kib": 16112,
+            "memfree_kib": 47676
+          },
+          "output_alloc": {
+            "available_kib": 42808,
+            "cma_free_kib": 16112,
+            "memfree_kib": 43676
+          },
+          "capture_streamon": {
+            "available_kib": 42772,
+            "cma_free_kib": 16112,
+            "memfree_kib": 43640
+          },
+          "output_streamon": {
+            "available_kib": 42772,
+            "cma_free_kib": 16112,
+            "memfree_kib": 43640
+          },
+          "first_frame": {
+            "available_kib": 42832,
+            "cma_free_kib": 16112,
+            "memfree_kib": 43700
+          },
+          "mid_run": {
+            "available_kib": 42828,
+            "cma_free_kib": 16112,
+            "memfree_kib": 43696
+          },
+          "last_frame": {
+            "available_kib": 42824,
+            "cma_free_kib": 16112,
+            "memfree_kib": 43692
+          },
+          "queues_freed": {
+            "available_kib": 48916,
+            "cma_free_kib": 16112,
+            "memfree_kib": 49784
+          },
+          "closed": {
+            "available_kib": 48916,
+            "cma_free_kib": 16112,
+            "memfree_kib": 49784
+          }
+        },
+        "peak": {
+          "min_available_kib": 42772,
+          "min_memfree_kib": 43640,
+          "min_cma_free_kib": 16112,
+          "cma_total_kib": 16384,
+          "peak_phase": "capture_streamon"
+        },
+        "peak_drop_available_kib": 6132,
+        "reclaim_delta_closed_minus_before_kib": 12
+      },
+      "irqs": {
+        "cedrus_delta": 8,
+        "iommu_delta": 0
+      }
+    },
+    "nv12_90f": {
+      "tag": "nv12_90f",
+      "capture_bytes": 127539,
+      "capture_sha256": "08021e020190bd7ab0ccd1f85a681a16208e83e7db389da55cb8b07074b80d6c",
+      "metrics_sha256": "c3c21fc9f55991a2d3dbaf9dff762e4086751c144a7b30cbcf91579ddc067358",
+      "stride": 800,
+      "raw_sizeimage": 576000,
+      "capture_sizeimage": 1048576,
+      "nals": {
+        "cap0_intact": 45,
+        "cap1_intact": 45,
+        "forbidden_bits": 0
+      },
+      "decode": {
+        "frames": 90,
+        "dims": {
+          "w": 800,
+          "h": 480,
+          "format": 0
+        },
+        "err_detect": {
+          "opt_set_rc": 0,
+          "err_detect_flags": 8
+        },
+        "matched_patches": "720/720",
+        "worst_yuv": [
+          0.0,
+          1.0,
+          1.0
+        ],
+        "frame0_cols_yuv": [
+          [
+            82.0,
+            90.0,
+            241.0
+          ],
+          [
+            145.0,
+            54.0,
+            34.0
+          ],
+          [
+            41.0,
+            239.0,
+            111.0
+          ],
+          [
+            210.0,
+            16.0,
+            147.0
+          ],
+          [
+            170.0,
+            167.0,
+            17.0
+          ],
+          [
+            107.0,
+            201.0,
+            222.0
+          ],
+          [
+            235.0,
+            129.0,
+            128.0
+          ],
+          [
+            16.0,
+            129.0,
+            128.0
+          ]
+        ]
+      },
+      "negative_control": {
+        "rejected": true,
+        "frames_decoded": 89,
+        "err_codes": [
+          {
+            "stage": "send_packet",
+            "rc": -1094995529
+          }
+        ],
+        "stderr": "[h264 @ 0xcbf2740] Format h264 detected only with low score of 1, misdetection possible!\n[h264 @ 0xcbf3a80] log2_max_frame_num_minus4 out of range (0-12): 27\n[h264 @ 0xcbf3a80] non-existing PPS 0 referenced\n[extract_extradata @ 0xcbf3380] Failed to parse header of NALU (type 0): \"Invalid data found when processing input\". Skipping NALU.\n[h264 @ 0xcbf3a80] Failed to parse header of NALU (type 0): \"Invalid data found when processing input\". Skipping NALU.\n[h264 @ 0xcbf3a80] non-existing PPS 0 referenced\n[h264 @ 0xcbf3a80] no frame!\n[h264 @ 0xcbf3a80] Failed to parse header of NALU (type 0): \"Invalid data found when processing input\". Skipping NALU.\n[h264 @ 0xcbf3a80] non-existing PPS 0 referenced\n[h264 @ 0xcbf3a80] decode_slice_header error\n"
+      },
+      "latency_ms": {
+        "min": 2,
+        "median": 3.0,
+        "p95": 3,
+        "max": 3
+      },
+      "perf": {
+        "frames": 90,
+        "encoded_bytes": 127539,
+        "wall_ms": 3011,
+        "effective_fps": 29.89,
+        "user_us": 1366142,
+        "sys_us": 34153,
+        "maxrss_kib": 3592,
+        "status_line": "unverified"
+      },
+      "memory": {
+        "phases": {
+          "before_alloc": {
+            "available_kib": 48856,
+            "cma_free_kib": 16112,
+            "memfree_kib": 49716
+          },
+          "capture_alloc": {
+            "available_kib": 46792,
+            "cma_free_kib": 16112,
+            "memfree_kib": 47652
+          },
+          "output_alloc": {
+            "available_kib": 42792,
+            "cma_free_kib": 16112,
+            "memfree_kib": 43652
+          },
+          "capture_streamon": {
+            "available_kib": 42756,
+            "cma_free_kib": 16112,
+            "memfree_kib": 43616
+          },
+          "output_streamon": {
+            "available_kib": 42756,
+            "cma_free_kib": 16112,
+            "memfree_kib": 43616
+          },
+          "first_frame": {
+            "available_kib": 42748,
+            "cma_free_kib": 16112,
+            "memfree_kib": 43608
+          },
+          "mid_run": {
+            "available_kib": 42776,
+            "cma_free_kib": 16112,
+            "memfree_kib": 43636
+          },
+          "last_frame": {
+            "available_kib": 42640,
+            "cma_free_kib": 16112,
+            "memfree_kib": 43500
+          },
+          "queues_freed": {
+            "available_kib": 48732,
+            "cma_free_kib": 16112,
+            "memfree_kib": 49592
+          },
+          "closed": {
+            "available_kib": 48732,
+            "cma_free_kib": 16112,
+            "memfree_kib": 49592
+          }
+        },
+        "peak": {
+          "min_available_kib": 42640,
+          "min_memfree_kib": 43500,
+          "min_cma_free_kib": 16112,
+          "cma_total_kib": 16384,
+          "peak_phase": "last_frame"
+        },
+        "peak_drop_available_kib": 6216,
+        "reclaim_delta_closed_minus_before_kib": -124
+      },
+      "irqs": {
+        "cedrus_delta": 90,
+        "iommu_delta": 0
+      }
+    },
+    "rgba_8f_partial_frame0_only": {
+      "tag": "rgba_8f",
+      "capture_bytes": 1411,
+      "capture_sha256": "ca1d6430665b516c9466893c6a4ba6e7a7dd7ae9fa70ef8332c3c3ab6417962e",
+      "metrics_sha256": "fad17bb00a1e67fe64b2d2e3f1066967b23b9bd1621d0a4a679ecc85968c1573",
+      "stride": 3200,
+      "raw_sizeimage": 1536000,
+      "capture_sizeimage": 1048576,
+      "nals": {
+        "cap0_intact": 1,
+        "cap1_intact": 0,
+        "forbidden_bits": 0
+      },
+      "decode": {
+        "frames": 1,
+        "dims": {
+          "w": 800,
+          "h": 480,
+          "format": 0
+        },
+        "err_detect": {
+          "opt_set_rc": 0,
+          "err_detect_flags": 8
+        },
+        "matched_patches": "8/8",
+        "worst_yuv": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "frame0_cols_yuv": [
+          [
+            81.0,
+            90.0,
+            241.0
+          ],
+          [
+            144.0,
+            54.0,
+            34.0
+          ],
+          [
+            40.0,
+            239.0,
+            109.0
+          ],
+          [
+            209.0,
+            16.0,
+            147.0
+          ],
+          [
+            169.0,
+            165.0,
+            17.0
+          ],
+          [
+            106.0,
+            201.0,
+            222.0
+          ],
+          [
+            234.0,
+            129.0,
+            128.0
+          ],
+          [
+            16.0,
+            129.0,
+            128.0
+          ]
+        ]
+      },
+      "negative_control": {
+        "rejected": true,
+        "frames_decoded": 0,
+        "err_codes": [
+          {
+            "stage": "send_packet",
+            "rc": -1094995529
+          }
+        ],
+        "stderr": "[h264 @ 0xcbf2740] Format h264 detected only with low score of 1, misdetection possible!\n[h264 @ 0xcbf3a80] log2_max_frame_num_minus4 out of range (0-12): 27\n[h264 @ 0xcbf3a80] non-existing PPS 0 referenced\n[extract_extradata @ 0x7dddf0000f40] Failed to parse header of NALU (type 0): \"Invalid data found when processing input\". Skipping NALU.\n[h264 @ 0xcbf3a80] Failed to parse header of NALU (type 0): \"Invalid data found when processing input\". Skipping NALU.\n[h264 @ 0xcbf3a80] non-existing PPS 0 referenced\n[h264 @ 0xcbf3a80] no frame!\n[h264 @ 0xcbf2740] Could not find codec parameters for stream 0 (Video: h264, none): unspecified size\nConsider increasing the value for the 'analyzeduration' (0) and 'probesize' (5000000) options\n[h264 @ 0xcbf3a80] Failed to parse header of NALU (type 0): \"Invalid data found when processing input\". Skipping NALU.\n[h264 @ 0xcbf3a80] non-existing PPS 0 referenced\n[h264 @ 0xcbf3a80] decode_slice_header error\n"
+      },
+      "latency_ms": {
+        "min": 3,
+        "median": 3,
+        "p95": 3,
+        "max": 3
+      },
+      "perf": {
+        "frames": 1,
+        "encoded_bytes": 1411,
+        "wall_ms": 2186,
+        "effective_fps": 0.46,
+        "user_us": 73276,
+        "sys_us": 27478,
+        "maxrss_kib": 5464,
+        "status_line": "failed"
+      },
+      "memory": {
+        "phases": {
+          "before_alloc": {
+            "available_kib": 48864,
+            "cma_free_kib": 16112,
+            "memfree_kib": 49724
+          },
+          "capture_alloc": {
+            "available_kib": 46800,
+            "cma_free_kib": 16112,
+            "memfree_kib": 47660
+          },
+          "output_alloc": {
+            "available_kib": 40916,
+            "cma_free_kib": 16112,
+            "memfree_kib": 41776
+          },
+          "capture_streamon": {
+            "available_kib": 40880,
+            "cma_free_kib": 16112,
+            "memfree_kib": 41740
+          },
+          "output_streamon": {
+            "available_kib": 40880,
+            "cma_free_kib": 16112,
+            "memfree_kib": 41740
+          },
+          "first_frame": {
+            "available_kib": 40872,
+            "cma_free_kib": 16112,
+            "memfree_kib": 41732
+          },
+          "queues_freed": {
+            "available_kib": 48840,
+            "cma_free_kib": 16112,
+            "memfree_kib": 49700
+          },
+          "closed": {
+            "available_kib": 48840,
+            "cma_free_kib": 16112,
+            "memfree_kib": 49700
+          }
+        },
+        "peak": {
+          "min_available_kib": 40872,
+          "min_memfree_kib": 41732,
+          "min_cma_free_kib": 16112,
+          "cma_total_kib": 16384,
+          "peak_phase": "first_frame"
+        },
+        "peak_drop_available_kib": 7992,
+        "reclaim_delta_closed_minus_before_kib": -24
+      },
+      "irqs": {
+        "cedrus_delta": 1,
+        "iommu_delta": 1
+      }
+    }
+  },
+  "trace_audits": {
+    "nv12_8f": {
+      "result": "trace-consistent",
+      "jobs": [
+        {
+          "job": 0,
+          "picture_index": 0,
+          "capture_index": 0,
+          "stride": 800,
+          "isp_stride_mbs": 50,
+          "avc_stride_div48_source": 2,
+          "avc_stride_div48_pixel_candidate": 2,
+          "avc_para1_vendor_initial_candidate": 1,
+          "raw_bytes": 576000,
+          "coded_bytes": 1048576,
+          "status": "complete",
+          "header_bits": 332,
+          "done_bits": 11216,
+          "errors": []
+        },
+        {
+          "job": 1,
+          "picture_index": 1,
+          "capture_index": 1,
+          "stride": 800,
+          "isp_stride_mbs": 50,
+          "avc_stride_div48_source": 2,
+          "avc_stride_div48_pixel_candidate": 2,
+          "avc_para1_vendor_initial_candidate": 1,
+          "raw_bytes": 576000,
+          "coded_bytes": 1048576,
+          "status": "complete",
+          "header_bits": 332,
+          "done_bits": 11352,
+          "errors": []
+        },
+        {
+          "job": 2,
+          "picture_index": 0,
+          "capture_index": 0,
+          "stride": 800,
+          "isp_stride_mbs": 50,
+          "avc_stride_div48_source": 2,
+          "avc_stride_div48_pixel_candidate": 2,
+          "avc_para1_vendor_initial_candidate": 1,
+          "raw_bytes": 576000,
+          "coded_bytes": 1048576,
+          "status": "complete",
+          "header_bits": 332,
+          "done_bits": 11248,
+          "errors": []
+        },
+        {
+          "job": 3,
+          "picture_index": 1,
+          "capture_index": 1,
+          "stride": 800,
+          "isp_stride_mbs": 50,
+          "avc_stride_div48_source": 2,
+          "avc_stride_div48_pixel_candidate": 2,
+          "avc_para1_vendor_initial_candidate": 1,
+          "raw_bytes": 576000,
+          "coded_bytes": 1048576,
+          "status": "complete",
+          "header_bits": 332,
+          "done_bits": 11432,
+          "errors": []
+        },
+        {
+          "job": 4,
+          "picture_index": 0,
+          "capture_index": 0,
+          "stride": 800,
+          "isp_stride_mbs": 50,
+          "avc_stride_div48_source": 2,
+          "avc_stride_div48_pixel_candidate": 2,
+          "avc_para1_vendor_initial_candidate": 1,
+          "raw_bytes": 576000,
+          "coded_bytes": 1048576,
+          "status": "complete",
+          "header_bits": 332,
+          "done_bits": 11280,
+          "errors": []
+        },
+        {
+          "job": 5,
+          "picture_index": 1,
+          "capture_index": 1,
+          "stride": 800,
+          "isp_stride_mbs": 50,
+          "avc_stride_div48_source": 2,
+          "avc_stride_div48_pixel_candidate": 2,
+          "avc_para1_vendor_initial_candidate": 1,
+          "raw_bytes": 576000,
+          "coded_bytes": 1048576,
+          "status": "complete",
+          "header_bits": 332,
+          "done_bits": 11368,
+          "errors": []
+        },
+        {
+          "job": 6,
+          "picture_index": 0,
+          "capture_index": 0,
+          "stride": 800,
+          "isp_stride_mbs": 50,
+          "avc_stride_div48_source": 2,
+          "avc_stride_div48_pixel_candidate": 2,
+          "avc_para1_vendor_initial_candidate": 1,
+          "raw_bytes": 576000,
+          "coded_bytes": 1048576,
+          "status": "complete",
+          "header_bits": 332,
+          "done_bits": 11240,
+          "errors": []
+        },
+        {
+          "job": 7,
+          "picture_index": 1,
+          "capture_index": 1,
+          "stride": 800,
+          "isp_stride_mbs": 50,
+          "avc_stride_div48_source": 2,
+          "avc_stride_div48_pixel_candidate": 2,
+          "avc_para1_vendor_initial_candidate": 1,
+          "raw_bytes": 576000,
+          "coded_bytes": 1048576,
+          "status": "complete",
+          "header_bits": 332,
+          "done_bits": 11568,
+          "errors": []
+        }
+      ],
+      "faults": [],
+      "errors": [],
+      "limitations": "Intended DMA extents only; no actual hardware readback, hidden allocations, DMA mapping lifetime proof or decoded-bitstream verification."
+    },
+    "rgba_8f": {
+      "result": "inconsistent",
+      "jobs": [
+        {
+          "job": 0,
+          "picture_index": 0,
+          "capture_index": 0,
+          "stride": 3200,
+          "isp_stride_mbs": 50,
+          "avc_stride_div48_source": 5,
+          "avc_stride_div48_pixel_candidate": 2,
+          "avc_para1_vendor_initial_candidate": 1,
+          "raw_bytes": 1536000,
+          "coded_bytes": 1048576,
+          "status": "complete",
+          "header_bits": 332,
+          "done_bits": 11288,
+          "errors": []
+        },
+        {
+          "job": 1,
+          "picture_index": 1,
+          "capture_index": 1,
+          "stride": 3200,
+          "isp_stride_mbs": 50,
+          "avc_stride_div48_source": 5,
+          "avc_stride_div48_pixel_candidate": 2,
+          "avc_para1_vendor_initial_candidate": 1,
+          "raw_bytes": 1536000,
+          "coded_bytes": 1048576,
+          "status": "incomplete",
+          "errors": [
+            "incomplete job trace; no successful completion"
+          ]
+        }
+      ],
+      "faults": [
+        {
+          "job": 1,
+          "address": "0x777000",
+          "master": 0,
+          "direction": "rd",
+          "known_ranges_containing": [],
+          "known_ranges_ending_at": [
+            "raw"
+          ]
+        }
+      ],
+      "errors": [
+        "job 1: incomplete job trace; no successful completion",
+        "trace and metrics frame counts/completion disagree",
+        "IOMMU rd fault (master 0)"
+      ],
+      "limitations": "Intended DMA extents only; no actual hardware readback, hidden allocations, DMA mapping lifetime proof or decoded-bitstream verification."
+    }
+  }
+}

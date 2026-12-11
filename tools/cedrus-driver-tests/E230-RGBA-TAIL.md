@@ -154,3 +154,17 @@ Use a fresh private temporary directory in actual operations. Seven
 ARM variants built successfully under
 ~/cedrus-835-compile/rgba-create-bufs-probes-889/; SHA256SUMS there.
 Host compile and plans pass, live CREATE_BUFS behavior unverified.
+
+## Missing RGBA 90-frame kernel log (#966)
+
+The dmesg capture for the RGBA 90-frame run was not recovered. The
+committed `dmesg_rgba_90f.txt` was 0 bytes, which matches the empty-input
+SHA256 (e3b0c442...b855). Its checksum therefore passed without proving that
+a kernel log existed. A bounded read-only search of the Orch worktree
+state for a non-empty dmesg file, and for RGBA or 90f artifacts with a
+dmesg name, found none. The file is removed from `SHA256SUMS` and from the
+evidence directory. The other captures and `verified-90f.json` are
+unchanged. This does not change the decode, latency, or memory results
+above. It does mean the kernel log cannot confirm the IRQ and allocation
+behavior for that run beyond `irq_rgba_90f_before.txt` and
+`irq_rgba_90f_after.txt`.

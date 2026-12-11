@@ -1,0 +1,33 @@
+driver=cedrus card=cedrus-enc
+S_FMT type=2 width=800 height=480 fourcc=34324241 stride=3200 size=1536000
+S_FMT type=1 width=800 height=480 fourcc=34363248 stride=0 size=1048576
+stride=3200 raw_sizeimage=1536000 capture_sizeimage=1048576
+queue=2 capabilities=0x1f mmap=1 userptr=1 dmabuf=1
+queue=1 capabilities=0x17 mmap=1 userptr=1 dmabuf=1
+control=0x9909cc value=1
+control=0x9909cb value=1
+control=0x990b84 value=1
+params=800x480 qp=26 chroma=4 rate=1/30
+headers=00000001674d401f96540641e908000003000800000301e4200000000168ce3112
+mem phase=before_alloc available_kib=48772 cma_free_kib=16112 memfree_kib=49640
+allocated type=1 count=2 minimum=1048576
+querybuf type=1 index=0 length=1048576
+querybuf type=1 index=1 length=1048576
+mem phase=capture_alloc available_kib=46708 cma_free_kib=16112 memfree_kib=47576
+rgba backing logical=1536000 requested=1536000 tail_request=0 mapped_slack=0
+allocated type=2 count=2 minimum=1536000
+querybuf type=2 index=0 length=1536000
+querybuf type=2 index=1 length=1536000
+mem phase=output_alloc available_kib=40824 cma_free_kib=16112 memfree_kib=41692
+export queue=2 success
+export queue=1 success
+mem phase=capture_streamon available_kib=40788 cma_free_kib=16112 memfree_kib=41656
+setup_ms=15
+mem phase=output_streamon available_kib=40788 cma_free_kib=16112 memfree_kib=41656
+frame=0 latency_ms=3 bytes=1411 flags=0x4009 capture_index=0
+mem phase=first_frame available_kib=40844 cma_free_kib=16112 memfree_kib=41712
+bad dequeued buffer: Protocol error
+mem phase=queues_freed available_kib=48812 cma_free_kib=16112 memfree_kib=49680
+mem phase=closed available_kib=48812 cma_free_kib=16112 memfree_kib=49680
+mem_peak min_available_kib=40788 min_memfree_kib=41656 min_cma_free_kib=16112 cma_total_kib=16384 peak_phase=capture_streamon
+frames=1 encoded_bytes=1411 wall_ms=2187 user_us=82887 sys_us=18419 maxrss_kib=5464 status=failed

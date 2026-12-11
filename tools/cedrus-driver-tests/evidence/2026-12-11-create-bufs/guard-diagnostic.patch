@@ -1,0 +1,85 @@
+--- a/arch/arm/mm/dma-mapping.c
++++ b/arch/arm/mm/dma-mapping.c
+@@ -765,7 +765,15 @@
+ 	if (order > CONFIG_ARM_DMA_IOMMU_ALIGNMENT)
+ 		order = CONFIG_ARM_DMA_IOMMU_ALIGNMENT;
+ 
+-	count = PAGE_ALIGN(size) >> PAGE_SHIFT;
++	/* Diagnostic RAM-only build: reserve an unmapped trailing IOVA
++	 * page, but never enlarge the physical mapping or its alignment.
++	 * All three callers pass page-aligned mapping sizes.
++	 */
++	if (!size || !IS_ALIGNED(size, PAGE_SIZE))
++		return DMA_MAPPING_ERROR;
++	count = (size >> PAGE_SHIFT) + 1;
++	if (count > mapping->bits)
++		return DMA_MAPPING_ERROR;
+ 	align = (1 << order) - 1;
+ 
+ 	spin_lock_irqsave(&mapping->lock, flags);
+@@ -828,16 +836,12 @@
+ 
+ 	start = (addr - bitmap_base) >>	PAGE_SHIFT;
+ 
+-	if (addr + size > bitmap_base + mapping_size) {
+-		/*
+-		 * The address range to be freed reaches into the iova
+-		 * range of the next bitmap. This should not happen as
+-		 * we don't allow this in __alloc_iova (at the
+-		 * moment).
+-		 */
+-		BUG();
+-	} else
+-		count = size >> PAGE_SHIFT;
++	/* Release the reserved guard along with the mapped range.
++	 * The mapping itself has already been unmapped by the caller.
++	 */
++	BUG_ON(!IS_ALIGNED(size, PAGE_SIZE));
++	count = (size >> PAGE_SHIFT) + 1;
++	BUG_ON(start >= mapping->bits || count > mapping->bits - start);
+ 
+ 	spin_lock_irqsave(&mapping->lock, flags);
+ 	bitmap_clear(mapping->bitmaps[bitmap_index], start, count);
+--- a/drivers/staging/media/sunxi/cedrus/cedrus_enc_h264_v2.c
++++ b/drivers/staging/media/sunxi/cedrus/cedrus_enc_h264_v2.c
+@@ -9,6 +9,8 @@
+ #include <linux/align.h>
+ #include <linux/of.h>
+ #include <linux/dma-mapping.h>
++#include <linux/iommu.h>
++#include <linux/overflow.h>
+ #include <linux/limits.h>
+ #include <linux/string.h>
+ #include <linux/sizes.h>
+@@ -1386,9 +1388,30 @@
+ 	cedrus_job_buffer_coded_dma(cedrus_ctx, &addr, &size);
+ 
+ 	if (cedrus_enc_h264_is_e230(dev)) {
+-		dma_addr_t luma, chroma;
++		dma_addr_t luma, chroma, guard;
++		struct iommu_domain *domain = iommu_get_domain_for_dev(dev->dev);
++		size_t length = vb2_plane_size(&cedrus_ctx->job.buffer_picture->vb2_buf, 0);
++		size_t backing = PAGE_ALIGN(length);
++		phys_addr_t first, last, beyond;
+ 
+ 		cedrus_job_buffer_picture_dma(cedrus_ctx, &luma, &chroma);
++		/* Verify the actual hardware page table, not merely a gap
++		 * inferred from the allocator bitmap. This diagnostic build
++		 * is for page-aligned MMAP buffers only.
++		 */
++		if (!domain || !backing || backing < length ||
++		    !IS_ALIGNED(luma, PAGE_SIZE) ||
++		    check_add_overflow(luma, (dma_addr_t)backing, &guard))
++			return -EINVAL;
++		first = iommu_iova_to_phys(domain, luma);
++		last = iommu_iova_to_phys(domain, guard - PAGE_SIZE);
++		beyond = iommu_iova_to_phys(domain, guard);
++		dev_dbg(dev->dev,
++			"e230 guard pic=%u y=%pad backing=%zu guard=%pad first=%pa last=%pa beyond=%pa\n",
++			cedrus_ctx->job.buffer_picture->vb2_buf.index,
++			&luma, backing, &guard, &first, &last, &beyond);
++		if (!first || !last || beyond)
++			return -EINVAL;
+ 		dev_dbg(dev->dev,
+ 			"e230 dma pic=%u cap=%u coded=%pad size=%u y=%pad c=%pad stride=%u height=%u\n",
+ 			cedrus_ctx->job.buffer_picture->vb2_buf.index,

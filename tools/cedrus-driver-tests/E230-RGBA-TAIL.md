@@ -258,3 +258,62 @@ separate finding and must stop the experiment for investigation.
 Use the same bounded S3 recovery. Do not use a successful allocation
 as proof of a subpage read bound, or generalize to DMA-BUF/USERPTR
 before testing their separate import/mapping paths.
+
+## Live guard matrix: candidate #7
+
+Boot op-11163-v5v636 verified exact RAM readback and zero_nand=1.
+The complete raw evidence is in evidence/2026-12-11-guard-iova.
+The temporary USB network address disappeared during p2 retrieval;
+the completed capture and trace were recovered over serial without
+rerunning the encoder (op-11186-a8as5s). BusyBox od was absent, so
+hexdump was used. Remaining cases used serial (op-11187-cqpf9e).
+Recovery op-11188-ct28e0 verified installed Stage-N1; no NAND writes.
+
+| RGBA geometry | Stride | Mapped tail | Decoded | IOMMU faults |
+|---|---:|---:|---:|---:|
+| 320x240 | 1280 | 0 | 8/8 | 0 |
+| 320x240 | 1280 | 4096 | 8/8 | 0 |
+| 800x464 | 3264 | 1024 | 8/8 | 0 |
+| 800x480 | 3264 | 2048 | 8/8 | 0 |
+| 800x496 | 3264 | 3072 | 8/8 | 0 |
+| 800x480 | 3200 | 4096 | 8/8 | 0 |
+| 800x480 | 3200 | 0 | 0/8 | 1 |
+
+NV12 control and recovery each 8/8, zero faults. All 65 attempted
+jobs verified first/last backing pages mapped and the following page
+unmapped. The zero-tail 800x480 case failed on frame zero at
+0x577000 (0x400000 + 1536000), master 0 read. Its zero-byte
+capture is intentional evidence of no completed frame, unlike the
+missing 90-frame kernel log discussed above. The 320x240 zero-tail
+case succeeded with both input guards verified. Independent decoder
+op-11189-ez5rr8 verified 64 frames, 512 color patches and identical
+bitstreams to each successful baseline counterpart. Report SHA256
+c4c7d23f27a0160464f21a0b96504e4aedb9dd7f47070aa6d73f5a4dbd59a018.
+This proves geometry dependence under tested conditions, not a
+universal padding length or safe imported-buffer rule.
+
+## Next guarded experiment: distinguish width and stride
+
+A plausible hypothesis is that the ISP fetches beyond an active
+row whose width is not a multiple of 64 pixels. The existing
+320-pixel success and 800-pixel fault are consistent with this,
+but do not prove it. Keep all allocations page-exact, height 480,
+and vary width and stride separately:
+
+| Width | Stride (bytes) | Row slack | Logical backing | Tail slack |
+|---:|---:|---:|---:|---:|
+| 768 | 3072 | 0 | 1474560 | 0 |
+| 768 | 3200 | 128 | 1536000 | 0 |
+| 800 | 3200 | 0 | 1536000 | 0 (known fault) |
+| 800 | 3328 | 128 | 1597440 | 0 |
+| 832 | 3328 | 0 | 1597440 | 0 |
+
+If the 800-wide padded-stride case succeeds, unlike the same
+width with tight stride, row alignment rather than unconditional
+tail padding becomes a stronger explanation. Compare the other
+same-stride pairs and inspect programmed ISP width/stride units.
+A separate 800/816-width pair at height 512 and stride 3264
+(1671168 bytes, zero page slack) tests 64-byte row slack versus
+tight rows. Use candidate #7, repeat existing controls, verify
+guard records and strict decode, restore Stage-N1 after the run.
+These are diagnostic probes, not a production format contract.

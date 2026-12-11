@@ -1,0 +1,40 @@
+driver=cedrus card=cedrus-enc
+S_FMT type=2 width=800 height=480 fourcc=3231564e stride=800 size=576000
+S_FMT type=1 width=800 height=480 fourcc=34363248 stride=0 size=1048576
+stride=800 raw_sizeimage=576000 capture_sizeimage=1048576
+queue=2 capabilities=0x1f mmap=1 userptr=1 dmabuf=1
+queue=1 capabilities=0x17 mmap=1 userptr=1 dmabuf=1
+control=0x9909cc value=1
+control=0x9909cb value=1
+control=0x990b84 value=1
+params=800x480 qp=26 chroma=4 rate=1/30
+headers=00000001674d401f96540641e908000003000800000301e4200000000168ce3112
+mem phase=before_alloc available_kib=48784 cma_free_kib=16112 memfree_kib=49652
+allocated type=1 count=2 minimum=1048576
+querybuf type=1 index=0 length=1048576
+querybuf type=1 index=1 length=1048576
+mem phase=capture_alloc available_kib=46724 cma_free_kib=16112 memfree_kib=47592
+allocated type=2 count=2 minimum=576000
+querybuf type=2 index=0 length=576000
+querybuf type=2 index=1 length=576000
+mem phase=output_alloc available_kib=42724 cma_free_kib=16112 memfree_kib=43592
+export queue=2 success
+export queue=1 success
+mem phase=capture_streamon available_kib=42688 cma_free_kib=16112 memfree_kib=43556
+setup_ms=12
+mem phase=output_streamon available_kib=42688 cma_free_kib=16112 memfree_kib=43556
+frame=0 latency_ms=4 bytes=1402 flags=0x4009 capture_index=0
+mem phase=first_frame available_kib=42680 cma_free_kib=16112 memfree_kib=43548
+frame=1 latency_ms=3 bytes=1419 flags=0x4009 capture_index=1
+frame=2 latency_ms=3 bytes=1406 flags=0x4009 capture_index=0
+frame=3 latency_ms=3 bytes=1429 flags=0x4009 capture_index=1
+frame=4 latency_ms=3 bytes=1410 flags=0x4009 capture_index=0
+mem phase=mid_run available_kib=42676 cma_free_kib=16112 memfree_kib=43544
+frame=5 latency_ms=3 bytes=1421 flags=0x4009 capture_index=1
+frame=6 latency_ms=3 bytes=1405 flags=0x4009 capture_index=0
+frame=7 latency_ms=3 bytes=1446 flags=0x4009 capture_index=1
+mem phase=last_frame available_kib=42672 cma_free_kib=16112 memfree_kib=43540
+mem phase=queues_freed available_kib=48764 cma_free_kib=16112 memfree_kib=49632
+mem phase=closed available_kib=48764 cma_free_kib=16112 memfree_kib=49632
+mem_peak min_available_kib=42672 min_memfree_kib=43540 min_cma_free_kib=16112 cma_total_kib=16384 peak_phase=frame_5
+frames=8 encoded_bytes=11338 wall_ms=268 user_us=121867 sys_us=22157 maxrss_kib=3592 status=unverified

@@ -373,16 +373,43 @@ class RealFitExtentTests(unittest.TestCase):
         self.assertEqual(report['external_payloads'], 1)
 
     def test_absolute_position_matches_relative_offset(self):
-        relative = self.verify(fixtures.fixture(external=True))['measured']
-        absolute = self.verify(fixtures.fixture(external=True, data_position=True))['measured']
-        self.assertEqual(relative['payloads'], absolute['payloads'])
+        # 'data-position' is two bytes longer than 'data-offset', so the
+        # absolute variant's FDT totalsize is two bytes larger and the two
+        # totals straddle a 4-byte boundary (443 -> 445, aligned 444 -> 448).
+        # The variants are therefore not byte-identical and their payload
+        # offsets are not expected to be equal; each must start at
+        # align4(its own FDT totalsize) with the same identity and size.
+        relative_data = fixtures.fixture(external=True)
+        absolute_data = fixtures.fixture(external=True, data_position=True)
+        relative = self.verify(relative_data)['measured']
+        absolute = self.verify(absolute_data)['measured']
+        for data, measured in ((relative_data, relative), (absolute_data, absolute)):
+            fdt_bytes = struct.unpack_from('>I', data, 4)[0]
+            self.assertEqual(measured['fdt_bytes'], fdt_bytes)
+            self.assertEqual(measured['payloads'],
+                             [{'identity': 'kernel-1', 'offset': align4(fdt_bytes),
+                               'size': PAYLOAD_BYTES, 'external': True}])
+        self.assertEqual(relative['payloads'][0]['identity'],
+                         absolute['payloads'][0]['identity'])
+        self.assertEqual(relative['payloads'][0]['size'],
+                         absolute['payloads'][0]['size'])
 
     def test_embedded_fit_extent_is_fdt_only(self):
         data = fixtures.fixture()
-        report = self.verify(data)
+        fdt_bytes = struct.unpack_from('>I', data, 4)[0]
+        # The synthetic FDT is 435 B, so its aligned extent is 436 B: the
+        # unpadded file is shorter than the aligned extent and must be
+        # rejected as truncated. Pad the synthetic input to that aligned
+        # extent; the measured extent is then still FDT-only.
+        with self.assertRaisesRegex(LayoutError, 'truncated FIT'):
+            self.verify(data)
+        padded = data + b'\x00' * (-len(data) % 4)
+        report = self.verify(padded)
         self.assertEqual(report['embedded_payloads'], 1)
         self.assertEqual(report['external_payloads'], 0)
-        self.assertEqual(report['measured']['aligned_extent_bytes'], len(data))
+        self.assertEqual(report['measured']['fdt_bytes'], fdt_bytes)
+        self.assertEqual(report['measured']['aligned_extent_bytes'], align4(fdt_bytes))
+        self.assertEqual(report['measured']['aligned_extent_bytes'], len(padded))
 
     def test_truncated_external_data_rejected_even_if_slot_and_read_are_large(self):
         data = fixtures.fixture(external=True)

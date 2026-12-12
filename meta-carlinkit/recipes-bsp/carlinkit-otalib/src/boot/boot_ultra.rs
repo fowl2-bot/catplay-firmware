@@ -7,12 +7,15 @@ use crate::{
         boot_persist::{
             PersistBacking, PersistOutcome, mount_persist_overlays, mount_persist_with_fallback,
         },
-        boot_platform::{Boot, BootPlatform, BootTarget},
+        boot_platform::{
+            Boot, BootPlatform, BootTarget, RecoveryEvidence, decide_receiver_admission,
+            decide_recovery_admission,
+        },
         boot_radio::BootRadio,
         catplay::{CatPlay, CatplayConfig},
         hostapd::{Hostapd, HostapdConfigParams, P2P_ULTRA, match_hostapd_template},
         persist_config::PersistConfig,
-        recovery_gadget::RecoveryGadget,
+        recovery_gadget::{RecoveryGadget, RecoveryStartOutcome, SystemRecoveryUsbActions},
         sysctl::apply_sysctl,
     },
     dmesg,
@@ -26,14 +29,17 @@ use heapless::format;
 pub struct BootUltra(());
 
 impl BootUltra {
-    fn start_recovery_if_configured(boot: &Boot<'_>) -> bool {
-        if let Some((udc, role_switch)) = boot.recovery_io() {
-            RecoveryGadget::start_best_effort(udc, role_switch);
-            true
-        } else {
-            dmesg!("[boot] USB recovery deferred: board UDC/role-switch not verified");
-            false
+    fn start_recovery_if_admitted(
+        boot: &Boot<'_>,
+        persist_backing: PersistBacking,
+        recovery_evidence: RecoveryEvidence,
+    ) -> RecoveryStartOutcome {
+        let admission = decide_recovery_admission(boot, persist_backing, recovery_evidence);
+        let outcome = RecoveryGadget::start_with_admission(admission, &SystemRecoveryUsbActions);
+        if matches!(outcome, RecoveryStartOutcome::Skipped(_)) {
+            dmesg!("[boot] USB recovery not started; diagnostic USB retained");
         }
+        outcome
     }
 
     pub fn boot_early() {
@@ -217,37 +223,59 @@ impl BootUltra {
             return;
         }
 
-        let mut recovery_gadget_started = false;
+        // No independent recovery-proof mechanism exists in this build.
+        // The pure admission decision uses this explicit evidence value so
+        // Yunlian cannot be handed off by a copied complete reference tuple.
+        let recovery_evidence = RecoveryEvidence::Unproven;
+        let receiver_admission = decide_receiver_admission(&boot, persist_backing, recovery_evidence);
+
+        let mut recovery_outcome = RecoveryStartOutcome::Skipped(
+            crate::boot::boot_platform::RecoveryDenial::RecoveryIoIncomplete,
+        );
+        let mut recovery_attempted = false;
         let g_iphone_params = if target == BootTarget::CatPlay {
-            boot.carplay_io().map(|(udc, _, _)| {
-                match boot.main_rs_name {
-                    Some(rs_name) => format!(256; "udc_name={} device_name=default rs_name={}", udc, rs_name),
-                    None => format!(256; "udc_name={} device_name=default", udc),
-                }.expect("g_iphone args too long")
-            })
+            match receiver_admission {
+                crate::boot::boot_platform::ReceiverAdmission::Allowed { udc, .. } => Some(
+                    match boot.main_rs_name {
+                        Some(rs_name) => {
+                            format!(256; "udc_name={} device_name=default rs_name={}", udc, rs_name)
+                        }
+                        None => format!(256; "udc_name={} device_name=default", udc),
+                    }
+                    .expect("g_iphone args too long"),
+                ),
+                crate::boot::boot_platform::ReceiverAdmission::Denied(_) => None,
+            }
         } else {
             None
         };
 
-        if target == BootTarget::CatPlay && boot.carplay_io().is_none() {
-            dmesg!("[boot] CatPlay disabled: USB UDC or MFi signer bus/address is unverified");
-        }
-
-        if target == BootTarget::CatPlay && boot.carplay_io().is_some() {
-            dmesg!("[boot] Loading g_iphone");
-            if g_iphone_start_delay == 0 {
-                if let Some(params) = g_iphone_params.as_ref() {
-                    let _ = SystemUtil::modprobe_with_params("g_iphone", params);
+        if target == BootTarget::CatPlay {
+            match receiver_admission {
+                crate::boot::boot_platform::ReceiverAdmission::Denied(reason) => {
+                    dmesg!(
+                        "[boot] CatPlay disabled: board-scoped admission denied ({reason:?}); diagnostic USB retained"
+                    );
                 }
-                dmesg!("[boot] Loading g_iphone done");
-            } else {
-                dmesg!(
-                    "[boot] g_iphone load and CatPlay start deferred by {g_iphone_start_delay}s"
-                );
+                crate::boot::boot_platform::ReceiverAdmission::Allowed { .. } => {
+                    dmesg!("[boot] Loading g_iphone");
+                    if g_iphone_start_delay == 0 {
+                        if let Some(params) = g_iphone_params.as_ref() {
+                            let _ = SystemUtil::modprobe_with_params("g_iphone", params);
+                        }
+                        dmesg!("[boot] Loading g_iphone done");
+                    } else {
+                        dmesg!(
+                            "[boot] g_iphone load and CatPlay start deferred by {g_iphone_start_delay}s"
+                        );
+                    }
+                }
             }
         } else if target == BootTarget::Recovery {
             dmesg!("[boot] Starting USB recovery gadget");
-            recovery_gadget_started = Self::start_recovery_if_configured(&boot);
+            recovery_outcome =
+                Self::start_recovery_if_admitted(&boot, persist_backing, recovery_evidence);
+            recovery_attempted = true;
         }
 
         let persist_outcome = PersistOutcome {
@@ -267,7 +295,8 @@ impl BootUltra {
         }
 
         if target == BootTarget::CatPlay
-            && let Some((udc, mfi_bus, mfi_dev_addr)) = boot.carplay_io()
+            && let crate::boot::boot_platform::ReceiverAdmission::Allowed { udc, mfi_bus, mfi_dev_addr } =
+                receiver_admission
         {
             if persist_config.log_persist {
                 if SystemUtil::run_shell("cat /proc/kmsg >> /persist/dmesg.log 2>&1 &").is_err() {
@@ -399,14 +428,16 @@ impl BootUltra {
             }
             false => {
                 dmesg!("[boot] Failed radio start; starting USB recovery gadget");
-                if !recovery_gadget_started {
-                    Self::start_recovery_if_configured(&boot);
+                if !recovery_attempted {
+                    recovery_outcome =
+                        Self::start_recovery_if_admitted(&boot, persist_backing, recovery_evidence);
+                    recovery_attempted = true;
                 }
             }
         }
 
         if radio_started
-            && !recovery_gadget_started
+            && !recovery_attempted
             && let Some(_fork_guard) = SystemUtil::fork_guard()
         {
             SystemUtil::sleep(Duration::from_millis(10000));
@@ -417,11 +448,14 @@ impl BootUltra {
             });
             if test.is_err() {
                 dmesg!("[boot] Hostapd has crashed post-start! Starting recovery...");
-                Self::start_recovery_if_configured(&boot);
+                recovery_outcome =
+                    Self::start_recovery_if_admitted(&boot, persist_backing, recovery_evidence);
+                recovery_attempted = true;
             } else {
                 dmesg!("[boot] Hostapd seems stable, no need to start recovery")
             }
         }
+        let _ = (recovery_outcome, recovery_attempted);
     }
 
     pub fn boot_late() {

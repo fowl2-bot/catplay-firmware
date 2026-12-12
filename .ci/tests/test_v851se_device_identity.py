@@ -111,6 +111,31 @@ fi''', 'dbus-uuidgen': "tr -d '-' < /proc/sys/kernel/random/uuid"}.items():
         self.run_identity('check-ssh',False)
         self.assertEqual(self.key.read_bytes(),before)
 
+    def test_persist_backing_must_be_one_real_writable_volume(self):
+        self.enroll()
+        before = self.key.read_bytes()
+        # A symlink to the real directory is not a persistent mount.
+        real = self.root/'persist-real'
+        self.p.rename(real)
+        self.p.symlink_to(real)
+        self.run_identity('check-ssh', False)
+        self.run_identity('check-dbus', False)
+        self.p.unlink(); real.rename(self.p)
+        self.run_identity('check-ssh')
+        # A backup partition is not the persist partition.
+        (self.root/'proc/mtd').write_text('mtd6: 01000000 00020000 "persist-backup"\n')
+        self.run_identity('check-ssh', False)
+        self.run_identity('check-dbus', False)
+        (self.root/'proc/mtd').write_text('mtd6: 01000000 00020000 "persist"\n')
+        # The right MTD with the wrong UBI volume is not the persist backing.
+        self.mount('ubifs', '/dev/ubi2_1')
+        self.run_identity('check-ssh', False)
+        self.run_identity('check-dbus', False)
+        self.mount('ubifs', '/dev/ubi2_0')
+        self.run_identity('check-ssh')
+        self.run_identity('check-dbus')
+        self.assertEqual(self.key.read_bytes(), before)
+
     def test_unsafe_store_or_partial_enrollment(self):
         self.store.mkdir(mode=0o755)
         self.run_identity('enroll',False)

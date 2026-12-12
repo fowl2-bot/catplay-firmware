@@ -1804,6 +1804,25 @@ mod tests {
     }
 
     #[test]
+    fn yunlian_admission_blocks_every_disruptive_action_without_claiming_recovery() {
+        let preconditions = ActionPreconditions::for_platform(&BootPlatform::V851SeYunlian);
+        assert!(!preconditions.phone_session_controllable);
+        assert!(!preconditions.udc_controller_verified);
+        assert!(!preconditions.service_supervisor_verified);
+        assert!(!preconditions.recovery_verified);
+
+        let mut ctrl = QuickActionsController::new(preconditions);
+        for action in QuickActionId::ALL {
+            ctrl.enable_handler(action, true);
+        }
+        for action in QuickActionId::ALL {
+            assert!(!ctrl.is_enabled(action), "{action:?} must stay disabled");
+            assert!(!ctrl.is_advertised(action, 0), "{action:?} must not be advertised");
+        }
+        assert_eq!(ctrl.available_json(0).unwrap(), br#"{"schema_version":1,"available":[]}"#);
+    }
+
+    #[test]
     fn quick_actions_enforce_preconditions_same_origin_json_confirm_and_rate_limits() {
         // Yunlian experimental board defaults all preconditions to false.
         let yunlian = ActionPreconditions::for_platform(&BootPlatform::V851SeYunlian);

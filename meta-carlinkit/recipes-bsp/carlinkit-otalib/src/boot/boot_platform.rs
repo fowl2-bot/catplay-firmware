@@ -408,6 +408,119 @@ mod yunlian_identification_tests {
 }
 
 #[cfg(test)]
+mod yunlian_startup_admission_tests {
+    use super::*;
+
+    fn boot(
+        platform: BootPlatform,
+        main_udc: Option<&'static str>,
+        main_role_switch: Option<&'static str>,
+        mfi_bus: Option<&'static str>,
+        mfi_dev_addr: Option<&'static str>,
+    ) -> Boot<'static> {
+        Boot {
+            target: BootTarget::CatPlay,
+            main_udc,
+            main_rs_name: None,
+            main_role_switch,
+            extra_udc: None,
+            readahead: Vec::new(),
+            mfi_bus,
+            mfi_dev_addr,
+            sysctls: &[],
+            platform,
+            p2p_allow: false,
+            p2p_whitelist: &[],
+            p2p_without_hostapd: false,
+            p2p_catplay: false,
+        }
+    }
+
+    #[test]
+    fn yunlian_profile_clears_every_endpoint_inherited_from_the_reference_board() {
+        // boot_params_v851se_yunlian() starts from boot_params_v851(), which is
+        // a complete reference profile. Every endpoint field must be cleared
+        // explicitly or receiver/recovery admission silently reopens.
+        let reference = BootPlatform::boot_params_v851();
+        assert!(reference.carplay_io().is_some());
+        assert!(reference.recovery_io().is_some());
+
+        let profile = BootPlatform::boot_params_v851se_yunlian();
+        assert_eq!(profile.platform, BootPlatform::V851SeYunlian);
+        for (field, value) in [
+            ("main_udc", profile.main_udc),
+            ("main_rs_name", profile.main_rs_name),
+            ("main_role_switch", profile.main_role_switch),
+            ("mfi_bus", profile.mfi_bus),
+            ("mfi_dev_addr", profile.mfi_dev_addr),
+        ] {
+            assert_eq!(value, None, "{field} must not be inherited from the V851 reference profile");
+        }
+        assert!(profile.carplay_io().is_none(), "receiver must stay disabled");
+        assert!(profile.recovery_io().is_none(), "unverified recovery must not start");
+        assert!(!profile.spawn_legacy_debug_telnet());
+    }
+
+    #[test]
+    fn receiver_requires_complete_udc_and_mfi_triplet() {
+        let complete = boot(
+            BootPlatform::V851SeYunlian,
+            Some("musb-hdrc.2.auto"),
+            Some("4100000.usb"),
+            Some("0"),
+            Some("0x10"),
+        );
+        assert_eq!(complete.carplay_io(), Some(("musb-hdrc.2.auto", "0", "0x10")));
+
+        for (udc, bus, addr) in [
+            (None, Some("0"), Some("0x10")),
+            (Some("musb-hdrc.2.auto"), None, Some("0x10")),
+            (Some("musb-hdrc.2.auto"), Some("0"), None),
+        ] {
+            let incomplete = boot(BootPlatform::V851SeYunlian, udc, Some("4100000.usb"), bus, addr);
+            assert_eq!(
+                incomplete.carplay_io(),
+                None,
+                "partial receiver endpoint set must not be ready: {udc:?} {bus:?} {addr:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn unverified_recovery_requires_both_udc_and_role_switch() {
+        for (udc, role) in [
+            (None, Some("4100000.usb")),
+            (Some("musb-hdrc.2.auto"), None),
+            (None, None),
+        ] {
+            let incomplete = boot(BootPlatform::V851SeYunlian, udc, role, None, None);
+            assert_eq!(
+                incomplete.recovery_io(),
+                None,
+                "recovery must not be ready without both endpoints: {udc:?} {role:?}"
+            );
+        }
+
+        let complete = boot(
+            BootPlatform::V851SeYunlian,
+            Some("musb-hdrc.2.auto"),
+            Some("4100000.usb"),
+            None,
+            None,
+        );
+        assert_eq!(complete.recovery_io(), Some(("musb-hdrc.2.auto", "4100000.usb")));
+        assert!(complete.carplay_io().is_none(), "recovery endpoints are not receiver endpoints");
+    }
+
+    #[test]
+    fn signer_presence_without_usb_controller_does_not_enable_receiver() {
+        let signer_only = boot(BootPlatform::V851SeYunlian, None, None, Some("0"), Some("0x10"));
+        assert_eq!(signer_only.carplay_io(), None);
+        assert_eq!(signer_only.recovery_io(), None);
+    }
+}
+
+#[cfg(test)]
 mod v851se_profile_tests {
     use super::*;
 

@@ -168,3 +168,152 @@ unchanged. This does not change the decode, latency, or memory results
 above. It does mean the kernel log cannot confirm the IRQ and allocation
 behavior for that run beyond `irq_rgba_90f_before.txt` and
 `irq_rgba_90f_after.txt`.
+
+## Baseline CREATE_BUFS matrix: live results (2026-12-11)
+
+Exact #5 FIT, no driver change. Full byte-exact artifacts in
+[evidence/2026-12-11-create-bufs](evidence/2026-12-11-create-bufs/),
+SHA256SUMS; all capture/metrics hashes independently matched the
+strict decoder report. Kernel boot op-11135-akrxk7, first two probes
+op-11136-98cwjq, remaining probes op-11137-r2ad44. The first operation
+stopped safely before uploading p2 because of a transcribed SHA
+typo; corrected against the original build manifest, no replay.
+Strict decode op-11139-0w4tqk, recovery op-11138-8956wz.
+Stage-N1 restored; no NAND writes.
+
+| Case | Geometry | Stride | Mapped slack | Valid decoded frames | IOMMU IRQ delta |
+|---|---|---:|---:|---:|---:|
+| p0 | 800x480 | 3200 | 4096 | 8/8 | 0 |
+| p1 | 800x480 | 3264 | 2048 | 8/8 | 0 |
+| p2 | 800x496 | 3264 | 3072 | 8/8 | 0 |
+| p3 | 800x464 | 3264 | 1024 | 8/8 | 0 |
+| p4 | 320x240 | 1280 | 4096 | 8/8 | 0 |
+| p5 | 320x240 | 1280 | 0 | 8/8 | 0 |
+| p6 | 800x480 | 3200 | 0 | 1/8 | 1 |
+| p6r | 800x480 NV12 | 800 | normal | 8/8 | 0 |
+
+57/57 captured frames independently decoded, 456/456 colour patches,
+maximum average Y/U/V error [1,2,2]. p0 and p1 byte-identical;
+p4 and p5 byte-identical. p6's second slot read fault precisely at
+0x777000 (0x600000 + 1536000), followed by successful NV12 recovery.
+p5 raw input bases 0x200000 and 0x300000; logical ends 0x24b000
+and 0x34b000. Trace-derived intervals are insufficient to establish
+actual unmapped PTEs. A zero-slack success does not demonstrate the
+absence of an overread. The smallest successful mapped slack at
+800-wide geometry was 1024 bytes, not a universal read bound.
+
+## Candidate #7: guard-page diagnostic, NOT a production patch
+
+An existing generic Linux IOMMU DMA guard-page RFC (October 2025)
+does not cover this active ARM32 legacy allocator. For this controlled
+bench only, restore the exact #5 cedrus_enc.c (remove the #6
+sizeimage experiment) and apply guard-diagnostic.patch, archived in
+the matrix evidence directory. This patch:
+* Reserves one additional IOVA page in the legacy ARM bitmap
+  allocator; all existing map calls retain their original aligned
+  length and address alignment. Free paths clear the same extra bit
+  after unmapping, including failed allocations' unwind paths.
+* In the E230 picture job configuration, checks the real IOMMU
+  domain's first and last backing-page translations and the
+  translation of the immediately following page. Rejects the job
+  if the page boundary is not verified. Emits e230 guard records
+  with the exact picture index, IOVA, backing length and translations.
+  This requires page-aligned MMAP allocations on this bench; no
+  imported-buffer safety or general domain support is implied.
+* Does not map the guard, allocate a physical tail page, change
+  image geometry, or alter the normal IOVA alignment. The guard
+  consumes address space; page-table or bitmap metadata overhead
+  can vary. It changes the legacy allocator globally in this
+  diagnostic image, so do not ship it or apply it to the recipe.
+
+Baseline allocator SHA256
+8babb6d21a5fec2a856477d8527a1149f6e2708687c5d0570a90b1cc834c4ae9.
+Patched allocator SHA256
+2c5101177b5fb58ecac08d09d46a5539f209e2e88555528c5728206ee9d1558f.
+Patch SHA256
+ac589d0594c174a988e0427da34f96fdeb2656b6ccaa811bf42a691c31c857eb.
+Image SHA256
+6f645628f084fd41f64dbfc06bc29e9e294bd7b21bd9eef06781fa9ac3da07cf.
+FIT SHA256
+07c94fffd377e458de4d7ac9f20924f10e4afd4130c3b3c1b3a4412363f91d15.
+Kernel #7 Fri Dec 11 18:08:30 AEDT 2026. Same config, DT and init
+as #5; built with GCC 15.2 on jLap, job_f026e785b878. Native FIT
+relocation/storage-disabled checks pass offline. All boot images
+preserved separately; candidate #7 is not hardware-tested.
+
+Host-only check on the exact patched kernel source:
+    python3 -B tools/cedrus-driver-tests/test-guard-iova.py /path/to/linux
+Passes extracted allocator functions against deterministic bitmap
+stubs, alignment, invalid input/exhaustion, extension, nonzero base
+and 1000 reserve/free reuse cycles. The host stub assumes initialized
+nr_bitmaps and suppresses GCC's maybe-uninitialized warning for the
+pre-existing start variable; no real kernel concurrency or PTEs tested.
+
+Next authorized RAM-only experiment: first NV12 and padded RGBA
+positive controls, then p5/p6 zero-slack and natural-slack probes.
+Require each attempted job's guard record to confirm a mapped first
+and last page and unmapped next page, plus actual faults/IRQ deltas
+and independent decode. A guard fault in *another* allocation is a
+separate finding and must stop the experiment for investigation.
+Use the same bounded S3 recovery. Do not use a successful allocation
+as proof of a subpage read bound, or generalize to DMA-BUF/USERPTR
+before testing their separate import/mapping paths.
+
+## Live guard matrix: candidate #7
+
+Boot op-11163-v5v636 verified exact RAM readback and zero_nand=1.
+The complete raw evidence is in evidence/2026-12-11-guard-iova.
+The temporary USB network address disappeared during p2 retrieval;
+the completed capture and trace were recovered over serial without
+rerunning the encoder (op-11186-a8as5s). BusyBox od was absent, so
+hexdump was used. Remaining cases used serial (op-11187-cqpf9e).
+Recovery op-11188-ct28e0 verified installed Stage-N1; no NAND writes.
+
+| RGBA geometry | Stride | Mapped tail | Decoded | IOMMU faults |
+|---|---:|---:|---:|---:|
+| 320x240 | 1280 | 0 | 8/8 | 0 |
+| 320x240 | 1280 | 4096 | 8/8 | 0 |
+| 800x464 | 3264 | 1024 | 8/8 | 0 |
+| 800x480 | 3264 | 2048 | 8/8 | 0 |
+| 800x496 | 3264 | 3072 | 8/8 | 0 |
+| 800x480 | 3200 | 4096 | 8/8 | 0 |
+| 800x480 | 3200 | 0 | 0/8 | 1 |
+
+NV12 control and recovery each 8/8, zero faults. All 65 attempted
+jobs verified first/last backing pages mapped and the following page
+unmapped. The zero-tail 800x480 case failed on frame zero at
+0x577000 (0x400000 + 1536000), master 0 read. Its zero-byte
+capture is intentional evidence of no completed frame, unlike the
+missing 90-frame kernel log discussed above. The 320x240 zero-tail
+case succeeded with both input guards verified. Independent decoder
+op-11189-ez5rr8 verified 64 frames, 512 color patches and identical
+bitstreams to each successful baseline counterpart. Report SHA256
+c4c7d23f27a0160464f21a0b96504e4aedb9dd7f47070aa6d73f5a4dbd59a018.
+This proves geometry dependence under tested conditions, not a
+universal padding length or safe imported-buffer rule.
+
+## Next guarded experiment: distinguish width and stride
+
+A plausible hypothesis is that the ISP fetches beyond an active
+row whose width is not a multiple of 64 pixels. The existing
+320-pixel success and 800-pixel fault are consistent with this,
+but do not prove it. Keep all allocations page-exact, height 480,
+and vary width and stride separately:
+
+| Width | Stride (bytes) | Row slack | Logical backing | Tail slack |
+|---:|---:|---:|---:|---:|
+| 768 | 3072 | 0 | 1474560 | 0 |
+| 768 | 3200 | 128 | 1536000 | 0 |
+| 800 | 3200 | 0 | 1536000 | 0 (known fault) |
+| 800 | 3328 | 128 | 1597440 | 0 |
+| 832 | 3328 | 0 | 1597440 | 0 |
+
+If the 800-wide padded-stride case succeeds, unlike the same
+width with tight stride, row alignment rather than unconditional
+tail padding becomes a stronger explanation. Compare the other
+same-stride pairs and inspect programmed ISP width/stride units.
+A separate 800/816-width pair at height 512 and stride 3264
+(1671168 bytes, zero page slack) tests 64-byte row slack versus
+tight rows. Use candidate #7, repeat existing controls, verify
+guard records and strict decode, restore Stage-N1 after the run.
+These are diagnostic probes, not a production format contract.

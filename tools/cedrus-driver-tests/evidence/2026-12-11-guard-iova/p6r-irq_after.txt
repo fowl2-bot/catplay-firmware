@@ -1,0 +1,13 @@
+            CPU0       
+  18:          0  GICv2            29 Level     arch_timer
+  19:      38939  GICv2            30 Level     arch_timer
+  22:          0  GICv2            91 Level     timer@2050000
+  23:          0  GICv2            82 Level     3002000.dma-controller
+  24:          1  GICv2            96 Level     2010000.iommu
+  25:          0  GICv2           170 Level     7090000.rtc
+  26:         22  GICv2            84 Edge      sun8i-ce-ns
+  27:         64  GICv2            98 Level     cedrus
+ 292:          9  GICv2            36 Level     ttyS0
+ 293:      10925  GICv2            61 Level     musb-hdrc.2.auto
+ 294:          0  GICv2            44 Level     mv64xxx_i2c
+ Err:          0

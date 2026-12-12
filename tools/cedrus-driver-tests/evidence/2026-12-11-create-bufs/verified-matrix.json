@@ -1,0 +1,1282 @@
+{
+  "library_versions": {
+    "avutil": "60.8.100",
+    "avcodec": "62.11.100",
+    "avformat": "62.3.100"
+  },
+  "abi_check": {
+    "status": "PASS",
+    "linesize_0_1_2": [
+      800,
+      416,
+      416
+    ]
+  },
+  "probes": {
+    "p0": {
+      "tag": "p0",
+      "capture_bytes": 11352,
+      "capture_sha256": "0b643390659ad5daf298b9d0accd9cf9d97a43f1e729a8b62c1c0e1a5b095250",
+      "metrics_sha256": "3098f7ad1aff52d1fca76fca13cf886fb195068852147938b73b4256f63812e5",
+      "stride": 3200,
+      "raw_sizeimage": 1536000,
+      "capture_sizeimage": 1048576,
+      "nals": {
+        "cap0_intact": 4,
+        "cap1_intact": 4,
+        "forbidden_bits": 0
+      },
+      "decode": {
+        "frames": 8,
+        "dims": {
+          "w": 800,
+          "h": 480,
+          "format": 0
+        },
+        "err_detect": {
+          "opt_set_rc": 0,
+          "err_detect_flags": 8
+        },
+        "matched_patches": "64/64",
+        "worst_yuv": [
+          1.0,
+          2.0,
+          2.0
+        ],
+        "frame0_cols_yuv": [
+          [
+            81.0,
+            90.0,
+            241.0
+          ],
+          [
+            144.0,
+            54.0,
+            34.0
+          ],
+          [
+            40.0,
+            239.0,
+            109.0
+          ],
+          [
+            209.0,
+            16.0,
+            147.0
+          ],
+          [
+            169.0,
+            165.0,
+            17.0
+          ],
+          [
+            106.0,
+            201.0,
+            222.0
+          ],
+          [
+            234.0,
+            129.0,
+            128.0
+          ],
+          [
+            16.0,
+            129.0,
+            128.0
+          ]
+        ]
+      },
+      "negative_control": {
+        "rejected": true,
+        "frames_decoded": 7,
+        "err_codes": [
+          {
+            "stage": "send_packet",
+            "rc": -1094995529
+          }
+        ],
+        "stderr": "[h264 @ 0x1c497e40] Format h264 detected only with low score of 1, misdetection possible!\n[h264 @ 0x1c4b51c0] log2_max_frame_num_minus4 out of range (0-12): 27\n[h264 @ 0x1c4b51c0] non-existing PPS 0 referenced\n[extract_extradata @ 0x1c498b80] Failed to parse header of NALU (type 0): \"Invalid data found when processing input\". Skipping NALU.\n[h264 @ 0x1c4b51c0] Failed to parse header of NALU (type 0): \"Invalid data found when processing input\". Skipping NALU.\n[h264 @ 0x1c4b51c0] non-existing PPS 0 referenced\n[h264 @ 0x1c4b51c0] no frame!\n[h264 @ 0x1c4b51c0] Failed to parse header of NALU (type 0): \"Invalid data found when processing input\". Skipping NALU.\n[h264 @ 0x1c4b51c0] non-existing PPS 0 referenced\n[h264 @ 0x1c4b51c0] decode_slice_header error\n"
+      },
+      "latency_ms": {
+        "min": 3,
+        "median": 3.0,
+        "p95": 4,
+        "max": 4
+      },
+      "perf": {
+        "frames": 8,
+        "encoded_bytes": 11352,
+        "wall_ms": 437,
+        "effective_fps": 18.31,
+        "user_us": 365265,
+        "sys_us": 48702,
+        "maxrss_kib": 5472,
+        "status_line": "unverified"
+      },
+      "memory": {
+        "phases": {
+          "before_alloc": {
+            "available_kib": 48900,
+            "cma_free_kib": 16112,
+            "memfree_kib": 49768
+          },
+          "capture_alloc": {
+            "available_kib": 46804,
+            "cma_free_kib": 16112,
+            "memfree_kib": 47672
+          },
+          "output_alloc": {
+            "available_kib": 40868,
+            "cma_free_kib": 16112,
+            "memfree_kib": 41736
+          },
+          "capture_streamon": {
+            "available_kib": 40832,
+            "cma_free_kib": 16112,
+            "memfree_kib": 41700
+          },
+          "output_streamon": {
+            "available_kib": 40832,
+            "cma_free_kib": 16112,
+            "memfree_kib": 41700
+          },
+          "first_frame": {
+            "available_kib": 40888,
+            "cma_free_kib": 16112,
+            "memfree_kib": 41756
+          },
+          "mid_run": {
+            "available_kib": 40884,
+            "cma_free_kib": 16112,
+            "memfree_kib": 41752
+          },
+          "last_frame": {
+            "available_kib": 40880,
+            "cma_free_kib": 16112,
+            "memfree_kib": 41748
+          },
+          "queues_freed": {
+            "available_kib": 48856,
+            "cma_free_kib": 16112,
+            "memfree_kib": 49724
+          },
+          "closed": {
+            "available_kib": 48856,
+            "cma_free_kib": 16112,
+            "memfree_kib": 49724
+          }
+        },
+        "peak": {
+          "min_available_kib": 40832,
+          "min_memfree_kib": 41700,
+          "min_cma_free_kib": 16112,
+          "cma_total_kib": 16384,
+          "peak_phase": "capture_streamon"
+        },
+        "peak_drop_available_kib": 8068,
+        "reclaim_delta_closed_minus_before_kib": -44
+      },
+      "irqs": {
+        "cedrus_delta": 8,
+        "iommu_delta": 0
+      }
+    },
+    "p1": {
+      "tag": "p1",
+      "capture_bytes": 11352,
+      "capture_sha256": "0b643390659ad5daf298b9d0accd9cf9d97a43f1e729a8b62c1c0e1a5b095250",
+      "metrics_sha256": "df4bbb35f2384b031270bbaeb24195c516edb0a007478c108766fff12b79d7b1",
+      "stride": 3264,
+      "raw_sizeimage": 1566720,
+      "capture_sizeimage": 1048576,
+      "nals": {
+        "cap0_intact": 4,
+        "cap1_intact": 4,
+        "forbidden_bits": 0
+      },
+      "decode": {
+        "frames": 8,
+        "dims": {
+          "w": 800,
+          "h": 480,
+          "format": 0
+        },
+        "err_detect": {
+          "opt_set_rc": 0,
+          "err_detect_flags": 8
+        },
+        "matched_patches": "64/64",
+        "worst_yuv": [
+          1.0,
+          2.0,
+          2.0
+        ],
+        "frame0_cols_yuv": [
+          [
+            81.0,
+            90.0,
+            241.0
+          ],
+          [
+            144.0,
+            54.0,
+            34.0
+          ],
+          [
+            40.0,
+            239.0,
+            109.0
+          ],
+          [
+            209.0,
+            16.0,
+            147.0
+          ],
+          [
+            169.0,
+            165.0,
+            17.0
+          ],
+          [
+            106.0,
+            201.0,
+            222.0
+          ],
+          [
+            234.0,
+            129.0,
+            128.0
+          ],
+          [
+            16.0,
+            129.0,
+            128.0
+          ]
+        ]
+      },
+      "negative_control": null,
+      "latency_ms": {
+        "min": 3,
+        "median": 3.0,
+        "p95": 4,
+        "max": 4
+      },
+      "perf": {
+        "frames": 8,
+        "encoded_bytes": 11352,
+        "wall_ms": 344,
+        "effective_fps": 23.26,
+        "user_us": 284332,
+        "sys_us": 37910,
+        "maxrss_kib": 5528,
+        "status_line": "unverified"
+      },
+      "memory": {
+        "phases": {
+          "before_alloc": {
+            "available_kib": 48812,
+            "cma_free_kib": 16112,
+            "memfree_kib": 49680
+          },
+          "capture_alloc": {
+            "available_kib": 46748,
+            "cma_free_kib": 16112,
+            "memfree_kib": 47616
+          },
+          "output_alloc": {
+            "available_kib": 40800,
+            "cma_free_kib": 16112,
+            "memfree_kib": 41668
+          },
+          "capture_streamon": {
+            "available_kib": 40764,
+            "cma_free_kib": 16112,
+            "memfree_kib": 41632
+          },
+          "output_streamon": {
+            "available_kib": 40764,
+            "cma_free_kib": 16112,
+            "memfree_kib": 41632
+          },
+          "first_frame": {
+            "available_kib": 40820,
+            "cma_free_kib": 16112,
+            "memfree_kib": 41688
+          },
+          "mid_run": {
+            "available_kib": 40816,
+            "cma_free_kib": 16112,
+            "memfree_kib": 41684
+          },
+          "last_frame": {
+            "available_kib": 40812,
+            "cma_free_kib": 16112,
+            "memfree_kib": 41680
+          },
+          "queues_freed": {
+            "available_kib": 48844,
+            "cma_free_kib": 16112,
+            "memfree_kib": 49712
+          },
+          "closed": {
+            "available_kib": 48844,
+            "cma_free_kib": 16112,
+            "memfree_kib": 49712
+          }
+        },
+        "peak": {
+          "min_available_kib": 40764,
+          "min_memfree_kib": 41632,
+          "min_cma_free_kib": 16112,
+          "cma_total_kib": 16384,
+          "peak_phase": "capture_streamon"
+        },
+        "peak_drop_available_kib": 8048,
+        "reclaim_delta_closed_minus_before_kib": 32
+      },
+      "irqs": {
+        "cedrus_delta": 8,
+        "iommu_delta": 0
+      }
+    },
+    "p2": {
+      "tag": "p2",
+      "capture_bytes": 11668,
+      "capture_sha256": "b8863e8cc08b7e5ff760789572043cf6237ae1befa72f9872371691ea9e8b2dd",
+      "metrics_sha256": "d316031160ce2a424393354fddbf402e40fa3c5a9efbcb341e0053283c0cc97a",
+      "stride": 3264,
+      "raw_sizeimage": 1618944,
+      "capture_sizeimage": 1048576,
+      "nals": {
+        "cap0_intact": 4,
+        "cap1_intact": 4,
+        "forbidden_bits": 0
+      },
+      "decode": {
+        "frames": 8,
+        "dims": {
+          "w": 800,
+          "h": 496,
+          "format": 0
+        },
+        "err_detect": {
+          "opt_set_rc": 0,
+          "err_detect_flags": 8
+        },
+        "matched_patches": "64/64",
+        "worst_yuv": [
+          1.0,
+          2.0,
+          2.0
+        ],
+        "frame0_cols_yuv": [
+          [
+            81.0,
+            90.0,
+            241.0
+          ],
+          [
+            144.0,
+            54.0,
+            34.0
+          ],
+          [
+            40.0,
+            239.0,
+            109.0
+          ],
+          [
+            209.0,
+            16.0,
+            147.0
+          ],
+          [
+            169.0,
+            165.0,
+            17.0
+          ],
+          [
+            106.0,
+            201.0,
+            222.0
+          ],
+          [
+            234.0,
+            129.0,
+            128.0
+          ],
+          [
+            16.0,
+            129.0,
+            128.0
+          ]
+        ]
+      },
+      "negative_control": null,
+      "latency_ms": {
+        "min": 3,
+        "median": 3.0,
+        "p95": 4,
+        "max": 4
+      },
+      "perf": {
+        "frames": 8,
+        "encoded_bytes": 11668,
+        "wall_ms": 359,
+        "effective_fps": 22.28,
+        "user_us": 314519,
+        "sys_us": 19657,
+        "maxrss_kib": 5632,
+        "status_line": "unverified"
+      },
+      "memory": {
+        "phases": {
+          "before_alloc": {
+            "available_kib": 48800,
+            "cma_free_kib": 16112,
+            "memfree_kib": 49668
+          },
+          "capture_alloc": {
+            "available_kib": 46736,
+            "cma_free_kib": 16112,
+            "memfree_kib": 47604
+          },
+          "output_alloc": {
+            "available_kib": 40640,
+            "cma_free_kib": 16112,
+            "memfree_kib": 41508
+          },
+          "capture_streamon": {
+            "available_kib": 40604,
+            "cma_free_kib": 16112,
+            "memfree_kib": 41472
+          },
+          "output_streamon": {
+            "available_kib": 40604,
+            "cma_free_kib": 16112,
+            "memfree_kib": 41472
+          },
+          "first_frame": {
+            "available_kib": 40660,
+            "cma_free_kib": 16112,
+            "memfree_kib": 41528
+          },
+          "mid_run": {
+            "available_kib": 40656,
+            "cma_free_kib": 16112,
+            "memfree_kib": 41524
+          },
+          "last_frame": {
+            "available_kib": 40652,
+            "cma_free_kib": 16112,
+            "memfree_kib": 41520
+          },
+          "queues_freed": {
+            "available_kib": 48836,
+            "cma_free_kib": 16112,
+            "memfree_kib": 49704
+          },
+          "closed": {
+            "available_kib": 48836,
+            "cma_free_kib": 16112,
+            "memfree_kib": 49704
+          }
+        },
+        "peak": {
+          "min_available_kib": 40604,
+          "min_memfree_kib": 41472,
+          "min_cma_free_kib": 16112,
+          "cma_total_kib": 16384,
+          "peak_phase": "capture_streamon"
+        },
+        "peak_drop_available_kib": 8196,
+        "reclaim_delta_closed_minus_before_kib": 36
+      },
+      "irqs": {
+        "cedrus_delta": 8,
+        "iommu_delta": 0
+      }
+    },
+    "p3": {
+      "tag": "p3",
+      "capture_bytes": 11034,
+      "capture_sha256": "7c78004868413b25c018ae4c33f10a1c17023375799f7a40bde5bac07d59a919",
+      "metrics_sha256": "791fed61311563da55231a7037297173d5ccda33812830532048acf24566e9ec",
+      "stride": 3264,
+      "raw_sizeimage": 1514496,
+      "capture_sizeimage": 1048576,
+      "nals": {
+        "cap0_intact": 4,
+        "cap1_intact": 4,
+        "forbidden_bits": 0
+      },
+      "decode": {
+        "frames": 8,
+        "dims": {
+          "w": 800,
+          "h": 464,
+          "format": 0
+        },
+        "err_detect": {
+          "opt_set_rc": 0,
+          "err_detect_flags": 8
+        },
+        "matched_patches": "64/64",
+        "worst_yuv": [
+          1.0,
+          2.0,
+          2.0
+        ],
+        "frame0_cols_yuv": [
+          [
+            81.0,
+            90.0,
+            241.0
+          ],
+          [
+            144.0,
+            54.0,
+            34.0
+          ],
+          [
+            40.0,
+            239.0,
+            109.0
+          ],
+          [
+            209.0,
+            16.0,
+            147.0
+          ],
+          [
+            169.0,
+            165.0,
+            17.0
+          ],
+          [
+            106.0,
+            201.0,
+            222.0
+          ],
+          [
+            234.0,
+            129.0,
+            128.0
+          ],
+          [
+            16.0,
+            129.0,
+            128.0
+          ]
+        ]
+      },
+      "negative_control": null,
+      "latency_ms": {
+        "min": 3,
+        "median": 3.0,
+        "p95": 3,
+        "max": 3
+      },
+      "perf": {
+        "frames": 8,
+        "encoded_bytes": 11034,
+        "wall_ms": 345,
+        "effective_fps": 23.19,
+        "user_us": 299814,
+        "sys_us": 21415,
+        "maxrss_kib": 5424,
+        "status_line": "unverified"
+      },
+      "memory": {
+        "phases": {
+          "before_alloc": {
+            "available_kib": 48792,
+            "cma_free_kib": 16112,
+            "memfree_kib": 49660
+          },
+          "capture_alloc": {
+            "available_kib": 46728,
+            "cma_free_kib": 16112,
+            "memfree_kib": 47596
+          },
+          "output_alloc": {
+            "available_kib": 40940,
+            "cma_free_kib": 16112,
+            "memfree_kib": 41808
+          },
+          "capture_streamon": {
+            "available_kib": 40908,
+            "cma_free_kib": 16112,
+            "memfree_kib": 41776
+          },
+          "output_streamon": {
+            "available_kib": 40908,
+            "cma_free_kib": 16112,
+            "memfree_kib": 41776
+          },
+          "first_frame": {
+            "available_kib": 40964,
+            "cma_free_kib": 16112,
+            "memfree_kib": 41832
+          },
+          "mid_run": {
+            "available_kib": 40960,
+            "cma_free_kib": 16112,
+            "memfree_kib": 41828
+          },
+          "last_frame": {
+            "available_kib": 40956,
+            "cma_free_kib": 16112,
+            "memfree_kib": 41824
+          },
+          "queues_freed": {
+            "available_kib": 48824,
+            "cma_free_kib": 16112,
+            "memfree_kib": 49692
+          },
+          "closed": {
+            "available_kib": 48824,
+            "cma_free_kib": 16112,
+            "memfree_kib": 49692
+          }
+        },
+        "peak": {
+          "min_available_kib": 40908,
+          "min_memfree_kib": 41776,
+          "min_cma_free_kib": 16112,
+          "cma_total_kib": 16384,
+          "peak_phase": "capture_streamon"
+        },
+        "peak_drop_available_kib": 7884,
+        "reclaim_delta_closed_minus_before_kib": 32
+      },
+      "irqs": {
+        "cedrus_delta": 8,
+        "iommu_delta": 0
+      }
+    },
+    "p4": {
+      "tag": "p4",
+      "capture_bytes": 3430,
+      "capture_sha256": "6efa4d3d7ace8aeb402c0f1b141437681403e3d853c20569e97b037abb5d4152",
+      "metrics_sha256": "457cf6e3b7a6c9b83bab6e8c72c1e6aa8f5838fedd66d24c7074c47f80972c73",
+      "stride": 1280,
+      "raw_sizeimage": 307200,
+      "capture_sizeimage": 1048576,
+      "nals": {
+        "cap0_intact": 4,
+        "cap1_intact": 4,
+        "forbidden_bits": 0
+      },
+      "decode": {
+        "frames": 8,
+        "dims": {
+          "w": 320,
+          "h": 240,
+          "format": 0
+        },
+        "err_detect": {
+          "opt_set_rc": 0,
+          "err_detect_flags": 8
+        },
+        "matched_patches": "64/64",
+        "worst_yuv": [
+          1.0,
+          2.0,
+          2.0
+        ],
+        "frame0_cols_yuv": [
+          [
+            81.0,
+            90.0,
+            241.0
+          ],
+          [
+            144.0,
+            54.0,
+            34.0
+          ],
+          [
+            40.0,
+            241.0,
+            108.0
+          ],
+          [
+            209.0,
+            16.0,
+            146.0
+          ],
+          [
+            169.0,
+            165.0,
+            16.0
+          ],
+          [
+            106.0,
+            201.0,
+            221.0
+          ],
+          [
+            234.0,
+            129.0,
+            129.0
+          ],
+          [
+            16.0,
+            129.0,
+            129.0
+          ]
+        ]
+      },
+      "negative_control": null,
+      "latency_ms": {
+        "min": 1,
+        "median": 1.0,
+        "p95": 2,
+        "max": 2
+      },
+      "perf": {
+        "frames": 8,
+        "encoded_bytes": 3430,
+        "wall_ms": 262,
+        "effective_fps": 30.53,
+        "user_us": 48179,
+        "sys_us": 38543,
+        "maxrss_kib": 3072,
+        "status_line": "unverified"
+      },
+      "memory": {
+        "phases": {
+          "before_alloc": {
+            "available_kib": 48784,
+            "cma_free_kib": 16112,
+            "memfree_kib": 49652
+          },
+          "capture_alloc": {
+            "available_kib": 46720,
+            "cma_free_kib": 16112,
+            "memfree_kib": 47588
+          },
+          "output_alloc": {
+            "available_kib": 45520,
+            "cma_free_kib": 16112,
+            "memfree_kib": 46388
+          },
+          "capture_streamon": {
+            "available_kib": 45504,
+            "cma_free_kib": 16112,
+            "memfree_kib": 46372
+          },
+          "output_streamon": {
+            "available_kib": 45504,
+            "cma_free_kib": 16112,
+            "memfree_kib": 46372
+          },
+          "first_frame": {
+            "available_kib": 45560,
+            "cma_free_kib": 16112,
+            "memfree_kib": 46428
+          },
+          "mid_run": {
+            "available_kib": 45560,
+            "cma_free_kib": 16112,
+            "memfree_kib": 46428
+          },
+          "last_frame": {
+            "available_kib": 45560,
+            "cma_free_kib": 16112,
+            "memfree_kib": 46428
+          },
+          "queues_freed": {
+            "available_kib": 48832,
+            "cma_free_kib": 16112,
+            "memfree_kib": 49700
+          },
+          "closed": {
+            "available_kib": 48832,
+            "cma_free_kib": 16112,
+            "memfree_kib": 49700
+          }
+        },
+        "peak": {
+          "min_available_kib": 45504,
+          "min_memfree_kib": 46372,
+          "min_cma_free_kib": 16112,
+          "cma_total_kib": 16384,
+          "peak_phase": "capture_streamon"
+        },
+        "peak_drop_available_kib": 3280,
+        "reclaim_delta_closed_minus_before_kib": 48
+      },
+      "irqs": {
+        "cedrus_delta": 8,
+        "iommu_delta": 0
+      }
+    },
+    "p5": {
+      "tag": "p5",
+      "capture_bytes": 3430,
+      "capture_sha256": "6efa4d3d7ace8aeb402c0f1b141437681403e3d853c20569e97b037abb5d4152",
+      "metrics_sha256": "3f120430e9e91401f47a6756c0167dadfeb0760f96c1227b29d2428d09ae9607",
+      "stride": 1280,
+      "raw_sizeimage": 307200,
+      "capture_sizeimage": 1048576,
+      "nals": {
+        "cap0_intact": 4,
+        "cap1_intact": 4,
+        "forbidden_bits": 0
+      },
+      "decode": {
+        "frames": 8,
+        "dims": {
+          "w": 320,
+          "h": 240,
+          "format": 0
+        },
+        "err_detect": {
+          "opt_set_rc": 0,
+          "err_detect_flags": 8
+        },
+        "matched_patches": "64/64",
+        "worst_yuv": [
+          1.0,
+          2.0,
+          2.0
+        ],
+        "frame0_cols_yuv": [
+          [
+            81.0,
+            90.0,
+            241.0
+          ],
+          [
+            144.0,
+            54.0,
+            34.0
+          ],
+          [
+            40.0,
+            241.0,
+            108.0
+          ],
+          [
+            209.0,
+            16.0,
+            146.0
+          ],
+          [
+            169.0,
+            165.0,
+            16.0
+          ],
+          [
+            106.0,
+            201.0,
+            221.0
+          ],
+          [
+            234.0,
+            129.0,
+            129.0
+          ],
+          [
+            16.0,
+            129.0,
+            129.0
+          ]
+        ]
+      },
+      "negative_control": null,
+      "latency_ms": {
+        "min": 1,
+        "median": 1.0,
+        "p95": 2,
+        "max": 2
+      },
+      "perf": {
+        "frames": 8,
+        "encoded_bytes": 3430,
+        "wall_ms": 264,
+        "effective_fps": 30.3,
+        "user_us": 48566,
+        "sys_us": 38852,
+        "maxrss_kib": 3064,
+        "status_line": "unverified"
+      },
+      "memory": {
+        "phases": {
+          "before_alloc": {
+            "available_kib": 48776,
+            "cma_free_kib": 16112,
+            "memfree_kib": 49644
+          },
+          "capture_alloc": {
+            "available_kib": 46712,
+            "cma_free_kib": 16112,
+            "memfree_kib": 47580
+          },
+          "output_alloc": {
+            "available_kib": 45520,
+            "cma_free_kib": 16112,
+            "memfree_kib": 46388
+          },
+          "capture_streamon": {
+            "available_kib": 45504,
+            "cma_free_kib": 16112,
+            "memfree_kib": 46372
+          },
+          "output_streamon": {
+            "available_kib": 45504,
+            "cma_free_kib": 16112,
+            "memfree_kib": 46372
+          },
+          "first_frame": {
+            "available_kib": 45560,
+            "cma_free_kib": 16112,
+            "memfree_kib": 46428
+          },
+          "mid_run": {
+            "available_kib": 45560,
+            "cma_free_kib": 16112,
+            "memfree_kib": 46428
+          },
+          "last_frame": {
+            "available_kib": 45560,
+            "cma_free_kib": 16112,
+            "memfree_kib": 46428
+          },
+          "queues_freed": {
+            "available_kib": 48824,
+            "cma_free_kib": 16112,
+            "memfree_kib": 49692
+          },
+          "closed": {
+            "available_kib": 48824,
+            "cma_free_kib": 16112,
+            "memfree_kib": 49692
+          }
+        },
+        "peak": {
+          "min_available_kib": 45504,
+          "min_memfree_kib": 46372,
+          "min_cma_free_kib": 16112,
+          "cma_total_kib": 16384,
+          "peak_phase": "capture_streamon"
+        },
+        "peak_drop_available_kib": 3272,
+        "reclaim_delta_closed_minus_before_kib": 48
+      },
+      "irqs": {
+        "cedrus_delta": 8,
+        "iommu_delta": 0
+      }
+    },
+    "p6": {
+      "tag": "p6",
+      "capture_bytes": 1411,
+      "capture_sha256": "ca1d6430665b516c9466893c6a4ba6e7a7dd7ae9fa70ef8332c3c3ab6417962e",
+      "metrics_sha256": "1096f183ec025a85381a5f594b241a06ba43eab0b8a056073ed47ddade672426",
+      "stride": 3200,
+      "raw_sizeimage": 1536000,
+      "capture_sizeimage": 1048576,
+      "nals": {
+        "cap0_intact": 1,
+        "cap1_intact": 0,
+        "forbidden_bits": 0
+      },
+      "decode": {
+        "frames": 1,
+        "dims": {
+          "w": 800,
+          "h": 480,
+          "format": 0
+        },
+        "err_detect": {
+          "opt_set_rc": 0,
+          "err_detect_flags": 8
+        },
+        "matched_patches": "8/8",
+        "worst_yuv": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "frame0_cols_yuv": [
+          [
+            81.0,
+            90.0,
+            241.0
+          ],
+          [
+            144.0,
+            54.0,
+            34.0
+          ],
+          [
+            40.0,
+            239.0,
+            109.0
+          ],
+          [
+            209.0,
+            16.0,
+            147.0
+          ],
+          [
+            169.0,
+            165.0,
+            17.0
+          ],
+          [
+            106.0,
+            201.0,
+            222.0
+          ],
+          [
+            234.0,
+            129.0,
+            128.0
+          ],
+          [
+            16.0,
+            129.0,
+            128.0
+          ]
+        ]
+      },
+      "negative_control": null,
+      "latency_ms": {
+        "min": 3,
+        "median": 3,
+        "p95": 3,
+        "max": 3
+      },
+      "perf": {
+        "frames": 1,
+        "encoded_bytes": 1411,
+        "wall_ms": 2187,
+        "effective_fps": 0.46,
+        "user_us": 82887,
+        "sys_us": 18419,
+        "maxrss_kib": 5464,
+        "status_line": "failed"
+      },
+      "memory": {
+        "phases": {
+          "before_alloc": {
+            "available_kib": 48772,
+            "cma_free_kib": 16112,
+            "memfree_kib": 49640
+          },
+          "capture_alloc": {
+            "available_kib": 46708,
+            "cma_free_kib": 16112,
+            "memfree_kib": 47576
+          },
+          "output_alloc": {
+            "available_kib": 40824,
+            "cma_free_kib": 16112,
+            "memfree_kib": 41692
+          },
+          "capture_streamon": {
+            "available_kib": 40788,
+            "cma_free_kib": 16112,
+            "memfree_kib": 41656
+          },
+          "output_streamon": {
+            "available_kib": 40788,
+            "cma_free_kib": 16112,
+            "memfree_kib": 41656
+          },
+          "first_frame": {
+            "available_kib": 40844,
+            "cma_free_kib": 16112,
+            "memfree_kib": 41712
+          },
+          "queues_freed": {
+            "available_kib": 48812,
+            "cma_free_kib": 16112,
+            "memfree_kib": 49680
+          },
+          "closed": {
+            "available_kib": 48812,
+            "cma_free_kib": 16112,
+            "memfree_kib": 49680
+          }
+        },
+        "peak": {
+          "min_available_kib": 40788,
+          "min_memfree_kib": 41656,
+          "min_cma_free_kib": 16112,
+          "cma_total_kib": 16384,
+          "peak_phase": "capture_streamon"
+        },
+        "peak_drop_available_kib": 7984,
+        "reclaim_delta_closed_minus_before_kib": 40
+      },
+      "irqs": {
+        "cedrus_delta": 1,
+        "iommu_delta": 1
+      }
+    },
+    "p6r": {
+      "tag": "p6r",
+      "capture_bytes": 11338,
+      "capture_sha256": "200eba67f5f042fdc1ecbf815603717ebffb781a78e99241b7e5f86b7a1aa302",
+      "metrics_sha256": "6d81112388d3f081a5d80969147e36ddbca92f3e757f7c482289cf7b2ae62876",
+      "stride": 800,
+      "raw_sizeimage": 576000,
+      "capture_sizeimage": 1048576,
+      "nals": {
+        "cap0_intact": 4,
+        "cap1_intact": 4,
+        "forbidden_bits": 0
+      },
+      "decode": {
+        "frames": 8,
+        "dims": {
+          "w": 800,
+          "h": 480,
+          "format": 0
+        },
+        "err_detect": {
+          "opt_set_rc": 0,
+          "err_detect_flags": 8
+        },
+        "matched_patches": "64/64",
+        "worst_yuv": [
+          0.0,
+          1.0,
+          1.0
+        ],
+        "frame0_cols_yuv": [
+          [
+            82.0,
+            90.0,
+            241.0
+          ],
+          [
+            145.0,
+            54.0,
+            34.0
+          ],
+          [
+            41.0,
+            239.0,
+            111.0
+          ],
+          [
+            210.0,
+            16.0,
+            147.0
+          ],
+          [
+            170.0,
+            167.0,
+            17.0
+          ],
+          [
+            107.0,
+            201.0,
+            222.0
+          ],
+          [
+            235.0,
+            129.0,
+            128.0
+          ],
+          [
+            16.0,
+            129.0,
+            128.0
+          ]
+        ]
+      },
+      "negative_control": null,
+      "latency_ms": {
+        "min": 3,
+        "median": 3.0,
+        "p95": 4,
+        "max": 4
+      },
+      "perf": {
+        "frames": 8,
+        "encoded_bytes": 11338,
+        "wall_ms": 270,
+        "effective_fps": 29.63,
+        "user_us": 131934,
+        "sys_us": 13193,
+        "maxrss_kib": 3592,
+        "status_line": "unverified"
+      },
+      "memory": {
+        "phases": {
+          "before_alloc": {
+            "available_kib": 48804,
+            "cma_free_kib": 16112,
+            "memfree_kib": 49672
+          },
+          "capture_alloc": {
+            "available_kib": 46740,
+            "cma_free_kib": 16112,
+            "memfree_kib": 47608
+          },
+          "output_alloc": {
+            "available_kib": 42736,
+            "cma_free_kib": 16112,
+            "memfree_kib": 43604
+          },
+          "capture_streamon": {
+            "available_kib": 42700,
+            "cma_free_kib": 16112,
+            "memfree_kib": 43568
+          },
+          "output_streamon": {
+            "available_kib": 42700,
+            "cma_free_kib": 16112,
+            "memfree_kib": 43568
+          },
+          "first_frame": {
+            "available_kib": 42692,
+            "cma_free_kib": 16112,
+            "memfree_kib": 43560
+          },
+          "mid_run": {
+            "available_kib": 42688,
+            "cma_free_kib": 16112,
+            "memfree_kib": 43556
+          },
+          "last_frame": {
+            "available_kib": 42684,
+            "cma_free_kib": 16112,
+            "memfree_kib": 43552
+          },
+          "queues_freed": {
+            "available_kib": 48776,
+            "cma_free_kib": 16112,
+            "memfree_kib": 49644
+          },
+          "closed": {
+            "available_kib": 48776,
+            "cma_free_kib": 16112,
+            "memfree_kib": 49644
+          }
+        },
+        "peak": {
+          "min_available_kib": 42684,
+          "min_memfree_kib": 43552,
+          "min_cma_free_kib": 16112,
+          "cma_total_kib": 16384,
+          "peak_phase": "frame_5"
+        },
+        "peak_drop_available_kib": 6120,
+        "reclaim_delta_closed_minus_before_kib": -28
+      },
+      "irqs": {
+        "cedrus_delta": 8,
+        "iommu_delta": 0
+      }
+    }
+  },
+  "errors": {}
+}

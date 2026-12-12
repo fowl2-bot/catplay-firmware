@@ -78,6 +78,29 @@ class RadioStartupContract(unittest.TestCase):
         # reference defconfig alone is not proof the full image resolves it.
         self.assertRegex(self.cfg, r'(?m)^CONFIG_MMC_SUNXI=[ym]$')
 
+    def test_udhcpd_launch_retries_with_liveness_and_fails_closed(self):
+        # Issue #992: udhcpd used to start once, before hostapd, with an
+        # exec-exit0 check only -- a transient exec failure aborted the
+        # whole radio start, and a daemonized child dying after exit-0
+        # left an associated AP with no DHCP lease. The bounded retry +
+        # liveness probe now live in Udhcpd::start (all modes); exhausting
+        # them still returns Err, so boot_radio fails and boot_ultra's
+        # existing radio_started gate keeps hostapd off (fail-closed).
+        self.assertIn('launch_udhcpd_with_retries(', self.dhcp)
+        self.assertIn('UDHCPD_START_ATTEMPTS', self.dhcp)
+        self.assertIn('fn launch_udhcpd_with_retries(', self.dhcp)
+        self.assertIn('fn udhcpd_is_alive(', self.dhcp)
+        self.assertIn("ps | grep -F 'udhcpd {}", self.dhcp)
+        # Config is written before any launch attempt.
+        self.assertLess(self.dhcp.index('SystemUtil::write_file(&path, cfg.as_str())'),
+                        self.dhcp.index('launch_udhcpd_with_retries('))
+        self.assertIn('Err("failed to start udhcpd")', self.dhcp)
+        # Retry stays at the udhcpd layer: boot_ultra still calls
+        # boot_radio exactly once and gates hostapd on its result, rather
+        # than re-running the whole (modprobe) radio sequence.
+        self.assertEqual(self.ultra.count('BootRadio::boot_radio()'), 1)
+        self.assertIn('Udhcpd::start(UdhcpdMode::Wlan)', self.radio)
+
     def test_bluetooth_and_ap_readiness_remain_distinct(self):
         # A running `wlan0` and successful daemon exec do not guarantee
         # Bluetooth adapter registration, mDNS, association or DHCP leases.

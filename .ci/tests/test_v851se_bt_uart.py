@@ -6,12 +6,14 @@ focused synthetic fixtures covering:
   UART settings offline; distinguishes source-level discrepancy from runtime);
 * a passing matched synthetic case (decimal and hex DT cells);
 * missing and wrong-node properties (c2a,uart_baud on uart2/bluetooth/mmc0,
-  max-speed on uart2 parent, missing aic,aic-bt, missing ax1800.patch reader);
+  missing c2a,uart_flowctrl on the SDIO host, max-speed on uart2 parent,
+  missing aic,aic-bt, missing ax1800.patch baud/flowctrl readers);
 * mismatched host vs controller chip speeds (including hci_aic default 1500000,
   speed override, and flow-control mismatch);
 * default vs explicit boot console and serial aliases (quiet + only-BT-UART
   enabled, ttyGS0, console=null, ttyS0 with uart0 disabled vs enabled,
-  stdout-path, and CONFIG_SERIAL_8250_CONSOLE=n);
+  stdout-path evaluated independently of an explicit console=,
+  and CONFIG_SERIAL_8250_CONSOLE=n);
 * explicit vs unresolved / unverified / mismatched vendor driver revision
   provenance;
 * explicit non-claim boundaries (never asserting live console attachment or
@@ -126,6 +128,8 @@ class RealPackagedYunlianTests(unittest.TestCase):
         # Controller omits c2a,uart_baud on &mmc1; pinned SRCREV is unresolved offline
         self.assertIn("&mmc1", result["controller"]["sdio_host_node"])
         self.assertIsNone(result["controller"]["dt_c2a_uart_baud"])
+        self.assertIsNone(result["controller"]["dt_c2a_uart_flowctrl"])
+        self.assertFalse(result["comparison"]["flowctrl_match"])
         self.assertIsNone(result["controller"]["effective_baud"])
         self.assertEqual(result["controller"]["baud_source"], "unresolved_fallback")
         self.assertTrue(result["controller"]["ax1800_patch"]["reads_c2a_uart_baud"])
@@ -144,6 +148,7 @@ class RealPackagedYunlianTests(unittest.TestCase):
         # Expected source-level findings
         self.assertIn("CONTROLLER_BAUD_MISSING_ON_SDIO_HOST", codes)
         self.assertIn("CONTROLLER_BAUD_UNRESOLVED", codes)
+        self.assertIn("CONTROLLER_FLOWCTRL_MISSING_ON_SDIO_HOST", codes)
         self.assertIn("DRIVER_PROVENANCE_UNRESOLVED", codes)
         self.assertIn("CONSOLE_DEFAULT_BT_UART_CONFLICT_RISK", codes)
 
@@ -229,6 +234,24 @@ class MissingAndWrongNodeTests(unittest.TestCase):
         self.assertFalse(result["ok"])
         self.assertIn("CONTROLLER_BAUD_MISSING_ON_SDIO_HOST", codes)
         self.assertIn("BAUD_MISMATCH", codes)  # 115200 host vs 1500000 verified default
+
+    def test_missing_c2a_uart_flowctrl_on_mmc1_fails_closed(self):
+        # Review #1119 blocking 1: removing only c2a,uart_flowctrl from the
+        # matched fixture must not pass as consistent; absence falls back to
+        # the unverified vendor default like a missing baud.
+        inputs = _make_matched_synthetic_inputs(
+            board_dts_patch=lambda s: s.replace("    c2a,uart_flowctrl = <1>;\n", "")
+        )
+        result = MOD.evaluate(inputs)
+        codes = _finding_codes(result)
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["status"], MOD.STATUS_FAIL)
+        self.assertIsNone(result["controller"]["dt_c2a_uart_flowctrl"])
+        self.assertFalse(result["comparison"]["flowctrl_match"])
+        self.assertIn("CONTROLLER_FLOWCTRL_MISSING_ON_SDIO_HOST", codes)
+        # Baud matching alone must not rescue the missing flowctrl.
+        self.assertTrue(result["comparison"]["baud_match"])
+        self.assertFalse(result["runtime_proved"])
 
     def test_c2a_uart_baud_on_uart2_node_is_rejected_as_wrong_node(self):
         inputs = _make_matched_synthetic_inputs(
@@ -351,6 +374,27 @@ class MismatchedSpeedAndFlowControlTests(unittest.TestCase):
         self.assertFalse(result["comparison"]["flowctrl_match"])
         self.assertIn("FLOWCTRL_MISMATCH", _finding_codes(result))
 
+    def test_missing_ax1800_flowctrl_reader_is_rejected(self):
+        # Patch stub reads c2a,uart_baud (and the SDIO host parent) but never
+        # reads c2a,uart_flowctrl, so the DT flowctrl value would not be
+        # consumed and the vendor default would apply instead.
+        ax1800_stub = (
+            "+static void probe(void) {\n"
+            "+ if (!of_property_read_u32(np, \"c2a,uart_baud\", &btmode))\n"
+            "+   aicbt_info[chipid].uart_baud = btmode;\n"
+            "+ host->parent->of_node;\n"
+            "+}\n"
+        )
+        inputs = _make_matched_synthetic_inputs(ax1800_patch_text=ax1800_stub)
+        result = MOD.evaluate(inputs)
+        codes = _finding_codes(result)
+        self.assertFalse(result["ok"])
+        self.assertIn("CONTROLLER_FLOWCTRL_PATCH_MISSING_READER", codes)
+        self.assertNotIn("CONTROLLER_PATCH_MISSING_BAUD_READER", codes)
+        self.assertEqual(result["controller"]["dt_c2a_uart_flowctrl"], 1)
+        self.assertFalse(result["comparison"]["flowctrl_match"])
+        self.assertTrue(result["comparison"]["baud_match"])
+
     def test_host_omitted_max_speed_uses_hci_aic_default_1500000_and_mismatches_115200(self):
         inputs = _make_matched_synthetic_inputs(
             board_dts_patch=lambda s: s.replace("        max-speed = <115200>;\n", "")
@@ -447,6 +491,45 @@ class ConsoleAndAliasTests(unittest.TestCase):
         result = MOD.evaluate(inputs)
         self.assertTrue(result["ok"], result["findings"])
         self.assertEqual(result["console"]["console_mode"], "explicit_stdout_path_non_bt")
+
+    def test_stdout_path_to_bt_uart_conflicts_even_with_explicit_non_bt_console(self):
+        # Review #1119 blocking 2: stdout-path to the BT UART must not be
+        # silently ignored just because an explicit console=ttyGS0 is present.
+        # Matched synthetic keeps console=ttyGS0,115200 (machine conf default).
+        inputs = _make_matched_synthetic_inputs(
+            board_dts_patch=lambda s: s.replace(
+                "serial0 = &uart0;", "serial0 = &uart0;\n        serial2 = &uart2;"
+            ).replace(
+                "bootargs = C2A_BOOTARGS;",
+                'bootargs = C2A_BOOTARGS;\n        stdout-path = "serial2:115200n8";',
+            )
+        )
+        result = MOD.evaluate(inputs)
+        codes = _finding_codes(result)
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["status"], MOD.STATUS_FAIL)
+        self.assertEqual(result["console"]["chosen_stdout_path"], "serial2:115200n8")
+        self.assertEqual(result["console"]["explicit_console_args"], ["ttyGS0,115200"])
+        self.assertEqual(result["console"]["console_mode"], "stdout_path_bt_uart_conflict")
+        self.assertIn("CONSOLE_STDOUT_PATH_BT_UART_CONFLICT", codes)
+        # Source-level conflict only: never claim live console attachment.
+        self.assertFalse(result["runtime_proved"])
+
+    def test_stdout_path_to_disabled_uart_conflicts_even_with_explicit_non_bt_console(self):
+        # stdout-path is evaluated independently of console= for the
+        # disabled-UART branch as well (serial0=&uart0 remains disabled).
+        inputs = _make_matched_synthetic_inputs(
+            board_dts_patch=lambda s: s.replace(
+                "bootargs = C2A_BOOTARGS;",
+                'bootargs = C2A_BOOTARGS;\n        stdout-path = "serial0:115200n8";',
+            )
+        )
+        result = MOD.evaluate(inputs)
+        codes = _finding_codes(result)
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["console"]["console_mode"], "stdout_path_disabled_uart")
+        self.assertIn("CONSOLE_STDOUT_PATH_DISABLED_UART", codes)
+        self.assertFalse(result["runtime_proved"])
 
     def test_8250_console_disabled_in_defconfig_avoids_default_8250_conflict(self):
         inputs = _make_matched_synthetic_inputs(

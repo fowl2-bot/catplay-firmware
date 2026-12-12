@@ -699,6 +699,19 @@ def evaluate(inputs: CheckInputs) -> dict[str, Any]:
                 ),
             )
         )
+    if not ax1800_info["reads_c2a_uart_flowctrl"]:
+        findings.append(
+            Finding(
+                code="CONTROLLER_FLOWCTRL_PATCH_MISSING_READER",
+                severity="error",
+                category="flowctrl",
+                message=(
+                    "ax1800.patch does not read c2a,uart_flowctrl from SDIO host parent "
+                    "(host->parent->of_node) into aicbt_info[chipid].uart_flowctrl; "
+                    "controller flow-control falls back to the vendor driver default."
+                ),
+            )
+        )
 
     sdio_hosts = [node for node, _ in _walk_nodes(root) if _is_sdio_wifi_host(node)]
     sdio_host: DtsNode | None = None
@@ -909,7 +922,33 @@ def evaluate(inputs: CheckInputs) -> dict[str, Any]:
             )
 
     flowctrl_match: bool | None = None
-    if host_flow_control is not None and dt_controller_flowctrl is not None:
+    if dt_controller_flowctrl is None:
+        # Fail closed like baud: ax1800.patch assigns uart_flowctrl only when
+        # the c2a,uart_flowctrl DT read succeeds, so absence on the SDIO host
+        # falls back to the unverified vendor driver default. Absence must
+        # not be treated as consistent merely because there is nothing to
+        # compare against the host side.
+        flowctrl_match = False
+        if sdio_host is not None:
+            findings.append(
+                Finding(
+                    code="CONTROLLER_FLOWCTRL_MISSING_ON_SDIO_HOST",
+                    severity="error",
+                    category="flowctrl",
+                    message=(
+                        f"SDIO host node {_node_display(sdio_host)} omits c2a,uart_flowctrl; "
+                        "controller falls back to the vendor driver default, so "
+                        "host/controller flow-control consistency is unproved."
+                    ),
+                )
+            )
+    elif not ax1800_info["reads_c2a_uart_flowctrl"]:
+        # DT value is present but the patch never consumes it (reader finding
+        # emitted above); the vendor default applies instead.
+        flowctrl_match = False
+    elif host_flow_control is None:
+        flowctrl_match = False
+    else:
         ctrl_fc_bool = dt_controller_flowctrl != 0
         flowctrl_match = host_flow_control == ctrl_fc_bool
         if not flowctrl_match:
@@ -1027,7 +1066,13 @@ def evaluate(inputs: CheckInputs) -> dict[str, Any]:
             )
         else:
             console_mode = "explicit_non_bt"
-    elif chosen_stdout:
+
+    # chosen.stdout-path is evaluated independently of any explicit
+    # console= argument: a stdout-path targeting the BT UART (or a
+    # disabled/unresolved UART) is a source-level conflict even when an
+    # explicit non-BT console= is also present. This does not infer or
+    # claim live console attachment.
+    if chosen_stdout:
         target_alias = chosen_stdout.split(":", 1)[0]
         alias_info = serial_aliases.get(target_alias)
         if alias_info is not None:
@@ -1058,7 +1103,8 @@ def evaluate(inputs: CheckInputs) -> dict[str, Any]:
                     )
                 )
             else:
-                console_mode = "explicit_stdout_path_non_bt"
+                if not console_args:
+                    console_mode = "explicit_stdout_path_non_bt"
         elif bt_uart and target_alias == bt_uart.path:
             console_mode = "stdout_path_bt_uart_conflict"
             findings.append(
@@ -1082,7 +1128,7 @@ def evaluate(inputs: CheckInputs) -> dict[str, Any]:
                     message=f"chosen.stdout-path={chosen_stdout!r} does not resolve to an enabled UART.",
                 )
             )
-    else:
+    elif not console_args:
         # No explicit console= and no stdout-path
         if serial_8250_console_y:
             if bt_uart and bt_uart.is_enabled() and len(enabled_uarts) == 1 and enabled_uarts[0] is bt_uart:
@@ -1241,6 +1287,7 @@ def format_text_report(result: dict[str, Any]) -> str:
             "controller: "
             f"sdio_host={result['controller']['sdio_host_node']} "
             f"dt_c2a_uart_baud={result['controller']['dt_c2a_uart_baud']} "
+            f"dt_c2a_uart_flowctrl={result['controller']['dt_c2a_uart_flowctrl']} "
             f"known_fallback={result['controller']['known_fallback_baud']} "
             f"effective_baud={result['controller']['effective_baud']} "
             f"source={result['controller']['baud_source']}"

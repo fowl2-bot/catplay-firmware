@@ -4,7 +4,9 @@ use crate::{
     Flash, SystemUtil,
     boot::{
         boot_params::BootParams,
-        boot_persist::{mount_persist_overlays, mount_persist_with_fallback},
+        boot_persist::{
+            PersistBacking, PersistOutcome, mount_persist_overlays, mount_persist_with_fallback,
+        },
         boot_platform::{Boot, BootPlatform, BootTarget},
         boot_radio::BootRadio,
         catplay::{CatPlay, CatplayConfig},
@@ -79,9 +81,24 @@ impl BootUltra {
         let target = boot.target;
 
         let mut persist_config = PersistConfig::default();
+        let mut persist_backing = PersistBacking::Unverified;
         if target != BootTarget::Recovery {
-            if let Err(err) = mount_persist_with_fallback() {
-                dmesg!("[boot] Failed to mount /persist: {err}");
+            match mount_persist_with_fallback() {
+                Ok(backing) => {
+                    persist_backing = backing;
+                    if backing.is_verified_flash() {
+                        dmesg!("[boot] /persist backing verified: expected flash volume");
+                    } else {
+                        dmesg!(
+                            "[boot] /persist backing is {backing:?}, not verified flash; continuing diagnostically, remembered pairing will not persist"
+                        );
+                    }
+                }
+                Err(err) => {
+                    dmesg!(
+                        "[boot] Failed to mount /persist: {err}; backing unverified, continuing diagnostically"
+                    );
+                }
             }
             persist_config = PersistConfig::load();
         }
@@ -233,7 +250,21 @@ impl BootUltra {
             recovery_gadget_started = Self::start_recovery_if_configured(&boot);
         }
 
-        mount_persist_overlays();
+        let persist_outcome = PersistOutcome {
+            backing: persist_backing,
+            bluetooth_bind_verified: mount_persist_overlays(),
+        };
+        if persist_outcome.verified_for_remembered_pairing() {
+            dmesg!(
+                "[boot] Bluetooth storage verified persistent (flash backing + bind); remembered pairing usable"
+            );
+        } else {
+            dmesg!(
+                "[boot] Bluetooth storage not verified persistent (backing {:?}, bind_verified {}); pairing diagnostic/ephemeral only",
+                persist_outcome.backing,
+                persist_outcome.bluetooth_bind_verified
+            );
+        }
 
         if target == BootTarget::CatPlay
             && let Some((udc, mfi_bus, mfi_dev_addr)) = boot.carplay_io()

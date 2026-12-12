@@ -1,4 +1,18 @@
 inherit cargo pkgconfig
+
+# Compile-time Cargo network is opt-in only. The default preserves the
+# historic networked compile (empty per-recipe CARGO_HOME, vendoring
+# disabled, --frozen removed). For an offline prep build (issue #991
+# comments 3705/3720), set C2A_CARGO_OFFLINE=1 in a private
+# local.conf/bbappend: do_compile loses its [network] permission,
+# CARGO_NET_OFFLINE=true is exported, and cargo gets --offline
+# --locked. This class provisions no crates: also point
+# C2A_CARGO_HOME at a private writable copy of a registry cache +
+# index + git db (never a shared/live CARGO_HOME), or the offline
+# build fails closed on the empty per-recipe CARGO_HOME.
+C2A_CARGO_OFFLINE ??= "0"
+C2A_CARGO_HOME ??= ""
+
 do_compile[network] = "1"
 
 CARGO_DISABLE_BITBAKE_VENDORING = "1"
@@ -15,6 +29,18 @@ python __anonymous() {
 
     if dbg != "1":
         d.appendVar("RUSTFLAGS", " -C codegen-units=1")
+
+    if d.getVar("C2A_CARGO_OFFLINE") == "1":
+        d.delVarFlag("do_compile", "network")
+        d.setVar("CARGO_NET_OFFLINE", "true")
+        d.setVarFlag("CARGO_NET_OFFLINE", "export", "1")
+        d.appendVar("CARGO_BUILD_FLAGS", " --offline --locked")
+        cargo_home = d.getVar("C2A_CARGO_HOME")
+        if cargo_home:
+            d.setVar("CARGO_HOME", cargo_home)
+        bb.note("c2a-rust-app: offline Cargo compile enabled "
+                "(CARGO_NET_OFFLINE=true, --offline --locked); "
+                "crate provisioning via C2A_CARGO_HOME remains external")
 }
 
 do_compile:prepend() {

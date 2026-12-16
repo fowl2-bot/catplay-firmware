@@ -34,7 +34,7 @@ target-compatibility proof.
 
 ## Live readiness plan (explicitly approved, tmpfs-only, no execution)
 
-No automatic device execution. No flashing, boot changes, alternate kernels,
+No automatic device execution. No flashing, no boot/flash changes, alternate kernels,
 service/gadget changes, mounts, or persistent files.
 
 1. Obtain explicit Orch approval for the exact device/host, transport, and

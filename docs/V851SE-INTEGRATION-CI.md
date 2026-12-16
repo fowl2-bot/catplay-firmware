@@ -32,13 +32,15 @@ Use the workflow's checkout/pinned CatPlay engine revision and recursive
 submodules; or on a suitably provisioned Linux/Docker host:
 
     git submodule update --init --recursive
+    PIN_COMMIT=$(python3 -c "import json; print(json.load(open('meta-catplay/recipes-apps/reviewed-source-pin.json'))['runtime']['commit'])")
     git clone https://github.com/fowl2-bot/catplay catplay-source
-    git -C catplay-source checkout 121702b6d6f92d508a426461cb44cfc10282a5a8
-    bash meta-catplay/scripts/create-src-bundle.sh "$PWD/catplay-source"
+    git -C catplay-source checkout "$PIN_COMMIT"
+    python3 meta-catplay/scripts/stage-reviewed-source.py "$PWD/catplay-source" --output-dir meta-catplay/recipes-apps/files
     python3 .ci/check-v851se-config.py
     python3 -m unittest discover -s .ci/tests -p 'test_v851se_*.py' -v
     python3 .ci/build-fw.py --firmware-dir "$PWD" --alias v851se-local \
-      --machine v851se-yunlian --target c2a-system-bundle \
+      --machine v851se-yunlian --reviewed-catplay --catplay-dir "$PWD/catplay-source" \
+      --target c2a-system-bundle \
       --target virtual/bootloader --target virtual/dtb \
       --artifacts-output "$PWD/build/v851se-artifacts" \
       --artifacts-pattern 'tmp*/deploy/images/v851se-yunlian/*' \

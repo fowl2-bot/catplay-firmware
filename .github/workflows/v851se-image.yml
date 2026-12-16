@@ -45,11 +45,20 @@ jobs:
           submodules: recursive
           persist-credentials: false
 
-      - name: Checkout pinned CatPlay engine
+      - name: Resolve reviewed CatPlay source pin
+        id: reviewed-pin
+        run: |
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import json
+          from pathlib import Path
+          pin = json.loads(Path('meta-catplay/recipes-apps/reviewed-source-pin.json').read_text())
+          print(f"runtime_commit={pin['runtime']['commit']}")
+          PY
+      - name: Checkout reviewed CatPlay engine
         uses: actions/checkout@v4
         with:
           repository: fowl2-bot/catplay
-          ref: 121702b6d6f92d508a426461cb44cfc10282a5a8
+          ref: ${{ steps.reviewed-pin.outputs.runtime_commit }}
           path: catplay-source
           persist-credentials: false
 
@@ -66,10 +75,10 @@ jobs:
           test -f meta-sunxi/recipes-system/c2a-initrd-image.bbappend
           grep -F 'PACKAGE_INSTALL:append:v851se-yunlian' meta-sunxi/recipes-system/c2a-initrd-image.bbappend
 
-      - name: Bundle pinned CatPlay engine source
+      - name: Stage reviewed CatPlay source bundles
         run: |
           set -euo pipefail
-          bash meta-catplay/scripts/create-src-bundle.sh "$GITHUB_WORKSPACE/catplay-source"
+          python3 meta-catplay/scripts/stage-reviewed-source.py "$GITHUB_WORKSPACE/catplay-source" --output-dir meta-catplay/recipes-apps/files
           sha256sum meta-catplay/recipes-apps/files/catplay*.tar.gz
 
       - name: Reclaim GitHub runner disk
@@ -144,6 +153,8 @@ jobs:
             --alias "$ALIAS" \
             --cached-image catplay-bitbake:ci \
             --machine "$MACHINE" \
+            --reviewed-catplay \
+            --catplay-dir "$GITHUB_WORKSPACE/catplay-source" \
             --unglitch-recipe linux-sunxi \
             --unglitch-recipe u-boot \
             --target c2a-system-bundle \

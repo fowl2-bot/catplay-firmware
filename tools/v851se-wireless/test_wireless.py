@@ -6,6 +6,7 @@ Optional AIC8800_SOURCE points to an independently fetched pinned public SDK.
 
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 import re
@@ -161,12 +162,17 @@ class WirelessRecipeTest(unittest.TestCase):
 
     def test_abi_ci_generates_required_catplay_parse_inputs(self) -> None:
         workflow = (ROOT / ".github/workflows/v851se-wireless.yml").read_text()
-        # The full-image workflow already uses this pinned source revision.
-        # Staging uses the newer engine fork with host CI green; reject
-        # unreviewed changes to the pinned source bundle.
-        self.assertIn("ref: 121702b6d6f92d508a426461cb44cfc10282a5a8", workflow)
-        self.assertIn('test "$(git -C catplay-source rev-parse HEAD)" = 121702b6d6f92d508a426461cb44cfc10282a5a8', workflow)
-        self.assertIn('bash meta-catplay/scripts/create-src-bundle.sh "$GITHUB_WORKSPACE/catplay-source"', workflow)
+        pin = json.loads((ROOT / "meta-catplay/recipes-apps/reviewed-source-pin.json").read_text())
+        runtime_commit = pin["runtime"]["commit"]
+        self.assertRegex(runtime_commit, r"^[0-9a-f]{40}$")
+        # CI must stage CatPlay bundles from the reviewed manifest, not a hardcoded mutable ref.
+        self.assertIn("reviewed-source-pin.json", workflow)
+        self.assertIn("steps.reviewed-pin.outputs.runtime_commit", workflow)
+        self.assertIn('python3 meta-catplay/scripts/stage-reviewed-source.py "$GITHUB_WORKSPACE/catplay-source" --output-dir meta-catplay/recipes-apps/files', workflow)
+        self.assertIn("--reviewed-catplay", workflow)
+        self.assertIn('--catplay-dir "$GITHUB_WORKSPACE/catplay-source"', workflow)
+        self.assertNotIn("121702b6d6f92d508a426461cb44cfc10282a5a8", workflow)
+        self.assertNotIn('bash meta-catplay/scripts/create-src-bundle.sh "$GITHUB_WORKSPACE/catplay-source"', workflow)
         self.assertIn("test -s \"meta-catplay/recipes-apps/files/$bundle\"", workflow)
         self.assertIn("if: github.event_name == 'workflow_dispatch'", workflow)
         for target in ("aic8800", "hostapd", "bluez5", "busybox", "aic8800-nvram"):

@@ -40,17 +40,28 @@ jobs:
           submodules: recursive
           persist-credentials: false
 
-      - name: Checkout pinned CatPlay engine
+      - name: Resolve reviewed CatPlay source pin
+        id: reviewed-pin
+        run: |
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import json
+          from pathlib import Path
+          pin = json.loads(Path('meta-catplay/recipes-apps/reviewed-source-pin.json').read_text())
+          print(f"runtime_commit={pin['runtime']['commit']}")
+          PY
+
+      - name: Checkout reviewed CatPlay engine
         uses: actions/checkout@v4
         with:
           repository: fowl2-bot/catplay
-          ref: 54ab42d657330d49eacb13099de6563a2922a240
+          ref: ${{ steps.reviewed-pin.outputs.runtime_commit }}
           path: catplay-source
           persist-credentials: false
 
-      - name: Bundle engine sources for BitBake recipes
+      - name: Stage reviewed CatPlay source bundles
         run: |
-          bash meta-catplay/scripts/create-src-bundle.sh "$GITHUB_WORKSPACE/catplay-source"
+          set -euo pipefail
+          python3 meta-catplay/scripts/stage-reviewed-source.py "$GITHUB_WORKSPACE/catplay-source" --output-dir meta-catplay/recipes-apps/files
           sha256sum meta-catplay/recipes-apps/files/catplay*.tar.gz
           git -C catplay-source rev-parse HEAD
 
@@ -116,6 +127,8 @@ jobs:
             --alias ${ALIAS} \
             --cached-image catplay-bitbake:ci \
             --machine "$MACHINE" \
+            --reviewed-catplay \
+            --catplay-dir "$GITHUB_WORKSPACE/catplay-source" \
             --target "$TARGET" \
             --no-keep-container \
             --artifacts-output "$RUNNER_TEMP/firmware-artifacts" \

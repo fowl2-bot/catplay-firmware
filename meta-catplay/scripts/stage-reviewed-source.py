@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Materialize exactly the reviewed runtime pin; never use a mutable checkout."""
 import argparse
+import fcntl
 import hashlib
 import json
 import os
@@ -24,20 +25,26 @@ def main():
         raise ValueError('unexpected bundle names')
     dest = args.output_dir.resolve()
     dest.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix='.reviewed-source-', dir=dest) as tmp:
-        stage = Path(tmp)
-        subprocess.run(['bash', str(layer / 'scripts/create-src-bundle.sh'), str(args.repo.resolve()),
-                        '--commit', runtime['commit'], '--output-dir', str(stage)], check=True)
-        for name, expected_info in expected.items():
-            data = (stage / name).read_bytes()
-            actual = {'size': len(data), 'sha256': hashlib.sha256(data).hexdigest()}
-            if actual != expected_info:
-                raise ValueError(f'reviewed bundle mismatch: {name}')
-        # Both archives verified before replacing either output. Invoke with
-        # exclusive build ownership; readers must not race the two renames.
-        for name in sorted(expected):
-            os.replace(stage / name, dest / name)
-            print(f'Pinned {name}: {expected[name]["sha256"]}')
+    lock_path = dest / '.reviewed-source.lock'
+    with open(lock_path, 'a+', encoding='utf-8') as lock:
+        fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+        with tempfile.TemporaryDirectory(prefix='.reviewed-source-', dir=dest) as tmp:
+            stage = Path(tmp)
+            subprocess.run(['bash', str(layer / 'scripts/create-src-bundle.sh'), str(args.repo.resolve()),
+                            '--commit', runtime['commit'], '--output-dir', str(stage)], check=True)
+            for name, expected_info in expected.items():
+                path = stage / name
+                data = path.read_bytes()
+                actual = {'size': len(data), 'sha256': hashlib.sha256(data).hexdigest()}
+                if actual != expected_info:
+                    raise ValueError(f'reviewed bundle mismatch: {name}')
+                with open(path, 'rb+') as fh:
+                    fh.flush()
+                    os.fsync(fh.fileno())
+            # Both archives verified and fsynced before replacing either output.
+            for name in sorted(expected):
+                os.replace(stage / name, dest / name)
+                print(f'Pinned {name}: {expected[name]["sha256"]}')
 
 
 if __name__ == '__main__':

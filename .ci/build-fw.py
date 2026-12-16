@@ -55,6 +55,11 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--reviewed-catplay", action="store_true",
                         help="verify and stage the immutable reviewed CatPlay source pin")
     parser.add_argument(
+        "--allow-unreviewed-source",
+        action="store_true",
+        help="explicitly allow mutable/unverified CatPlay bundle inputs outside reviewed mode",
+    )
+    parser.add_argument(
         "--alias", help="stable name for Docker resources (required when building)"
     )
     parser.add_argument(
@@ -200,12 +205,14 @@ def compatibility_errors(info, *, image_id, mounts):
     return errors
 
 
-def worker_command(container: str, action: str, token: str | None = None):
+def worker_command(container: str, action: str, token: str | None = None, *, allow_unreviewed_source: bool = False):
     command = ["docker", "exec", "--user", f"{os.getuid()}:{os.getgid()}",
                "--env", "HOME=/cache/home", "--workdir", "/workdir"]
     # These are invocation settings, never persistent container credentials.
     for variable in UPLOAD_VARIABLES:
         command.extend(["--env", variable if variable in os.environ else variable + "="])
+    # Explicit dev override only; reviewed/production mode never propagates it.
+    command.extend(["--env", f"CATPLAY_ALLOW_UNREVIEWED_SOURCE={'1' if allow_unreviewed_source else ''}"])
     if "NO_COLOR" not in os.environ:
         command.extend(["--env", "TERM=xterm-256color"])
         if action == "run":
@@ -398,6 +405,14 @@ def execute(args: argparse.Namespace) -> int:
         return 0
     if args.firmware_dir is None or not args.alias:
         raise ValueError("building requires --firmware-dir and --alias")
+    if not args.reviewed_catplay and not args.allow_unreviewed_source:
+        raise ValueError(
+            "builds require --reviewed-catplay with --catplay-dir so CatPlay "
+            "bundles are staged from the reviewed-source-pin.json manifest; pass "
+            "--allow-unreviewed-source only for explicit development workflows"
+        )
+    if args.allow_unreviewed_source and args.reviewed_catplay:
+        raise ValueError("--allow-unreviewed-source cannot be combined with --reviewed-catplay")
     args.machine_values = machines
     args.machines_values = None
     with cache_lock(resource_name(args.alias, "cache")):
@@ -563,10 +578,10 @@ def execute_locked(args: argparse.Namespace) -> int:
             run(["docker", "exec", "--user", f"{os.getuid()}:{os.getgid()}",
                  container, "rm", "-f", "/cache/.catplay-operation"])
         token = uuid.uuid4().hex
-        run(worker_command(container, "claim", token))
+        run(worker_command(container, "claim", token, allow_unreviewed_source=args.allow_unreviewed_source))
         claimed = True
         # main.py executes inside the worker process, not as a separate child.
-        run([*worker_command(container, "run", token), *main_args[2:]])
+        run([*worker_command(container, "run", token, allow_unreviewed_source=args.allow_unreviewed_source), *main_args[2:]])
         if args.artifacts_output is not None:
             export_artifacts(
                 image=image_id,

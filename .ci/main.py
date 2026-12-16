@@ -600,7 +600,7 @@ cd "$firmware_dir/openembedded-core"
 . ./oe-init-build-env "$build_dir" >/dev/null
 
 export MACHINE="$machine"
-export BB_ENV_PASSTHROUGH_ADDITIONS="${BB_ENV_PASSTHROUGH_ADDITIONS:-} MACHINE"
+export BB_ENV_PASSTHROUGH_ADDITIONS="${BB_ENV_PASSTHROUGH_ADDITIONS:-} MACHINE CATPLAY_ALLOW_UNREVIEWED_SOURCE"
 
 exec bitbake "$@"
 """

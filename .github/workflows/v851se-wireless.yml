@@ -61,23 +61,31 @@ jobs:
       # recipes, even if the requested targets are exclusively kernel/radio.
       # Missing local tarballs caused initial ABI run #44407342346 to fail
       # at 97% recipe parsing, before any wireless compilation.
-      - name: Checkout baseline CatPlay source for BitBake recipe parsing
+      - name: Resolve reviewed CatPlay source pin
+        id: reviewed-pin
+        run: |
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import json
+          from pathlib import Path
+          pin = json.loads(Path('meta-catplay/recipes-apps/reviewed-source-pin.json').read_text())
+          print(f"runtime_commit={pin['runtime']['commit']}")
+          PY
+      - name: Checkout reviewed CatPlay source for BitBake recipe parsing
         uses: actions/checkout@v4
         with:
           repository: fowl2-bot/catplay
-          ref: 121702b6d6f92d508a426461cb44cfc10282a5a8
+          ref: ${{ steps.reviewed-pin.outputs.runtime_commit }}
           path: catplay-source
           persist-credentials: false
 
-      - name: Generate required local CatPlay recipe source bundles
+      - name: Stage reviewed CatPlay recipe source bundles
         run: |
           set -euo pipefail
-          test "$(git -C catplay-source rev-parse HEAD)" = 121702b6d6f92d508a426461cb44cfc10282a5a8
-          bash meta-catplay/scripts/create-src-bundle.sh "$GITHUB_WORKSPACE/catplay-source"
+          python3 meta-catplay/scripts/stage-reviewed-source.py "$GITHUB_WORKSPACE/catplay-source" --output-dir meta-catplay/recipes-apps/files
           for bundle in catplay.tar.gz catplay-g-iphone.tar.gz; do
             test -s "meta-catplay/recipes-apps/files/$bundle"
           done
-          echo 'Local CatPlay SRC_URI bundles available; engine itself is NOT a wireless build target'
+          echo 'Reviewed CatPlay SRC_URI bundles staged from pin; engine itself is NOT a wireless build target'
 
       - name: Reclaim runner disk
         uses: ./.github/actions/cleanup
@@ -165,6 +173,8 @@ jobs:
             --cached-image catplay-bitbake:ci \
             --config-dir "$RUNNER_TEMP/wireless-bitbake-config" \
             --machine "$MACHINE" \
+            --reviewed-catplay \
+            --catplay-dir "$GITHUB_WORKSPACE/catplay-source" \
             --unglitch-recipe aic8800 \
             --unglitch-recipe aic8800-nvram \
             --target aic8800 \

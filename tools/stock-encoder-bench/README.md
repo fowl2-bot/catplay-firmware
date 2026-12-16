@@ -27,13 +27,30 @@ is not a representative optimized ARM/MIPS performance result.
 
 Before any target execution, cross-build a compatible static userspace binary
 and inspect its ELF machine, endianness, float ABI, ISA and interpreter/
-dependencies. V851SE ARM Cortex-A7 and AX1800 MIPS32r2 LE require separate
-toolchains; validate the actual running stock versions and ABI, not just OTA
-headers. Require explicit Orch device/host approval, verified tmpfs capacity,
-idle dongle, recovery/transport watchdog, and baseline memory/IRQ counters.
-Use no installs, persistent files, mounts, service changes, alternate kernels
-or boot/flash changes. Verify output independently on host; process RSS omits
-kernel/DMA buffers. No live test is authorized by this README.
+dependencies (`readelf -h -A -l -d`). V851SE ARM Cortex-A7 and AX1800 MIPS32r2
+LE require separate toolchains; validate the actual running stock
+versions and ABI, not just OTA headers. A successful cross-build is not
+target-compatibility proof.
+
+## Live readiness plan (explicitly approved, tmpfs-only, no execution)
+
+No automatic device execution. No flashing, boot changes, alternate kernels,
+service/gadget changes, mounts, or persistent files.
+
+1. Obtain explicit Orch approval for the exact device/host, transport, and
+   command set; confirm stock identity and idle state.
+2. Confirm tmpfs capacity and a writable tmpfs path; copy only the target
+   binary there (no install).
+3. Record baseline kernel memory/IRQ counters before run:
+   `cat /proc/meminfo`; `cat /proc/interrupts`; `cat /proc/stat`;
+   `uptime`; `uname -a` (read-only).
+4. Run the approved command once with stdout/stderr captured to tmpfs; enforce
+   a transport watchdog/recovery path.
+5. Record the same kernel memory/IRQ counters after run and diff against
+   baseline; keep the encoded bitstream/metrics only if explicitly approved.
+6. Verify output independently on host with
+   `python3 ../cedrus-smoke/check-output.py --require-idr cpu.h264`.
+   Process RSS omits kernel/DMA buffers; report kernel counters separately.
 
 ## Native validation, 2026-12-08
 

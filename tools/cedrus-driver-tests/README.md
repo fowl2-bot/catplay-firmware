@@ -109,6 +109,30 @@ page-granularity faults and missing trace records limit attribution.
 Run the independent bitstream verifier separately. The 18 synthetic
 regression cases are not live hardware evidence.
 
+## Offline decoder report validation (#852)
+
+The archived V851SE decoder reports (`verify.json`, `verified-8f.json`,
+`verified-90f.json` and `verified-matrix.json`) and their captures/metrics
+can be cross-checked on a host without a device, kernel build, ffmpeg or
+libavcodec:
+
+    python3 tools/cedrus-driver-tests/verify-decoder-evidence.py
+    python3 tools/cedrus-driver-tests/test-decoder-evidence.py
+
+The verifier checks every entry in the three SHA256SUMS manifests, rejects
+unlisted artifacts, parses each archived capture by the metrics packet
+sizes, and requires every archived packet to be one Annex B SPS/PPS/IDR
+triple with no forbidden bit. It parses the SPS/PPS to confirm the reported
+dimensions and the bounded Main/CAVLC/1-ref progressive subset, and checks
+report consistency (capture and metrics hashes, frame counts, capture-index
+intact counts, colour-patch totals, strict-decode negative control).
+Reports whose 90-frame capture was not archived are checked against the
+archived metrics and recorded hashes only. This audit validates the reports
+and fixture structure; it does not re-decode pixel output or replace the
+live stateless decoder test still open on #852. The regression suite
+mutates a small archived probe to prove hash, manifest, metrics, SPS and
+report mismatches fail closed.
+
 ## Live validation and upstream evidence
 
 See [E230 live-validation record](E230-LIVE-VALIDATION.md), including

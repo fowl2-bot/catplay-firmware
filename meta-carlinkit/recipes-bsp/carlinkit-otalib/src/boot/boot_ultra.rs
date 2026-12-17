@@ -110,6 +110,9 @@ impl BootUltra {
         }
 
         let boot_params = BootParams::load();
+        if let Some(issue) = boot_params.boot_delay_issue() {
+            dmesg!("[boot] DT boot-params/boot-delay: {issue}");
+        }
         if let Some(issue) = boot_params.mmc_issue() {
             dmesg!("[boot] DT boot-params/mmc-async-probe: {issue}");
         }

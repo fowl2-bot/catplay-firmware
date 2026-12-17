@@ -7,6 +7,8 @@ pub struct BootParams {
     pub fel_reboot_via_softbrick: bool,
     /// MMC host module to probe asynchronously on Anyka.
     pub mmc_async_probe: Option<heapless::String<128>>,
+    /// Why `boot_delay` is unavailable, when the DT said something about it.
+    boot_delay_issue: Option<&'static str>,
     /// Why `mmc_async_probe` is unavailable, when the DT said something about it.
     mmc_issue: Option<&'static str>,
 }
@@ -17,6 +19,7 @@ impl Default for BootParams {
             boot_delay: 0,
             fel_reboot_via_softbrick: false,
             mmc_async_probe: None,
+            boot_delay_issue: Some("missing DT boot-params node"),
             mmc_issue: Some("missing DT boot-params node"),
         }
     }
@@ -151,18 +154,32 @@ mod tests {
         let root_path = root.to_str().unwrap();
         assert!(BootParams::load_from_root(root_path).is_none());
 
+        assert_eq!(
+            BootParams::default().boot_delay_issue(),
+            Some("missing DT boot-params node")
+        );
         std::fs::write(node.join("compatible"), b"catplay,boot-params\0").unwrap();
-        assert_eq!(BootParams::load_from_root(root_path).unwrap().boot_delay, 0);
+        let params = BootParams::load_from_root(root_path).unwrap();
+        assert_eq!(params.boot_delay, 0);
+        assert_eq!(
+            params.boot_delay_issue(),
+            Some("missing DT boot-params/boot-delay")
+        );
         for delay in [0u32, 4, 256, u32::MAX] {
             std::fs::write(node.join("boot-delay"), delay.to_be_bytes()).unwrap();
-            assert_eq!(
-                BootParams::load_from_root(root_path).unwrap().boot_delay,
-                delay
-            );
+            let params = BootParams::load_from_root(root_path).unwrap();
+            assert_eq!(params.boot_delay, delay);
+            assert_eq!(params.boot_delay_issue(), None);
         }
         for invalid in [&[0u8, 0, 4][..], &[0, 0, 0, 4, 0][..]] {
             std::fs::write(node.join("boot-delay"), invalid).unwrap();
-            assert_eq!(BootParams::load_from_root(root_path).unwrap().boot_delay, 0);
+            let params = BootParams::load_from_root(root_path).unwrap();
+            assert_eq!(params.boot_delay, 0);
+            assert_eq!(
+                params.boot_delay_issue(),
+                Some("invalid DT boot-params/boot-delay"),
+                "{invalid:?}"
+            );
         }
         std::fs::write(node.join("compatible"), b"catplay,other\0").unwrap();
         assert!(BootParams::load_from_root(root_path).is_none());
@@ -227,6 +244,12 @@ impl BootParams {
         Self::default()
     }
 
+    /// Why the startup delay is unusable, when the DT said something about it.
+    /// `None` means the delay was read successfully.
+    pub fn boot_delay_issue(&self) -> Option<&'static str> {
+        self.boot_delay_issue
+    }
+
     /// Why the MMC async-probe hint is unusable, when the DT said something
     /// about it. `None` means the hint was read successfully.
     pub fn mmc_issue(&self) -> Option<&'static str> {
@@ -245,7 +268,15 @@ impl BootParams {
             return None;
         }
 
-        let boot_delay = Self::read_int(root, "boot-delay").unwrap_or(0);
+        let delay_path = heapless::format!(256; "{root}/boot-params/boot-delay").ok()?;
+        let delay_present = SmallFd::open_readonly(&delay_path).is_ok();
+        let boot_delay = Self::read_int(root, "boot-delay");
+        let boot_delay_issue = match (delay_present, boot_delay) {
+            (false, _) => Some("missing DT boot-params/boot-delay"),
+            (true, None) => Some("invalid DT boot-params/boot-delay"),
+            (true, Some(_)) => None,
+        };
+        let boot_delay = boot_delay.unwrap_or(0);
         let path = heapless::format!(256; "{root}/boot-params/fel-reboot-via-softbrick").ok()?;
         let fel_reboot_via_softbrick = SmallFd::open_readonly(&path).is_ok();
         let mmc_path = heapless::format!(256; "{root}/boot-params/mmc-async-probe").ok()?;
@@ -265,6 +296,7 @@ impl BootParams {
             boot_delay,
             fel_reboot_via_softbrick,
             mmc_async_probe,
+            boot_delay_issue,
             mmc_issue,
         })
     }
@@ -308,5 +340,387 @@ mod reader_tests {
             assert!(BootParams::read_int(path, "value").is_none());
         }
         std::fs::remove_dir_all(root).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod reference_board_dt_precondition_tests {
+    use std::path::PathBuf;
+
+    /// Optional override so packaged source trees can still run the checks.
+    const REPO_ROOT_ENV: &str = "CATPLAY_REPO_ROOT";
+
+    /// In-tree board DTs that can carry a `boot-params` node.
+    const BOARD_DTS: &[&str] = &[
+        "meta-carlinkit-mini/recipes-bsp/carlinkit-mini-defconfig/files/arch/mips/boot/dts/ingenic/carlinkit-mini-ultra-nor.dts",
+        "meta-carlinkit/recipes-bsp/carlinkit-dtb/files/imx6ul-c2a.dtsi",
+        "meta-sunxi/recipes-kernel/v851s3-dtb/files/v553-aic8800d80.dts",
+        "meta-sunxi/recipes-kernel/v851s3-dtb/files/v851s3-aic8800d80.dts",
+        "meta-sunxi/recipes-kernel/woo-dtb/files/woo.dts",
+        "meta-sunxi/recipes-kernel/v851s3-dtb/files/v851se-yunlian.dts",
+    ];
+
+    /// Properties defined by the boot-params contract in
+    /// `docs/BOOT-PARAMS-DT-CONTRACT.md`. A new property needs a reader, a
+    /// doc entry and this list.
+    const KNOWN_PROPERTIES: &[&str] = &[
+        "compatible",
+        "boot-delay",
+        "fel-reboot-via-softbrick",
+        "mmc-async-probe",
+        "main-udc",
+        "main-role-switch",
+        "main-rs-name",
+        "extra-udc",
+        "extra-role-switch",
+        "mfi-bus",
+        "mfi-addr",
+    ];
+
+    /// Walk up from the crate to the repository root instead of assuming a
+    /// fixed checkout depth; `None` in a packaged tree without DTS sources.
+    fn repo_root() -> Option<PathBuf> {
+        if let Some(root) = std::env::var_os(REPO_ROOT_ENV) {
+            let root = PathBuf::from(root);
+            return (root.join("meta-sunxi").is_dir() && root.join("meta-carlinkit").is_dir())
+                .then_some(root);
+        }
+        let mut dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        loop {
+            if dir.join("meta-sunxi").is_dir() && dir.join("meta-carlinkit").is_dir() {
+                return Some(dir);
+            }
+            if !dir.pop() {
+                return None;
+            }
+        }
+    }
+
+    fn read(repo_relative: &str) -> Option<String> {
+        let path = repo_root()?.join(repo_relative);
+        Some(
+            std::fs::read_to_string(&path)
+                .unwrap_or_else(|err| panic!("read {}: {err}", path.display())),
+        )
+    }
+
+    /// Drop `//` line and `/* */` block comments, leaving string literals
+    /// untouched, so commented-out assignments cannot satisfy a precondition.
+    fn strip_dt_comments(dt: &str) -> String {
+        let bytes = dt.as_bytes();
+        let mut out = Vec::with_capacity(bytes.len());
+        let mut i = 0;
+        let mut in_string = false;
+        while i < bytes.len() {
+            let byte = bytes[i];
+            if in_string {
+                out.push(byte);
+                if byte == b'\\' && i + 1 < bytes.len() {
+                    i += 1;
+                    out.push(bytes[i]);
+                } else if byte == b'"' {
+                    in_string = false;
+                }
+                i += 1;
+            } else if byte == b'"' {
+                in_string = true;
+                out.push(byte);
+                i += 1;
+            } else if byte == b'/' && bytes.get(i + 1) == Some(&b'/') {
+                while i < bytes.len() && bytes[i] != b'\n' {
+                    i += 1;
+                }
+            } else if byte == b'/' && bytes.get(i + 1) == Some(&b'*') {
+                i += 2;
+                while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                    i += 1;
+                }
+                i = (i + 2).min(bytes.len());
+            } else {
+                out.push(byte);
+                i += 1;
+            }
+        }
+        String::from_utf8(out).expect("DT source is UTF-8")
+    }
+
+    /// Exact `boot-params { ... }` node body, so a property on a sibling node
+    /// cannot satisfy a precondition.
+    fn boot_params_block(dt: &str) -> Option<&str> {
+        const NAME: &str = "boot-params";
+        let mut from = 0;
+        while let Some(rel) = dt[from..].find(NAME) {
+            let idx = from + rel;
+            let after = dt[idx + NAME.len()..].trim_start();
+            if let Some(rest) = after.strip_prefix('{') {
+                return node_body(dt, dt.len() - rest.len() - 1);
+            }
+            from = idx + NAME.len();
+        }
+        None
+    }
+
+    fn node_body(dt: &str, open: usize) -> Option<&str> {
+        let mut depth = 0usize;
+        let mut in_string = false;
+        let mut escaped = false;
+        for (offset, ch) in dt[open..].char_indices() {
+            if in_string {
+                if escaped {
+                    escaped = false;
+                } else if ch == '\\' {
+                    escaped = true;
+                } else if ch == '"' {
+                    in_string = false;
+                }
+                continue;
+            }
+            match ch {
+                '"' => in_string = true,
+                '{' => depth += 1,
+                '}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return Some(&dt[open..open + offset + 1]);
+                    }
+                }
+                _ => {}
+            }
+        }
+        None
+    }
+
+    /// Value of `key = <value>;` inside the node, or `None` when absent.
+    fn prop_value<'a>(block: &'a str, key: &str) -> Option<&'a str> {
+        let mut from = 0;
+        while let Some(rel) = block[from..].find(key) {
+            let idx = from + rel;
+            let boundary = block[..idx]
+                .chars()
+                .next_back()
+                .is_none_or(|c| !(c.is_ascii_alphanumeric() || c == '-' || c == '_'));
+            if boundary && let Some(after) = block[idx + key.len()..].trim_start().strip_prefix('=') {
+                return Some(after.split(';').next().expect("assignment").trim());
+            }
+            from = idx + key.len();
+        }
+        None
+    }
+
+    /// Property names assigned in the node, including presence-only ones.
+    fn property_names(block: &str) -> Vec<&str> {
+        let mut names = Vec::new();
+        let mut start = 0;
+        let mut in_string = false;
+        let mut escaped = false;
+        for (i, ch) in block.char_indices() {
+            if in_string {
+                if escaped {
+                    escaped = false;
+                } else if ch == '\\' {
+                    escaped = true;
+                } else if ch == '"' {
+                    in_string = false;
+                }
+                continue;
+            }
+            match ch {
+                '"' => in_string = true,
+                ';' => {
+                    let statement = block[start..i]
+                        .trim_start_matches(|c: char| c == '{' || c.is_whitespace())
+                        .trim();
+                    if let Some(key) = statement.split('=').next() {
+                        let key = key.trim();
+                        if !key.is_empty() {
+                            names.push(key);
+                        }
+                    }
+                    start = i + 1;
+                }
+                _ => {}
+            }
+        }
+        names
+    }
+
+    /// One big-endian cell value, e.g. `<0x10>`.
+    fn single_cell(value: &str, file: &str, key: &str) -> u32 {
+        let inner = value
+            .strip_prefix('<')
+            .and_then(|v| v.strip_suffix('>'))
+            .unwrap_or_else(|| panic!("{file}: {key} is not a cell: {value}"));
+        let mut parts = inner.split_whitespace();
+        let first = parts
+            .next()
+            .unwrap_or_else(|| panic!("{file}: empty {key} cell"));
+        assert!(parts.next().is_none(), "{file}: {key} must be one cell");
+        let (digits, radix) = match first.strip_prefix("0x") {
+            Some(hex) => (hex, 16),
+            None => (first, 10),
+        };
+        u32::from_str_radix(digits, radix)
+            .unwrap_or_else(|_| panic!("{file}: invalid {key} cell {first}"))
+    }
+
+    /// Structural preconditions that must hold for every declared node, so a
+    /// DT typo cannot silently disable or over-promise boot behavior.
+    fn assert_valid_boot_params(file: &str, block: &str) {
+        assert_eq!(
+            prop_value(block, "compatible"),
+            Some("\"catplay,boot-params\""),
+            "{file}: compatible"
+        );
+        for name in property_names(block) {
+            assert!(
+                KNOWN_PROPERTIES.contains(&name),
+                "{file}: unknown boot-params property {name}; add its reader and docs/BOOT-PARAMS-DT-CONTRACT.md entry first"
+            );
+        }
+        if let Some(value) = prop_value(block, "boot-delay") {
+            let _ = single_cell(value, file, "boot-delay");
+        }
+        if let Some(value) = prop_value(block, "mfi-bus") {
+            assert!(
+                single_cell(value, file, "mfi-bus") <= u32::from(u8::MAX),
+                "{file}: mfi-bus must fit a byte"
+            );
+        }
+        if let Some(value) = prop_value(block, "mfi-addr") {
+            let addr = single_cell(value, file, "mfi-addr");
+            assert!(
+                (1..=0x7f).contains(&addr),
+                "{file}: mfi-addr {addr:#x} outside 1..=0x7f"
+            );
+        }
+        for key in [
+            "mmc-async-probe",
+            "main-udc",
+            "main-role-switch",
+            "main-rs-name",
+            "extra-udc",
+            "extra-role-switch",
+        ] {
+            if let Some(value) = prop_value(block, key) {
+                let string = value
+                    .strip_prefix('"')
+                    .and_then(|v| v.strip_suffix('"'))
+                    .unwrap_or_else(|| panic!("{file}: {key} must be a string: {value}"));
+                assert!(
+                    !string.is_empty() && string.len() <= 128,
+                    "{file}: {key} length"
+                );
+                if key == "mmc-async-probe" {
+                    assert!(
+                        string
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-'),
+                        "{file}: mmc-async-probe charset: {string}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn reference_board_boot_params_preconditions_hold() {
+        let mut checked = 0;
+        for file in BOARD_DTS {
+            let Some(dt) = read(file) else {
+                continue;
+            };
+            checked += 1;
+            let stripped = strip_dt_comments(&dt);
+            if let Some(block) = boot_params_block(&stripped) {
+                assert_valid_boot_params(file, block);
+            }
+        }
+        if checked == 0 {
+            eprintln!("skipping: repository DTS sources not available");
+        }
+        // The two shipped reference boards pin the startup delay.
+        for file in [
+            "meta-sunxi/recipes-kernel/v851s3-dtb/files/v553-aic8800d80.dts",
+            "meta-sunxi/recipes-kernel/v851s3-dtb/files/v851s3-aic8800d80.dts",
+        ] {
+            let Some(dt) = read(file) else {
+                continue;
+            };
+            let stripped = strip_dt_comments(&dt);
+            let block = boot_params_block(&stripped)
+                .unwrap_or_else(|| panic!("{file}: boot-params node"));
+            assert_eq!(prop_value(block, "boot-delay"), Some("<4>"), "{file}");
+        }
+    }
+
+    #[test]
+    fn yunlian_boot_params_keep_usb_mfi_fail_closed() {
+        let file = "meta-sunxi/recipes-kernel/v851s3-dtb/files/v851se-yunlian.dts";
+        let Some(dt) = read(file) else {
+            eprintln!("skipping {file}: repository DTS sources not available");
+            return;
+        };
+        let stripped = strip_dt_comments(&dt);
+        let block = boot_params_block(&stripped).unwrap_or("");
+        for forbidden in [
+            "main-udc",
+            "main-role-switch",
+            "main-rs-name",
+            "mfi-bus",
+            "mfi-addr",
+            "extra-udc",
+            "extra-role-switch",
+        ] {
+            assert_eq!(
+                prop_value(block, forbidden),
+                None,
+                "{file}: unverified {forbidden} must stay absent so boot stays fail-closed"
+            );
+        }
+    }
+
+    #[test]
+    fn comments_and_sibling_nodes_do_not_satisfy_preconditions() {
+        let dt = r#"
+/ {
+    // boot-params { compatible = "commented-out"; };
+    boot-params {
+        compatible = "catplay,boot-params";
+        /* mfi-addr = <0>; */
+        mfi-addr = <0x10>;
+    };
+    other {
+        mfi-bus = <9>;
+    };
+};
+"#;
+        let stripped = strip_dt_comments(dt);
+        let block = boot_params_block(&stripped).expect("boot-params node");
+        assert_eq!(
+            prop_value(block, "compatible"),
+            Some("\"catplay,boot-params\"")
+        );
+        assert_eq!(prop_value(block, "mfi-addr"), Some("<0x10>"));
+        assert_eq!(prop_value(block, "mfi-bus"), None, "sibling node property");
+        assert_eq!(property_names(block), ["compatible", "mfi-addr"]);
+    }
+
+    #[test]
+    #[should_panic(expected = "outside 1..=0x7f")]
+    fn mfi_addr_zero_is_rejected() {
+        // 0 is the I2C general call, never a signer.
+        assert_valid_boot_params(
+            "fixture.dts",
+            r#"{ compatible = "catplay,boot-params"; mfi-addr = <0>; }"#,
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "unknown boot-params property")]
+    fn unknown_property_is_rejected() {
+        assert_valid_boot_params(
+            "fixture.dts",
+            r#"{ compatible = "catplay,boot-params"; mfi_bus = <1>; }"#,
+        );
     }
 }

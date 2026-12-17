@@ -452,24 +452,77 @@ def parse_ax1800_patch(patch_text: str) -> dict[str, Any]:
     }
 
 
+_C_INT_LITERAL_RE = re.compile(r"(?:0[xX][0-9a-fA-F]+|\d+)[uUlL]*")
+_C_IDENTIFIER_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+
+
+def _resolve_constant_token(
+    token: str,
+    macros: dict[str, str],
+    enum_members: dict[str, int | None],
+    seen: set[str] | None = None,
+) -> int | None:
+    """Resolve one C constant token through #define and enum chains.
+
+    Only integer literals and single-identifier references are followed;
+    expressions, unknown names and cycles stay unresolved (fail closed).
+    """
+    seen = set() if seen is None else seen
+    tok = token.strip("() \t")
+    if _C_INT_LITERAL_RE.fullmatch(tok):
+        return int(tok.rstrip("uUlL"), 0)
+    if not _C_IDENTIFIER_RE.fullmatch(tok) or tok in seen:
+        return None
+    seen.add(tok)
+    if tok in macros:
+        return _resolve_constant_token(macros[tok], macros, enum_members, seen)
+    if tok in enum_members:
+        return enum_members[tok]
+    return None
+
+
+def _parse_enum_members(
+    cleaned: str, macros: dict[str, str]
+) -> dict[str, int | None]:
+    """Collect C enum member values, including implicit increments.
+
+    Explicit initializers resolve only through literals or known constants;
+    anything else (arithmetic, unknown names) is recorded as unresolved so
+    callers fail closed. Conflicting duplicate members are unresolved too.
+    """
+    members: dict[str, int | None] = {}
+    for enum_match in re.finditer(r"\benum\b[^{;]*\{([^}]*)\}", cleaned, re.S):
+        next_value: int | None = 0
+        for raw_item in enum_match.group(1).split(","):
+            item = raw_item.strip()
+            if not item or item.startswith("#"):
+                continue
+            name, sep, expr = item.partition("=")
+            name = name.strip()
+            if not _C_IDENTIFIER_RE.fullmatch(name):
+                next_value = None
+                continue
+            value = (
+                _resolve_constant_token(expr, macros, members)
+                if sep
+                else next_value
+            )
+            if name in members and members[name] != value:
+                members[name] = None
+            else:
+                members[name] = value
+            next_value = value + 1 if value is not None else None
+    return members
+
+
 def parse_vendor_header_default_baud(header_text: str) -> int | None:
-    """Resolve #define AICBT_UART_BAUD_DEFAULT (directly or via another macro)."""
+    """Resolve #define AICBT_UART_BAUD_DEFAULT via macro or enum indirection."""
     cleaned = _strip_c_comments(header_text)
     macros: dict[str, str] = {}
     for m in re.finditer(r"^\s*#\s*define\s+(AICBT_UART_BAUD_[A-Za-z0-9_]+)\s+([^\r\n]+)", cleaned, re.M):
         macros[m.group(1)] = m.group(2).strip()
-    cur = macros.get("AICBT_UART_BAUD_DEFAULT")
-    seen: set[str] = set()
-    while cur is not None:
-        tok = cur.strip("() \t")
-        if re.fullmatch(r"(?:0x[0-9a-fA-F]+|\d+)[uUlL]*", tok):
-            return int(tok.rstrip("uUlL"), 0)
-        if tok in macros and tok not in seen:
-            seen.add(tok)
-            cur = macros[tok]
-            continue
-        break
-    return None
+    enum_members = _parse_enum_members(cleaned, macros)
+    return _resolve_constant_token("AICBT_UART_BAUD_DEFAULT", macros, enum_members)
 
 
 def parse_machine_bootargs(machine_conf: str) -> dict[str, Any]:

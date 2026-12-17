@@ -611,6 +611,109 @@ class DriverProvenanceTests(unittest.TestCase):
         self.assertIn("DRIVER_PROVENANCE_HEADER_DEFAULT_MISSING", _finding_codes(result))
 
 
+class VendorHeaderBaudParsingTests(unittest.TestCase):
+    """Resolve AICBT_UART_BAUD_DEFAULT through macro and enum indirection."""
+
+    ENUM_INDIRECTED_HEADER = """
+enum aicbt_uart_baud_type {
+    AICBT_UART_BAUD_115200     = 115200,
+    AICBT_UART_BAUD_921600     = 921600,
+    AICBT_UART_BAUD_1_5M       = 1500000,
+    AICBT_UART_BAUD_3_25M      = 3250000,
+};
+#define AICBT_UART_BAUD_DEFAULT AICBT_UART_BAUD_1_5M
+"""
+
+    def test_default_indirected_to_enum_member_resolves(self):
+        self.assertEqual(
+            MOD.parse_vendor_header_default_baud(self.ENUM_INDIRECTED_HEADER),
+            1500000,
+        )
+
+    def test_default_indirected_to_implicit_enum_value_resolves(self):
+        header = """
+enum bauds {
+    BAUD_BEFORE_1_5M = 1499999,
+    BAUD_1_5M,
+};
+#define AICBT_UART_BAUD_DEFAULT BAUD_1_5M
+"""
+        self.assertEqual(MOD.parse_vendor_header_default_baud(header), 1500000)
+
+    def test_default_indirected_to_missing_enum_member_fails_closed(self):
+        header = """
+enum aicbt_uart_baud_type {
+    AICBT_UART_BAUD_115200 = 115200,
+};
+#define AICBT_UART_BAUD_DEFAULT AICBT_UART_BAUD_1_5M
+"""
+        self.assertIsNone(MOD.parse_vendor_header_default_baud(header))
+
+    def test_default_indirected_to_unresolvable_enum_expression_fails_closed(self):
+        header = """
+enum aicbt_uart_baud_type {
+    AICBT_UART_BAUD_1_5M = 1000000 + 500000,
+};
+#define AICBT_UART_BAUD_DEFAULT AICBT_UART_BAUD_1_5M
+"""
+        self.assertIsNone(MOD.parse_vendor_header_default_baud(header))
+
+    def test_default_indirected_to_conflicting_duplicate_enum_member_fails_closed(self):
+        header = """
+enum first {
+    AICBT_UART_BAUD_1_5M = 1500000,
+};
+enum second {
+    AICBT_UART_BAUD_1_5M = 921600,
+};
+#define AICBT_UART_BAUD_DEFAULT AICBT_UART_BAUD_1_5M
+"""
+        self.assertIsNone(MOD.parse_vendor_header_default_baud(header))
+
+    def test_missing_default_macro_fails_closed_even_with_enum(self):
+        self.assertIsNone(
+            MOD.parse_vendor_header_default_baud(
+                "enum bauds { AICBT_UART_BAUD_1_5M = 1500000 };\n"
+            )
+        )
+
+    def test_existing_define_chain_behavior_unchanged(self):
+        header = """
+#define AICBT_UART_BAUD_1_5M   1500000
+#define AICBT_UART_BAUD_ALIAS  AICBT_UART_BAUD_1_5M
+#define AICBT_UART_BAUD_DEFAULT (AICBT_UART_BAUD_ALIAS)
+"""
+        self.assertEqual(MOD.parse_vendor_header_default_baud(header), 1500000)
+
+    def test_define_cycle_still_fails_closed(self):
+        header = """
+#define AICBT_UART_BAUD_DEFAULT AICBT_UART_BAUD_ALIAS
+#define AICBT_UART_BAUD_ALIAS   AICBT_UART_BAUD_DEFAULT
+"""
+        self.assertIsNone(MOD.parse_vendor_header_default_baud(header))
+
+    def test_verified_srcrev_enum_header_reports_baud_mismatch_not_default_missing(self):
+        # SDIO host omits c2a,uart_baud so the enum-resolved vendor default applies.
+        inputs = _make_matched_synthetic_inputs(
+            board_dts_patch=lambda s: s.replace("    c2a,uart_baud = <115200>;\n", ""),
+            vendor_evidence=MOD.VendorDriverEvidence(
+                provenance=MOD.PROVENANCE_VERIFIED_SRCREV,
+                revision=PINNED_SRCREV,
+                header_text=self.ENUM_INDIRECTED_HEADER,
+                source_note="synthetic enum-indirected verified SRCREV fixture",
+            ),
+        )
+        result = MOD.evaluate(inputs)
+        codes = _finding_codes(result)
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["driver_provenance"]["parsed_header_default_baud"], 1500000)
+        self.assertEqual(result["controller"]["effective_baud"], 1500000)
+        self.assertEqual(result["controller"]["baud_source"], "verified_srcrev_fallback")
+        self.assertFalse(result["comparison"]["baud_match"])
+        self.assertIn("BAUD_MISMATCH", codes)
+        self.assertNotIn("DRIVER_PROVENANCE_HEADER_DEFAULT_MISSING", codes)
+
+
 class CliContractTests(unittest.TestCase):
     """Exercise the standalone CLI on real Yunlian inputs and synthetic fixtures."""
 

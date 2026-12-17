@@ -6,6 +6,7 @@ positive integration check skips while all negative source assertions still run.
 """
 from pathlib import Path
 import re
+import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -97,8 +98,13 @@ class PinnedClangRecipeTests(unittest.TestCase):
                 run_actual_preflight(self.setting(CATPLAY_OFFLINE_KBUILD_PRIVATE_ROOT=root))
 
     def test_missing_compiler_path_is_fail_closed(self):
-        with self.assertRaisesRegex(RuntimeError, 'toolchain directory'):
-            run_actual_preflight(self.setting(CATPLAY_OFFLINE_LLVM_BIN='/not/a/toolchain'))
+        # The negative check must not depend on an external kernel-source tree:
+        # supply a minimal on-disk source so only the toolchain path is invalid.
+        with tempfile.TemporaryDirectory() as source:
+            (Path(source) / 'Makefile').write_text('')
+            with self.assertRaisesRegex(RuntimeError, 'toolchain directory'):
+                run_actual_preflight(self.setting(STAGING_KERNEL_DIR=source,
+                                                  CATPLAY_OFFLINE_LLVM_BIN='/not/a/toolchain'))
 
     @unittest.skipUnless(KERNEL.is_dir() and BIN.is_dir() and KERNEL_SOURCE.is_dir(),
                          'real pinned Linux kernel and Clang22 artifacts not present')

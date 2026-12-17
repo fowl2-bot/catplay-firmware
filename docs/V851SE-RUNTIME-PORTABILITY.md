@@ -141,7 +141,7 @@ Firmware `9a83e90` now propagates `wlan0`/`p2p0` link-up failures,
 does not prove actual WPA association, DHCP lease, DBus readiness or multicast
 availability before signalling overall radio startup. Wireless gadget has
 its own waits, but device resets/restarts need later synthetic and target
-tests. Tests: boot platform **4**, DHCP **3**, hostapd **2**,
+tests. Tests: boot platform **4**, DHCP **8**, hostapd **2**,
 configuration formatter **2**, deterministic source-bundle fixture **1**;
 host-compiled the boot binary entry point. Firmware CI
 [44411914029](https://github.com/fowl2-bot/catplay-firmware/actions/runs/44411914029)

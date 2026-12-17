@@ -1,6 +1,5 @@
 use crate::nostd::SmallFd;
 
-#[derive(Default)]
 pub struct BootParams {
     /// Additional g_iphone and CatPlay startup delay, in seconds.
     pub boot_delay: u32,
@@ -8,6 +7,19 @@ pub struct BootParams {
     pub fel_reboot_via_softbrick: bool,
     /// MMC host module to probe asynchronously on Anyka.
     pub mmc_async_probe: Option<heapless::String<128>>,
+    /// Why `mmc_async_probe` is unavailable, when the DT said something about it.
+    mmc_issue: Option<&'static str>,
+}
+
+impl Default for BootParams {
+    fn default() -> Self {
+        Self {
+            boot_delay: 0,
+            fel_reboot_via_softbrick: false,
+            mmc_async_probe: None,
+            mmc_issue: Some("missing DT boot-params node"),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -51,6 +63,49 @@ mod tests {
                     .is_none()
             );
         }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn mmc_async_probe_distinguishes_missing_from_invalid() {
+        assert_eq!(
+            BootParams::default().mmc_issue(),
+            Some("missing DT boot-params node")
+        );
+        let root = std::env::temp_dir().join(std::format!(
+            "catplay-mmc-diagnostic-{}",
+            std::process::id()
+        ));
+        let node = root.join("boot-params");
+        std::fs::create_dir_all(&node).unwrap();
+        std::fs::write(node.join("compatible"), b"catplay,boot-params\0").unwrap();
+        let path = root.to_str().unwrap();
+
+        assert_eq!(
+            BootParams::load_from_root(path).unwrap().mmc_issue(),
+            Some("missing DT boot-params/mmc-async-probe")
+        );
+        for invalid in [
+            std::vec![],
+            b"\0".to_vec(),
+            b"a\0b\0".to_vec(),
+            std::vec![b'x'; 130],
+            std::vec![255, 0],
+            b"bad name\0".to_vec(),
+        ] {
+            std::fs::write(node.join("mmc-async-probe"), &invalid).unwrap();
+            let params = BootParams::load_from_root(path).unwrap();
+            assert!(params.mmc_async_probe.is_none());
+            assert_eq!(
+                params.mmc_issue(),
+                Some("invalid DT boot-params/mmc-async-probe"),
+                "{invalid:?}"
+            );
+        }
+        std::fs::write(node.join("mmc-async-probe"), b"sunxi-mmc\0").unwrap();
+        let params = BootParams::load_from_root(path).unwrap();
+        assert_eq!(params.mmc_async_probe.as_deref(), Some("sunxi-mmc"));
+        assert_eq!(params.mmc_issue(), None);
         std::fs::remove_dir_all(root).unwrap();
     }
 
@@ -172,6 +227,12 @@ impl BootParams {
         Self::default()
     }
 
+    /// Why the MMC async-probe hint is unusable, when the DT said something
+    /// about it. `None` means the hint was read successfully.
+    pub fn mmc_issue(&self) -> Option<&'static str> {
+        self.mmc_issue
+    }
+
     fn load_from_root(root: &str) -> Option<Self> {
         let path = heapless::format!(256; "{root}/boot-params/compatible").ok()?;
         let fd = SmallFd::open_readonly(&path).ok()?;
@@ -187,16 +248,24 @@ impl BootParams {
         let boot_delay = Self::read_int(root, "boot-delay").unwrap_or(0);
         let path = heapless::format!(256; "{root}/boot-params/fel-reboot-via-softbrick").ok()?;
         let fel_reboot_via_softbrick = SmallFd::open_readonly(&path).is_ok();
+        let mmc_path = heapless::format!(256; "{root}/boot-params/mmc-async-probe").ok()?;
+        let mmc_present = SmallFd::open_readonly(&mmc_path).is_ok();
         let mmc_async_probe = Self::read_string::<128>(root, "mmc-async-probe").filter(|value| {
             value
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
         });
+        let mmc_issue = match (mmc_present, &mmc_async_probe) {
+            (false, _) => Some("missing DT boot-params/mmc-async-probe"),
+            (true, None) => Some("invalid DT boot-params/mmc-async-probe"),
+            (true, Some(_)) => None,
+        };
 
         Some(Self {
             boot_delay,
             fel_reboot_via_softbrick,
             mmc_async_probe,
+            mmc_issue,
         })
     }
 }

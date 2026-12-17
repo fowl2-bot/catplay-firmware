@@ -109,8 +109,12 @@ impl BootUltra {
             persist_config = PersistConfig::load();
         }
 
+        let boot_params = BootParams::load();
+        if let Some(issue) = boot_params.mmc_issue() {
+            dmesg!("[boot] DT boot-params/mmc-async-probe: {issue}");
+        }
         let g_iphone_start_delay = u64::from(persist_config.g_iphone_start_delay.unwrap_or(0))
-            + u64::from(BootParams::load().boot_delay);
+            + u64::from(boot_params.boot_delay);
 
         let ssid = persist_config.wifi_ssid("_AP");
         let ssid_p2p = persist_config.wifi_ssid("_P2P");

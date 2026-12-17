@@ -133,6 +133,25 @@ live stateless decoder test still open on #852. The regression suite
 mutates a small archived probe to prove hash, manifest, metrics, SPS and
 report mismatches fail closed.
 
+## Offline encoder geometry matrix (#852)
+
+The picture-queue geometry is re-derived from the actual cedrus patch and
+checked across the documented dashboard resolutions for NV12 and RGBA:
+
+    python3 tools/cedrus-driver-tests/test-encoder-geometry.py
+
+The check pins the raw-format stride/sizeimage expressions and the E230 ISP
+picture/stride programming, fails closed if that source changes, and
+cross-checks every case against the independent DMA budget model
+(`tools/cedrus-budget`). It also evaluates the 256-byte row-granule
+hypothesis from [E230-RGBA-TAIL.md](E230-RGBA-TAIL.md) against the seven
+recorded live outcomes (the 800x480 zero-tail fault, both 320x240
+zero-tail successes and the padded 800-wide successes) and prints the
+matrix rows where a zero-tail mapping with a non-256-aligned stride would
+be exposed. The hypothesis is a model, not a register specification; the
+printed rows are candidates for the next guarded hardware run, not proven
+bounds. No kernel build, device or decoder is involved.
+
 ## Live validation and upstream evidence
 
 See [E230 live-validation record](E230-LIVE-VALIDATION.md), including

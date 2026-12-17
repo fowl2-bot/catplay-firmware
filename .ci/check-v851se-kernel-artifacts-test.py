@@ -227,6 +227,30 @@ class KernelArtifactTests(unittest.TestCase):
                            dtb_validator=lambda path: None,
                            extra_regions=(contract.parse_extra_region('fit@0x40200000+0x100000'),))
 
+    def test_fit_staging_region_enforces_sharper_bound_than_fdt(self):
+        # #994: FIT staging starts at 0x41000000, below the provisional FDT
+        # address 0x43000000. A kernel footprint ending between them is inside
+        # FDT_LOAD but overlaps the staging window once supplied via --region.
+        self.sysmap.write_text('c0008000 T _text\nc0300000 B __bss_start\n'
+                               'c1001000 B __bss_stop\n')
+        result = self.run_contract()
+        self.assertEqual('0x41001000', result['footprint_end'])
+        with self.assertRaisesRegex(AssertionError, 'overlaps fit'):
+            contract.check(self.config, self.image, self.sysmap, self.dtb,
+                           dtb_validator=lambda path: None,
+                           extra_regions=(contract.parse_extra_region(
+                               'fit@0x41000000+0x1000000'),))
+
+    def test_fit_staging_region_disjoint_at_exact_kernel_boundary(self):
+        self.sysmap.write_text('c0008000 T _text\nc0300000 B __bss_start\n'
+                               'c1000000 B __bss_stop\n')
+        result = contract.check(self.config, self.image, self.sysmap, self.dtb,
+                                dtb_validator=lambda path: None,
+                                extra_regions=(contract.parse_extra_region(
+                                    'fit@0x41000000+0x1000000'),))
+        self.assertEqual('0x41000000', result['footprint_end'])
+        self.assertEqual(1, result['supplied_extra_region_count'])
+
     def test_extra_fit_overlaps_fdt_fails(self):
         with self.assertRaisesRegex(AssertionError, 'overlaps'):
             contract.check(self.config, self.image, self.sysmap, self.dtb,

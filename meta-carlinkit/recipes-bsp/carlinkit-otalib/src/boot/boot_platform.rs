@@ -1,3 +1,4 @@
+use super::boot_params::{BootHardware, BootParams};
 use crate::{
     Flash, Radio, dmesg,
     modprobe_util::{ModprobeError, ModprobeUtil},
@@ -33,8 +34,8 @@ pub struct Boot<'a> {
     pub extra_udc: Option<&'a str>,
     pub readahead: Vec<String<READAHEAD_PATH_LEN>, READAHEAD_PATHS_MAX>,
     // V851SE signer bus/address are unverified; absence must block startup.
-    pub mfi_bus: Option<&'a str>,
-    pub mfi_dev_addr: Option<&'a str>,
+    pub mfi_bus: Option<u32>,
+    pub mfi_dev_addr: Option<u32>,
     pub sysctls: &'a [(&'a str, &'a str)],
     pub platform: BootPlatform,
 
@@ -86,16 +87,16 @@ fn push_readahead_path(out: &mut Vec<String<READAHEAD_PATH_LEN>, READAHEAD_PATHS
 }
 
 impl BootPlatform {
-    pub fn boot_params_imx() -> Boot<'static> {
+    pub fn boot_params_imx(hardware: Option<&BootHardware>) -> Boot<'_> {
         Boot {
             target: read_boot_target_from_cmdline(),
-            main_udc: Some("ci_hdrc.1"),
-            main_rs_name: None,
-            main_role_switch: Some("ci_hdrc.1"),
-            extra_udc: Some("ci_hdrc.0"),
+            main_udc: hardware.map(|h| h.main_udc.as_str()),
+            main_rs_name: hardware.and_then(|h| h.main_rs_name.as_deref()),
+            main_role_switch: hardware.map(|h| h.main_role_switch.as_str()),
+            extra_udc: hardware.and_then(|h| h.extra_udc.as_deref()),
             readahead: Vec::new(),
-            mfi_bus: Some("1"),
-            mfi_dev_addr: Some("0x11"),
+            mfi_bus: hardware.map(|h| h.mfi_bus),
+            mfi_dev_addr: hardware.map(|h| h.mfi_dev_addr),
             sysctls: &[
                 ("net.ipv4.tcp_rmem", "4096 262144 16777216"),
                 ("net.ipv4.tcp_wmem", "4096 262144 16777216"),
@@ -119,7 +120,7 @@ impl BootPlatform {
         }
     }
 
-    pub fn boot_params_ultra() -> Boot<'static> {
+    pub fn boot_params_ultra(hardware: Option<&BootHardware>) -> Boot<'_> {
         let mut readahead = Vec::new();
         for m in ["aic8800_bsp", "aic8800_fdrv"] {
             if let Err(err) = ModprobeUtil::for_each_dependency_module_path(m, |path| {
@@ -150,13 +151,13 @@ impl BootPlatform {
 
         Boot {
             target: read_boot_target_from_cmdline(),
-            main_udc: Some("13500000.usb"),
-            main_rs_name: None,
-            main_role_switch: Some("13500000.usb"),
-            extra_udc: None,
+            main_udc: hardware.map(|h| h.main_udc.as_str()),
+            main_rs_name: hardware.and_then(|h| h.main_rs_name.as_deref()),
+            main_role_switch: hardware.map(|h| h.main_role_switch.as_str()),
+            extra_udc: hardware.and_then(|h| h.extra_udc.as_deref()),
             readahead,
-            mfi_bus: Some("0"),
-            mfi_dev_addr: Some("0x10"),
+            mfi_bus: hardware.map(|h| h.mfi_bus),
+            mfi_dev_addr: hardware.map(|h| h.mfi_dev_addr),
             sysctls: &[
                 ("net.core.netdev_max_backlog", "512"),
                 ("net.ipv4.tcp_moderate_rcvbuf", "1"),
@@ -185,7 +186,7 @@ impl BootPlatform {
         }
     }
 
-    pub fn boot_params_v821() -> Boot<'static> {
+    pub fn boot_params_v821(hardware: Option<&BootHardware>) -> Boot<'_> {
         let mut readahead = Vec::new();
         for m in ["aic8800_bsp", "aic8800_fdrv"] {
             if let Err(err) = ModprobeUtil::for_each_dependency_module_path(m, |path| {
@@ -216,13 +217,13 @@ impl BootPlatform {
 
         Boot {
             target: read_boot_target_from_cmdline(),
-            main_udc: Some("musb-hdrc.1.auto"),
-            main_rs_name: None,
-            main_role_switch: Some("44100000.usb"),
-            extra_udc: None,
+            main_udc: hardware.map(|h| h.main_udc.as_str()),
+            main_rs_name: hardware.and_then(|h| h.main_rs_name.as_deref()),
+            main_role_switch: hardware.map(|h| h.main_role_switch.as_str()),
+            extra_udc: hardware.and_then(|h| h.extra_udc.as_deref()),
             readahead,
-            mfi_bus: Some("1"),
-            mfi_dev_addr: Some("0x11"),
+            mfi_bus: hardware.map(|h| h.mfi_bus),
+            mfi_dev_addr: hardware.map(|h| h.mfi_dev_addr),
             sysctls: &[
                 ("net.core.netdev_max_backlog", "512"),
                 ("net.ipv4.tcp_moderate_rcvbuf", "1"),
@@ -248,16 +249,16 @@ impl BootPlatform {
         }
     }
 
-    pub fn boot_params_v851() -> Boot<'static> {
+    pub fn boot_params_v851(hardware: Option<&BootHardware>) -> Boot<'_> {
         Boot {
             target: read_boot_target_from_cmdline(),
-            main_udc: Some("musb-hdrc.2.auto"),
-            main_rs_name: Some("4100000.usb"),
-            main_role_switch: Some("4100000.usb"),
-            extra_udc: None,
+            main_udc: hardware.map(|h| h.main_udc.as_str()),
+            main_rs_name: hardware.and_then(|h| h.main_rs_name.as_deref()),
+            main_role_switch: hardware.map(|h| h.main_role_switch.as_str()),
+            extra_udc: hardware.and_then(|h| h.extra_udc.as_deref()),
             readahead: Vec::new(),
-            mfi_bus: Some("3"),
-            mfi_dev_addr: Some("0x10"),
+            mfi_bus: hardware.map(|h| h.mfi_bus),
+            mfi_dev_addr: hardware.map(|h| h.mfi_dev_addr),
             sysctls: &[
                 ("net.core.netdev_max_backlog", "512"),
                 ("net.ipv4.tcp_moderate_rcvbuf", "1"),
@@ -286,7 +287,7 @@ impl BootPlatform {
     /// for Yunlian. Do not start CatPlay/g_iphone or bind recovery USB until
     /// these contracts have been validated and deliberately filled in.
     pub fn boot_params_v851se_yunlian() -> Boot<'static> {
-        let mut boot = Self::boot_params_v851();
+        let mut boot = Self::boot_params_v851(None);
         boot.platform = Self::V851SeYunlian;
         boot.main_udc = None;
         boot.main_rs_name = None;
@@ -341,12 +342,21 @@ impl BootPlatform {
         false
     }
 
-    pub fn params(&self) -> Boot<'static> {
+    /// Resolve the boot profile for this platform.
+    ///
+    /// USB/MFi wiring is read exclusively from the DT `boot-params` node via
+    /// `BootParams::hardware()`. When that node is absent or any required
+    /// property is missing/invalid, `hardware` is `None` and every consumer
+    /// (`carplay_io`, `recovery_io`, the gadget, and the web preconditions)
+    /// fails closed instead of substituting a reference-board guess. The
+    /// experimental Yunlian profile is always fail-closed on USB/MFi.
+    pub fn params<'a>(&self, params: &'a BootParams) -> Boot<'a> {
+        let hardware = params.hardware().ok();
         match self {
-            BootPlatform::Imx => Self::boot_params_imx(),
-            BootPlatform::Ingenic => Self::boot_params_ultra(),
-            BootPlatform::V821 => Self::boot_params_v821(),
-            BootPlatform::V851 => Self::boot_params_v851(),
+            BootPlatform::Imx => Self::boot_params_imx(hardware),
+            BootPlatform::Ingenic => Self::boot_params_ultra(hardware),
+            BootPlatform::V821 => Self::boot_params_v821(hardware),
+            BootPlatform::V851 => Self::boot_params_v851(hardware),
             BootPlatform::V851SeYunlian => Self::boot_params_v851se_yunlian(),
         }
     }
@@ -376,7 +386,7 @@ impl<'a> Boot<'a> {
         self.platform != BootPlatform::V851SeYunlian
     }
 
-    pub fn carplay_io(&self) -> Option<(&str, &str, &str)> {
+    pub fn carplay_io(&self) -> Option<(&str, u32, u32)> {
         Some((self.main_udc?, self.mfi_bus?, self.mfi_dev_addr?))
     }
 
@@ -387,6 +397,35 @@ impl<'a> Boot<'a> {
 
 fn dt_has_compatible(data: &[u8], compatible: &[u8]) -> bool {
     data.split(|byte| *byte == 0).any(|entry| entry == compatible)
+}
+
+/// The wiring the i.MX6ULL board declares in its device tree.
+#[cfg(test)]
+fn reference_imx_hardware() -> BootHardware {
+    BootHardware {
+        main_udc: heapless::String::try_from("ci_hdrc.1").unwrap(),
+        main_role_switch: heapless::String::try_from("ci_hdrc.1").unwrap(),
+        main_rs_name: None,
+        extra_udc: Some(heapless::String::try_from("ci_hdrc.0").unwrap()),
+        extra_role_switch: Some(heapless::String::try_from("ci_hdrc.0").unwrap()),
+        mfi_bus: 1,
+        mfi_dev_addr: 0x11,
+    }
+}
+
+/// The wiring the V851S3 reference board declares in its device tree. Tests
+/// use it to prove that the reference profile is unchanged by DT sourcing.
+#[cfg(test)]
+fn reference_v851_hardware() -> BootHardware {
+    BootHardware {
+        main_udc: heapless::String::try_from("musb-hdrc.2.auto").unwrap(),
+        main_role_switch: heapless::String::try_from("4100000.usb").unwrap(),
+        main_rs_name: Some(heapless::String::try_from("4100000.usb").unwrap()),
+        extra_udc: None,
+        extra_role_switch: None,
+        mfi_bus: 3,
+        mfi_dev_addr: 0x10,
+    }
 }
 
 /// Independent evidence that the recovery path has been proven on this
@@ -416,8 +455,8 @@ pub enum ReceiverDenial {
 pub enum ReceiverAdmission<'a> {
     Allowed {
         udc: &'a str,
-        mfi_bus: &'a str,
-        mfi_dev_addr: &'a str,
+        mfi_bus: u32,
+        mfi_dev_addr: u32,
     },
     Denied(ReceiverDenial),
 }
@@ -538,8 +577,8 @@ mod yunlian_startup_admission_tests {
         platform: BootPlatform,
         main_udc: Option<&'static str>,
         main_role_switch: Option<&'static str>,
-        mfi_bus: Option<&'static str>,
-        mfi_dev_addr: Option<&'static str>,
+        mfi_bus: Option<u32>,
+        mfi_dev_addr: Option<u32>,
     ) -> Boot<'static> {
         Boot {
             target: BootTarget::CatPlay,
@@ -564,16 +603,21 @@ mod yunlian_startup_admission_tests {
         // boot_params_v851se_yunlian() starts from boot_params_v851(), which is
         // a complete reference profile. Every endpoint field must be cleared
         // explicitly or receiver/recovery admission silently reopens.
-        let reference = BootPlatform::boot_params_v851();
+        let hardware = reference_v851_hardware();
+        let reference = BootPlatform::boot_params_v851(Some(&hardware));
         assert!(reference.carplay_io().is_some());
         assert!(reference.recovery_io().is_some());
 
         let profile = BootPlatform::boot_params_v851se_yunlian();
         assert_eq!(profile.platform, BootPlatform::V851SeYunlian);
+        for (field, present) in [
+            ("main_udc", profile.main_udc.is_some()),
+            ("main_rs_name", profile.main_rs_name.is_some()),
+            ("main_role_switch", profile.main_role_switch.is_some()),
+        ] {
+            assert!(!present, "{field} must not be inherited from the V851 reference profile");
+        }
         for (field, value) in [
-            ("main_udc", profile.main_udc),
-            ("main_rs_name", profile.main_rs_name),
-            ("main_role_switch", profile.main_role_switch),
             ("mfi_bus", profile.mfi_bus),
             ("mfi_dev_addr", profile.mfi_dev_addr),
         ] {
@@ -590,15 +634,15 @@ mod yunlian_startup_admission_tests {
             BootPlatform::V851SeYunlian,
             Some("musb-hdrc.2.auto"),
             Some("4100000.usb"),
-            Some("0"),
-            Some("0x10"),
+            Some(0),
+            Some(0x10),
         );
-        assert_eq!(complete.carplay_io(), Some(("musb-hdrc.2.auto", "0", "0x10")));
+        assert_eq!(complete.carplay_io(), Some(("musb-hdrc.2.auto", 0, 0x10)));
 
         for (udc, bus, addr) in [
-            (None, Some("0"), Some("0x10")),
-            (Some("musb-hdrc.2.auto"), None, Some("0x10")),
-            (Some("musb-hdrc.2.auto"), Some("0"), None),
+            (None, Some(0), Some(0x10)),
+            (Some("musb-hdrc.2.auto"), None, Some(0x10)),
+            (Some("musb-hdrc.2.auto"), Some(0), None),
         ] {
             let incomplete = boot(BootPlatform::V851SeYunlian, udc, Some("4100000.usb"), bus, addr);
             assert_eq!(
@@ -637,7 +681,7 @@ mod yunlian_startup_admission_tests {
 
     #[test]
     fn signer_presence_without_usb_controller_does_not_enable_receiver() {
-        let signer_only = boot(BootPlatform::V851SeYunlian, None, None, Some("0"), Some("0x10"));
+        let signer_only = boot(BootPlatform::V851SeYunlian, None, None, Some(0), Some(0x10));
         assert_eq!(signer_only.carplay_io(), None);
         assert_eq!(signer_only.recovery_io(), None);
     }
@@ -663,9 +707,10 @@ mod v851se_profile_tests {
 
     #[test]
     fn reference_v851s3_keeps_original_verified_defaults_unchanged() {
-        let reference = BootPlatform::boot_params_v851();
+        let hardware = reference_v851_hardware();
+        let reference = BootPlatform::boot_params_v851(Some(&hardware));
         assert_eq!(reference.platform, BootPlatform::V851);
-        assert_eq!(reference.carplay_io(), Some(("musb-hdrc.2.auto", "3", "0x10")));
+        assert_eq!(reference.carplay_io(), Some(("musb-hdrc.2.auto", 3, 0x10)));
         assert_eq!(reference.recovery_io(), Some(("musb-hdrc.2.auto", "4100000.usb")));
         assert!(reference.spawn_legacy_debug_telnet());
     }
@@ -674,6 +719,29 @@ mod v851se_profile_tests {
     fn generic_soc_compatible_must_not_match_exact_yunlian_identity() {
         assert!(dt_has_compatible(b"allwinner,sun8i-v853\0", b"allwinner,sun8i-v853"));
         assert!(!dt_has_compatible(b"allwinner,sun8i-v853\0", b"catplay,v851se-yunlian"));
+    }
+
+    #[test]
+    fn missing_dt_hardware_fails_closed_for_every_platform() {
+        // No DT boot-params node: no reference board may fall back to a
+        // hard-coded UDC/MFi guess, and recovery must not bind a guessed UDC.
+        let empty = BootParams::default();
+        for platform in [
+            BootPlatform::Imx,
+            BootPlatform::Ingenic,
+            BootPlatform::V821,
+            BootPlatform::V851,
+        ] {
+            let boot = platform.params(&empty);
+            assert!(boot.carplay_io().is_none(), "{platform:?}");
+            assert!(boot.recovery_io().is_none(), "{platform:?}");
+            assert_eq!(boot.main_udc, None, "{platform:?}");
+            assert_eq!(boot.mfi_bus, None, "{platform:?}");
+        }
+        // Yunlian is fail-closed even when a (hypothetical) node is present.
+        let yunlian = BootPlatform::V851SeYunlian.params(&empty);
+        assert!(yunlian.carplay_io().is_none());
+        assert!(yunlian.recovery_io().is_none());
     }
 }
 
@@ -686,8 +754,8 @@ mod yunlian_admission_decision_tests {
         platform: BootPlatform,
         main_udc: Option<&'static str>,
         main_role_switch: Option<&'static str>,
-        mfi_bus: Option<&'static str>,
-        mfi_dev_addr: Option<&'static str>,
+        mfi_bus: Option<u32>,
+        mfi_dev_addr: Option<u32>,
     ) -> Boot<'static> {
         Boot {
             target: BootTarget::CatPlay,
@@ -715,8 +783,8 @@ mod yunlian_admission_decision_tests {
             BootPlatform::V851SeYunlian,
             Some("musb-hdrc.2.auto"),
             Some("4100000.usb"),
-            Some("3"),
-            Some("0x10"),
+            Some(3),
+            Some(0x10),
         );
         assert_eq!(
             decide_receiver_admission(&copied, PersistBacking::Flash, RecoveryEvidence::Proven),
@@ -730,11 +798,11 @@ mod yunlian_admission_decision_tests {
             BootPlatform::V851SeYunlian,
             Some("musb-hdrc.2.auto"),
             Some("4100000.usb"),
-            Some("0"),
-            Some("0x10"),
+            Some(0),
+            Some(0x10),
         );
         // Incomplete/ambiguous tuple.
-        let partial = boot(BootPlatform::V851SeYunlian, Some("musb-hdrc.2.auto"), Some("4100000.usb"), Some("0"), None);
+        let partial = boot(BootPlatform::V851SeYunlian, Some("musb-hdrc.2.auto"), Some("4100000.usb"), Some(0), None);
         assert_eq!(
             decide_receiver_admission(&partial, PersistBacking::Flash, RecoveryEvidence::Proven),
             ReceiverAdmission::Denied(ReceiverDenial::CarplayIoIncomplete)
@@ -790,17 +858,19 @@ mod yunlian_admission_decision_tests {
 
     #[test]
     fn reference_board_positive_path_preserved() {
-        let reference = BootPlatform::boot_params_v851();
+        let v851_hardware = reference_v851_hardware();
+        let reference = BootPlatform::boot_params_v851(Some(&v851_hardware));
         assert_eq!(
             decide_receiver_admission(&reference, PersistBacking::Unverified, RecoveryEvidence::Unproven),
-            ReceiverAdmission::Allowed { udc: "musb-hdrc.2.auto", mfi_bus: "3", mfi_dev_addr: "0x10" }
+            ReceiverAdmission::Allowed { udc: "musb-hdrc.2.auto", mfi_bus: 3, mfi_dev_addr: 0x10 }
         );
         assert_eq!(
             decide_recovery_admission(&reference, PersistBacking::Unverified, RecoveryEvidence::Unproven),
             RecoveryAdmission::Allowed { udc: "musb-hdrc.2.auto", role_switch: "4100000.usb" }
         );
         // IMX also preserved.
-        let imx = BootPlatform::boot_params_imx();
+        let imx_hardware = reference_imx_hardware();
+        let imx = BootPlatform::boot_params_imx(Some(&imx_hardware));
         assert!(matches!(decide_receiver_admission(&imx, PersistBacking::TemporaryTmpfs, RecoveryEvidence::Unproven), ReceiverAdmission::Allowed { .. }));
         assert!(matches!(decide_recovery_admission(&imx, PersistBacking::TemporaryTmpfs, RecoveryEvidence::Unproven), RecoveryAdmission::Allowed { .. }));
     }

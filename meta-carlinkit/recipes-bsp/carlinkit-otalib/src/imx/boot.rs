@@ -21,10 +21,30 @@ impl ImxBootUtil {
     }
 
     /// Setup "extra UDC" (the USB-A port) for mass storage/charging and main UDC for CatPlay.
-    pub fn setup_usb() {
+    ///
+    /// Role-switch controller names are read from the DT boot-params node; a
+    /// missing node leaves the roles untouched (fail closed) rather than
+    /// guessing a reference board's controllers.
+    pub fn setup_usb(hardware: Option<&crate::boot::BootHardware>) {
         dmesg!("[boot] Starting charger id");
         let _ = ModprobeUtil::modprobe("ci_hdrc_imx");
-        let _ = SystemUtil::write_file("/sys/class/usb_role/ci_hdrc.0-role-switch/role", "host");
-        let _ = SystemUtil::write_file("/sys/class/usb_role/ci_hdrc.1-role-switch/role", "device");
+        let Some(hardware) = hardware else {
+            dmesg!("[boot] USB role setup skipped: missing DT boot-params");
+            return;
+        };
+        if let Some(role_switch) = hardware.extra_role_switch.as_deref() {
+            if let Ok(path) =
+                heapless::format!(256; "/sys/class/usb_role/{role_switch}-role-switch/role")
+            {
+                let _ = SystemUtil::write_file(&path, "host");
+            }
+        }
+        if let Ok(path) = heapless::format!(
+            256;
+            "/sys/class/usb_role/{}-role-switch/role",
+            hardware.main_role_switch
+        ) {
+            let _ = SystemUtil::write_file(&path, "device");
+        }
     }
 }

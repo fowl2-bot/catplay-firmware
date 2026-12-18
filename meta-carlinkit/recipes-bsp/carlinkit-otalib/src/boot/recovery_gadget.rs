@@ -354,9 +354,22 @@ mod tests {
         }
     }
 
+    fn reference_hardware() -> crate::boot::BootHardware {
+        crate::boot::BootHardware {
+            main_udc: heapless::String::try_from("musb-hdrc.2.auto").unwrap(),
+            main_role_switch: heapless::String::try_from("4100000.usb").unwrap(),
+            main_rs_name: Some(heapless::String::try_from("4100000.usb").unwrap()),
+            extra_udc: None,
+            extra_role_switch: None,
+            mfi_bus: 3,
+            mfi_dev_addr: 0x10,
+        }
+    }
+
     #[test]
     fn failed_start_is_not_reported_as_verified() {
-        let boot = BootPlatform::boot_params_v851();
+        let hardware = reference_hardware();
+        let boot = BootPlatform::boot_params_v851(Some(&hardware));
         let admission = decide_recovery_admission(&boot, PersistBacking::Unverified, RecoveryEvidence::Unproven);
         assert!(admission.is_allowed());
         let actions = RecordingActions::fail_on_write("/sys/kernel/config/usb_gadget/ncm_gadget/UDC");
@@ -370,7 +383,8 @@ mod tests {
 
     #[test]
     fn reference_board_positive_path_starts_and_reports_verified() {
-        let boot = BootPlatform::boot_params_v851();
+        let hardware = reference_hardware();
+        let boot = BootPlatform::boot_params_v851(Some(&hardware));
         let admission = decide_recovery_admission(&boot, PersistBacking::Unverified, RecoveryEvidence::Unproven);
         let actions = RecordingActions::clean();
         let outcome = RecoveryGadget::start_with_admission(admission, &actions);

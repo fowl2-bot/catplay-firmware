@@ -985,7 +985,8 @@ impl ActionPreconditions {
     /// On unverified boards such as `BootPlatform::V851SeYunlian`, UDC and
     /// recovery paths are `None`, so disruptive commands stay disabled.
     pub fn for_platform(platform: &BootPlatform) -> Self {
-        let params = platform.params();
+        let boot_params = crate::boot::BootParams::load();
+        let params = platform.params(&boot_params);
         let has_udc = params.main_udc.is_some();
         let has_recovery = params.recovery_io().is_some();
         let verified_board = !matches!(platform, BootPlatform::V851SeYunlian);

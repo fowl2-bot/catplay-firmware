@@ -5,12 +5,18 @@ pub struct BootParams {
     pub boot_delay: u32,
     /// Enter USB BootROM by softbricking boot0 before a normal reboot.
     pub fel_reboot_via_softbrick: bool,
-    /// MMC host module to probe asynchronously on Anyka.
+    /// MMC host module to probe asynchronously.
     pub mmc_async_probe: Option<heapless::String<128>>,
+    /// Board USB/MFi wiring read exclusively from the DT boot-params node.
+    /// `None` means the board did not declare (or declared invalid) wiring;
+    /// callers must fail closed rather than substitute a reference guess.
+    hardware: Option<BootHardware>,
     /// Why `boot_delay` is unavailable, when the DT said something about it.
     boot_delay_issue: Option<&'static str>,
     /// Why `mmc_async_probe` is unavailable, when the DT said something about it.
     mmc_issue: Option<&'static str>,
+    /// Deterministic fail-closed diagnostic for missing/invalid USB/MFi DT.
+    hardware_issue: Option<&'static str>,
 }
 
 impl Default for BootParams {
@@ -19,10 +25,30 @@ impl Default for BootParams {
             boot_delay: 0,
             fel_reboot_via_softbrick: false,
             mmc_async_probe: None,
+            hardware: None,
             boot_delay_issue: Some("missing DT boot-params node"),
             mmc_issue: Some("missing DT boot-params node"),
+            hardware_issue: Some("missing DT boot-params node"),
         }
     }
+}
+
+/// Board wiring read exclusively from the DT boot-params node.
+///
+/// Every field is validated at read time. A missing or malformed required
+/// property makes the whole `hardware` value `None` so consumers fail closed
+/// instead of falling back to a hard-coded, possibly wrong, reference board.
+#[derive(Debug)]
+pub struct BootHardware {
+    pub main_udc: heapless::String<128>,
+    pub main_role_switch: heapless::String<128>,
+    /// Optional g_iphone `rs_name` override. `None` preserves the legacy
+    /// mapping that omits `rs_name` entirely (e.g. the i.MX and V821 boards).
+    pub main_rs_name: Option<heapless::String<128>>,
+    pub extra_udc: Option<heapless::String<128>>,
+    pub extra_role_switch: Option<heapless::String<128>>,
+    pub mfi_bus: u32,
+    pub mfi_dev_addr: u32,
 }
 
 #[cfg(test)]
@@ -256,6 +282,21 @@ impl BootParams {
         self.mmc_issue
     }
 
+    /// Board USB/MFi wiring, or a fail-closed error when the DT boot-params
+    /// node is absent or any required property is missing/invalid.
+    pub fn hardware(&self) -> Result<&BootHardware, &'static str> {
+        self.hardware.as_ref().ok_or_else(|| {
+            self.hardware_issue
+                .unwrap_or("missing or invalid DT USB/MFi boot parameters")
+        })
+    }
+
+    /// Deterministic diagnostic for missing/invalid USB/MFi DT wiring.
+    /// `None` when the DT wiring is present and valid.
+    pub fn hardware_issue(&self) -> Option<&'static str> {
+        self.hardware_issue
+    }
+
     fn load_from_root(root: &str) -> Option<Self> {
         let path = heapless::format!(256; "{root}/boot-params/compatible").ok()?;
         let fd = SmallFd::open_readonly(&path).ok()?;
@@ -292,12 +333,74 @@ impl BootParams {
             (true, Some(_)) => None,
         };
 
+        // USB/MFi wiring is all-or-nothing: any missing or malformed required
+        // property collapses the whole value to `None` so callers fail closed.
+        let hardware = (|| -> Result<BootHardware, &'static str> {
+            let name = |property: &str, err: &'static str| {
+                Self::read_string::<128>(root, property)
+                    .filter(|value| {
+                        value
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+                    })
+                    .ok_or(err)
+            };
+            // Optional properties must be either absent or a single valid
+            // string; an existing-but-invalid value fails the whole node.
+            let optional = |property: &str, err: &'static str| -> Result<
+                Option<heapless::String<128>>,
+                &'static str,
+            > {
+                let path =
+                    heapless::format!(256; "{root}/boot-params/{property}").map_err(|_| err)?;
+                if SmallFd::open_readonly(&path).is_ok() {
+                    Ok(Some(name(property, err)?))
+                } else {
+                    Ok(None)
+                }
+            };
+            Ok(BootHardware {
+                main_udc: name(
+                    "main-udc",
+                    "missing or invalid DT boot-params/main-udc",
+                )?,
+                main_role_switch: name(
+                    "main-role-switch",
+                    "missing or invalid DT boot-params/main-role-switch",
+                )?,
+                main_rs_name: optional(
+                    "main-rs-name",
+                    "invalid DT boot-params/main-rs-name",
+                )?,
+                extra_udc: optional("extra-udc", "invalid DT boot-params/extra-udc")?,
+                extra_role_switch: optional(
+                    "extra-role-switch",
+                    "invalid DT boot-params/extra-role-switch",
+                )?,
+                // The signer bus offset is carried as a single byte.
+                mfi_bus: Self::read_int(root, "mfi-bus")
+                    .filter(|bus| *bus <= u32::from(u8::MAX))
+                    .ok_or("missing or invalid DT boot-params/mfi-bus")?,
+                // A 7-bit I2C address is the only valid signer address range;
+                // 0 is the I2C general-call address, never a signer.
+                mfi_dev_addr: Self::read_int(root, "mfi-addr")
+                    .filter(|addr| (1..=0x7f).contains(addr))
+                    .ok_or("missing or invalid DT boot-params/mfi-addr")?,
+            })
+        })();
+        let (hardware, hardware_issue) = match hardware {
+            Ok(hw) => (Some(hw), None),
+            Err(issue) => (None, Some(issue)),
+        };
+
         Some(Self {
             boot_delay,
             fel_reboot_via_softbrick,
             mmc_async_probe,
+            hardware,
             boot_delay_issue,
             mmc_issue,
+            hardware_issue,
         })
     }
 }
@@ -339,6 +442,290 @@ mod reader_tests {
             std::fs::write(node.join("value"), invalid).unwrap();
             assert!(BootParams::read_int(path, "value").is_none());
         }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod hardware_tests {
+    use super::BootParams;
+
+    fn write_str(node: &std::path::Path, key: &str, value: &str) {
+        std::fs::write(node.join(key), std::format!("{value}\0")).unwrap();
+    }
+
+    fn write_cell(node: &std::path::Path, key: &str, value: u32) {
+        std::fs::write(node.join(key), value.to_be_bytes()).unwrap();
+    }
+
+    #[test]
+    fn dt_is_the_only_usb_mfi_hardware_source() {
+        let root = std::env::temp_dir().join(std::format!(
+            "catplay-dt-hardware-{}-{}",
+            std::process::id(),
+            "only_source"
+        ));
+        let node = root.join("boot-params");
+        std::fs::create_dir_all(&node).unwrap();
+        write_str(&node, "compatible", "catplay,boot-params");
+        let path = root.to_str().unwrap();
+
+        // A boot-params node without wiring is not a hardware source.
+        assert!(
+            BootParams::load_from_root(path)
+                .unwrap()
+                .hardware()
+                .is_err()
+        );
+
+        write_str(&node, "main-udc", "custom.udc");
+        write_str(&node, "main-role-switch", "custom.role");
+        write_cell(&node, "mfi-bus", 7);
+        write_cell(&node, "mfi-addr", 0x12);
+        let params = BootParams::load_from_root(path).unwrap();
+        let hw = params.hardware().unwrap();
+        assert_eq!(hw.main_udc, "custom.udc");
+        assert_eq!(hw.main_role_switch, "custom.role");
+        assert_eq!(hw.main_rs_name.as_deref(), None);
+        assert_eq!(hw.mfi_bus, 7);
+        assert_eq!(hw.mfi_dev_addr, 0x12);
+        assert_eq!(hw.extra_udc.as_deref(), None);
+        assert_eq!(hw.extra_role_switch.as_deref(), None);
+
+        // The parsed values reach the boot profile consumers.
+        let boot = crate::boot::boot_platform::BootPlatform::V851.params(&params);
+        assert_eq!(boot.main_udc, Some("custom.udc"));
+        assert_eq!(boot.main_role_switch, Some("custom.role"));
+        assert_eq!(boot.mfi_bus, Some(7));
+        assert_eq!(boot.mfi_dev_addr, Some(0x12));
+        assert_eq!(boot.carplay_io(), Some(("custom.udc", 7, 0x12)));
+
+        // Optional properties appear only when present and valid.
+        write_str(&node, "extra-udc", "extra.udc");
+        write_str(&node, "extra-role-switch", "extra.role");
+        write_str(&node, "main-rs-name", "4100000.usb");
+        let params = BootParams::load_from_root(path).unwrap();
+        let hw = params.hardware().unwrap();
+        assert_eq!(hw.extra_udc.as_deref(), Some("extra.udc"));
+        assert_eq!(hw.extra_role_switch.as_deref(), Some("extra.role"));
+        assert_eq!(hw.main_rs_name.as_deref(), Some("4100000.usb"));
+
+        // Existing-but-invalid optional strings fail the whole node closed.
+        for property in ["extra-udc", "extra-role-switch", "main-rs-name"] {
+            let file = node.join(property);
+            let original = std::fs::read(&file).unwrap();
+            for invalid in [&b"\0"[..], b"a\0b\0", b"bad name\0", b"\xff\0"] {
+                std::fs::write(&file, invalid).unwrap();
+                assert!(
+                    BootParams::load_from_root(path)
+                        .unwrap()
+                        .hardware()
+                        .is_err(),
+                    "{property} {invalid:?}"
+                );
+            }
+            std::fs::write(file, original).unwrap();
+        }
+
+        // Upper bound of the 7-bit signer address is accepted; zero is the
+        // I2C general-call address and must be rejected.
+        write_cell(&node, "mfi-addr", 0x7f);
+        assert_eq!(
+            BootParams::load_from_root(path)
+                .unwrap()
+                .hardware()
+                .unwrap()
+                .mfi_dev_addr,
+            0x7f
+        );
+        for value in [
+            0u32.to_be_bytes().to_vec(),
+            128u32.to_be_bytes().to_vec(),
+            std::vec![0, 0, 0],
+        ] {
+            std::fs::write(node.join("mfi-addr"), value).unwrap();
+            assert!(
+                BootParams::load_from_root(path)
+                    .unwrap()
+                    .hardware()
+                    .is_err()
+            );
+        }
+        write_cell(&node, "mfi-addr", 0x12);
+
+        // The signer bus offset is carried as a single byte.
+        write_cell(&node, "mfi-bus", u32::from(u8::MAX));
+        assert_eq!(
+            BootParams::load_from_root(path)
+                .unwrap()
+                .hardware()
+                .unwrap()
+                .mfi_bus,
+            u32::from(u8::MAX)
+        );
+        write_cell(&node, "mfi-bus", u32::from(u8::MAX) + 1);
+        assert!(
+            BootParams::load_from_root(path)
+                .unwrap()
+                .hardware()
+                .is_err()
+        );
+        write_cell(&node, "mfi-bus", 7);
+
+        // Every required property is mandatory.
+        for key in ["main-udc", "main-role-switch", "mfi-bus", "mfi-addr"] {
+            let file = node.join(key);
+            let original = std::fs::read(&file).unwrap();
+            std::fs::remove_file(&file).unwrap();
+            assert!(
+                BootParams::load_from_root(path)
+                    .unwrap()
+                    .hardware()
+                    .is_err(),
+                "missing {key}"
+            );
+            std::fs::write(file, original).unwrap();
+        }
+
+        // A malformed required string fails closed.
+        write_str(&node, "main-udc", "bad name");
+        assert!(
+            BootParams::load_from_root(path)
+                .unwrap()
+                .hardware()
+                .is_err()
+        );
+
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn default_params_keep_every_diagnostic_and_have_no_hardware() {
+        let params = BootParams::default();
+        assert!(params.hardware().is_err());
+        assert_eq!(
+            params.hardware_issue(),
+            Some("missing DT boot-params node")
+        );
+        assert_eq!(
+            params.boot_delay_issue(),
+            Some("missing DT boot-params node")
+        );
+        assert_eq!(params.mmc_issue(), Some("missing DT boot-params node"));
+    }
+
+    #[test]
+    fn hardware_reports_specific_missing_and_invalid_diagnostics() {
+        let root = std::env::temp_dir().join(std::format!(
+            "catplay-dt-hardware-diag-{}",
+            std::process::id()
+        ));
+        let node = root.join("boot-params");
+        std::fs::create_dir_all(&node).unwrap();
+        write_str(&node, "compatible", "catplay,boot-params");
+        let path = root.to_str().unwrap();
+
+        let params = BootParams::load_from_root(path).unwrap();
+        assert_eq!(
+            params.hardware().unwrap_err(),
+            "missing or invalid DT boot-params/main-udc"
+        );
+        assert_eq!(
+            params.hardware_issue(),
+            Some("missing or invalid DT boot-params/main-udc")
+        );
+
+        write_str(&node, "main-udc", "custom.udc");
+        assert_eq!(
+            BootParams::load_from_root(path)
+                .unwrap()
+                .hardware()
+                .unwrap_err(),
+            "missing or invalid DT boot-params/main-role-switch"
+        );
+        write_str(&node, "main-role-switch", "custom.role");
+        assert_eq!(
+            BootParams::load_from_root(path)
+                .unwrap()
+                .hardware()
+                .unwrap_err(),
+            "missing or invalid DT boot-params/mfi-bus"
+        );
+        write_cell(&node, "mfi-bus", 7);
+        assert_eq!(
+            BootParams::load_from_root(path)
+                .unwrap()
+                .hardware()
+                .unwrap_err(),
+            "missing or invalid DT boot-params/mfi-addr"
+        );
+        write_cell(&node, "mfi-addr", 0x12);
+        let params = BootParams::load_from_root(path).unwrap();
+        assert!(params.hardware().is_ok());
+        assert_eq!(params.hardware_issue(), None);
+
+        write_str(&node, "extra-udc", "bad name");
+        assert_eq!(
+            BootParams::load_from_root(path)
+                .unwrap()
+                .hardware()
+                .unwrap_err(),
+            "invalid DT boot-params/extra-udc"
+        );
+        std::fs::remove_file(node.join("extra-udc")).unwrap();
+
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn delay_and_mmc_diagnostics_are_preserved_alongside_hardware() {
+        let root = std::env::temp_dir().join(std::format!(
+            "catplay-dt-diagnostics-{}",
+            std::process::id()
+        ));
+        let node = root.join("boot-params");
+        std::fs::create_dir_all(&node).unwrap();
+        write_str(&node, "compatible", "catplay,boot-params");
+        write_str(&node, "main-udc", "custom.udc");
+        write_str(&node, "main-role-switch", "custom.role");
+        write_cell(&node, "mfi-bus", 7);
+        write_cell(&node, "mfi-addr", 0x12);
+        let path = root.to_str().unwrap();
+
+        let params = BootParams::load_from_root(path).unwrap();
+        assert!(params.hardware().is_ok());
+        assert_eq!(
+            params.boot_delay_issue(),
+            Some("missing DT boot-params/boot-delay")
+        );
+        assert_eq!(
+            params.mmc_issue(),
+            Some("missing DT boot-params/mmc-async-probe")
+        );
+
+        write_cell(&node, "boot-delay", 4);
+        write_str(&node, "mmc-async-probe", "sunxi-mmc");
+        let params = BootParams::load_from_root(path).unwrap();
+        assert_eq!(params.boot_delay, 4);
+        assert_eq!(params.mmc_async_probe.as_deref(), Some("sunxi-mmc"));
+        assert!(params.hardware().is_ok());
+        assert_eq!(params.boot_delay_issue(), None);
+        assert_eq!(params.mmc_issue(), None);
+        assert_eq!(params.hardware_issue(), None);
+
+        std::fs::write(node.join("boot-delay"), [0, 0, 4]).unwrap();
+        write_str(&node, "mmc-async-probe", "bad name");
+        let params = BootParams::load_from_root(path).unwrap();
+        assert_eq!(
+            params.boot_delay_issue(),
+            Some("invalid DT boot-params/boot-delay")
+        );
+        assert_eq!(
+            params.mmc_issue(),
+            Some("invalid DT boot-params/mmc-async-probe")
+        );
+        assert!(params.hardware().is_ok());
+
         std::fs::remove_dir_all(root).unwrap();
     }
 }
@@ -617,6 +1004,13 @@ mod reference_board_dt_precondition_tests {
                             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-'),
                         "{file}: mmc-async-probe charset: {string}"
                     );
+                } else {
+                    assert!(
+                        string.bytes().all(|b| {
+                            b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-')
+                        }),
+                        "{file}: {key} charset: {string}"
+                    );
                 }
             }
         }
@@ -677,6 +1071,11 @@ mod reference_board_dt_precondition_tests {
                 "{file}: unverified {forbidden} must stay absent so boot stays fail-closed"
             );
         }
+        assert_eq!(
+            prop_value(block, "mmc-async-probe"),
+            Some("\"sunxi-mmc\""),
+            "{file}: Yunlian still declares the shared MMC host module"
+        );
     }
 
     #[test]

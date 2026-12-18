@@ -19,6 +19,18 @@
 
     /delete-node/ thermal-zones;
 
+    /*
+     * Yunlian's USB role/UDC and MFi signer bus/address are UNVERIFIED.
+     * This node deliberately declares NO main-udc/role-switch/mfi-* so the
+     * boot code fails closed (no CatPlay/g_iphone, no recovery gadget) until
+     * the wiring is validated. Only the shared MMC host module is declared,
+     * preserving the existing sunxi-mmc async probe.
+     */
+    boot-params {
+        compatible = "catplay,boot-params";
+        mmc-async-probe = "sunxi-mmc";
+    };
+
     aliases {
         serial0 = &uart0;
         i2c0 = &gpio_i2c0;

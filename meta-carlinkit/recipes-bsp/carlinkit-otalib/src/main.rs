@@ -3,7 +3,7 @@
 use carlinkit_otalib::{
     Flash, Hwid, Radio, SystemUtil,
     boot::{
-        BootUltra,
+        BootParams, BootUltra,
         boot_platform::{Boot, BootPlatform, RecoveryEvidence, decide_recovery_admission},
         boot_persist::PersistBacking,
         recovery_gadget::{RecoveryGadget, RecoveryStartOutcome},
@@ -377,7 +377,8 @@ pub unsafe extern "C" fn main(_argc: i32, _argv: *const *const u8) -> i32 {
             println!("Failed...should not reach here");
         }
         "gadget" => {
-            let boot = BootPlatform::detect().params();
+            let boot_params = BootParams::load();
+            let boot = BootPlatform::detect().params(&boot_params);
             let admission = decide_recovery_admission(&boot, PersistBacking::Unverified, RecoveryEvidence::Unproven);
             match RecoveryGadget::start_best_effort_with_admission(admission) {
                 RecoveryStartOutcome::Verified => println!("Recovery gadget started"),

@@ -45,44 +45,45 @@ impl BootUltra {
     pub fn boot_early() {
         Watchdog::start_best_effort();
 
-        let boot = match BootPlatform::detect() {
-            v @ BootPlatform::Imx => {
+        // Read the DT boot parameters once; USB/MFi wiring and the MMC host
+        // module are all sourced from here so the API and callers change
+        // together and missing/invalid properties fail closed.
+        let params = BootParams::load();
+        let platform = BootPlatform::detect();
+        let boot = platform.params(&params);
+
+        match platform {
+            BootPlatform::Imx => {
                 dmesg!("[boot] Platform: IMX6");
-                ImxBootUtil::setup_usb();
+                ImxBootUtil::setup_usb(params.hardware().ok());
                 ImxBootUtil::setup_charger();
                 ImxBootUtil::setup_rgb();
-                v.params()
             }
-            v @ BootPlatform::Ingenic => {
+            BootPlatform::Ingenic => {
                 dmesg!("[boot] Platform: Ingenic/Ultra");
                 let _ = SystemUtil::write_file("/sys/class/leds/blue/brightness", "1");
-                if let Some(_fork_guard) = SystemUtil::fork_guard() {
-                    dmesg!("[boot] Modprobing jz4740_mmc");
-                    let _ = ModprobeUtil::modprobe("jz4740_mmc");
-                    dmesg!("[boot] Finished modprobing jz4740_mmc");
-                }
-                v.params()
             }
-            v @ BootPlatform::V821 => {
+            BootPlatform::V821 => {
                 dmesg!("[boot] Platform: V821 beta");
-                if let Some(_fork_guard) = SystemUtil::fork_guard() {
-                    dmesg!("[boot] Modprobing sunxi-mmc");
-                    let _ = ModprobeUtil::modprobe("sunxi-mmc");
-                    dmesg!("[boot] Finished modprobing sunxi-mmc");
-                }
-
-                v.params()
             }
             v @ (BootPlatform::V851 | BootPlatform::V851SeYunlian) => {
                 dmesg!("[boot] Platform: {v:?}");
-                if let Some(_fork_guard) = SystemUtil::fork_guard() {
-                    dmesg!("[boot] Modprobing sunxi-mmc");
-                    let _ = ModprobeUtil::modprobe("sunxi-mmc");
-                    dmesg!("[boot] Finished modprobing sunxi-mmc");
-                }
-                v.params()
             }
-        };
+        }
+        if let Some(issue) = params.hardware_issue() {
+            dmesg!("[boot] DT USB/MFi wiring unavailable: {issue}");
+        }
+
+        // MMC host probing is DT-driven for every platform: the board declares
+        // its host module via `mmc-async-probe`, and we take the shared
+        // asynchronous probe path. A missing property simply skips the probe.
+        if let Some(module) = params.mmc_async_probe.as_deref() {
+            if let Some(_fork_guard) = SystemUtil::fork_guard() {
+                dmesg!("[boot] Modprobing {module}");
+                let _ = ModprobeUtil::modprobe(module);
+                dmesg!("[boot] Finished modprobing {module}");
+            }
+        }
 
         let target = boot.target;
 
@@ -109,15 +110,14 @@ impl BootUltra {
             persist_config = PersistConfig::load();
         }
 
-        let boot_params = BootParams::load();
-        if let Some(issue) = boot_params.boot_delay_issue() {
+        if let Some(issue) = params.boot_delay_issue() {
             dmesg!("[boot] DT boot-params/boot-delay: {issue}");
         }
-        if let Some(issue) = boot_params.mmc_issue() {
+        if let Some(issue) = params.mmc_issue() {
             dmesg!("[boot] DT boot-params/mmc-async-probe: {issue}");
         }
         let g_iphone_start_delay = u64::from(persist_config.g_iphone_start_delay.unwrap_or(0))
-            + u64::from(boot_params.boot_delay);
+            + u64::from(params.boot_delay);
 
         let ssid = persist_config.wifi_ssid("_AP");
         let ssid_p2p = persist_config.wifi_ssid("_P2P");

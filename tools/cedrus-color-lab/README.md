@@ -48,6 +48,7 @@ DMA-BUF were byte-identical to RGBA MMAP.
 
     python3 verify-evidence.py
     python3 verify-evidence.py --decode   # requires ffmpeg
+    python3 test-verify-evidence.py       # host-only fail-closed checks
 
 The exact experimental C sources and metrics are archival evidence,
 not production or an instruction to run on a live dongle. They were
@@ -63,7 +64,12 @@ All four small raw synthetic captures are stored as actual .h264 files,
 with their independently recorded raw SHA-256 sidecars. Run
 `(cd evidence && sha256sum -c *.sha256)` to verify every archived file.
 The verifier additionally checks each capture against its original pinned
-digest before packet parsing.
+digest before packet parsing. For USERPTR and DMA-BUF evidence it requires
+the recorded `input_memory` value to match the expected V4L2 memory type and
+requires `capture_index` on every frame row, including index zero on the
+corrupt packets; legacy NV12/RGBA metrics may omit `input_memory` but are
+rejected if a present value disagrees. `test-verify-evidence.py` exercises
+those fail-closed paths without a device or decoder.
 
 ## Outstanding
 

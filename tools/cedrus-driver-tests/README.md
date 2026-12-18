@@ -157,6 +157,47 @@ not a register specification; the printed rows are candidates for the next
 guarded hardware run, not proven bounds. No kernel build, device or decoder
 is involved.
 
+## Offline buffer-index diagnostics and host validation (#852)
+
+A captured stream plus the stress-harness metrics can be attributed per
+capture buffer index without a device:
+
+    python3 tools/cedrus-driver-tests/diagnose-buffer-index.py CAPTURE METRICS
+    python3 tools/cedrus-driver-tests/diagnose-buffer-index.py CAPTURE METRICS --json
+
+The tool splits the capture by the recorded packet sizes, requires a
+`capture_index` on every frame row (it fails closed when the harness did
+not record one), and reports per index: packet count, intact/damaged
+packets, observed NAL layouts, and for damaged packets the leading
+repeated 16-bit word length and value. A packet is intact only when it
+starts with Annex B at offset zero, contains a coded slice and has no
+forbidden_zero_bit. Gzip captures are accepted. Exit status is 0 when
+every packet is intact, 1 when damage is found and 2 for malformed
+input; damage is a finding, not an error, so archived corrupt captures
+still exit 1. The output says whether damage is confined to one buffer
+index or spread across indexes, which distinguishes a buffer-specific
+overwrite from globally broken header generation. It does not read
+DMA-owned memory, decode the stream or prove the cause of the damage.
+
+The host regression for the tool includes synthetic clean, single-index
+(including nonzero) and multi-index cases, gzip and fail-closed cases,
+and re-diagnoses the archived dashboard, colour and guard captures:
+
+    python3 tools/cedrus-driver-tests/test-buffer-index.py
+
+All self-contained offline checks run through one entry point:
+
+    python3 tools/cedrus-driver-tests/run-host-validation.py
+    python3 tools/cedrus-driver-tests/run-host-validation.py --list
+    python3 tools/cedrus-driver-tests/run-host-validation.py --only buffer-index
+    python3 tools/cedrus-driver-tests/run-host-validation.py --kernel-source /path/to/linux
+
+It sequences the budget, smoke, colour/dashboard evidence, buffer-index,
+decoder-evidence, encoder-geometry, E230 trace, header-port, PARA1 width,
+qsub padding and RGBA tail-probe regressions. `test-guard-iova.py` needs
+the exact patched kernel source tree and is skipped unless
+`--kernel-source` is given. No hardware, kernel build or boot is involved.
+
 ## Live validation and upstream evidence
 
 See [E230 live-validation record](E230-LIVE-VALIDATION.md), including

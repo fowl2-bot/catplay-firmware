@@ -143,14 +143,19 @@ checked across the documented dashboard resolutions for NV12 and RGBA:
 The check pins the raw-format stride/sizeimage expressions and the E230 ISP
 picture/stride programming, fails closed if that source changes, and
 cross-checks every case against the independent DMA budget model
-(`tools/cedrus-budget`). It also evaluates the 256-byte row-granule
-hypothesis from [E230-RGBA-TAIL.md](E230-RGBA-TAIL.md) against the seven
-recorded live outcomes (the 800x480 zero-tail fault, both 320x240
-zero-tail successes and the padded 800-wide successes) and prints the
-matrix rows where a zero-tail mapping with a non-256-aligned stride would
-be exposed. The hypothesis is a model, not a register specification; the
-printed rows are candidates for the next guarded hardware run, not proven
-bounds. No kernel build, device or decoder is involved.
+(`tools/cedrus-budget`). It models the 256-byte row-granule hypothesis
+from [E230-RGBA-TAIL.md](E230-RGBA-TAIL.md) as the worst-case final extent
+`(height - 1) * stride + ALIGN(stride, 256)` and checks that model against
+the seven recorded live outcomes (the 800x480 zero-tail fault, both 320x240
+zero-tail successes and the padded 800-wide successes). It also quantifies
+advertised `sizeimage` values lacking that tail and page-mapped geometries
+still exposed across the driver's 16-aligned 16..4096 frmsize range, and
+verifies that adding `ALIGN(stride, 256) - stride` covers every modeled
+case. At 800x480 RGBA the advertised 1,536,000-byte sizeimage is page-exact
+and 128 bytes short of the 1,536,128-byte bound. The hypothesis is a model,
+not a register specification; the printed rows are candidates for the next
+guarded hardware run, not proven bounds. No kernel build, device or decoder
+is involved.
 
 ## Live validation and upstream evidence
 

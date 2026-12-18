@@ -50,6 +50,9 @@ def main():
     coef = re.search(r"(\th264_buffer->e230_3d_coef_size = ALIGN\(20 \* height_mbs \*\n\s+ALIGN\(width_mbs, 8\), SZ_4K\);)", text, re.S)
     if not coef:
         raise ValueError("actual 3D coef allocation arithmetic missing")
+    lbc_line = re.search(r"u32 lbc_line = ALIGN\(\(width \* 96 \* 683\) >> 10, 256\);", text)
+    if not lbc_line:
+        raise ValueError("actual E230 LBC line register arithmetic missing")
     source = r"""
 #include <stdio.h>
 #define SZ_2K 2048u
@@ -103,6 +106,16 @@ static int check(unsigned w,unsigned h,unsigned *short_data,unsigned *short_info
         fprintf(stderr,"aux layout mismatch %ux%u\n",w,h);
         return 1;
     }
+    /* Reconstruction luma/chroma planes must cover the coded macroblock
+     * geometry and fit inside the page-rounded rec allocation. */
+    if (h264_buffer->rec_luma_size < w*h ||
+        h264_buffer->rec_chroma_size < w*h/2 ||
+        h264_buffer->rec_luma_size + h264_buffer->rec_chroma_size >
+            h264_buffer->rec_size ||
+        h264_buffer->rec_luma_size < ALIGN(w,16) * (ALIGN(h,16) + 16)) {
+        fprintf(stderr,"reconstruction coverage mismatch %ux%u\n",w,h);
+        return 1;
+    }
     return 0;
 }
 int main(void) {
@@ -118,10 +131,14 @@ int main(void) {
             ++n;
         }
     if (n!=65536 || sd!=3840 || si!=30592 || sa!=32568) return 1;
-    printf("%u geometry cases passed; previous shortfalls data=%u info=%u either=%u; 800x480 meets stock minima; rec/coef/lbc/aux allocation end checked\n",n,sd,si,sa);
+    printf("%u geometry cases passed; previous shortfalls data=%u info=%u either=%u; 800x480 meets stock minima; rec coverage/coef/lbc/aux allocation end checked\n",n,sd,si,sa);
     return 0;
 }
 """
+    for w in range(16, 4097, 16):
+        line = (((w * 96 * 683) >> 10) + 255) // 256 * 256
+        if not line or line % 256 or (line << 2) > 0xffffffff:
+            raise AssertionError(f"LBC line register arithmetic out of range at width {w}")
     with tempfile.TemporaryDirectory(prefix="cedrus-qsub-") as d:
         p = Path(d)
         (p/"test.c").write_text(source)

@@ -317,3 +317,65 @@ A separate 800/816-width pair at height 512 and stride 3264
 tight rows. Use candidate #7, repeat existing controls, verify
 guard records and strict decode, restore Stage-N1 after the run.
 These are diagnostic probes, not a production format contract.
+
+## Offline RGBA and reconstruction bounds audit (2026-12-18, #889)
+
+Source audit of `0003-media-cedrus-add-v2-h264-encoder.patch` at the
+current branch head (`6cece9e` base in the #889 worktree):
+
+* `cedrus_enc_format_raw_prepare` aligns RGBA/ABGR32 bytesperline to
+  64 bytes (`patch:195-199`) and sets `sizeimage = bytesperline * height`
+  with only an overflow check (`patch:208-210`). E230 picture info uses
+  8-pixel units and ISP stride is `bytesperline / 64` (`patch:224-249`).
+  The negotiated 800x480 RGBA format is therefore stride 3200,
+  sizeimage 1,536,000 (`0x177000`), an exact multiple of 4096 with no
+  tail.
+* The live `p6`/guard fault occurs at exactly `raw_base + 1,536,000`
+  (0x00577000 in the guard trace, 0x00777000 in the unguarded first
+  block), with the trace auditor reporting the raw range ends there.
+  Under the row-granule hypothesis (each row fetch rounds up to 256
+  bytes, not just the first row), the worst-case final extent is
+  `(height - 1) * stride + ALIGN(stride, 256)` =
+  `479 * 3200 + 3328 = 1,536,128`: the advertised `sizeimage` is 128
+  bytes short, which is the first byte of the unmapped page when the
+  mapping is page-exact.
+* `test-encoder-geometry.py` now evaluates this last-row bound, not
+  only the zero-page-slack heuristic. All seven recorded RGBA guard /
+  CREATE_BUFS outcomes remain consistent: the page-exact 320x240
+  stride 1280 case is aligned to 256 bytes (`tail=0`), padded 800-wide
+  cases have page slack above their 64/128-byte tails, and both
+  800x480 zero-tail mappings are 128 bytes short. Across the driver's
+  16-aligned 16..4096 frmsize range, 49,152/65,536 RGBA
+  `sizeimage` values and 61,440/65,536 NV12 values lack the modeled
+  final-row tail; 16,384 RGBA and 4,608 NV12 mapped geometries would
+  remain exposed after page alignment, while the rest are masked by
+  page slack. This quantifies the model's scope and is not a hardware
+  proof of the 256-byte granularity.
+* Reconstruction/auxiliary allocation arithmetic is unchanged by this
+  audit. The existing host tests compile the actual `rec_luma`,
+  `rec_chroma`, qsub, LBC, 3D-coef and aux expressions; they now also
+  assert luma >= `ALIGN(width,16) * (ALIGN(height,16)+16)`, chroma >=
+  `width * height / 2`, luma+chroma <= page-aligned `rec_size`, aux
+  ends after LBC, and the `lbc_line` register expression is 256-aligned
+  and fits 32 bits. For 800x480 the values are rec luma 409,600 +
+  chroma 204,800 = 614,400; qsub data 28,672, info 4,096, LBC offset
+  32,768, LBC size 770,048, aux 802,816; 3D coef 36,864; MB-RC 4,096;
+  deblock 6,400; MV 16,384; MB info 8,192. No fault was recorded in
+  these extents, but `lbc_line`'s relation to `lbc_size` remains
+  unverified without register readback.
+
+**Recommended minimal fix (not applied here):** keep the logical
+bytesperline/geometry unchanged and make advertised `sizeimage` cover
+the last-row fetch tail, e.g. add
+`ALIGN(bytesperline, 256) - bytesperline` (with overflow checking) to
+the RGBA sizeimage calculation (and the same tail for the final NV12
+chroma plane if the granularity is format-independent). For 800x480
+RGBA this advertises 1,536,128 bytes; vb2 MMAP still page-aligns to
+1,540,096 and CREATE_BUFS/import checks require at least the advertised
+sizeimage. Alternatively aligning RGBA bytesperline to 256 bytes would
+also remove the tail but changes the userspace stride/memory contract
+and is less minimal. The 256-byte fetch granularity is still a
+hypothesis (live slack only bounded the overread to <=1,024 bytes at
+800-wide); verify the advertised tail with guarded hardware on MMAP,
+DMA-BUF and USERPTR before treating it as a production fix or closing
+#889. If it cannot be established, disable RGBA on E230.

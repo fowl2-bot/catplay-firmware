@@ -4,10 +4,12 @@
 No kernel build, device or decoder is used. The raw-format formulas are
 pinned against the actual cedrus patch, re-evaluated for the documented
 dashboard resolutions and both picture formats, and cross-checked against
-the independent DMA budget model. The final section tests whether the
-documented 256-byte ISP fetch-granule hypothesis stays consistent with the
-live results recorded in E230-RGBA-TAIL.md; it does not claim the granule
-is a register specification.
+the independent DMA budget model. The final sections model the documented
+256-byte ISP fetch-granule hypothesis against the recorded live outcomes,
+and compare the driver's advertised raw sizeimage with the worst-case last
+row fetch extent for every negotiated 16-aligned geometry. The granule is
+a hypothesis, not a register specification, and a mapped page may mask the
+missing advertised tail when vb2 page-aligns an allocation.
 """
 import importlib.util
 import pathlib
@@ -108,16 +110,33 @@ def isp_geometry(width, height, stride, rgba):
     return width_mbs, height_mbs, stride_mbs, csi_stride_1
 
 
-def overread_hazard(stride, logical, mapped):
-    """256-byte row-granule hypothesis: only a zero-tail mapping is exposed.
+def raw_fetch_bound(stride, height, rgba, granule=GRANULE):
+    """Worst-case raw extent under the row-granule fetch hypothesis.
 
-    If a fetched row is rounded up to the next 256-byte granule, a row that is
-    already 256-aligned cannot overread; a non-aligned row overreads into the
-    next row, except for the last row, which leaves the mapping. A mapped tail
-    of at least one granule absorbs that last-row read. This is the model
-    derived in E230-RGBA-TAIL.md, not a documented hardware bound.
+    Each active row is assumed to fetch ceil(stride / granule) granules from
+    its own row start, even for the final row. For RGBA the single plane ends
+    at row height - 1. For NV12 the luma overread lands in the following
+    chroma plane, so only the final chroma row can leave the allocation; the
+    chroma plane has height / 2 rows with the same stride.
     """
-    return mapped == logical and stride % GRANULE != 0
+    if stride <= 0 or height <= 0 or height % 2:
+        raise ValueError("expected positive even height and stride")
+    tail = align(stride, granule) - stride
+    if rgba:
+        return stride * height + tail
+    luma = stride * height
+    chroma = stride * (height // 2)
+    return luma + chroma + tail
+
+
+def raw_tail_padding(stride, granule=GRANULE):
+    """Bytes past stride * height needed to absorb one rounded final row."""
+    return align(stride, granule) - stride
+
+
+def overread_hazard(stride, height, rgba, mapped, granule=GRANULE):
+    """True when a mapping ends before the modeled last-row fetch bound."""
+    return mapped < raw_fetch_bound(stride, height, rgba, granule)
 
 
 def load_budget():
@@ -159,8 +178,9 @@ def check_matrix(budget):
                     f"ISP width {width_mbs}")
             mapped = align(size, PAGE)
             rows.append((label, width, height, fmt, stride, size,
-                         page_slack(size),
-                         "risk" if overread_hazard(stride, size, mapped) else "safe"))
+                         page_slack(size), raw_tail_padding(stride),
+                         "risk" if overread_hazard(
+                             stride, height, rgba, mapped) else "safe"))
     if failures:
         raise AssertionError("\n".join(failures))
     return rows
@@ -169,9 +189,10 @@ def check_matrix(budget):
 def check_live():
     failures = []
     for label, width, height, stride, tail, faulted in LIVE:
+        # The LIVE table is the RGBA guard/CREATE_BUFS matrix.
         logical = stride * height
         mapped = align(logical + tail, PAGE)
-        predicted = overread_hazard(stride, logical, mapped)
+        predicted = overread_hazard(stride, height, True, mapped)
         if predicted != faulted:
             failures.append(
                 f"{label}: hypothesis predicts "
@@ -181,6 +202,51 @@ def check_live():
         raise AssertionError("\n".join(failures))
 
 
+def check_bounds_matrix():
+    """Quantify the advertised-tail gap over the driver's frmsize range."""
+    stats = {}
+    for rgba in (False, True):
+        fmt = "RGBA" if rgba else "NV12"
+        total = short_sizeimage = exposed_mapping = masked = 0
+        max_tail = 0
+        for width in range(16, 4097, 16):
+            for height in range(16, 4097, 16):
+                total += 1
+                stride, size = raw_geometry(width, height, rgba)
+                tail = raw_tail_padding(stride)
+                required = raw_fetch_bound(stride, height, rgba)
+                mapped = align(size, PAGE)
+                max_tail = max(max_tail, tail)
+                if size < required:
+                    short_sizeimage += 1
+                if overread_hazard(stride, height, rgba, mapped):
+                    exposed_mapping += 1
+                elif size < required:
+                    masked += 1
+                # Padding advertised sizeimage by the row-granule tail covers
+                # this geometry (and its page-aligned mapping) under the model.
+                assert size + tail >= required
+                assert align(size + tail, PAGE) >= required
+                # For RGBA, 64-byte stride and 16-row alignment make the
+                # logical size a multiple of 1024; any nonzero page slack is
+                # at least 1024 and masks the largest 192-byte tail.
+                if rgba and page_slack(size):
+                    assert page_slack(size) >= tail
+                    assert not overread_hazard(
+                        stride, height, rgba, mapped)
+        stats[fmt] = (total, short_sizeimage, exposed_mapping, masked, max_tail)
+    # At the reported E230 RGBA 800x480 geometry the advertised sizeimage is
+    # exactly one page multiple and 128 bytes short of the last-row bound.
+    stride, size = raw_geometry(800, 480, True)
+    required = raw_fetch_bound(stride, 480, True)
+    assert (stride, size, required, required - size) == (
+        3200, 1536000, 1536128, 128)
+    assert align(size, PAGE) == size
+    assert overread_hazard(stride, 480, True, size)
+    assert not overread_hazard(stride, 480, True, align(size + 4096, PAGE))
+    return stats
+
+
 def check_model():
     """Guard the model itself against silent arithmetic drift."""
     assert raw_geometry(800, 480, False) == (800, 576000)
@@ -188,6 +254,13 @@ def check_model():
     assert raw_geometry(320, 240, True) == (1280, 307200)
     assert isp_geometry(800, 480, 3200, True) == (100, 60, 50, 50)
     assert isp_geometry(800, 480, 800, False) == (100, 60, 50, 100)
+    assert raw_fetch_bound(3200, 480, True) == 1536128
+    assert raw_tail_padding(3200) == 128
+    assert raw_fetch_bound(1280, 240, True) == 307200
+    assert raw_tail_padding(1280) == 0
+    assert raw_fetch_bound(3264, 480, True) == 1566784
+    assert overread_hazard(3200, 480, True, 1536000)
+    assert not overread_hazard(3200, 480, True, 1540096)
     try:
         pin_source(resulting_source(PATCH.read_text()).replace(
             "min_bytesperline *= 4;", ""))
@@ -197,16 +270,21 @@ def check_model():
         raise AssertionError("source pinning accepted a mutated patch")
 
 
-def report(rows):
+def report(rows, stats):
     print(f"source: {PATCH.relative_to(ROOT)}")
     print(f"{'case':14s} {'geometry':>12s} {'fmt':4s} {'stride':>6s} "
-          f"{'sizeimage':>9s} {'slack':>5s} {'H256':>4s}")
-    for label, width, height, fmt, stride, size, slack, risk in rows:
+          f"{'sizeimage':>9s} {'slack':>5s} {'tail256':>7s} {'H256':>4s}")
+    for label, width, height, fmt, stride, size, slack, tail, risk in rows:
         print(f"{label:14s} {width:4d}x{height:<7d} {fmt:4s} {stride:6d} "
-              f"{size:9d} {slack:5d} {risk:>4s}")
-    risky = [row for row in rows if row[7] == "risk"]
+              f"{size:9d} {slack:5d} {tail:7d} {risk:>4s}")
+    risky = [row for row in rows if row[8] == "risk"]
     print("H256 risk rows (hypothesis, not a hardware bound): "
           + (", ".join(f"{r[0]} {r[3]}" for r in risky) if risky else "none"))
+    for fmt in ("NV12", "RGBA"):
+        total, short, exposed, masked, max_tail = stats[fmt]
+        print(f"H256 {fmt}: {short}/{total} advertised sizeimage values lack "
+              f"the final-row tail (max {max_tail} bytes); {exposed}/{total} "
+              f"page-mapped images exposed, {masked} masked by page slack")
 
 
 def main():
@@ -215,9 +293,11 @@ def main():
     budget = load_budget()
     rows = check_matrix(budget)
     check_live()
-    report(rows)
+    stats = check_bounds_matrix()
+    report(rows, stats)
     print(f"PASS encoder geometry: {len(rows)} format/resolution cases, "
-          f"{len(LIVE)} recorded live outcomes consistent")
+          f"{len(LIVE)} recorded live outcomes consistent, 65536x2 "
+          f"geometry bounds checked")
     return 0
 
 

@@ -9,27 +9,14 @@
 #include <time.h>
 #include <unistd.h>
 #include <x264.h>
+#include "fixture.h"
 
-enum { W=320, H=240, FRAMES=8, QP=26 };
+enum { W=FIXTURE_W, H=FIXTURE_H, FRAMES=FIXTURE_FRAMES, QP=26 };
 static int64_t now_us(void)
 {
     struct timespec t;
     if (clock_gettime(CLOCK_MONOTONIC, &t)) return -1;
     return (int64_t)t.tv_sec*1000000+t.tv_nsec/1000;
-}
-/* Matches the NV12 grayscale fixture in #813. Fill actual allocated strides. */
-static void fill(x264_picture_t *pic, unsigned frame)
-{
-    for (unsigned y=0; y<H; ++y)
-        for (unsigned x=0; x<W; ++x) {
-            unsigned rgb = x>=frame*24 && x<frame*24+24 && y<80 ?
-                           240 : 24+(x/40)*24+(y/80)*8;
-            pic->img.plane[0][y*pic->img.i_stride[0]+x] =
-                (uint8_t)(16+(219*rgb+127)/255);
-        }
-    for (unsigned y=0; y<H/2; ++y)
-        for (unsigned x=0; x<W; ++x)
-            pic->img.plane[1][y*pic->img.i_stride[1]+x] = 128;
 }
 int main(int argc, char **argv)
 {
@@ -67,7 +54,8 @@ int main(int argc, char **argv)
     if (setup<0) goto done;
     fprintf(stderr,"setup_us=%" PRId64 "\n",setup-start);
     for (unsigned f=0; f<FRAMES; ++f) {
-        fill(&pic,f);
+        fixture_fill_nv12(pic.img.plane[0], pic.img.i_stride[0],
+                          pic.img.plane[1], pic.img.i_stride[1], f);
         pic.i_pts=f;
         pic.i_type=X264_TYPE_IDR;
         x264_nal_t *nals=NULL;

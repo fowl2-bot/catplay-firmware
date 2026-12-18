@@ -8,9 +8,47 @@ No device nodes are opened. This is a smoke/latency fixture, not a sustained
 throughput benchmark. No target compatibility or results are implied by a
 successful native build.
 
+Files:
+
+- `x264-smoke.c`: standalone x264 API harness; reports setup, per-frame encode
+  latency, wall/CPU time, peak RSS and encoded bytes.
+- `fixture.h` / `fixture-dump.c`: shared deterministic NV12 fixture and its
+  host-only raw dumper (used to prove matching fixture bytes).
+- `fixture.py`: independent fixture generator, verifier and JSON manifest
+  (pinned SHA-256
+  `73e2ab569149bfd304a3744456994228ae4c5097e43d21cc07ab8bf1127662a4`,
+  921600 bytes total, 115200 bytes/frame).
+- `benchmark.py`: offline host build/run/report driver with strict metrics
+  validation and optional independent decoder check.
+- `test-host.py`: offline host tests; no device access.
+
 Use an independently obtained, pinned x264 source/build; never link against
 the vendor's bundled private library. Native build with matching x264 headers
 and library, for example:
+
+```sh
+python3 test-host.py -v
+
+# Fixture proof (no x264 required): generate and verify the pinned fixture.
+python3 fixture.py --out fixture.nv12 --manifest fixture-manifest.json
+python3 fixture.py --verify fixture.nv12
+
+# Host benchmark via pkg-config x264.
+python3 benchmark.py --out-dir /tmp/stock-encoder-bench --runs 3 --require-decode
+
+# Or against an explicit offline x264 build/static archive.
+python3 benchmark.py --out-dir /tmp/stock-encoder-bench --runs 3 \
+  --x264-cflags="-I/path/to/x264/include" \
+  --x264-libs="/path/to/libx264.a -lpthread -lm -ldl"
+```
+
+Use `--skip-decode` only for a parser smoke; `benchmark.py` writes
+`report.json` containing the pinned fixture manifest, build details, every run's
+metrics and aggregate min/median/max. When ffmpeg/ffprobe are available the
+default path verifies each output with the independent
+`../cedrus-smoke/check-output.py --require-idr`; `--require-decode` makes
+missing ffmpeg/ffprobe a hard failure. The single harness can also be built and
+run directly:
 
 ```sh
 cc -O2 -std=c11 -Wall -Wextra -Werror x264-smoke.c $(pkg-config --cflags --libs x264) -o x264-smoke

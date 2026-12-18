@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 #include "avc-headers.h"
+#include <limits.h>
 #include <string.h>
 
 struct bits {
@@ -120,4 +121,56 @@ int avc_write_headers(const struct avc_params *p, uint8_t *out, size_t capacity)
     if (b < 0 || (size_t)(a+b) > capacity) return -1;
     memcpy(out, buf, (size_t)(a+b));
     return a+b;
+}
+
+/* Offset of the next Annex B start code at or after `from`, or SIZE_MAX.
+ * `code` receives 3 or 4, the latter when the leading zero is part of it. */
+static size_t start_code(const uint8_t *in, size_t len, size_t from, size_t *code)
+{
+    for (size_t i = from; i+3 <= len; ++i) {
+        if (in[i] || in[i+1] || in[i+2] != 1) continue;
+        if (i && !in[i-1]) { *code = 4; return i-1; }
+        *code = 3; return i;
+    }
+    return SIZE_MAX;
+}
+
+int avc_rebuild_stream(const struct avc_params *p, const uint8_t *in,
+                       size_t in_len, uint8_t *out, size_t capacity)
+{
+    int seen[2] = {0}, slices = 0;
+    uint8_t hdr[AVC_HEADERS_MAX];
+    size_t slice = SIZE_MAX, code = 0, off;
+    int hlen;
+
+    if (!out || !in || !in_len) return -1;
+    hlen = avc_write_headers(p, hdr, sizeof(hdr));
+    if (hlen < 0) return -1;
+    off = start_code(in, in_len, 0, &code);
+    if (off != 0) return -1;
+    while (off != SIZE_MAX) {
+        size_t nal = off + code;
+        if (nal >= in_len) return -1;
+        uint8_t h = in[nal];
+        unsigned int type = h & 31;
+        size_t next = start_code(in, in_len, nal+1, &code);
+        if (type == 7 || type == 8) {
+            if (slices || seen[type-7]++) return -1;
+        } else if (type == 1 || type == 5) {
+            if (h & 0x80) return -1;
+            if (!slices) slice = off;
+            ++slices;
+        } else {
+            return -1;
+        }
+        off = next;
+    }
+    if (!slices) return -1;
+    size_t tail = in_len - slice;
+    if ((size_t)hlen > capacity || tail > capacity - (size_t)hlen ||
+        tail > (size_t)INT_MAX - (size_t)hlen)
+        return -1;
+    memcpy(out, hdr, (size_t)hlen);
+    memcpy(out+hlen, in+slice, tail);
+    return hlen + (int)tail;
 }

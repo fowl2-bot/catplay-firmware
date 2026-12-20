@@ -292,6 +292,10 @@ impl BootPlatform {
         boot.main_udc = None;
         boot.main_rs_name = None;
         boot.main_role_switch = None;
+        // The V851 reference profile has no extra UDC today, but clear it too:
+        // every endpoint must be explicit here or a future profile change
+        // would silently hand Yunlian the reference board's USB-A port.
+        boot.extra_udc = None;
         boot.mfi_bus = None;
         boot.mfi_dev_addr = None;
         boot
@@ -614,6 +618,7 @@ mod yunlian_startup_admission_tests {
             ("main_udc", profile.main_udc.is_some()),
             ("main_rs_name", profile.main_rs_name.is_some()),
             ("main_role_switch", profile.main_role_switch.is_some()),
+            ("extra_udc", profile.extra_udc.is_some()),
         ] {
             assert!(!present, "{field} must not be inherited from the V851 reference profile");
         }

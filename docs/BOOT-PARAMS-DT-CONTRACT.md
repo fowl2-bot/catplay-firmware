@@ -93,6 +93,14 @@ DTS sources (skipping cleanly when they are not packaged) and checks, after
 comment stripping and against the exact `boot-params` node:
 
 - `compatible` is exactly `"catplay,boot-params"`.
+- Every board source listed by the test declares a `boot-params` node, so a
+  board cannot silently lose its wiring.
+- Every non-Yunlian board declares the full all-or-nothing USB/MFi tuple
+  (`main-udc`, `main-role-switch`, `mfi-bus`, `mfi-addr`), because the parser
+  admits no USB/MFi consumer without it.
+- `mmc-async-probe` is declared exactly where a host module was previously
+  probed per platform (`jz4740_mmc` for the Ingenic mini, `sunxi-mmc` for the
+  Sunxi V821/V851 boards and Yunlian) and absent for i.MX.
 - Every declared property is one in this contract, so a typo or a property
   with no reader fails the test instead of silently doing nothing.
 - `mfi-addr` is one cell in `1..=0x7f`, `mfi-bus` one cell fitting a byte, and

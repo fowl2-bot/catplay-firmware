@@ -1025,9 +1025,41 @@ mod reference_board_dt_precondition_tests {
             };
             checked += 1;
             let stripped = strip_dt_comments(&dt);
-            if let Some(block) = boot_params_block(&stripped) {
-                assert_valid_boot_params(file, block);
+            let block = boot_params_block(&stripped).unwrap_or_else(|| {
+                panic!("{file}: every shipped board must declare a boot-params node")
+            });
+            assert_valid_boot_params(file, block);
+
+            // The parser requires this tuple all-or-nothing before any
+            // USB/MFi consumer is admitted, so a shipped board must declare
+            // all of it - except Yunlian, which stays deliberately
+            // fail-closed until its wiring is verified on hardware.
+            let yunlian = file.ends_with("v851se-yunlian.dts");
+            for key in ["main-udc", "main-role-switch", "mfi-bus", "mfi-addr"] {
+                assert_eq!(
+                    prop_value(block, key).is_some(),
+                    !yunlian,
+                    "{file}: {key} declaration"
+                );
             }
+
+            // MMC async probing moved from per-platform branches to DT, so
+            // the boards that used to probe a host module must keep
+            // declaring it. i.MX never probed one.
+            let expected_mmc = if file.ends_with("carlinkit-mini-ultra-nor.dts") {
+                Some("jz4740_mmc")
+            } else if yunlian
+                || file.ends_with("v851s3-aic8800d80.dts")
+                || file.ends_with("v553-aic8800d80.dts")
+                || file.ends_with("woo.dts")
+            {
+                Some("sunxi-mmc")
+            } else {
+                None
+            };
+            let declared_mmc =
+                prop_value(block, "mmc-async-probe").map(|value| value.trim_matches('"'));
+            assert_eq!(declared_mmc, expected_mmc, "{file}: mmc-async-probe");
         }
         if checked == 0 {
             eprintln!("skipping: repository DTS sources not available");

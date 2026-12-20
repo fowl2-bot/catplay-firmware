@@ -457,8 +457,10 @@ earlier `c2af157` (MFi RPC loopback). Engine matching branch:
    Unlike the V851S3 reference, the separate Yunlian profile has **no assumed**
    `musb-hdrc.2.auto`, role-switch name, `i2c-3`, or `0x10` signer;
    optional hardware contracts block `g_iphone`, CatPlay and USB recovery on
-   Yunlian until confirmed. Legacy board defaults preserved. Rust host platform
-   tests **4/4 PASS**; `carlinkit_otalib --bins` host `cargo check` PASS.
+   Yunlian until confirmed. Legacy board wiring is declared in each board's DT
+   `boot-params` node and preserves the previous behavior with fail-closed
+   parsing. Rust host platform tests **4/4 PASS**; `carlinkit_otalib --bins`
+   host `cargo check` PASS.
    This is **not yet a functional hardware port** and must be included with
    kernel's exact matching DT in a disposable integration tree.
 3. **Wireless readiness error propagation.** `Udhcpd::start` now checks stale

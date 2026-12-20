@@ -21,7 +21,7 @@
 - **Date:** 2026-11-19
 - **TO:** kernel, integration, coordinator
 - **NEED:** Provide credible USB device role/UDC interface and module requirements for `g_iphone` (HID, NCM, iAP2), and verified MFi signer selection once evidence is available. Do **not** copy the V851S I²C bus `3`/address `0x10` or UDC name blindly into Yunlian production settings; flag unknowns rather than testing the device.
-- **CONTEXT:** `boot_params_v851()` currently assumes `musb-hdrc.2.auto`, `4100000.usb`, MFi `i2c-3`/`0x10`; stock `3-0057` is bound as `allwinner,fm11` and another `i2c-0` exists. No verified signer location, USB role path, or authenticated session is known. See `docs/V851SE-RUNTIME-PORTABILITY.md`.
+- **CONTEXT:** At the time of this 2026-11-19 message, `boot_params_v851()` assumed `musb-hdrc.2.auto`, `4100000.usb`, MFi `i2c-3`/`0x10`; stock `3-0057` is bound as `allwinner,fm11` and another `i2c-0` exists. No verified signer location, USB role path, or authenticated session is known. See `docs/V851SE-RUNTIME-PORTABILITY.md`. (Stage 6B now reads USB/MFi wiring from each board's DT `boot-params` node; Yunlian declares none and stays fail-closed.)
 - **STATE:** open
 
 ## Security: Yunlian MFi signer RPC hardening complete, integration still required

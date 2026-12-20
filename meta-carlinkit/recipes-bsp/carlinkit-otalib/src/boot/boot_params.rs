@@ -600,6 +600,62 @@ mod hardware_tests {
     }
 
     #[test]
+    fn dt_hardware_reaches_every_platform_and_yunlian_stays_fail_closed() {
+        use crate::boot::boot_platform::BootPlatform;
+
+        let root = std::env::temp_dir().join(std::format!(
+            "catplay-dt-hardware-profiles-{}",
+            std::process::id()
+        ));
+        let node = root.join("boot-params");
+        std::fs::create_dir_all(&node).unwrap();
+        write_str(&node, "compatible", "catplay,boot-params");
+        write_str(&node, "main-udc", "dt-main.udc");
+        write_str(&node, "main-role-switch", "dt.role");
+        write_str(&node, "main-rs-name", "dt.rs");
+        write_str(&node, "extra-udc", "dt-extra.udc");
+        write_str(&node, "extra-role-switch", "dt.extra.role");
+        write_cell(&node, "mfi-bus", 9);
+        write_cell(&node, "mfi-addr", 0x2a);
+        let path = root.to_str().unwrap();
+        let params = BootParams::load_from_root(path).unwrap();
+        assert_eq!(
+            params.hardware().unwrap().extra_role_switch.as_deref(),
+            Some("dt.extra.role")
+        );
+
+        for platform in [
+            BootPlatform::Imx,
+            BootPlatform::Ingenic,
+            BootPlatform::V821,
+            BootPlatform::V851,
+        ] {
+            let boot = platform.params(&params);
+            assert_eq!(boot.platform, platform);
+            assert_eq!(boot.main_udc, Some("dt-main.udc"), "{platform:?}");
+            assert_eq!(boot.main_role_switch, Some("dt.role"), "{platform:?}");
+            assert_eq!(boot.main_rs_name, Some("dt.rs"), "{platform:?}");
+            assert_eq!(boot.extra_udc, Some("dt-extra.udc"), "{platform:?}");
+            assert_eq!(boot.carplay_io(), Some(("dt-main.udc", 9, 0x2a)));
+            assert_eq!(boot.recovery_io(), Some(("dt-main.udc", "dt.role")));
+        }
+
+        // A complete DT tuple must never open USB/MFi on Yunlian.
+        let yunlian = BootPlatform::V851SeYunlian.params(&params);
+        assert_eq!(yunlian.platform, BootPlatform::V851SeYunlian);
+        assert_eq!(yunlian.main_udc, None);
+        assert_eq!(yunlian.main_role_switch, None);
+        assert_eq!(yunlian.main_rs_name, None);
+        assert_eq!(yunlian.extra_udc, None);
+        assert_eq!(yunlian.mfi_bus, None);
+        assert_eq!(yunlian.mfi_dev_addr, None);
+        assert!(yunlian.carplay_io().is_none());
+        assert!(yunlian.recovery_io().is_none());
+
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn default_params_keep_every_diagnostic_and_have_no_hardware() {
         let params = BootParams::default();
         assert!(params.hardware().is_err());

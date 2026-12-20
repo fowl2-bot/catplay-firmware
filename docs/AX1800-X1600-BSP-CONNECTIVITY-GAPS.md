@@ -70,7 +70,7 @@ Gap 4.1: NOR and NAND conflict across repo docs and issues. This document does n
 
 ## 5. MFi and USB identity
 
-- `meta-carlinkit/recipes-bsp/carlinkit-otalib/src/boot/boot_platform.rs` maps MFi bus and address per platform. The Ingenic profile (`boot_params_ultra`, around line 158) uses `mfi_bus = "0"` and `mfi_dev_addr = "0x10"`. The i.MX profile (line 97) uses bus 1 and `0x11`. The V821 profile (line 224) uses bus 1 and `0x11`. The V851 profile (line 259) uses bus 3 and `0x10`. `carplay_io()` returns these values as `(main_udc, mfi_bus, mfi_dev_addr)`.
+- `meta-carlinkit/recipes-bsp/carlinkit-otalib/src/boot/boot_platform.rs` no longer hardcodes USB/MFi wiring per platform: `BootParams` reads it from the DT `boot-params` node (`main-udc`, `main-role-switch`, `main-rs-name`, `extra-udc`, `extra-role-switch`, `mfi-bus`, `mfi-addr`) and fails closed when required properties are missing or invalid. The Ingenic mini DTS declares bus `0`/address `0x10`; the i.MX DTS declares bus `1`/`0x11`; the V821 DTS declares bus `1`/`0x11`; the V851S3/V553 DTS declares bus `3`/`0x10`. `carplay_io()` returns these values as `(main_udc, mfi_bus, mfi_dev_addr)`.
 - The DTS has no node for this device (Gap 2.3).
 - `meta-carlinkit-mini/recipes-bsp/carlinkit-mini-flasher/files/reboot2recovery.py` defines the USB identity constants: `USB_VID = 0xA108`, `USB_PID = 0xEAEF`, `USB_VENDOR_REQ_VID = 0x05AC`, `USB_VENDOR_REQ_PID = 0x12A8`, `USB_VENDOR_REQ_TYPE = 0x40`, `USB_VENDOR_REQ_CODE = 0x88`, `USB_VENDOR_REQ_WINDEX = 0x0000`, and `USB_VENDOR_REQ_WVALUE = 0x0001`.
 

@@ -86,7 +86,8 @@ UBIFS userdata), the kernel's SPI-NAND driver, and the absence of the NOR
 product configuration. In the source tree,
 `meta-carlinkit-mini/conf/machine/include/clk-mini-ultra/flash-nand.conf`
 exists but is empty, while the NOR include is populated; the committed
-`clk-mini-ultra-nor` machine is the only configured AX1800 build. The exact NAND part, capacity, ECC/OOB layout and MTD
+AX1800 machines are the NOR `clk-mini-ultra-nor` and `clk-mini-ultra-nor-recov`
+targets. The exact NAND part, capacity, ECC/OOB layout and MTD
 offsets remain unknown: they are runtime facts resolved from `/proc/mtd`, and
 the package does not embed them. The `kernel2`/`rootfs2` names show that the
 vendor OTA expects redundant kernel/rootfs partitions, but they do not
@@ -146,7 +147,7 @@ execution of vendor content.
 | Rank | Probe | Build inputs | Expected cost | Risk notes |
 | ---: | --- | --- | --- | --- |
 | P1 | One-file freestanding MIPS32r2el ELF (`_start` + exit syscall, `-nostdlib -static`). | MIPS cross GCC + binutils. No libc. | Seconds, kilobytes. | Only proves the compiler/assembler/linker path. Toolchain provenance must be recorded. |
-| P2 | Existing `tools/carlinkit-diag/mtd-ro-probe.c` as a static MIPS32r2el binary. | MIPS GCC plus a MIPS libc/sysroot. | Minutes, hundreds of kilobytes. | Needs a target sysroot; still cannot run without a device, and running it would be device access. |
+| P2 | Existing `tools/carlinkit-diag/mtd-ro-probe.c` as a static MIPS32r2el binary. | MIPS GCC plus a MIPS libc/sysroot. | Minutes, hundreds of kilobytes. | The tool hardcodes V851SE partition sizes and NAND geometry, so its AX1800 value is toolchain/sysroot coverage only. It cannot run without a device, and running it would be device access. |
 | P3 | Rebuild one vendor kernel module (for example `soc_gpio.ko`). | Matching Ingenic 4.4.94 source, vendor config and MIPS toolchain. | Medium; source is absent. | Kernel/source provenance and config are unknown; a rebuild would not prove it matches the shipped module. |
 | P4 | U-Boot `ax1800_spi_nand` target from the existing patch (board line is commented out). | U-Boot source, NAND config, MIPS toolchain. | Moderate build tree. | No verified NAND map or DRAM data; any artifact must be labelled NOT FLASHABLE. |
 | P5 | Full NAND kernel plus rootfs image. | P1-P4 plus partition map, NAND geometry, bootloader and recovery evidence. | Heavy. | Not a fallback-track task; excluded. |
@@ -156,9 +157,9 @@ sysroot exists in this offline workspace: host GCC is x86_64-only, `ld`
 supports only x86 emulations, and a search under `/data/workspace` found no
 MIPS toolchain. Obtaining one means either building a Yocto MIPS toolchain or
 importing an external one. On this host (4 CPUs, 7 GiB RAM with about 3 GiB
-available, 36 GiB free disk) and against the V851SE priority track, that is
-not "genuinely light" and would compete with the main build. P1 is the first
-probe once a trusted toolchain exists.
+available, and tens of GiB free disk) and against the V851SE priority track,
+that is not "genuinely light" and would compete with the main build. P1 is
+the first probe once a trusted toolchain exists.
 
 ## Limits and non-actions
 

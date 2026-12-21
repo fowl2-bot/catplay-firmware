@@ -1,0 +1,101 @@
+From: CatPlay build integration <build@catplay.invalid>
+Date: Tue, 22 Dec 2026 00:00:00 +0000
+Subject: [PATCH] web: read file mtime through a musl-safe accessor
+
+musl's struct stat has no st_mtime field (only st_mtim), so the target
+build fails with E0609. Add a small accessor using st_mtim.tv_sec on musl
+and st_mtime elsewhere, and use it at every mtime comparison.
+
+Upstream-Status: Inappropriate [configuration]
+---
+diff --git a/src/web/status.rs b/src/web/status.rs
+index e7c9a79..24e8f88 100644
+--- a/src/web/status.rs
++++ b/src/web/status.rs
+@@ -335,6 +335,18 @@ fn stat(fd: libc::c_int) -> Result<libc::stat, ()> {
+     Ok(unsafe { result.assume_init() })
+ }
+ 
++#[inline]
++fn stat_mtime(st: &libc::stat) -> i64 {
++    #[cfg(target_env = "musl")]
++    {
++        st.st_mtim.tv_sec as i64
++    }
++    #[cfg(not(target_env = "musl"))]
++    {
++        st.st_mtime as i64
++    }
++}
++
+ /// Reads an already-present private directory and its fixed snapshot filename.
+ /// The owner UID is root in production.  Test-only callers may supply their
+ /// test user's UID and a private temporary directory, without a listener.
+@@ -371,7 +383,7 @@ fn read_from(dir: &CStr, uid: libc::uid_t, now: i64) -> Result<Vec<u8>, ()> {
+         || before.st_mode & libc::S_IFMT != libc::S_IFREG
+         || before.st_mode & 0o177 != 0
+         || !(1..=LIMIT as i64).contains(&before.st_size)
+-        || !(-FUTURE..=MAX_AGE).contains(&now.checked_sub(i64::from(before.st_mtime)).ok_or(())?)
++        || !(-FUTURE..=MAX_AGE).contains(&now.checked_sub(stat_mtime(&before)).ok_or(())?)
+     {
+         return Err(());
+     }
+@@ -390,7 +402,7 @@ fn read_from(dir: &CStr, uid: libc::uid_t, now: i64) -> Result<Vec<u8>, ()> {
+     let after = stat(fd.0)?;
+     if after.st_ino != before.st_ino
+         || after.st_size != before.st_size
+-        || after.st_mtime != before.st_mtime
++        || stat_mtime(&after) != stat_mtime(&before)
+     {
+         return Err(());
+     }
+diff --git a/src/web/tools.rs b/src/web/tools.rs
+index b6cc23b..13be5b7 100644
+--- a/src/web/tools.rs
++++ b/src/web/tools.rs
+@@ -87,6 +87,18 @@ fn fstat_fd(fd: libc::c_int) -> Result<libc::stat, ()> {
+     Ok(unsafe { st.assume_init() })
+ }
+ 
++#[inline]
++fn stat_mtime(st: &libc::stat) -> i64 {
++    #[cfg(target_env = "musl")]
++    {
++        st.st_mtim.tv_sec as i64
++    }
++    #[cfg(not(target_env = "musl"))]
++    {
++        st.st_mtime as i64
++    }
++}
++
+ /// Reads a private `0600` regular snapshot inside a `0700` owned directory.
+ /// Rejects symlinks, hardlinks, wrong owner UID, wrong modes, oversized files,
+ /// stale mtime (when `now` is supplied), and concurrent in-place overwrites.
+@@ -135,7 +147,7 @@ fn read_private_snapshot(
+         return Err(());
+     }
+     if let Some(now_ts) = now {
+-        let age = now_ts.checked_sub(i64::from(before.st_mtime)).ok_or(())?;
++        let age = now_ts.checked_sub(stat_mtime(&before)).ok_or(())?;
+         if !(-FUTURE_SLOP_SECS..=MAX_AGE_SECS).contains(&age) {
+             return Err(());
+         }
+@@ -146,7 +158,7 @@ fn read_private_snapshot(
+             // granularity, not a discretionary cross-boot grace period.
+             let elapsed_secs = i64::try_from(elapsed_ms.div_ceil(1000)).map_err(|_| ())?;
+             let boot_epoch = now_ts.checked_sub(elapsed_secs).ok_or(())?;
+-            if i64::from(before.st_mtime) < boot_epoch {
++            if stat_mtime(&before) < boot_epoch {
+                 return Err(());
+             }
+         }
+@@ -168,7 +180,7 @@ fn read_private_snapshot(
+     let after = fstat_fd(fd.0)?;
+     if after.st_ino != before.st_ino
+         || after.st_size != before.st_size
+-        || after.st_mtime != before.st_mtime
++        || stat_mtime(&after) != stat_mtime(&before)
+     {
+         return Err(());
+     }

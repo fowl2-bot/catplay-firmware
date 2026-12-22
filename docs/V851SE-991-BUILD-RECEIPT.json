@@ -1,0 +1,234 @@
+{
+  "schema": "v851se-991-build-receipt/1",
+  "generated_utc": "2026-12-22T15:56:00Z",
+  "issue": 1066,
+  "parent_issue": 991,
+  "status": "offline_build_completed_build_only_not_boot_or_flash_proof",
+  "claim": {
+    "workspace_id": "ws-2964-qe7apr",
+    "checkout_id": "chk-2931-7m68zm",
+    "executor_id": "t3:orch-dispatch-254f2b5971573b3438d152c4f99fb1be91e583cd1c4b14f9ec1c2a14cb587641-thread",
+    "repo_id": "catplay-firmware",
+    "host_lease": {
+      "resource": "host:jlap-build",
+      "lease_id": "L-3942-dsr6jj",
+      "acquired_before_build_work": true,
+      "released_after_verified_stop": true
+    }
+  },
+  "source": {
+    "firmware_head": "5842ffbb6661d7600cc1ef68f164c7af3f18555b",
+    "branch": "port/v851se-i2c",
+    "tree_clean_at_launch": true,
+    "superseded_dirty_snapshot": {
+      "commit": "0260330061bfab0faf868292b5c79e30f707a234",
+      "parent": "b50fcb5e60f7cb69534ec30e0bcebc86ec91902d",
+      "all_ten_files_byte_identical_in_5842ffb": true,
+      "preserved_as": "stash@{0} in /home/fowl/v851se-991-build/fw",
+      "discarded": false
+    },
+    "uboot_shallow_tarball": {
+      "pin": "3cb2cbbc75aa7fe2391f662607d6b2f46c1292a7",
+      "bytes": 58056517,
+      "sha256": "4ebc25ddfa0a946988e0d46fb6bda9600223590430e8b7a347555c909bfa89d2",
+      "unchanged_before_and_after": true,
+      "bare_mirror_present": false,
+      "shared_mirror_written": false
+    }
+  },
+  "preflight": {
+    "duplicate_build_pid": {"value": 278615, "alive": false},
+    "competing_bitbake": false,
+    "competing_ninja": false,
+    "disk_free_bytes": 61032062976,
+    "disk_free_note": "56.8 GiB (59,601,624 KiB) free on /home at preflight; gate is 50 GiB",
+    "mem_available_kb": 6523800,
+    "swap_free_kb": 3079312,
+    "psi_full_avg10": 0.0
+  },
+  "build": {
+    "op_id": "op-16672-s6p0av",
+    "command": "bitbake -R /home/fowl/v851se-991-build/config/1066-post.conf c2a-system-bundle virtual/bootloader virtual/dtb",
+    "environment": "source /home/fowl/v851se-991-build/config/env.sh; cwd /home/fowl/v851se-991-build/build",
+    "machine": "v851se-yunlian",
+    "distro": "c2a-musl",
+    "bb_no_network": 1,
+    "bb_fetch_premirroronly": 1,
+    "bb_number_threads": 2,
+    "parallel_make": "-j1",
+    "meta_sunxi_revision_in_config": "HEAD:5842ffbb6661d7600cc1ef68f164c7af3f18555b",
+    "started_at": "2026-12-22T15:46:03Z",
+    "finished_at": "2026-12-22T15:52:45Z",
+    "exit_code": 0,
+    "tasks_attempted": 3670,
+    "tasks_not_rerun": 3527,
+    "tasks_failed": 0,
+    "warnings": 87,
+    "incremental_over_sstate": true,
+    "log": {
+      "path": "/data/workspace/meta-orchestrator-state/logs/op-16672-s6p0av.log",
+      "bytes": 71001,
+      "sha256": "d191608bc2048ecac3c6167859e51e68c74b6d80263475f97b738737173fbb5b"
+    }
+  },
+  "deviations": [
+    {
+      "what": "seed missing upstream wpa_supplicant source",
+      "why": "wpa-supplicant 2.11 is newly in the image after PR 885 and its tarball was absent from the shared download directory",
+      "source_url": "https://w1.fi/releases/wpa_supplicant-2.11.tar.gz",
+      "bytes": 3841433,
+      "sha256": "912ea06f74e30a8e36fbb68064d6cdff218d8d591db0fc5d75dee6c81ac7fc0a",
+      "matches_recipe_src_uri_sha256": true,
+      "private_dl_dir": "/home/fowl/v851se-991-build/dl-1066",
+      "shared_mirror_written": false,
+      "build_itself_offline": true
+    },
+    {
+      "what": "temporarily clear kernel.apparmor_restrict_unprivileged_userns for BitBake network isolation",
+      "prior_value": 1,
+      "build_value": 0,
+      "restored_value": 1,
+      "restored_utc": "2026-12-22T15:53:08Z",
+      "recorded_in": "/home/fowl/v851se-991-build/logs/userns-restore.log",
+      "runtime_only_reversible": true,
+      "final_host_state_unchanged": true
+    }
+  ],
+  "artifacts": {
+    "deploy_dir": "/home/fowl/v851se-991-build/tmp/deploy/images/v851se-yunlian",
+    "deploy_timestamp": "20261222154609",
+    "files": [
+      {"path": "c2a-initrd-image-v851se-yunlian-20261222154609.erofs-lz4hc", "bytes": 11243520, "sha256": "e256f82c5fa1ca388d3b6236b7766c13d5fe417ccb663b5c7e23a72bb1509417"},
+      {"path": "c2a-initrd-image-v851se-yunlian-20261222154609.manifest", "bytes": 2479, "sha256": "63b0cab0a9817048ca05542e2c324e8d35e5fcf328461975dea05d2a25764e7a"},
+      {"path": "c2a-initrd-image-v851se-yunlian-20261222154609.spdx.json", "bytes": 3672815, "sha256": "2e4f8b58b22799f666d5eccea7f21382e1ed1ec3578870ab0d22a63f321bde7d"},
+      {"path": "c2a-initrd-image-v851se-yunlian-20261222154609.tar.gz", "bytes": 8718639, "sha256": "b119e82081d463a4f4c098ccfe12d7697a49ccb3c0655fc27e665c1ce98f45c5"},
+      {"path": "c2a-initrd-image-v851se-yunlian-20261222154609.testdata.json", "bytes": 413203, "sha256": "a45ec226392acd970ba86ae3fcc73780b284f21413bdaeee8772f7c7fe88ea6e"},
+      {"path": "c2a-system-image-v851se-yunlian.rootfs-20261222154609.manifest", "bytes": 0, "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"},
+      {"path": "c2a-system-image-v851se-yunlian.rootfs-20261222154609.spdx.json", "bytes": 12626, "sha256": "3f030400807e8d7af3bc6d64c06b8d19f3cca74b127df01fc9967cb755ea3cda"},
+      {"path": "c2a-system-image-v851se-yunlian.rootfs-20261222154609.tar.gz", "bytes": 277, "sha256": "4e8419250847c78c05175c497a6f85a1d8ee6005a8da2ca37f4c3b9c238f1a7f"},
+      {"path": "c2a-system-image-v851se-yunlian.rootfs-20261222154609.testdata.json", "bytes": 415139, "sha256": "711349ea04bae57bec8d3a5e27026d8d011fb0a8ae9d4914b2a8134d6b86f92a"},
+      {"path": "c2a-system-image-v851se-yunlian.rootfs-20261222154609.ubi", "bytes": 3932160, "sha256": "616e5eb0a019d322dc76fd3b7f0398e5f64ba9003617ef3f43ea3d610ac7c9cd"},
+      {"path": "c2a-system-image-v851se-yunlian.rootfs-20261222154609.ubifs", "bytes": 3301376, "sha256": "b2f3fd679596069807f8188abc4f0e3b9c48a322e52e1410eb4fcd275396eab4"},
+      {"path": "devicetree/v851se-yunlian.dtb", "bytes": 32936, "sha256": "30e93128a850f8f0b5c00a8872869c584a20ed074e751f80f28fcf83cc5f05bf"},
+      {"path": "fit-image.its", "bytes": 1671, "sha256": "1919ba30d9ec7e07ae4694afbd0da697ccc39b071ed7d66878fa1bd30ccec35d"},
+      {"path": "fitImage", "bytes": 3739627, "sha256": "cff62ddcd0ede61c584611b1bcf321a39d59bf774b9a250e29c7ad3157dd6f6a"},
+      {"path": "linux-defconfig-v851se-yunlian-7.2.13+git-r7.txt", "bytes": 92133, "sha256": "10f39d0d1d1c16775042d23fab2960338ec3b7599bd9493498532d96c12baa10"},
+      {"path": "linux-vmlinux-v851se-yunlian-7.2.13+git-r7.gz", "bytes": 4541686, "sha256": "35abe5279c86bf19b164b329e1fbb2204625495f20a79143c0aa3dc96c9ab9d7"},
+      {"path": "linux.bin", "bytes": 3705336, "sha256": "7b65cac395db2a1aa74eda08a3182264beb125b367e94d83081169a499b87869"},
+      {"path": "linux_comp", "bytes": 4, "sha256": "140bedbf9c3f6d56a9846d2ba7088798683f4da0c248231336e6a05679e4fdfe"},
+      {"path": "modules--7.2.13+git0+3c172eede0-r7-v851se-yunlian-20261222065528.tgz", "bytes": 43050, "sha256": "88b69ccdb200cf28b74858b3972d24a1fa143cbbde6b68bbf480230b697e8c1b"},
+      {"path": "ubinize-c2a-system-image-v851se-yunlian.rootfs-20261222154609.cfg", "bytes": 277, "sha256": "3fb3cefb04f1b88de37d4ab1ece794280f5ed8b8029a58dc09cc016b6f9b9a7f"},
+      {"path": "v851se-yunlian-u-boot-fel.egon.bin", "bytes": 57344, "sha256": "8b2ca4cbee80fa9b8453353a516738e477917afc5ab08c018b05c31b9179490e"},
+      {"path": "v851se-yunlian-u-boot-proper.bin", "bytes": 208240, "sha256": "3f8b5b0c8d90b79ef7fd6559d1cd5e4fae946103a13cbe6ba95335b945c84764"},
+      {"path": "v851se-yunlian-u-boot-spl.egon.bin", "bytes": 57344, "sha256": "4fe4d9c1fb62e849bc23ca9831ecf9cb6392ed9855befd35199596cc4172cacb"},
+      {"path": "v851se-yunlian-u-boot-staging-proper.bin", "bytes": 208280, "sha256": "c229dc07cd0134e1e470a68955c688d1c94bedd29360bcc9cd9141c7ac604237"},
+      {"path": "v851se-yunlian-u-boot-staging.egon.bin", "bytes": 57344, "sha256": "4c7a1b7c91ee3d93862f408bbbd6e462add515f870555558e47c372211efb894"},
+      {"path": "zImage--7.2.13+git0+3c172eede0-r7-v851se-yunlian-20261222065528.bin", "bytes": 3705336, "sha256": "7b65cac395db2a1aa74eda08a3182264beb125b367e94d83081169a499b87869"}
+    ],
+    "symlinks": {
+      "c2a-initrd-image-v851se-yunlian.erofs-lz4hc": "c2a-initrd-image-v851se-yunlian-20261222154609.erofs-lz4hc",
+      "c2a-initrd-image-v851se-yunlian.manifest": "c2a-initrd-image-v851se-yunlian-20261222154609.manifest",
+      "c2a-initrd-image-v851se-yunlian.spdx.json": "c2a-initrd-image-v851se-yunlian-20261222154609.spdx.json",
+      "c2a-initrd-image-v851se-yunlian.tar.gz": "c2a-initrd-image-v851se-yunlian-20261222154609.tar.gz",
+      "c2a-initrd-image-v851se-yunlian.testdata.json": "c2a-initrd-image-v851se-yunlian-20261222154609.testdata.json",
+      "c2a-system-image-v851se-yunlian.rootfs.manifest": "c2a-system-image-v851se-yunlian.rootfs-20261222154609.manifest",
+      "c2a-system-image-v851se-yunlian.rootfs.spdx.json": "c2a-system-image-v851se-yunlian.rootfs-20261222154609.spdx.json",
+      "c2a-system-image-v851se-yunlian.rootfs.tar.gz": "c2a-system-image-v851se-yunlian.rootfs-20261222154609.tar.gz",
+      "c2a-system-image-v851se-yunlian.rootfs.testdata.json": "c2a-system-image-v851se-yunlian.rootfs-20261222154609.testdata.json",
+      "c2a-system-image-v851se-yunlian.rootfs.ubi": "c2a-system-image-v851se-yunlian.rootfs-20261222154609.ubi",
+      "c2a-system-image-v851se-yunlian.rootfs.ubifs": "c2a-system-image-v851se-yunlian.rootfs-20261222154609.ubifs",
+      "fitImage-its--7.2.13-c2a-r0-v851se-yunlian-20261222154609.its": "fit-image.its",
+      "fitImage-its-v851se-yunlian": "fit-image.its",
+      "modules-v851se-yunlian.tgz": "modules--7.2.13+git0+3c172eede0-r7-v851se-yunlian-20261222065528.tgz",
+      "zImage": "zImage--7.2.13+git0+3c172eede0-r7-v851se-yunlian-20261222065528.bin",
+      "zImage-v851se-yunlian.bin": "zImage--7.2.13+git0+3c172eede0-r7-v851se-yunlian-20261222065528.bin"
+    }
+  },
+  "fit": {
+    "bytes": 3739627,
+    "sha256": "cff62ddcd0ede61c584611b1bcf321a39d59bf774b9a250e29c7ad3157dd6f6a",
+    "partition": "uboot",
+    "partition_bytes": 8388608,
+    "read_offset_bytes": 1048576,
+    "read_window_bytes": 8388608,
+    "used_percent": 44.58,
+    "headroom_bytes": 4648981,
+    "payload_hash_verification": {
+      "status": "FIT IMAGE PAYLOAD HASHES VERIFIED (not signed or boot tested)",
+      "images": [
+        {"image": "kernel-1", "bytes": 3705336, "sha256": "7b65cac395db2a1aa74eda08a3182264beb125b367e94d83081169a499b87869", "hash_algorithms": ["crc32"]},
+        {"image": "fdt-v851se-yunlian.dtb", "bytes": 32936, "sha256": "30e93128a850f8f0b5c00a8872869c584a20ed074e751f80f28fcf83cc5f05bf", "hash_algorithms": ["crc32"]}
+      ],
+      "configuration_count": 1,
+      "hash_node_count": 2,
+      "ramdisk_present": false,
+      "fit_signature_verified": false,
+      "not_flashable": true
+    }
+  },
+  "partition_budget": [
+    {"image": "fitImage", "bytes": 3739627, "budget_bytes": 8388608, "budget": "uboot FIT read window", "used_percent": 44.58, "headroom_bytes": 4648981, "fits": true},
+    {"image": "EROFS system image", "bytes": 11243520, "budget_bytes": 16777216, "budget": "rootfs partition", "used_percent": 67.02, "headroom_bytes": 5533696, "fits": true},
+    {"image": "persist UBI", "bytes": 3932160, "budget_bytes": 33554432, "budget": "persist partition", "used_percent": 11.72, "headroom_bytes": 29622272, "fits": true}
+  ],
+  "image_magic_checks": {
+    "erofs_magic_at_1024": "0xe0f5e1e2",
+    "ubi_magic": "UBI#",
+    "ubifs_magic": "0x06101831",
+    "all_expected": true
+  },
+  "root_medium_proof": {
+    "command": "python3 .ci/v851se-root-medium-proof.py --report /tmp/root-medium.json",
+    "result": "PASS",
+    "status": "PASS_SOURCE_CANDIDATE_LAYOUT_NOT_BOOTABLE",
+    "effective_bootargs": "console=ttyS0,115200 root=/dev/mtdblock_bbt_ro2 rootfstype=erofs ro",
+    "root_device": "/dev/mtdblock_bbt_ro2",
+    "root_fstype": "erofs",
+    "root_partition": "rootfs",
+    "fit_initramfs_declared": false,
+    "console": {"uart": "uart0", "device": "ttyS0", "pins": "PH9/PH10", "bt_uart": "uart2", "bt_uart_is_console": false},
+    "rootfs_bootability_verified": false,
+    "flashable": false,
+    "ubi_volume_name": "persist",
+    "ubi_pebs": 128,
+    "ubi_usable_pebs": 124,
+    "ubi_leb_bytes": 253952
+  },
+  "config_check": {
+    "command": "python3 .ci/check-v851se-config.py",
+    "result": "PASS (build-only; raw NAND ID/geometry/scan are UNVERIFIED placeholders; NOT flash-safe)"
+  },
+  "rootfs_runtime_components": {
+    "manifest_path": "c2a-initrd-image-v851se-yunlian-20261222154609.manifest",
+    "manifest_entries": 55,
+    "present": [
+      "wpa-supplicant 2.11-r0",
+      "wpa-supplicant-cli",
+      "wpa-supplicant-passphrase",
+      "wpa-supplicant-plugins",
+      "hostapd 2.11-r0",
+      "catplay",
+      "catplay-g-iphone",
+      "carlinkit-init",
+      "carlinkit-otalib",
+      "kernel-module-g-iphone-7.2.13-c2a"
+    ]
+  },
+  "regulatory": {
+    "configured_country": "AU",
+    "source": "meta-carlinkit/recipes-bsp/carlinkit-otalib/src/boot/hostapd/hostapd_templates.rs:DEFAULT_REGULATORY_COUNTRY",
+    "is_rf_or_compliance_validation": false
+  },
+  "remaining_gaps": [
+    "Physical SPI-NAND ID, ECC/OOB layout, bad-block map, BootROM scan and tested restore path unproven; nothing booted or flashed.",
+    "Actual boot on hardware, UART pad access, UDC/MFi wiring and measured CMA placement under 64 MiB need hardware evidence.",
+    "No flashing or OTA bundle is defined for these partitions.",
+    "Keep #991 open until real acceptance."
+  ],
+  "limitations": [
+    "Build-only receipt: it does not prove bootability, flashability, recovery or hardware behaviour.",
+    "Incremental build over an existing sstate cache, not a clean-room rebuild.",
+    "Hashes prove file identity, not bit-for-bit reproducibility across independent builds.",
+    "One upstream source was seeded into a private download directory before the offline build; the shared mirror was not written."
+  ]
+}

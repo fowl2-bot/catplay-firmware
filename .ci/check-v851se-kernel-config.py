@@ -108,6 +108,12 @@ def check() -> None:
             'This SoC uses MUSB; do not assume DWC2 gadget support')
     require(option(base, 'DRM') is None and option(base, 'SOUND') is None,
             'Graphics/audio assumptions changed: review feature matrix')
+    # The g_iphone HID/audio functions are private USB functions: no kernel HID,
+    # evdev or ALSA consumer exists in the packaged runtime (see
+    # docs/V851SE-KERNEL-MINIMUMS.md). Re-enabling any of these needs a driver
+    # and a consumer, not just a defconfig flip.
+    require(option(base, 'INPUT_EVDEV') is None and option(base, 'HID_SUPPORT') is None,
+            'Input/HID assumptions changed: review feature matrix')
 
     require(re.search(r'reg\s*=\s*<0x40000000\s+0x04000000>', dts) is not None,
             'Kernel DT does not declare the observed 64 MiB physical RAM')

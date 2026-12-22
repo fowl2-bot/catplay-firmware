@@ -32,6 +32,9 @@ EXPECTED_PARTITIONS = (('boot0', 0x100000), ('uboot', 0x800000),
 PERSIST_BEB_PER_1024 = 20   # CONFIG_MTD_UBI_BEB_LIMIT in v851s_defconfig
 UBI_LAYOUT_PEBS = 2        # one layout volume with two copies
 MIN_PERSIST_LEBS = 64      # capacity floor for persistent state
+# Historical full-image CI text manifest value (not derivable from source and
+# not proof of the current FIT): used only to show the read window has headroom.
+PRIOR_OBSERVED_FIT_BYTES = 3733855
 
 
 class ProofError(ValueError):
@@ -240,6 +243,9 @@ def inspect_sources(machine: str, linux_dts: str, boot_dts: str,
                                          r'^MKUBIFS_ARGS\s*=\s*"([^"]*)"\s*$'))
     if not base_ubinize:
         raise ProofError('shared persist include lost its baseline UBINIZE_ARGS')
+    volume_name = source_value(persist, 'UBI_VOLNAME', r'^UBI_VOLNAME\s*=\s*"([^"]*)"\s*$')
+    if volume_name != 'persist':
+        raise ProofError('persist UBI volume name must stay "persist" for boot_persist')
     persist_pebs = partitions[index['persist']]['size'] // erase
     if int(ubinize.get('m', 0)) != page or int(ubinize.get('p', 0)) != erase:
         raise ProofError('UBINIZE geometry differs from the MTD-visible NAND geometry')
@@ -248,7 +254,7 @@ def inspect_sources(machine: str, linux_dts: str, boot_dts: str,
     leb_size = erase - 2 * page
     if int(mkubifs.get('m', 0)) != page or int(mkubifs.get('e', 0)) != leb_size:
         raise ProofError('MKUBIFS geometry differs from PEB minus two header pages')
-    bad_block_max = -(-persist_pebs * PERSIST_BEB_PER_1024 // 1024)
+    bad_block_max = persist_pebs * PERSIST_BEB_PER_1024 // 1024
     usable_pebs = persist_pebs - bad_block_max - UBI_LAYOUT_PEBS
     if usable_pebs < MIN_PERSIST_LEBS:
         raise ProofError('persist partition has insufficient usable PEBs')
@@ -278,7 +284,7 @@ def inspect_sources(machine: str, linux_dts: str, boot_dts: str,
         'fit': {'partition': 'uboot',
                 'read_offset_bytes': first * erase,
                 'read_window_bytes': count * erase,
-                'prior_observed_fit_bytes': 3733855},
+                'prior_observed_fit_bytes': PRIOR_OBSERVED_FIT_BYTES},
         'ubi': {'partition': 'persist', 'page_size': page, 'peb_size': erase,
                 'pebs': persist_pebs, 'bad_block_max': bad_block_max,
                 'layout_overhead_pebs': UBI_LAYOUT_PEBS, 'usable_pebs': usable_pebs,
@@ -286,7 +292,7 @@ def inspect_sources(machine: str, linux_dts: str, boot_dts: str,
                 'min_required_lebs': MIN_PERSIST_LEBS},
         'fit_initramfs_declared': False,
         'effective_bootargs': bootargs,
-        'ubi_volume_name': 'persist',
+        'ubi_volume_name': volume_name,
         'ubi_image_geometry_verified_against_hardware': False,
         'source_kernel_ubi_block_enabled': False,
         'actual_target_kernel_config_verified': False,

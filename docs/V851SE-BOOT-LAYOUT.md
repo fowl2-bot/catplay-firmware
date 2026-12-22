@@ -70,9 +70,9 @@ MTD3 is 32 MiB of 256 KiB PEBs = 128 PEBs, with 4096 B pages:
 | Value | Formula | Result |
 |---|---:|---:|
 | LEB size | PEB - 2 header pages = 262144 - 8192 | 253,952 B |
-| Bad-block reserve | ceil(128 x 20 / 1024), `MTD_UBI_BEB_LIMIT=20` | 3 PEBs |
+| Bad-block reserve | 128 x 20 / 1024 (kernel `get_bad_peb_limit` truncates), `MTD_UBI_BEB_LIMIT=20` | 2 PEBs |
 | Layout volume | two copies | 2 PEBs |
-| Usable PEBs | 128 - 3 - 2 | 123 (~29.8 MiB) |
+| Usable PEBs | 128 - 2 - 2 | 124 (~30.0 MiB) |
 | `UBINIZE_ARGS` | page / PEB / sub-page | `-m 4096 -p 262144 -s 4096` |
 | `MKUBIFS_ARGS` | page / LEB / max LEBs | `-m 4096 -e 253952 -c 128 -x zlib` |
 

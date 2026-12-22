@@ -18,9 +18,10 @@ class HostapdPolicyError(ValueError):
 
 
 def inspect_p2p_country(path: Path, ap_country: str) -> bool:
-    # The vendor P2P template declares country=CN independently of the AP.
-    # Inspect the resulting config, not the hardcoded template. Fail closed if
-    # it conflicts with the AP's explicit country, without guessing a region.
+    # The P2P template declares a default country (operator candidate AU for
+    # V851SE issue #991) and can be overridden by config generation. Inspect
+    # the resulting config, not the template. Fail closed if it conflicts with
+    # the AP's explicit country, without guessing a region.
     if not path.is_file() or path.is_symlink():
         raise HostapdPolicyError("generated P2P config is missing or symlinked")
     data = path.read_bytes()

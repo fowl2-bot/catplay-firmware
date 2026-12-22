@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib.util
 from pathlib import Path
+import tempfile
 import unittest
 
 CHECKER = Path(__file__).with_name('check-v851se-kernel-config.py')
@@ -51,6 +52,31 @@ class MachineMetadataTests(unittest.TestCase):
         mutated = BASE + '\nMACHINEOVERRIDES = "v851:v851s:allwinner:armv7ve:v851se:${MACHINE}"\n'
         with self.assertRaisesRegex(AssertionError, 'armv7ve'):
             check.check_machine_overrides(mutated)
+
+
+class HeadlessFeatureMatrixTests(unittest.TestCase):
+    """Re-enabling generic input/HID must fail until the matrix is reviewed."""
+
+    def reject(self, symbol: str) -> None:
+        source = check.DEFCONFIG.read_text()
+        unset = f'# CONFIG_{symbol} is not set'
+        self.assertIn(unset, source)
+        with tempfile.NamedTemporaryFile('w', suffix='-defconfig') as handle:
+            handle.write(source.replace(unset, f'CONFIG_{symbol}=y', 1))
+            handle.flush()
+            original = check.DEFCONFIG
+            check.DEFCONFIG = Path(handle.name)
+            try:
+                with self.assertRaisesRegex(AssertionError, 'Input/HID'):
+                    check.check()
+            finally:
+                check.DEFCONFIG = original
+
+    def test_input_evdev_reenable_requires_feature_review(self):
+        self.reject('INPUT_EVDEV')
+
+    def test_hid_support_reenable_requires_feature_review(self):
+        self.reject('HID_SUPPORT')
 
 
 if __name__ == '__main__':

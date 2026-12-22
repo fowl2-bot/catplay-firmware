@@ -10,7 +10,8 @@ boot, USB-enumeration, MFi or in-car proof.
 | Input | Exact reference |
 | --- | --- |
 | Base kernel config | `meta-sunxi/recipes-kernel/linux-sunxi/files/v851s_defconfig` (shared V851S3 reference, inherited by the Yunlian machine) |
-| Board overrides | `meta-sunxi/conf/machine/v851se-yunlian.conf` (`CONFIG_I2C_GPIO=y`, `CONFIG_MMC_SUNXI=y`, `CONFIG_CMA_SIZE_MBYTES=16`, quoted `CONFIG_LOCALVERSION`) |
+| Board overrides | `meta-sunxi/conf/machine/v851se-yunlian.conf` (`CONFIG_I2C_GPIO=y`, `CONFIG_MMC_SUNXI=y`, `CONFIG_CMA_SIZE_MBYTES=16`) |
+| Recipe extra config | `meta-sunxi/recipes-kernel/linux-sunxi/linux-sunxi_git.bb:149` (`CONFIG_LOCALVERSION` = Kconfig-quoted `"-c2a"`) |
 | SoC / board DT | `meta-sunxi/recipes-kernel/linux-sunxi/files/arch/arm/boot/dts/allwinner/sun8i-v853.dtsi`, `meta-sunxi/recipes-kernel/v851s3-dtb/files/v851se-yunlian.dts` |
 | Runtime source | `meta-catplay/recipes-apps/reviewed-source-pin.json`: runtime commit `0a5c94ffa23afef144a65c493cdbbe4d010aa315`, `catplay.tar.gz` SHA-256 `a4dfba6f...1135e9`, `catplay-g-iphone.tar.gz` SHA-256 `1879c0cd...7568d4` |
 | Build receipt | `docs/V851SE-991-BUILD-RECEIPT.json` (PR 889 / #1066, merged head `5842ffbb`) |
@@ -20,7 +21,7 @@ boot, USB-enumeration, MFi or in-car proof.
 build receipt as `linux-defconfig-v851se-yunlian-7.2.13+git-r7.txt`, SHA-256
 `10f39d0d1d1c16775042d23fab2960338ec3b7599bd9493498532d96c12baa10`. It is not stored in
 this checkout, so every symbol below is audited from the tracked base defconfig plus the
-machine overrides that produce it. The receipt proves that this effective config was
+machine and recipe overrides that produce it. The receipt proves that this effective config was
 built and deployed; it does not prove boot or hardware behaviour.
 
 ## Evidence table
@@ -34,7 +35,7 @@ Line numbers are for `v851s_defconfig` at the audited pin unless a path is given
 | Display | `CONFIG_DRM` | `v851s_defconfig:2269` | not required | not set | OK |
 | Display | `CONFIG_FB` | `v851s_defconfig:2274` | not required | not set | OK |
 | Display | `CONFIG_BACKLIGHT_CLASS_DEVICE` | `v851s_defconfig:2281` | not required | not set | OK |
-| Display | `CONFIG_PWM` | absent | not required | unset | OK |
+| Display | `CONFIG_PWM` | `v851s_defconfig:2878` | not required | not set | OK |
 | Input | `CONFIG_INPUT` | `v851s_defconfig:1283` | not required | y | OK (inherited, harmless) |
 | Input | `CONFIG_INPUT_EVDEV` | `v851s_defconfig:1293` | not required | not set | OK |
 | Input | `CONFIG_INPUT_KEYBOARD`, `CONFIG_INPUT_TOUCHSCREEN` | `v851s_defconfig` | not required | not set | OK |

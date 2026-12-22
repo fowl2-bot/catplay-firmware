@@ -206,7 +206,7 @@ class StartupColdReconnectContract(unittest.TestCase):
         self.assertIn("country_code=AU", ap_lines)
         self.assertIn("channel=48", ap_lines)
         p2p_body = self.hostapd_templates.split("pub const P2P_ULTRA:", 1)[1].split(
-            "pub const P2P_RTL8733BS:", 1
+            "pub fn match_hostapd_template", 1
         )[0]
         p2p_lines = re.findall(r'^\s*"([^"\\]*)",?\s*$', p2p_body, re.MULTILINE)
         self.assertIn("country=AU", p2p_lines)

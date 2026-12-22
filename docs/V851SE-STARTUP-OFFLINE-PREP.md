@@ -1,8 +1,7 @@
 # V851SE cold-start and saved-phone reconnect — offline preparation (#991 / #992)
 
-**Status: provisional offline evidence rebased onto `port/v851se-i2c` head containing PR #878 (`c46992f8cd8fd1e35fe2c7236ab11b5eeffe864f`, AU country gate, 2026-12-22; original base `27b786e53d21d9b3e43638384393e9a8da82b022`).** Between
-those bases only unrelated `stock-encoder-bench` and `V851SE-BT-UART-NAND-PARITY` files
-changed; every cited runtime/service path below is unchanged. This change adds and runs
+**Status: provisional offline evidence for PR #865 rev2 (rebased onto `port/v851se-i2c` head containing PR #878 `c46992f8cd8fd1e35fe2c7236ab11b5eeffe864f`, AU country gate, 2026-12-22; rev1 base was `27b786e53d21d9b3e43638384393e9a8da82b022`).**
+Relative to rev1 base `27b786e`, PR #878 changed cited hostapd/boot paths (`boot_ultra.rs`, `hostapd_formatter.rs`, `hostapd_templates.rs`, `check_hostapd_policy.py`, `test_hostapd_policy.py`) plus AX1800 docs; the regulatory country-gate section below covers that delta. The earlier `10a2ddb..27b786e` base move touched only unrelated `stock-encoder-bench` and `V851SE-BT-UART-NAND-PARITY` files. This change adds and runs
 offline documentation/static checks only; it does not edit product runtime code. No radio,
 network, device, boot, flash, deployment, promotion or GitHub Actions were performed.
 #332/#333 were not performed. Physical acceptance remains open and is not claimed. Recheck
@@ -47,7 +46,7 @@ if the #991 firmware/runtime pins or `catplay-firmware` HEAD move.
 - Saved-phone WPA association, BlueZ remembered-pairing reconnect and DHCP lease negotiation
   require target/hardware proof; no offline fixture here proves them.
 
-## Ordering, delayed addressing and recovery at `27b786e`
+## Ordering, delayed addressing and recovery at `c46992f` (rev2 base; originally reviewed at `27b786e`)
 
 - `boot_ultra.rs`: forked early D-Bus/BlueZ/radio preload, receiver admission gate
   (`decide_receiver_admission` :237; Yunlian denied without verified UDC/MFi/recovery/persist
@@ -89,7 +88,7 @@ asserted by `test_hostapd_country_preflight_passes_with_operator_au` in
 output). It confirms the template/preflight contract only — not regulatory compliance,
 not real RF permission, and not on-device association.
 
-## Offline checks run at `27b786e` (no product/hardware)
+## Offline checks run at `c46992f` / rev2 (no product/hardware)
 
 Prerequisites: merged #992 inputs present
 (`git merge-base --is-ancestor 6a3bb9e6d4487b85e46580d67c3327b08cf37c70 HEAD` -> 0 for PR #679;
@@ -109,7 +108,7 @@ PYTHONDONTWRITEBYTECODE=1 /opt/devshell/venv/bin/python3 -m unittest discover \
 # Focused Rust fixtures (cached target dir; no device/daemon spawned)
 CARGO_TARGET_DIR=/tmp/opencode/cargo-992-target cargo test --offline --locked --lib \
   --manifest-path meta-carlinkit/recipes-bsp/carlinkit-otalib/Cargo.toml <filter>
-# udhcpd 8/8, boot_radio 7/7, persist 8/8, boot_params 10/10, hostapd 4/4, yunlian 17/17
+# udhcpd 8/8, boot_radio 7/7, persist 8/8, boot_params 10/10, hostapd 5/5, yunlian 17/17 (rev2 @ c46992f)
 ```
 
 The new `test_startup_cold_reconnect.py` checks packaged BusyBox/SysV definitions and disabled
@@ -122,9 +121,9 @@ are source contracts plus one CLI fixture, not target runtime proof.
 
 ## Coverage and remaining uncertainty per path
 
-| Path | Verified offline at `27b786e` | Remaining uncertainty / next proof |
+| Path | Verified offline at `c46992f` (rev2; see notes) | Remaining uncertainty / next proof |
 |---|---|---|
-| First cold setup | Packaged BusyBox/SysV init + manually disabled radio services; one persist+radio path; AP IPv4/IPv6/link-up before DHCP; bounded udhcpd launch/liveness/fail-closed; operator AU country gate cleared (#878) and AP/P2P preflight passes offline; Rust `udhcpd` 8/8, `boot_radio` 7/7, Python `test_startup_cold_reconnect` 7/7 + `test_radio_startup` 6/6. | `catplay.sh` masks CatPlay start failure; no real SDIO/WLAN association, DHCP lease, CatPlay service start or phone setup proof; no regulatory-compliance/RF claim. |
+| First cold setup | Packaged BusyBox/SysV init + manually disabled radio services; one persist+radio path; AP IPv4/IPv6/link-up before DHCP; bounded udhcpd launch/liveness/fail-closed; operator AU country gate cleared (#878) and AP hostapd preflight passes offline with AU (P2P AU asserted in template; P2P preflight covered by test_hostapd_policy.py); Rust `udhcpd` 8/8, `boot_radio` 7/7, Python `test_startup_cold_reconnect` 7/7 + `test_radio_startup` 6/6. | `catplay.sh` masks CatPlay start failure; no real SDIO/WLAN association, DHCP lease, CatPlay service start or phone setup proof; no regulatory-compliance/RF claim. |
 | Saved-phone cold restart | `/persist/config.txt` load before radio start; remembered pairing requires verified flash backing + verified BlueZ bind; tmpfs overlay makes `/var/lib` leases ephemeral. | No real hardware proof of flash backing classification, BlueZ remembered-pairing reconnect, saved-network WPA association, DHCP renewal/lease, or cold reboot persistence. |
 | Delayed addressing / association without lease | Strict AP address/link setup before DHCP; 3 attempts, 250 ms settle, per-config liveness probe, 500 ms between-attempt delay, exhaustion -> hostapd off; fixtures cover exec-fail-then-ok and exit-0-then-die. | BusyBox `ps` argv rendering on target; udhcpd dying after the 250 ms settle; udhcpd death after hostapd start is not covered by the hostapd/wpa_supplicant-only 10 s watchdog; real association/DHCP lease unproven. |
 | Recovery after failed attempt | Bounded retries inside one radio start; hostapd gated on `radio_started`; recovery only via admission gate at most once per boot; Yunlian admission remains fail-closed. | No whole-radio restart; no physical dhcpd/hostapd failure simulation; recovery gadget denied on Yunlian by design until #991 evidence; no target recovery/restore proof. |

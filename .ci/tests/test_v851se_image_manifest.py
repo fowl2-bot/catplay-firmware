@@ -71,6 +71,24 @@ class ImageManifestTests(unittest.TestCase):
             self.assertEqual(files, [])
             self.assertTrue(any("Forbidden" in error for error in errors))
 
+    def test_regulatory_country_and_definition_source_recorded(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory)
+            definition = source / MODULE.REGULATORY_COUNTRY_DEFINITION
+            definition.parent.mkdir(parents=True)
+            definition.write_text(
+                '/// Operator-recorded deployment default.\n'
+                'pub const DEFAULT_REGULATORY_COUNTRY: &str = "AU";\n'
+            )
+            country = MODULE.regulatory_country(source)
+            self.assertEqual(country["country"], "AU")
+            self.assertTrue(country["source"].endswith(":DEFAULT_REGULATORY_COUNTRY"))
+
+    def test_missing_regulatory_country_is_explicit(self):
+        with tempfile.TemporaryDirectory() as directory:
+            country = MODULE.regulatory_country(Path(directory))
+            self.assertEqual(country, {"country": None, "source": None})
+
 
 if __name__ == "__main__":
     unittest.main()

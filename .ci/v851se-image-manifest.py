@@ -16,6 +16,12 @@ import subprocess
 import sys
 
 MACHINE = "v851se-yunlian"
+REGULATORY_COUNTRY_DEFINITION = (
+    "meta-carlinkit/recipes-bsp/carlinkit-otalib/src/boot/hostapd/hostapd_templates.rs"
+)
+REGULATORY_COUNTRY_RE = re.compile(
+    r'pub const DEFAULT_REGULATORY_COUNTRY: &str = "([A-Z]{2})";'
+)
 NEEDED_PACKAGES = frozenset({
     "catplay", "catplay-g-iphone", "aic8800", "aic8800-fw-aic8800d80",
     "hostapd", "bluez5",
@@ -55,6 +61,17 @@ def git_submodules(directory: Path) -> dict[str, str]:
         if len(parts) >= 2:
             entries[parts[1]] = parts[0].lstrip("+-U")
     return entries
+
+
+def regulatory_country(source: Path) -> dict:
+    """Read the configured V851SE regulatory country and its definition site."""
+    definition = source / REGULATORY_COUNTRY_DEFINITION
+    if not definition.is_file():
+        return {"country": None, "source": None}
+    match = REGULATORY_COUNTRY_RE.search(definition.read_text(errors="replace"))
+    if not match:
+        return {"country": None, "source": None}
+    return {"country": match.group(1), "source": REGULATORY_COUNTRY_DEFINITION + ":DEFAULT_REGULATORY_COUNTRY"}
 
 
 def inspect(root: Path, build_ok: bool) -> tuple[list[dict], list[str], dict]:
@@ -148,6 +165,9 @@ def generate(args: argparse.Namespace) -> int:
         else:
             problems.append("BitBake build exited " + str(args.build_exit))
     source = args.source.resolve()
+    country = regulatory_country(source)
+    if successful and country["country"] is None:
+        problems.append("Missing configured regulatory country in " + REGULATORY_COUNTRY_DEFINITION)
     provenance = {
         "firmware_git_revision": git_rev(source),
         "engine_git_revision": git_rev(args.engine),
@@ -156,6 +176,8 @@ def generate(args: argparse.Namespace) -> int:
         "targets": ["c2a-system-bundle", "virtual/bootloader", "virtual/dtb"],
         "distribution": "c2a-musl",
         "image_recipes": ["c2a-initrd-image", "c2a-system-image", "c2a-system-bundle"],
+        "regulatory_country": country["country"],
+        "regulatory_country_source": country["source"],
         "cache_mode": args.cache_mode,
         "github_run": args.run_url,
         "elapsed_seconds": args.elapsed_seconds,

@@ -1,0 +1,398 @@
+{
+  "artifacts": {
+    "build_log_archive": {
+      "bytes": 23472853,
+      "path": "/home/fowl/v851se-991-build/artifacts/tmp-log-archive.tgz",
+      "sha256": "3a0490436b3e696725586309ac331e0c612304f0b6115c229dc421cf095f66b2"
+    },
+    "deploy_dir": "/home/fowl/v851se-991-build/tmp/deploy/images/v851se-yunlian",
+    "existing_manifest_txt": {
+      "bytes": 1630,
+      "gaps": [
+        "no configured country or country source",
+        "no hashes for kernel zImage/linux.bin, DTB, SPL, U-Boot proper/staging binaries, FIT .its, ubinize cfg, initrd manifest, SPDX or testdata files",
+        "rootfs.manifest disposition not stated"
+      ],
+      "path": "/home/fowl/v851se-991-build/artifacts/MANIFEST.txt",
+      "sha256": "304340ecd03716a431befce742e5c9d6bd5367564600271b66fbb12dfdaea2fe"
+    },
+    "files": [
+      {
+        "bytes": 10260480,
+        "path": "c2a-initrd-image-v851se-yunlian-20261222073712.erofs-lz4hc",
+        "sha256": "a9d9cab505746c40e63f306ff464a29feac32e67701af5410ef2368d5ae51998"
+      },
+      {
+        "bytes": 2292,
+        "path": "c2a-initrd-image-v851se-yunlian-20261222073712.manifest",
+        "sha256": "1c8fcbdf14a00a6254aba838cc2191b04d286c8c6e019823ff3e6e206af56983"
+      },
+      {
+        "bytes": 3623429,
+        "path": "c2a-initrd-image-v851se-yunlian-20261222073712.spdx.json",
+        "sha256": "87082387cad69d1d1b5bc2912727c8b5d51eadf7e527b635b491ed2e2e5df65a"
+      },
+      {
+        "bytes": 7987936,
+        "path": "c2a-initrd-image-v851se-yunlian-20261222073712.tar.gz",
+        "sha256": "69b7bb4fb472cec79d3ec7e4ff77dee5911dec4ce8f831721460285cf39a246f"
+      },
+      {
+        "bytes": 413026,
+        "path": "c2a-initrd-image-v851se-yunlian-20261222073712.testdata.json",
+        "sha256": "e219ae2117e0df8602ff62229532d86b1ef613793379fc8cb024feb22eaf27fb"
+      },
+      {
+        "bytes": 0,
+        "path": "c2a-system-image-v851se-yunlian.rootfs-20261221193423.manifest",
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      {
+        "bytes": 413991,
+        "path": "c2a-system-image-v851se-yunlian.rootfs-20261221193423.testdata.json",
+        "sha256": "411c78f7a6685655f7655e278783b0ae4dee14c33c720a2abf1a1f2ce9749916"
+      },
+      {
+        "bytes": 12626,
+        "path": "c2a-system-image-v851se-yunlian.rootfs-20261222073712.spdx.json",
+        "sha256": "1d3735403708ef88d95e2315c374a1edab43ba3019c09ce4ebe3b262f623d6df"
+      },
+      {
+        "bytes": 277,
+        "path": "c2a-system-image-v851se-yunlian.rootfs-20261222073712.tar.gz",
+        "sha256": "4e8419250847c78c05175c497a6f85a1d8ee6005a8da2ca37f4c3b9c238f1a7f"
+      },
+      {
+        "bytes": 1966080,
+        "path": "c2a-system-image-v851se-yunlian.rootfs-20261222073712.ubi",
+        "sha256": "9f8c636702a6a6aad92b7f71a76bae936db7186e2aa5992a003f9b08b0b5e0a9"
+      },
+      {
+        "bytes": 1650688,
+        "path": "c2a-system-image-v851se-yunlian.rootfs-20261222073712.ubifs",
+        "sha256": "b4c4e337f938ccfd2e8ea086d12c26f2c0db6e9ea1317896b2ae7ddb30151756"
+      },
+      {
+        "bytes": 32412,
+        "path": "devicetree/v851se-yunlian.dtb",
+        "sha256": "0feaea6622bcc48fb598aa91e2a10015c77925f163f0b6e45f407eba6b691814"
+      },
+      {
+        "bytes": 5188,
+        "path": "devicetree/v851se-yunlian.dtb.gz",
+        "sha256": "9187b78b8b9685b8661ff190809918ee9004c776a8006f435a1a4a0e6ecf237a"
+      },
+      {
+        "bytes": 1671,
+        "path": "fit-image.its",
+        "sha256": "1919ba30d9ec7e07ae4694afbd0da697ccc39b071ed7d66878fa1bd30ccec35d"
+      },
+      {
+        "bytes": 3739103,
+        "path": "fitImage",
+        "sha256": "f6388bf409954928ba327389abbf8cafa69295687fb4f72b4a29a0a2876934d6"
+      },
+      {
+        "bytes": 92133,
+        "path": "linux-defconfig-v851se-yunlian-7.2.13+git-r7.txt",
+        "sha256": "10f39d0d1d1c16775042d23fab2960338ec3b7599bd9493498532d96c12baa10"
+      },
+      {
+        "bytes": 4541686,
+        "path": "linux-vmlinux-v851se-yunlian-7.2.13+git-r7.gz",
+        "sha256": "35abe5279c86bf19b164b329e1fbb2204625495f20a79143c0aa3dc96c9ab9d7"
+      },
+      {
+        "bytes": 3705336,
+        "path": "linux.bin",
+        "sha256": "7b65cac395db2a1aa74eda08a3182264beb125b367e94d83081169a499b87869"
+      },
+      {
+        "bytes": 4,
+        "path": "linux_comp",
+        "sha256": "140bedbf9c3f6d56a9846d2ba7088798683f4da0c248231336e6a05679e4fdfe"
+      },
+      {
+        "bytes": 43050,
+        "path": "modules--7.2.13+git0+3c172eede0-r7-v851se-yunlian-20261222065528.tgz",
+        "sha256": "88b69ccdb200cf28b74858b3972d24a1fa143cbbde6b68bbf480230b697e8c1b"
+      },
+      {
+        "bytes": 277,
+        "path": "ubinize-c2a-system-image-v851se-yunlian.rootfs-20261222073712.cfg",
+        "sha256": "ad30f76ebea2cffa1b1114c7e67b9215802c7db44514f24fe857df1237af9ea3"
+      },
+      {
+        "bytes": 57344,
+        "path": "v851se-yunlian-u-boot-fel.egon.bin",
+        "sha256": "2d20a7971e2dec78c789e7fd5840d18fb85be685caf8ea9481707d16bf8f7bc0"
+      },
+      {
+        "bytes": 208240,
+        "path": "v851se-yunlian-u-boot-proper.bin",
+        "sha256": "3f8b5b0c8d90b79ef7fd6559d1cd5e4fae946103a13cbe6ba95335b945c84764"
+      },
+      {
+        "bytes": 57344,
+        "path": "v851se-yunlian-u-boot-spl.egon.bin",
+        "sha256": "bf3f9518d32b010740060480b32d13d2c2711c60b815bdcb8503dc0060d6b151"
+      },
+      {
+        "bytes": 208280,
+        "path": "v851se-yunlian-u-boot-staging-proper.bin",
+        "sha256": "c229dc07cd0134e1e470a68955c688d1c94bedd29360bcc9cd9141c7ac604237"
+      },
+      {
+        "bytes": 57344,
+        "path": "v851se-yunlian-u-boot-staging.egon.bin",
+        "sha256": "6c94a417638e509f8c3fbc2dd44a34dd2027a789765b967bd76c5137ef1d5c8f"
+      },
+      {
+        "bytes": 3705336,
+        "path": "zImage--7.2.13+git0+3c172eede0-r7-v851se-yunlian-20261222065528.bin",
+        "sha256": "7b65cac395db2a1aa74eda08a3182264beb125b367e94d83081169a499b87869"
+      }
+    ],
+    "symlinks": [
+      {
+        "path": "c2a-initrd-image-v851se-yunlian.erofs-lz4hc",
+        "target": "c2a-initrd-image-v851se-yunlian-20261222073712.erofs-lz4hc"
+      },
+      {
+        "path": "c2a-initrd-image-v851se-yunlian.manifest",
+        "target": "c2a-initrd-image-v851se-yunlian-20261222073712.manifest"
+      },
+      {
+        "path": "c2a-initrd-image-v851se-yunlian.spdx.json",
+        "target": "c2a-initrd-image-v851se-yunlian-20261222073712.spdx.json"
+      },
+      {
+        "path": "c2a-initrd-image-v851se-yunlian.tar.gz",
+        "target": "c2a-initrd-image-v851se-yunlian-20261222073712.tar.gz"
+      },
+      {
+        "path": "c2a-initrd-image-v851se-yunlian.testdata.json",
+        "target": "c2a-initrd-image-v851se-yunlian-20261222073712.testdata.json"
+      },
+      {
+        "path": "c2a-system-image-v851se-yunlian.rootfs.manifest",
+        "target": "c2a-system-image-v851se-yunlian.rootfs-20261221193423.manifest"
+      },
+      {
+        "path": "c2a-system-image-v851se-yunlian.rootfs.spdx.json",
+        "target": "c2a-system-image-v851se-yunlian.rootfs-20261222073712.spdx.json"
+      },
+      {
+        "path": "c2a-system-image-v851se-yunlian.rootfs.tar.gz",
+        "target": "c2a-system-image-v851se-yunlian.rootfs-20261222073712.tar.gz"
+      },
+      {
+        "path": "c2a-system-image-v851se-yunlian.rootfs.testdata.json",
+        "target": "c2a-system-image-v851se-yunlian.rootfs-20261221193423.testdata.json"
+      },
+      {
+        "path": "c2a-system-image-v851se-yunlian.rootfs.ubi",
+        "target": "c2a-system-image-v851se-yunlian.rootfs-20261222073712.ubi"
+      },
+      {
+        "path": "c2a-system-image-v851se-yunlian.rootfs.ubifs",
+        "target": "c2a-system-image-v851se-yunlian.rootfs-20261222073712.ubifs"
+      },
+      {
+        "path": "fitImage-its--7.2.13-c2a-r0-v851se-yunlian-20261222073712.its",
+        "target": "fit-image.its"
+      },
+      {
+        "path": "fitImage-its-v851se-yunlian",
+        "target": "fit-image.its"
+      },
+      {
+        "path": "modules-v851se-yunlian.tgz",
+        "target": "modules--7.2.13+git0+3c172eede0-r7-v851se-yunlian-20261222065528.tgz"
+      },
+      {
+        "path": "zImage",
+        "target": "zImage--7.2.13+git0+3c172eede0-r7-v851se-yunlian-20261222065528.bin"
+      },
+      {
+        "path": "zImage-v851se-yunlian.bin",
+        "target": "zImage--7.2.13+git0+3c172eede0-r7-v851se-yunlian-20261222065528.bin"
+      }
+    ]
+  },
+  "firmware": {
+    "declared_manifest_head": "b50fcb5e60f7cb69534ec30e0bcebc86ec91902d",
+    "effective_input_commit": "0260330061bfab0faf868292b5c79e30f707a234",
+    "effective_input_location": "local branch build/v851se-991 on jlap-build only; not present on origin",
+    "effective_input_parent": "b50fcb5e60f7cb69534ec30e0bcebc86ec91902d",
+    "effective_input_subject": "Snapshot V851SE firmware layer fixes for #991 [skip ci]",
+    "effective_input_tree": "b28ea89254c91069c4a2cda33add66faf1adf898",
+    "git_head": "b50fcb5e60f7cb69534ec30e0bcebc86ec91902d",
+    "head_state": "detached",
+    "host": "jlap-build",
+    "matching_method": "git hash-object of each delta path equals the 0260330 blob ID",
+    "path": "/home/fowl/v851se-991-build/fw",
+    "status_porcelain_v2": [
+      "1 .M N... 100644 100644 100644 b28ac6bcf0eff4a2407d2717e88deb7fecb7ce82 b28ac6bcf0eff4a2407d2717e88deb7fecb7ce82 meta-sunxi/recipes-bsp/u-boot/files/v851s3/spl/0062-v851s-conditional-mmc-new-mode.patch",
+      "? meta-carlinkit/recipes-bsp/carlinkit-otalib/carlinkit-otalib_git.bbappend",
+      "? meta-carlinkit/recipes-bsp/carlinkit-otalib/files/",
+      "? meta-catplay/recipes-apps/catplay-bench_git.bbappend",
+      "? meta-catplay/recipes-apps/catplay_git.bbappend",
+      "? meta-catplay/recipes-apps/files/0001-mfi-slot-stable-atomic.patch",
+      "? meta-catplay/recipes-support/"
+    ],
+    "working_tree_matches_effective_input": true
+  },
+  "generated_utc": "2026-12-22T10:54:30.671502+00:00",
+  "inputs": [
+    {
+      "bytes": 964,
+      "path": "meta-carlinkit/recipes-bsp/carlinkit-otalib/carlinkit-otalib_git.bbappend",
+      "recorded_git_blob_0260330": "969e17af3969a7843568a2d464693205713a6e1b",
+      "recorded_in_effective_input_commit": true,
+      "recorded_in_repo_commit": "c15cd0cebef6d2de296ea8dfa01416c4f3f6c6c5",
+      "sha256": "0b76d4e149570c711a3aa04aca6798b7a5c13a63b7d60f966a7abe2484637e3f",
+      "status": "untracked"
+    },
+    {
+      "bytes": 3776,
+      "path": "meta-carlinkit/recipes-bsp/carlinkit-otalib/files/0001-musl-stat-mtime.patch",
+      "recorded_git_blob_0260330": "a662e1c969f3a76a875522cddc028cde910a39ac",
+      "recorded_in_effective_input_commit": true,
+      "recorded_in_repo_commit": "c15cd0cebef6d2de296ea8dfa01416c4f3f6c6c5",
+      "sha256": "3a8bc01ed27d8f4df54072315c037e7f5faef1644072e5d9246fd9e1f626bd7e",
+      "status": "untracked"
+    },
+    {
+      "bytes": 767,
+      "path": "meta-carlinkit/recipes-bsp/carlinkit-otalib/files/0002-println-expression-position.patch",
+      "recorded_git_blob_0260330": "b4426e4629747446622235f797b77f88413b71de",
+      "recorded_in_effective_input_commit": true,
+      "recorded_in_repo_commit": "c15cd0cebef6d2de296ea8dfa01416c4f3f6c6c5",
+      "sha256": "94555ee54d61354b6e78810db88ca53a0de5d8c27fa88316c6d25637c318d222",
+      "status": "untracked"
+    },
+    {
+      "bytes": 296,
+      "path": "meta-catplay/recipes-apps/catplay-bench_git.bbappend",
+      "recorded_git_blob_0260330": "3a82f45629abdde668d7ac95b4bf005fc898f0bc",
+      "recorded_in_effective_input_commit": true,
+      "recorded_in_repo_commit": "c15cd0cebef6d2de296ea8dfa01416c4f3f6c6c5",
+      "sha256": "5134926399f750af5bfc8a3b8d3a6407e4ffceb80191b520004e8374bdd7e0d7",
+      "status": "untracked"
+    },
+    {
+      "bytes": 501,
+      "path": "meta-catplay/recipes-apps/catplay_git.bbappend",
+      "recorded_git_blob_0260330": "db07d56f14a65305427b1a0dc4df410cb7ca0546",
+      "recorded_in_effective_input_commit": true,
+      "recorded_in_repo_commit": "c15cd0cebef6d2de296ea8dfa01416c4f3f6c6c5",
+      "sha256": "74b5dd209c3189a4ab65bf7a549b985bad25e9db0905a3e6105cd0183bf8380a",
+      "status": "untracked"
+    },
+    {
+      "bytes": 1405,
+      "path": "meta-catplay/recipes-apps/files/0001-mfi-slot-stable-atomic.patch",
+      "recorded_git_blob_0260330": "88e8b6bd5cf8bc3edc630c080ae83d1b17a70110",
+      "recorded_in_effective_input_commit": true,
+      "recorded_in_repo_commit": "c15cd0cebef6d2de296ea8dfa01416c4f3f6c6c5",
+      "sha256": "636125233a32356f930d043ceb7e54fa1b011ed62b94e06f6ed6881fcb3c9374",
+      "status": "untracked"
+    },
+    {
+      "bytes": 2016,
+      "path": "meta-catplay/recipes-support/glib-2.0/files/0001-meson-require-strlcpy-declaration.patch",
+      "recorded_git_blob_0260330": "7fa526505bd635dc0c9ee9bbebf4555732cdaf30",
+      "recorded_in_effective_input_commit": true,
+      "recorded_in_repo_commit": "c15cd0cebef6d2de296ea8dfa01416c4f3f6c6c5",
+      "sha256": "4d6264b8a2f6e9f40dac49990ad878e0c2421ac1f65b4a3019cfd52e004ed4cc",
+      "status": "untracked"
+    },
+    {
+      "bytes": 1378,
+      "path": "meta-catplay/recipes-support/glib-2.0/files/0002-meson-require-declaration-for-free_sized.patch",
+      "recorded_git_blob_0260330": "99be3ba4908e702748128621096da589d6d1010b",
+      "recorded_in_effective_input_commit": true,
+      "recorded_in_repo_commit": "c15cd0cebef6d2de296ea8dfa01416c4f3f6c6c5",
+      "sha256": "c5ce5fab97b3eed74896430c4bd8450024ca7e51b1d66e02aaa1a75575f292d4",
+      "status": "untracked"
+    },
+    {
+      "bytes": 463,
+      "path": "meta-catplay/recipes-support/glib-2.0/glib-2.0_%.bbappend",
+      "recorded_git_blob_0260330": "de23d806a0061e24e71890d5e98d247ee780c64a",
+      "recorded_in_effective_input_commit": true,
+      "recorded_in_repo_commit": "c15cd0cebef6d2de296ea8dfa01416c4f3f6c6c5",
+      "sha256": "0afa4de237d857e0446ab8641a846901f7a0ede0577615add3e1a56a7d6a92ea",
+      "status": "untracked"
+    },
+    {
+      "base_git_blob_b50fcb5e": "b28ac6bcf0eff4a2407d2717e88deb7fecb7ce82",
+      "bytes": 983,
+      "path": "meta-sunxi/recipes-bsp/u-boot/files/v851s3/spl/0062-v851s-conditional-mmc-new-mode.patch",
+      "recorded_git_blob_0260330": "112071f7b94c36603451d01ca7f162c51613f8b5",
+      "recorded_in_effective_input_commit": true,
+      "recorded_in_repo_commit": "c15cd0cebef6d2de296ea8dfa01416c4f3f6c6c5",
+      "sha256": "cff5448fb3875d0f4a62d358d15adcbc1bc8d7328ac8e79cecfed0f486170b70",
+      "status": "modified"
+    }
+  ],
+  "limitations": [
+    "Read-only inspection plus a private temporary extraction; no BitBake build, flash, device, RF or hardware action.",
+    "Artifact hashes do not imply bit-for-bit reproducibility across independent clean builds.",
+    "The AU country value is configured source policy, not proof of legal RF operation or regulatory compliance.",
+    "The candidate artifacts were built before the AU gate; their embedded AP/P2P country is US/CN.",
+    "No shared mirror, host policy or external transfer was changed."
+  ],
+  "manifest_files": {
+    "initrd_manifest": {
+      "bytes": 2292,
+      "disposition": "The real rootfs package manifest for this candidate; present and non-empty.",
+      "path": "c2a-initrd-image-v851se-yunlian-20261222073712.manifest",
+      "sha256": "1c8fcbdf14a00a6254aba838cc2191b04d286c8c6e019823ff3e6e206af56983"
+    },
+    "rootfs_manifest_bytes": 0,
+    "rootfs_manifest_disposition": "Expected empty and kept excluded with evidence: c2a-system-image is the minimal persist volume from meta-carplay/classes/c2a-x-persist.bbclass, which sets IMAGE_INSTALL and PACKAGE_INSTALL to empty and adds only hello.txt. An empty package manifest is correct; no offline BitBake regeneration is warranted for this file.",
+    "rootfs_manifest_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "rootfs_manifest_symlink": "c2a-system-image-v851se-yunlian.rootfs.manifest",
+    "rootfs_manifest_target": "c2a-system-image-v851se-yunlian.rootfs-20261221193423.manifest"
+  },
+  "notice": "Offline provenance record only; not a boot, flash, hardware, release or regulatory-compliance claim.",
+  "regulatory": {
+    "built_artifact_country": {
+      "HOSTAPD_IMX": "US",
+      "HOSTAPD_RTL8733BS": "US",
+      "HOSTAPD_ULTRA": "US",
+      "P2P_ULTRA": "CN"
+    },
+    "built_artifact_country_source": "same file at effective input commit 0260330 (country_code=US lines 56 and 94, country=CN line 115)",
+    "configured_country": "AU",
+    "configured_country_note": "operator-recorded deployment default; HOSTAPD_ULTRA and P2P_ULTRA both use it on the AU-gate branch",
+    "configured_country_source": "meta-carlinkit/recipes-bsp/carlinkit-otalib/src/boot/hostapd/hostapd_templates.rs:DEFAULT_REGULATORY_COUNTRY (PR #878, commit c46992f)",
+    "disposition": "The produced candidate predates the AU gate. Do not label its binaries AU; rebuild from an AU-gated input set before claiming AU regulatory configuration. No RF or compliance claim is made here.",
+    "match": false
+  },
+  "schema": "v851se-991-build-inputs/1",
+  "uboot": {
+    "bare_mirror_note": "downloads/git2/github.com.u-boot.u-boot.git is absent (only its .done marker); preserve the shallow tarball for clean-room reuse. Do not write the shared mirror without operator authorization.",
+    "bare_mirror_present": false,
+    "pin": "3cb2cbbc75aa7fe2391f662607d6b2f46c1292a7",
+    "resolution": {
+      "method": "extract tarball to private temp dir, remove origin, git checkout -B with GIT_ALLOW_PROTOCOL=file, empty HOME, no system/global config, dead proxies",
+      "network_allowed": false,
+      "object_type": "commit",
+      "resolved_revision": "3cb2cbbc75aa7fe2391f662607d6b2f46c1292a7",
+      "result": "PASS",
+      "shallow_marker_contains_pin": true,
+      "subject": "Merge patch series \"imagemap: structural and cosmetic review follow-ups\""
+    },
+    "tarball": {
+      "bytes": 58056517,
+      "done_marker": "gitshallow_github.com.u-boot.u-boot.git_3cb2cbb-1_main.tar.gz.done",
+      "path": "/home/fowl/v851se-991-build/downloads/gitshallow_github.com.u-boot.u-boot.git_3cb2cbb-1_main.tar.gz",
+      "resolved_path": "/archive/991-jlap/downloads/gitshallow_github.com.u-boot.u-boot.git_3cb2cbb-1_main.tar.gz",
+      "sha256": "4ebc25ddfa0a946988e0d46fb6bda9600223590430e8b7a347555c909bfa89d2",
+      "shared_mirror_written": false
+    }
+  }
+}

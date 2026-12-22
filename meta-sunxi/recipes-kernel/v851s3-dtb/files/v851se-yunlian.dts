@@ -10,7 +10,8 @@
  * Verified: 64 MiB DRAM, SPI0 NAND, SDIO1 PE0-PE4, Wi-Fi PA11/PE9,
  * UART2 PE10-PE13 and TWI3 PA8/PA9. The stock FDT is PRIVATE.
  *
- * No flash partition map is provided. Not a flashable image.
+ * No physical NAND data has been validated: the partition map is a
+ * build-only candidate, never a flashable image.
  */
 / {
     model = "CatPlay experimental V851SE Yunlian dongle";
@@ -25,8 +26,9 @@
         i2c3 = &i2c3;
     };
 
-    /* No explicit bootargs while the build defines none; preserve optional
-     * bootloader-supplied command line until the boot path is validated. */
+    /* Boot policy comes only from the machine's C2A_BOOTARGS
+     * (root=/dev/mtdblock_bbt_ro2 rootfstype=erofs ro); the partition it
+     * names is defined below in the SPI-NAND node. */
 #ifdef C2A_BOOTARGS
     chosen {
         bootargs = C2A_BOOTARGS;
@@ -162,8 +164,10 @@
 /*
  * Stock FDT: SPI0 controller at 0x04025000 enabled, child spi-nand@0.
  * Unlike reference V851S3, its SPIF controller is disabled.
- * NAND page/OOB/erase size: 4096/128/262144; do not assume JEDEC ID or
- * install a reference partition map here. Flash boot support is NOT ready.
+ * NAND page/OOB/erase size: 4096/128/262144; do not assume JEDEC ID.
+ * The partition map below is CatPlay's own build-only candidate layout
+ * (docs/V851SE-BOOT-LAYOUT.md); it does not import the reference board's
+ * offsets and is not proof of physical NAND placement or bootability.
  */
 &spi0 {
     compatible = "allwinner,sun8i-v851-spi", "allwinner,sun50i-r329-spi";
@@ -180,6 +184,43 @@
         spi-max-frequency = <100000000>;
         spi-rx-bus-width = <4>;
         spi-tx-bus-width = <4>;
+        #address-cells = <1>;
+        #size-cells = <1>;
+
+        partitions {
+            compatible = "fixed-partitions";
+            #address-cells = <1>;
+            #size-cells = <1>;
+
+            /* MTD0: 8 x 128 KiB BootROM/Boot0 slots = the stock 1 MiB. */
+            partition@0 {
+                label = "boot0";
+                reg = <0x00000000 0x00100000>;
+                read-only;
+            };
+
+            /* MTD1: FIT (U-Boot proper + kernel + DTB). The SPL reads
+             * exactly this range as 32 good 256 KiB blocks from block 4. */
+            partition@100000 {
+                label = "uboot";
+                reg = <0x00100000 0x00800000>;
+                read-only;
+            };
+
+            /* MTD2: immutable EROFS system, mounted via mtdblock_bbt_ro2. */
+            partition@900000 {
+                label = "rootfs";
+                reg = <0x00900000 0x01000000>;
+                read-only;
+            };
+
+            /* MTD3: writable UBI for the "persist" volume (volume 0).
+             * 256 KiB PEBs x 128 (32 MiB); geometry must match UBINIZE_ARGS. */
+            partition@1900000 {
+                label = "persist";
+                reg = <0x01900000 0x02000000>;
+            };
+        };
     };
 };
 

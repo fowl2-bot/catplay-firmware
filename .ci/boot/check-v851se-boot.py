@@ -23,6 +23,10 @@ RECIPE = ROOT / "meta-sunxi/recipes-bsp/u-boot/u-boot_%.bbappend"
 # The 2 KiB hypothesis derives from pinned TinyVision multi-plane code.
 STOCK_LOGICAL = (4096, 128, 64, 32768, 4, 12)
 PHYSICAL_HYPOTHESIS = (2048, 64, 64, 65536, 8, 24)
+# The FIT read window may be enlarged in whole erase blocks, bounded by the
+# 16 MiB SPL staging ceiling; the partition map is cross-checked by
+# .ci/v851se-root-medium-proof.py.
+MAX_FIT_BLOCKS = 64
 NAND_KEYS = (
     "PAGE_SIZE", "OOB_SIZE", "PAGES_PER_BLOCK", "PAGE_COUNT",
     "FIRST_BLOCK", "BLOCK_COUNT",
@@ -229,8 +233,16 @@ def check_contract(patch: str, defconfig: str) -> dict[str, object]:
 
     values = config_values(defconfig)
     configured = candidate_geometry(values)
-    assert configured in (STOCK_LOGICAL, PHYSICAL_HYPOTHESIS), (
+    geometry, first, count = configured[:4], configured[4], configured[5]
+    assert geometry in (STOCK_LOGICAL[:4], PHYSICAL_HYPOTHESIS[:4]), (
         "unreviewed NAND geometry: " + str(configured)
+    )
+    assert first == (STOCK_LOGICAL if geometry == STOCK_LOGICAL[:4]
+                     else PHYSICAL_HYPOTHESIS)[4], (
+        "unreviewed NAND read offset: " + str(configured)
+    )
+    assert 1 <= count <= MAX_FIT_BLOCKS, (
+        "unreviewed NAND read window: " + str(configured)
     )
     assert values["MFR"] != 0 and values["DEVID"] != 0, (
         "compile-only chip ID placeholders unexpectedly removed"
@@ -239,7 +251,7 @@ def check_contract(patch: str, defconfig: str) -> dict[str, object]:
     # verified on the target. Never report restore/boot success from this.
     return {
         "source_contract": "PASS (static, no compiler or hardware)",
-        "nand_config_geometry": "stock MTD logical (unverified raw)" if configured == STOCK_LOGICAL
+        "nand_config_geometry": "stock MTD logical (unverified raw)" if geometry == STOCK_LOGICAL[:4]
             else "candidate physical (unverified raw)",
         "candidate_nand_identity_verified": False,
         "physical_bootrom_scan_verified": False,

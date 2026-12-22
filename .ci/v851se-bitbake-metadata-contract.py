@@ -24,6 +24,7 @@ VARS = ('C2A_APPEND', 'C2A_BOOTARGS', 'INITRAMFS_IMAGE', 'MACHINE',
         'UBI_VOLNAME', 'IMAGE_FSTYPES', 'C2A_SYSTEM_IMAGE',
         'C2A_WIC_INITRAMFS_EXT', 'C2A_BUNDLE_ARTIFACTS',
         'C2A_USE_FITIMAGE', 'C2A_FLASH_PARTITIONS', 'C2A_OTA_PARTITIONS')
+EXPECTED_BOOTARGS = 'root=/dev/mtdblock_bbt_ro2 rootfstype=erofs ro'
 ASSIGNMENT = re.compile(r'^([A-Za-z][A-Za-z0-9_:/+.-]*)=(.*)$')
 
 
@@ -48,7 +49,8 @@ def read_effective(path: Path) -> dict[str, str]:
 def inspect(dtb: dict[str, str], kernel: dict[str, str]) -> dict:
     for name, values in (('DTB', dtb), ('kernel', kernel)):
         for key, required in (('MACHINE', 'v851se-yunlian'),
-                              ('C2A_BOOTARGS', 'quiet'), ('C2A_APPEND', 'quiet'),
+                              ('C2A_BOOTARGS', EXPECTED_BOOTARGS),
+                              ('C2A_APPEND', EXPECTED_BOOTARGS),
                               ('INITRAMFS_IMAGE', ''),
                               ('PREFERRED_PROVIDER_virtual/kernel', 'linux-sunxi')):
             if values.get(key) != required:
@@ -66,7 +68,7 @@ def inspect(dtb: dict[str, str], kernel: dict[str, str]) -> dict:
         'status': 'PASS_EFFECTIVE_BITBAKE_METADATA_ONLY',
         'machine': 'v851se-yunlian', 'kernel_provider': 'linux-sunxi',
         'kernel_version': '7.2.13', 'machine_override_armv7ve': True,
-        'bootargs': 'quiet', 'fit_ramdisk_declared': False,
+        'bootargs': EXPECTED_BOOTARGS, 'fit_ramdisk_declared': False,
         'rootfs_storage_location_verified': False, 'rootfs_bootability_verified': False,
         'bitbake_compilation_performed': False, 'flashable': False,
         'limitations': 'No target build, private production FIT, measured NAND, or booted rootfs verified',
@@ -89,7 +91,7 @@ def inspect_rootfs_artifacts(system: dict[str, str], initrd: dict[str, str],
             initrd.get('INITRAMFS_IMAGE') != ''):
         raise ContractError('standalone EROFS image contract missing')
     if (fit.get('INITRAMFS_IMAGE') != '' or
-            fit.get('C2A_BOOTARGS') != 'quiet'):
+            fit.get('C2A_BOOTARGS') != EXPECTED_BOOTARGS):
         raise ContractError('FIT cannot claim EROFS initramfs or unverified root=')
     if (bundle.get('C2A_USE_FITIMAGE') != '1' or
             bundle.get('C2A_WIC_INITRAMFS_EXT') != 'erofs-lz4hc'):

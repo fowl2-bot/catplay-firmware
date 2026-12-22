@@ -1,4 +1,8 @@
-"""Deliberately fail-closed source-only root-media/DRAM proof fixtures."""
+"""Deliberately fail-closed source-only root-media/layout proof fixtures.
+
+Every case mutates one real source and requires the proof to reject it. The
+positive case only proves internal source consistency, never bootability.
+"""
 import importlib.util
 from pathlib import Path
 import unittest
@@ -18,61 +22,89 @@ class RootMediumProofTests(unittest.TestCase):
             'meta-carplay/conf/system/include/c2a/machine-boot/fit-erofs-light.conf',
             'meta-carplay/conf/system/include/c2a/persist/ubifs.conf',
             'meta-sunxi/recipes-kernel/linux-sunxi/files/v851s_defconfig',
+            'meta-sunxi/recipes-bsp/u-boot/files/v851s3/v851se_yunlian_defconfig',
         )
-        return [(ROOT / n).read_text() for n in names]
+        return [ (ROOT / name).read_text() for name in names ]
+
+    def mutate(self, index, before, after):
+        src = self.sources()
+        self.assertIn(before, src[index])
+        src[index] = src[index].replace(before, after, 1)
+        return src
+
+    def append(self, index, extra):
+        src = self.sources()
+        src[index] += extra
+        return src
+
+    def assertRejected(self, src):
+        with self.assertRaises(proof.ProofError):
+            proof.inspect_sources(*src)
 
     def test_actual_sources_pass_but_cannot_claim_boot(self):
         output = proof.inspect_sources(*self.sources())
+        self.assertEqual(output['status'], 'PASS_SOURCE_CANDIDATE_LAYOUT_NOT_BOOTABLE')
         self.assertEqual(output['dram_bytes'], 64 * 1024 * 1024)
         self.assertEqual(output['fdt_load_offset_mib'], 48)
         self.assertEqual(output['maximum_non_cma_memory_mib_if_reservation_succeeds'], 48)
+        self.assertEqual(output['root']['device'], '/dev/mtdblock_bbt_ro2')
+        self.assertEqual([p['label'] for p in output['partitions']],
+                         ['boot0', 'uboot', 'rootfs', 'persist'])
+        self.assertEqual(output['fit']['read_offset_bytes'], 0x100000)
+        self.assertEqual(output['fit']['read_window_bytes'], 0x800000)
+        self.assertEqual(output['ubi']['peb_size'], 0x40000)
+        self.assertEqual(output['ubi']['leb_size'], 0x3e000)
+        self.assertGreaterEqual(output['ubi']['usable_pebs'], output['ubi']['min_required_lebs'])
         self.assertFalse(output['actual_cma_base_verified'])
         self.assertFalse(output['rootfs_bootability_verified'])
+        self.assertFalse(output['ubi_image_geometry_verified_against_hardware'])
         self.assertFalse(output['flashable'])
 
-    def test_mtd_partition_or_unreviewed_root_fails(self):
-        for index, before, after in (
-            (0, 'C2A_APPEND = "quiet"', 'C2A_APPEND = "root=/dev/mtdblock4 quiet"'),
-            (0, 'require conf/system/include/c2a/persist/ubifs.conf',
-             'require conf/system/include/v851s3/flash-nand.conf'),
-            (1, 'memory@40000000', 'memory@40000000 { partition@0 {} }; /*'),
-            (3, 'INITRAMFS_IMAGE = ""', 'INITRAMFS_IMAGE = "c2a-initrd-image"'),
+    def test_machine_root_policy_must_match_defined_partition(self):
+        for before, after in (
+            ('root=/dev/mtdblock_bbt_ro2', 'root=/dev/mtdblock_bbt_ro3'),
+            ('root=/dev/mtdblock_bbt_ro2', 'root=/dev/mtdblock4'),
+            ('root=/dev/mtdblock_bbt_ro2', 'root=/dev/initrd'),
+            ('rootfstype=erofs ro', 'rootfstype=erofs rw'),
+            ('rootfstype=erofs ro', 'rootfstype=ubifs ro'),
         ):
-            with self.subTest(index=index, before=before):
-                src = self.sources()
-                self.assertIn(before, src[index])
-                src[index] = src[index].replace(before, after, 1)
-                with self.assertRaises(proof.ProofError):
-                    proof.inspect_sources(*src)
+            with self.subTest(after=after):
+                self.assertRejected(self.mutate(0, before, after))
 
     def test_later_overrides_cannot_hide_unreviewed_root_or_ramdisk(self):
-        for index, extra in (
-            (0, '\nC2A_APPEND:append = " root=/dev/mtdblock4"\n'),
-            (0, '\nC2A_BOOTARGS:append = " root=/dev/ubiblock0_0"\n'),
-            (0, '\nUBOOT_DTB_LOADADDRESS:append = "0x44000000"\n'),
-            (0, '\nC2A_KERNEL_EXTRA_CONFIG[CONFIG_CMA_SIZE_MBYTES]:append = "32"\n'),
-            (3, '\nINITRAMFS_IMAGE:append = "c2a-initrd-image"\n'),
-            (4, '\nUBI_VOLNAME:append = "rootfs"\n'),
-            (4, '\nUBINIZE_ARGS += "-p 262144"\n'),
+        for extra in ('\nC2A_APPEND:append = " root=/dev/mtdblock4"\n',
+                      '\nC2A_BOOTARGS:append = " root=/dev/ubiblock0_0"\n',
+                      '\nUBOOT_DTB_LOADADDRESS:append = "0x44000000"\n',
+                      '\nC2A_KERNEL_EXTRA_CONFIG[CONFIG_CMA_SIZE_MBYTES]:append = "32"\n',
+                      '\nINITRAMFS_IMAGE:append = "c2a-initrd-image"\n',
+                      '\nUBINIZE_ARGS:append = " -p 131072"\n'):
+            with self.subTest(extra=extra):
+                self.assertRejected(self.append(0, extra))
+
+    def test_partition_table_changes_are_rejected(self):
+        for index, before, after in (
+            (1, 'label = "persist";', 'label = "data";'),
+            (1, 'label = "rootfs";', 'label = "persist";'),
+            (1, 'reg = <0x01900000 0x02000000>;', 'reg = <0x01900000 0x01000000>;'),
+            (1, 'reg = <0x00900000 0x01000000>;', 'reg = <0x00800000 0x01000000>;'),
+            (1, 'reg = <0x00100000 0x00800000>;', 'reg = <0x00100000 0x00400000>;'),
+            (1, 'label = "rootfs";\n                reg = <0x00900000 0x01000000>;\n                read-only;',
+                'label = "rootfs";\n                reg = <0x00900000 0x01000000>;'),
+            (1, 'label = "persist";\n                reg = <0x01900000 0x02000000>;',
+                'label = "persist";\n                reg = <0x01900000 0x02000000>;\n                read-only;'),
         ):
-            with self.subTest(index=index, extra=extra):
-                src = self.sources()
-                src[index] += extra
-                with self.assertRaises(proof.ProofError):
-                    proof.inspect_sources(*src)
+            with self.subTest(index=index, before=before):
+                self.assertRejected(self.mutate(index, before, after))
 
     def test_duplicate_dram_and_literal_bootargs_cannot_hide(self):
         for index, extra in (
             (1, '\n/ { memory@40000000 { reg = <0x40000000 0x08000000>; }; };\n'),
             (2, '\n/ { chosen { bootargs = "root=/dev/mtdblock0"; }; };\n'),
-            (1, '\n/ { fixed-partitions { }; };\n'),
+            (2, '\n/ { fixed-partitions { }; };\n'),
             (1, '\n/ { chosen { bootargs = "root=/dev/mtdblock2"; }; };\n'),
         ):
             with self.subTest(index=index, extra=extra):
-                src = self.sources()
-                src[index] += extra
-                with self.assertRaises(proof.ProofError):
-                    proof.inspect_sources(*src)
+                self.assertRejected(self.append(index, extra))
 
     def test_format_include_must_be_active_and_unique(self):
         for before, after in (
@@ -81,22 +113,49 @@ class RootMediumProofTests(unittest.TestCase):
             ('require conf/system/include/c2a/persist/ubifs.conf',
              '# require conf/system/include/c2a/persist/ubifs.conf'),
             ('require conf/system/include/c2a/persist/ubifs.conf',
-             'include conf/system/include/v851s3/flash-nand.conf'),
+             'require conf/machine/include/v851s3/flash-nand.conf'),
         ):
-            with self.subTest(before=before, after=after):
-                src = self.sources()
-                self.assertIn(before, src[0])
-                src[0] = src[0].replace(before, after, 1)
-                with self.assertRaises(proof.ProofError):
-                    proof.inspect_sources(*src)
+            with self.subTest(before=before):
+                self.assertRejected(self.mutate(0, before, after))
 
-    def test_duplicate_kernel_source_flags_rejected(self):
-        for extra in ('\nCONFIG_MTD_UBI_BLOCK=y\n', '\n# CONFIG_EROFS_FS is not set\n'):
-            with self.subTest(extra=extra):
-                src = self.sources()
-                src[5] += extra
-                with self.assertRaises(proof.ProofError):
-                    proof.inspect_sources(*src)
+    def test_kernel_config_features_rejected_when_missing_or_wrong(self):
+        for before, after in (
+            ('CONFIG_MTD_SPI_NAND=y', '# CONFIG_MTD_SPI_NAND is not set'),
+            ('CONFIG_MTD_UBI=y', '# CONFIG_MTD_UBI is not set'),
+            ('CONFIG_UBIFS_FS=y', '# CONFIG_UBIFS_FS is not set'),
+            ('CONFIG_EROFS_FS=y', '# CONFIG_EROFS_FS is not set'),
+            ('CONFIG_MTD_BLOCK_BBT_RO=y', '# CONFIG_MTD_BLOCK_BBT_RO is not set'),
+            ('CONFIG_MTD_OF_PARTS=y', '# CONFIG_MTD_OF_PARTS is not set'),
+            ('# CONFIG_MTD_UBI_BLOCK is not set', 'CONFIG_MTD_UBI_BLOCK=y'),
+        ):
+            with self.subTest(before=before):
+                self.assertRejected(self.mutate(5, before, after))
+
+    def test_ubi_geometry_or_ramdisk_must_match_mtd(self):
+        for before, after in (
+            ('UBINIZE_ARGS = "-m 4096 -p 262144 -s 4096"',
+             'UBINIZE_ARGS = "-m 4096 -p 131072 -s 4096"'),
+            ('UBINIZE_ARGS = "-m 4096 -p 262144 -s 4096"',
+             'UBINIZE_ARGS = "-m 2048 -p 262144 -s 2048"'),
+            ('MKUBIFS_ARGS = "-m 4096 -e 253952 -c 128 -x zlib"',
+             'MKUBIFS_ARGS = "-m 4096 -e 126976 -c 128 -x zlib"'),
+            ('INITRAMFS_IMAGE = ""', 'INITRAMFS_IMAGE = "c2a-initrd-image"'),
+        ):
+            with self.subTest(before=before):
+                index = 3 if 'INITRAMFS' in before else 0
+                self.assertRejected(self.mutate(index, before, after))
+
+    def test_spl_read_window_must_match_fit_partition(self):
+        for before, after in (
+            ('CONFIG_SPL_SUNXI_SPI_NAND_FIRST_BLOCK=4',
+             'CONFIG_SPL_SUNXI_SPI_NAND_FIRST_BLOCK=8'),
+            ('CONFIG_SPL_SUNXI_SPI_NAND_BLOCK_COUNT=32',
+             'CONFIG_SPL_SUNXI_SPI_NAND_BLOCK_COUNT=12'),
+            ('CONFIG_SPL_SUNXI_SPI_NAND_PAGES_PER_BLOCK=64',
+             'CONFIG_SPL_SUNXI_SPI_NAND_PAGES_PER_BLOCK=128'),
+        ):
+            with self.subTest(before=before):
+                self.assertRejected(self.mutate(6, before, after))
 
     def test_64m_memory_or_cma_change_fails(self):
         for index, before, after in (
@@ -106,25 +165,7 @@ class RootMediumProofTests(unittest.TestCase):
             (1, '0x04000000', '0x08000000'),
         ):
             with self.subTest(index=index):
-                src = self.sources()
-                self.assertIn(before, src[index])
-                src[index] = src[index].replace(before, after, 1)
-                with self.assertRaises(proof.ProofError):
-                    proof.inspect_sources(*src)
-
-    def test_unverified_ubi_geometry_or_kernel_block_support_fails(self):
-        for index, before, after in (
-            (4, 'UBI_VOLNAME = "persist"', 'UBI_VOLNAME = "rootfs"'),
-            (4, 'UBINIZE_ARGS = "-m 2048 -p 131072 -s 2048"',
-             'UBINIZE_ARGS = "-m 4096 -p 262144 -s 4096"'),
-            (5, '# CONFIG_MTD_UBI_BLOCK is not set', 'CONFIG_MTD_UBI_BLOCK=y'),
-        ):
-            with self.subTest(index=index):
-                src = self.sources()
-                self.assertIn(before, src[index])
-                src[index] = src[index].replace(before, after, 1)
-                with self.assertRaises(proof.ProofError):
-                    proof.inspect_sources(*src)
+                self.assertRejected(self.mutate(index, before, after))
 
 
 if __name__ == '__main__':

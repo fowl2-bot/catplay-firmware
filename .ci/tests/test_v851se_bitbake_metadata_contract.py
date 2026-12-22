@@ -12,7 +12,7 @@ SPEC.loader.exec_module(mod)
 
 class EffectiveMetadataTests(unittest.TestCase):
     def valid(self, kernel=False):
-        data = {'C2A_APPEND': 'quiet', 'C2A_BOOTARGS': 'quiet',
+        data = {'C2A_APPEND': mod.EXPECTED_BOOTARGS, 'C2A_BOOTARGS': mod.EXPECTED_BOOTARGS,
                 'INITRAMFS_IMAGE': '', 'MACHINE': 'v851se-yunlian',
                 'MACHINEOVERRIDES': 'v851:v851s:allwinner:armv7ve:v851se:v851se-yunlian',
                 'PREFERRED_PROVIDER_virtual/kernel': 'linux-sunxi'}
@@ -30,6 +30,7 @@ class EffectiveMetadataTests(unittest.TestCase):
         for key, value in (('C2A_BOOTARGS', 'root=/dev/initrd quiet'),
                            ('INITRAMFS_IMAGE', 'c2a-initrd-image'),
                            ('C2A_BOOTARGS', 'root=/dev/mtdblock3'),
+                           ('C2A_BOOTARGS', 'quiet'),
                            ('C2A_ROOTFS_OFFSET', '0x800000'),
                            ('MACHINEOVERRIDES', 'v851s:v851se:v851se-yunlian'),
                            ('PREFERRED_PROVIDER_virtual/kernel', 'linux-letux')):
@@ -58,7 +59,7 @@ class EffectiveMetadataTests(unittest.TestCase):
                 {'IMAGE_FSTYPES': 'erofs-lz4hc tar.gz', 'INITRAMFS_IMAGE': ''},
                 {'C2A_USE_FITIMAGE': '1', 'C2A_WIC_INITRAMFS_EXT': 'erofs-lz4hc',
                  'C2A_BUNDLE_ARTIFACTS': artifacts},
-                {'INITRAMFS_IMAGE': '', 'C2A_BOOTARGS': 'quiet'})
+                {'INITRAMFS_IMAGE': '', 'C2A_BOOTARGS': mod.EXPECTED_BOOTARGS})
 
     def test_media_contract_never_claims_mapped_boot(self):
         report = mod.inspect_rootfs_artifacts(*self.media())
@@ -90,11 +91,12 @@ class EffectiveMetadataTests(unittest.TestCase):
             mod.inspect_rootfs_artifacts(*sources)
 
     def test_only_final_assignments_not_history_comments(self):
-        content = '# C2A_BOOTARGS="root=/dev/initrd"\nC2A_BOOTARGS="quiet"\n'
+        content = ('# C2A_BOOTARGS="root=/dev/initrd"\n'
+                   f'C2A_BOOTARGS="{mod.EXPECTED_BOOTARGS}"\n')
         with tempfile.TemporaryDirectory() as d:
             p = Path(d) / 'private.txt'
             p.write_text(content)
-            self.assertEqual(mod.read_effective(p)['C2A_BOOTARGS'], 'quiet')
+            self.assertEqual(mod.read_effective(p)['C2A_BOOTARGS'], mod.EXPECTED_BOOTARGS)
             p.write_text(content + 'C2A_BOOTARGS="root=/dev/initrd"\n')
             with self.assertRaises(mod.ContractError):
                 mod.read_effective(p)

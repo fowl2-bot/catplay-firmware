@@ -77,7 +77,7 @@ def check() -> None:
         "SPL_SUNXI_SPI_NAND_SAMPLE_MODE": 1,
         "SPL_SUNXI_SPI_NAND_SAMPLE_DELAY": 27,
         "SPL_SUNXI_SPI_NAND_FIRST_BLOCK": 4,
-        "SPL_SUNXI_SPI_NAND_BLOCK_COUNT": 12,
+        "SPL_SUNXI_SPI_NAND_BLOCK_COUNT": 32,
     }
     for key, value in expected.items():
         require(number(values, key) == value, f"Unexpected CONFIG_{key}")
@@ -101,7 +101,7 @@ def check() -> None:
 
     first = number(values, "SPL_SUNXI_SPI_NAND_FIRST_BLOCK")
     count = number(values, "SPL_SUNXI_SPI_NAND_BLOCK_COUNT")
-    require(first * erase == 0x100000 and count * erase == 0x300000,
+    require(first * erase == 0x100000 and count * erase == 0x800000,
             "MTD-derived U-Boot scan placeholders changed; NOT physical boot scan proof")
 
     for path in (UBOOT_DTS, LINUX_DTS):
@@ -109,7 +109,20 @@ def check() -> None:
         require(re.search(r"reg\s*=\s*<0x40000000\s+0x04000000>", dts) is not None,
                 f"Wrong 64 MiB memory node in {path}")
         require("flash@0" in dts and "spi-nand" in dts, f"NAND not defined in {path}")
-        require("partition@" not in dts, f"Unreviewed partition table in {path}")
+    require("partition@" not in UBOOT_DTS.read_text(),
+            "U-Boot DT must stay partition-free; the SPL raw reader owns the FIT window")
+    linux_dts = LINUX_DTS.read_text()
+    for label, offset, size in (("boot0", 0x00000000, 0x00100000),
+                                ("uboot", 0x00100000, 0x00800000),
+                                ("rootfs", 0x00900000, 0x01000000),
+                                ("persist", 0x01900000, 0x02000000)):
+        require(f'label = "{label}";' in linux_dts,
+                f"Candidate NAND partition missing from Linux DT: {label}")
+        require(f"reg = <0x{offset:08x} 0x{size:08x}>;" in linux_dts,
+                f"Candidate NAND partition offset/size drifted: {label}")
+    require(linux_dts.index('label = "boot0";') < linux_dts.index('label = "uboot";')
+            < linux_dts.index('label = "rootfs";') < linux_dts.index('label = "persist";'),
+            "MTD partition order (and therefore mtdblock_bbt_ro numbering) changed")
 
     require('require conf/system/include/c2a/machine-boot/fit-erofs-light.conf' in machine.splitlines(),
             "V851SE bundle must build FIT+standalone EROFS, not an absent cpio.gz")
@@ -117,12 +130,14 @@ def check() -> None:
             "V851SE persistence must select UBI for image validation")
     require('INITRAMFS_IMAGE = ""' in (ROOT / 'meta-carplay/conf/system/include/c2a/machine-boot/fit-erofs-light.conf').read_text(),
             "V851SE light FIT policy must not package a ramdisk")
-    require('C2A_APPEND = "quiet"' in machine.splitlines() and
+    require('C2A_APPEND = "root=/dev/mtdblock_bbt_ro2 rootfstype=erofs ro"' in machine.splitlines() and
             'C2A_BOOTARGS = "${C2A_APPEND}"' in machine.splitlines(),
-            "Yunlian must override inherited root=/dev/initrd until an explicit verified rootfs mapping exists")
-    require(not any('/dev/mtdblock' in line or 'root=/dev/initrd' in line for line in machine.splitlines()
-                    if line.lstrip().startswith(('C2A_APPEND', 'C2A_BOOTARGS'))),
-            "Yunlian must not guess external flash root or claim a missing FIT ramdisk")
+            "Yunlian must name the defined EROFS rootfs partition explicitly")
+    require('MKUBIFS_ARGS = "-m 4096 -e 253952 -c 128 -x zlib"' in machine.splitlines() and
+            'UBINIZE_ARGS = "-m 4096 -p 262144 -s 4096"' in machine.splitlines(),
+            "Persist UBI geometry must match the 256 KiB MTD erase geometry")
+    require('RDEPENDS:packagegroup-core-c2a:append = " wpa-supplicant"' in machine.splitlines(),
+            "The P2P boot path execs wpa_supplicant, which shared.conf removes")
     require(not any('include/v851s3/flash-nand.conf' in line or 'include/v851s3/bundle/main.conf' in line
                     for line in machine.splitlines()),
             "Must not import reference PCB NAND flash/bundle offsets")

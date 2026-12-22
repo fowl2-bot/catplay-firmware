@@ -1,8 +1,18 @@
 #!/usr/bin/env python3
-"""Source-grounded V851SE root-medium/64 MiB preflight; never infers a flash map.
+"""Source-grounded V851SE candidate boot-layout preflight; never proves boot.
 
-Only validates build-only assumptions. Physical NAND layout, production FIT,
-boot arguments and actual Linux CMA placement require separately verified data.
+Cross-checks the sources that must agree on the candidate root medium:
+
+* the kernel DTS SPI-NAND partition table (the only runtime MTD map),
+* the SPL SPI-NAND read window (where the FIT is actually read from),
+* the machine bootargs and UBI geometry overrides,
+* the kernel features the root/persist path needs.
+
+Every geometry value is parsed from those sources; this script does not carry
+its own board flash defaults. Exit zero means only that the sources are
+mutually consistent. Physical NAND ID/geometry/ECC/OOB, BootROM scanning,
+real boot, CMA placement and recovery remain unverified, and no image is
+flashable.
 """
 from __future__ import annotations
 
@@ -15,6 +25,13 @@ DRAM_START = 0x40000000
 DRAM_END = 0x44000000
 EXPECTED_CMA_MIB = 16
 EXPECTED_FDT_LOAD = 0x43000000
+
+# Documented candidate layout contract: (label, bytes), in MTD order.
+EXPECTED_PARTITIONS = (('boot0', 0x100000), ('uboot', 0x800000),
+                       ('rootfs', 0x1000000), ('persist', 0x2000000))
+PERSIST_BEB_PER_1024 = 20   # CONFIG_MTD_UBI_BEB_LIMIT in v851s_defconfig
+UBI_LAYOUT_PEBS = 2        # one layout volume with two copies
+MIN_PERSIST_LEBS = 64      # capacity floor for persistent state
 
 
 class ProofError(ValueError):
@@ -46,58 +63,206 @@ def without_dts_comments(text: str) -> str:
     return re.sub(r'/\*.*?\*/|//[^\n]*', '', text, flags=re.S)
 
 
+def uboot_values(text: str) -> dict[str, str]:
+    result: dict[str, str] = {}
+    for line in text.splitlines():
+        if line.startswith('CONFIG_') and '=' in line:
+            key, value = line.split('=', 1)
+            if key in result:
+                raise ProofError(f'duplicate U-Boot key {key}')
+            result[key] = value
+    return result
+
+
+def number(values: dict[str, str], name: str) -> int:
+    try:
+        return int(values[f'CONFIG_{name}'], 0)
+    except (KeyError, ValueError) as exc:
+        raise ProofError(f'missing or non-numeric CONFIG_{name}') from exc
+
+
+def nand_geometry(values: dict[str, str]) -> dict[str, int]:
+    page = number(values, 'SPL_SUNXI_SPI_NAND_PAGE_SIZE')
+    oob = number(values, 'SPL_SUNXI_SPI_NAND_OOB_SIZE')
+    per_block = number(values, 'SPL_SUNXI_SPI_NAND_PAGES_PER_BLOCK')
+    page_count = number(values, 'SPL_SUNXI_SPI_NAND_PAGE_COUNT')
+    erase = page * per_block
+    total = page * page_count
+    if not 0 < oob < page or per_block <= 2 or total <= 0:
+        raise ProofError('implausible SPI-NAND geometry')
+    return {'page_size': page, 'oob_size': oob, 'erase_bytes': erase,
+            'pages_per_block': per_block, 'page_count': page_count,
+            'total_bytes': total}
+
+
+def parse_partitions(linux_dts: str) -> list[dict[str, object]]:
+    dts = without_dts_comments(linux_dts)
+    if len(re.findall(r'\bfixed-partitions\b', dts)) != 1:
+        raise ProofError('Linux DT requires exactly one fixed-partitions node')
+    nodes = re.findall(r'\bpartition@([0-9a-fA-F]+)\s*\{([^{}]*)\}', dts)
+    if len(nodes) != len(EXPECTED_PARTITIONS):
+        raise ProofError('Linux DT partition count differs from the documented layout')
+    partitions = []
+    for address, body in nodes:
+        labels = re.findall(r'\blabel\s*=\s*"([^"]+)"\s*;', body)
+        regs = re.findall(r'\breg\s*=\s*<\s*(0x[0-9a-fA-F]+)\s+(0x[0-9a-fA-F]+)\s*>\s*;', body)
+        if len(labels) != 1 or len(regs) != 1:
+            raise ProofError('Linux DT partition needs exactly one label and two-cell reg')
+        offset, size = (int(regs[0][0], 16), int(regs[0][1], 16))
+        if int(address, 16) != offset:
+            raise ProofError(f'Linux DT partition node address disagrees with reg: {labels[0]}')
+        if not size:
+            raise ProofError(f'zero-sized Linux DT partition: {labels[0]}')
+        partitions.append({'label': labels[0], 'offset': offset, 'size': size,
+                           'read_only': re.search(r'\bread-only\s*;', body) is not None})
+    labels = [partition['label'] for partition in partitions]
+    if tuple(labels) != tuple(label for label, _ in EXPECTED_PARTITIONS):
+        raise ProofError(f'Linux DT partition labels/order differ: {labels}')
+    if len(set(labels)) != len(labels):
+        raise ProofError('duplicate Linux DT partition label')
+    expected_offset = 0
+    for partition, (_, expected_size) in zip(partitions, EXPECTED_PARTITIONS):
+        if partition['offset'] != expected_offset:
+            raise ProofError(f'Linux DT partition is not contiguous: {partition["label"]}')
+        if partition['size'] != expected_size:
+            raise ProofError(f'Linux DT partition size differs: {partition["label"]}')
+        expected_offset += expected_size
+    return partitions
+
+
+def require_config(text: str, name: str, value: str | None) -> None:
+    set_lines = re.findall(rf'(?m)^CONFIG_{re.escape(name)}=.*$', text)
+    unset_lines = re.findall(rf'(?m)^# CONFIG_{re.escape(name)} is not set$', text)
+    if value is None:
+        if set_lines or len(unset_lines) != 1:
+            raise ProofError(f'kernel config must disable CONFIG_{name} exactly once')
+    elif set_lines != [f'CONFIG_{name}={value}'] or unset_lines:
+        raise ProofError(f'kernel config must set CONFIG_{name}={value} exactly once')
+
+
+def kernel_options(text: str) -> dict[str, str]:
+    result: dict[str, str] = {}
+    tokens = text.split()
+    index = 0
+    while index < len(tokens):
+        key = tokens[index]
+        if not key.startswith('-') or len(key) != 2:
+            raise ProofError(f'unsupported option form: {key}')
+        if index + 1 >= len(tokens) or tokens[index + 1].startswith('-'):
+            raise ProofError(f'option {key} requires a value')
+        if key[1] in result:
+            raise ProofError(f'duplicate option {key}')
+        result[key[1]] = tokens[index + 1]
+        index += 2
+    return result
+
+
 def inspect_sources(machine: str, linux_dts: str, boot_dts: str,
-                    light_fit: str, persist: str, kernel_config: str) -> dict:
+                    light_fit: str, persist: str, kernel_config: str,
+                    uboot_config: str) -> dict:
+    values = uboot_values(uboot_config)
+    nand = nand_geometry(values)
+    erase = nand['erase_bytes']
+    page = nand['page_size']
+
     memory_node = r'\bmemory@40000000\s*\{[^{}]*\breg\s*=\s*<0x40000000\s+0x04000000>\s*;'
     for name, source in [('Linux DT', linux_dts), ('U-Boot DT', boot_dts)]:
         dts = without_dts_comments(source)
         if len(re.findall(r'\bmemory@[0-9a-fA-F]+\s*\{', dts)) != 1 or not re.search(memory_node, dts):
             raise ProofError(f'{name} requires exactly one matching 64 MiB DRAM node')
-        if re.search(r'\bpartition@[0-9a-fA-F]+\b|\bfixed-partitions\b', dts):
-            raise ProofError(f'{name} introduced an unreviewed NAND partition')
-    if re.search(r'\bbootargs\s*=', without_dts_comments(boot_dts)):
+    boot_dts_live = without_dts_comments(boot_dts)
+    if re.search(r'\bbootargs\s*=', boot_dts_live):
         raise ProofError('U-Boot DTS gained unreviewed bootargs')
+    if re.search(r'\bpartition@[0-9a-fA-F]+\b|\bfixed-partitions\b', boot_dts_live):
+        raise ProofError('U-Boot DTS introduced an unreviewed NAND partition')
+
+    partitions = parse_partitions(linux_dts)
+    if partitions[0]['offset'] != 0:
+        raise ProofError('first partition must start at NAND offset zero')
+    if partitions[-1]['offset'] + partitions[-1]['size'] > nand['total_bytes']:
+        raise ProofError('partition map exceeds declared NAND size')
+    for partition in partitions:
+        if partition['offset'] % erase or partition['size'] % erase:
+            raise ProofError(f'partition is not erase-block aligned: {partition["label"]}')
+        if partition['read_only'] != (partition['label'] != 'persist'):
+            raise ProofError(f'unexpected read-only flag: {partition["label"]}')
+    index = {partition['label']: number for number, partition in enumerate(partitions)}
+    uboot = partitions[index['uboot']]
+    first = number(values, 'SPL_SUNXI_SPI_NAND_FIRST_BLOCK')
+    count = number(values, 'SPL_SUNXI_SPI_NAND_BLOCK_COUNT')
+    if uboot['offset'] != first * erase or uboot['size'] != count * erase:
+        raise ProofError('SPL read window differs from the FIT/U-Boot partition')
+
     linux_live = without_dts_comments(linux_dts)
     if (len(re.findall(r'\bbootargs\s*=', linux_live)) != 1 or
             len(re.findall(r'\bbootargs\s*=\s*C2A_BOOTARGS\s*;', linux_live)) != 1):
         raise ProofError('Linux DTS bootargs no longer sourced uniquely from C2A_BOOTARGS')
+
     for path in ('machine-boot/fit-erofs-light.conf', 'persist/ubifs.conf'):
         expression = rf'^require\s+conf/system/include/c2a/{re.escape(path)}\s*$'
         if len(re.findall(expression, machine, re.M)) != 1:
             raise ProofError(f'expected active and unique machine format include: {path}')
     if re.search(r'(?m)^\s*(?:require|include)\s+.*flash-(?:nand|nor)\.conf\s*$', machine):
         raise ProofError('reference flash partition machinery imported without review')
+
     bootargs = source_value(machine, 'C2A_APPEND', r'^C2A_APPEND\s*=\s*"([^"]*)"\s*$')
-    if bootargs != 'quiet' or source_value(machine, 'C2A_BOOTARGS',
-            r'^C2A_BOOTARGS\s*=\s*"([^"]*)"\s*$') != '${C2A_APPEND}':
-        raise ProofError('rootless preflight bootargs changed without root-medium proof')
+    if source_value(machine, 'C2A_BOOTARGS', r'^C2A_BOOTARGS\s*=\s*"([^"]*)"\s*$') != '${C2A_APPEND}':
+        raise ProofError('C2A_BOOTARGS must remain exactly C2A_APPEND')
+    tokens = bootargs.split()
+    roots = [token for token in tokens if token.startswith('root=')]
+    fstypes = [token for token in tokens if token.startswith('rootfstype=')]
+    expected_root = f'/dev/mtdblock_bbt_ro{index["rootfs"]}'
+    if roots != [f'root={expected_root}'] or fstypes != ['rootfstype=erofs']:
+        raise ProofError(f'bootargs must name one {expected_root} erofs root')
+    if 'ro' not in tokens or 'rw' in tokens or any(token.startswith(('ubi', 'initrd')) for token in tokens):
+        raise ProofError('bootargs must be a read-only non-initrd, non-UBI root policy')
     if source_value(light_fit, 'INITRAMFS_IMAGE', r'^INITRAMFS_IMAGE\s*=\s*"([^"]*)"\s*$'):
-        raise ProofError('FIT now includes a ramdisk; run full 64 MiB payload validation')
+        raise ProofError('FIT now includes a ramdisk; the block root policy contradicts it')
+    machine_live = re.sub(r'(?m)^[ \t]*#.*$', '', machine)
+    if re.search(r'(?m)^\s*INITRAMFS_IMAGE(?=[\s:_+?.=\[])', machine_live):
+        raise ProofError('machine overrides INITRAMFS_IMAGE outside the light FIT policy')
+
     cma = int(source_value(machine, 'C2A_KERNEL_EXTRA_CONFIG[CONFIG_CMA_SIZE_MBYTES]',
-                        r'^C2A_KERNEL_EXTRA_CONFIG\[CONFIG_CMA_SIZE_MBYTES\]\s*=\s*"(\d+)"\s*$'))
+                           r'^C2A_KERNEL_EXTRA_CONFIG\[CONFIG_CMA_SIZE_MBYTES\]\s*=\s*"(\d+)"\s*$'))
     if cma != EXPECTED_CMA_MIB:
         raise ProofError('CMA request changed without actual placement/memory review')
     fdt = int(source_value(machine, 'UBOOT_DTB_LOADADDRESS',
-                        r'^UBOOT_DTB_LOADADDRESS\s*=\s*"(0x[0-9a-fA-F]+)"\s*$'), 16)
+                           r'^UBOOT_DTB_LOADADDRESS\s*=\s*"(0x[0-9a-fA-F]+)"\s*$'), 16)
     if fdt != EXPECTED_FDT_LOAD or not DRAM_START <= fdt < DRAM_END:
         raise ProofError('FDT load candidate changed without complete FIT review')
-    for key, expected in (
-        ('C2A_ROOTFS_FSTYPE', 'ubi'),
-        ('UBI_VOLNAME', 'persist'),
-        ('UBINIZE_ARGS', '-m 2048 -p 131072 -s 2048'),
-        ('MKUBIFS_ARGS', '-m 2048 -e 126976 -c 128 -x zlib'),
-    ):
-        value = source_value(persist, key, rf'^{key}\s*=\s*"([^"]*)"\s*$')
-        if value != expected:
-            raise ProofError(f'{key} changed without physical NAND/root-medium review')
-    if len(re.findall(r'(?m)^(?:# )?CONFIG_MTD_UBI_BLOCK\b[^\n]*$', kernel_config)) != 1 or not re.search(
-            r'(?m)^# CONFIG_MTD_UBI_BLOCK is not set$', kernel_config):
-        raise ProofError('UBI block source baseline altered; validate real target Kconfig')
-    if len(re.findall(r'(?m)^(?:# )?CONFIG_EROFS_FS\b[^\n]*$', kernel_config)) != 1 or not re.search(
-            r'(?m)^CONFIG_EROFS_FS=y$', kernel_config):
-        raise ProofError('EROFS source baseline altered; validate real target Kconfig')
+
+    # Persist UBI geometry: the shared include keeps its 128 KiB-PEB default and
+    # this machine must override it to the observed 256 KiB MTD erase size.
+    base_ubinize = source_value(persist, 'UBINIZE_ARGS', r'^UBINIZE_ARGS\s*=\s*"([^"]*)"\s*$')
+    ubinize = kernel_options(source_value(machine, 'UBINIZE_ARGS',
+                                         r'^UBINIZE_ARGS\s*=\s*"([^"]*)"\s*$'))
+    mkubifs = kernel_options(source_value(machine, 'MKUBIFS_ARGS',
+                                         r'^MKUBIFS_ARGS\s*=\s*"([^"]*)"\s*$'))
+    if not base_ubinize:
+        raise ProofError('shared persist include lost its baseline UBINIZE_ARGS')
+    persist_pebs = partitions[index['persist']]['size'] // erase
+    if int(ubinize.get('m', 0)) != page or int(ubinize.get('p', 0)) != erase:
+        raise ProofError('UBINIZE geometry differs from the MTD-visible NAND geometry')
+    if int(ubinize.get('s', 0)) != page:
+        raise ProofError('UBINIZE sub-page size must equal the MTD page size')
+    leb_size = erase - 2 * page
+    if int(mkubifs.get('m', 0)) != page or int(mkubifs.get('e', 0)) != leb_size:
+        raise ProofError('MKUBIFS geometry differs from PEB minus two header pages')
+    bad_block_max = -(-persist_pebs * PERSIST_BEB_PER_1024 // 1024)
+    usable_pebs = persist_pebs - bad_block_max - UBI_LAYOUT_PEBS
+    if usable_pebs < MIN_PERSIST_LEBS:
+        raise ProofError('persist partition has insufficient usable PEBs')
+    if int(mkubifs.get('c', 0)) > persist_pebs:
+        raise ProofError('MKUBIFS maximum LEB count exceeds the persist partition')
+
+    for name, value in (('MTD_SPI_NAND', 'y'), ('MTD_UBI', 'y'),
+                        ('UBIFS_FS', 'y'), ('EROFS_FS', 'y'),
+                        ('MTD_BLOCK_BBT_RO', 'y'), ('MTD_OF_PARTS', 'y')):
+        require_config(kernel_config, name, value)
+    require_config(kernel_config, 'MTD_UBI_BLOCK', None)
+
     return {
-        'status': 'PASS_SOURCE_PRECONDITIONS_NOT_BOOTABLE',
+        'status': 'PASS_SOURCE_CANDIDATE_LAYOUT_NOT_BOOTABLE',
         'dram_start': hex(DRAM_START), 'dram_end_exclusive': hex(DRAM_END),
         'dram_bytes': DRAM_END - DRAM_START,
         'fdt_load_candidate': hex(fdt),
@@ -106,21 +271,36 @@ def inspect_sources(machine: str, linux_dts: str, boot_dts: str,
         'cma_requested_mib': cma,
         'maximum_non_cma_memory_mib_if_reservation_succeeds': 64 - cma,
         'actual_cma_base_verified': False,
-        'production_fit_placements_verified': False,
-        'fit_initramfs_declared': False, 'effective_bootargs_expected': bootargs,
-        'standalone_erofs_external_root_mapping_verified': False,
-        'ubi_volume_name': 'persist', 'ubi_image_geometry_verified_against_hardware': False,
+        'nand': nand,
+        'partitions': partitions,
+        'root': {'device': expected_root, 'partition': 'rootfs',
+                 'fstype': 'erofs', 'read_only': True},
+        'fit': {'partition': 'uboot',
+                'read_offset_bytes': first * erase,
+                'read_window_bytes': count * erase,
+                'prior_observed_fit_bytes': 3733855},
+        'ubi': {'partition': 'persist', 'page_size': page, 'peb_size': erase,
+                'pebs': persist_pebs, 'bad_block_max': bad_block_max,
+                'layout_overhead_pebs': UBI_LAYOUT_PEBS, 'usable_pebs': usable_pebs,
+                'leb_size': leb_size, 'max_leb_count': int(mkubifs.get('c', 0)),
+                'min_required_lebs': MIN_PERSIST_LEBS},
+        'fit_initramfs_declared': False,
+        'effective_bootargs': bootargs,
+        'ubi_volume_name': 'persist',
+        'ubi_image_geometry_verified_against_hardware': False,
         'source_kernel_ubi_block_enabled': False,
         'actual_target_kernel_config_verified': False,
         'physical_nand_id_geometry_ecc_oob_verified': False,
         'bootrom_spl_scan_and_recovery_verified': False,
+        'production_fit_placements_verified': False,
         'rootfs_bootability_verified': False, 'flashable': False,
         'next_proofs': [
             'independent physical SPI-NAND ID/partition/ECC/OOB and safe restore evidence',
             'real target kernel EROFS, MTD/UBI/block and device-node capabilities',
             'matching exact-source FIT and DTB, kernel payload sizes and load/decompression addresses',
             'actual CMA placement and DRAM/SPL/FIT/DTB overlap analysis under 64 MiB',
-            'approved mountable external root medium/bootargs or sized bundled recovery ramdisk',
+            'measured EROFS rootfs and FIT sizes against their partition/read-window budgets',
+            'a booted candidate on hardware with a verified restore path',
         ],
     }
 
@@ -139,13 +319,14 @@ def main() -> int:
                 'meta-carplay/conf/system/include/c2a/machine-boot/fit-erofs-light.conf',
                 'meta-carplay/conf/system/include/c2a/persist/ubifs.conf',
                 'meta-sunxi/recipes-kernel/linux-sunxi/files/v851s_defconfig',
+                'meta-sunxi/recipes-bsp/u-boot/files/v851s3/v851se_yunlian_defconfig',
             )
         ))
     except (OSError, ProofError) as exc:
         parser.exit(1, f'V851SE root-medium preflight failed: {exc}\n')
     args.report.parent.mkdir(parents=True, exist_ok=True)
     args.report.write_text(json.dumps(result, indent=2, sort_keys=True) + '\n')
-    print('V851SE root-medium source assumptions PASS; physical root and flashability NOT VERIFIED')
+    print('V851SE root-medium candidate layout PASS; physical root and flashability NOT VERIFIED')
     return 0
 
 

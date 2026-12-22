@@ -178,6 +178,15 @@ class ContractTests(unittest.TestCase):
         with self.assertRaisesRegex(AssertionError, "unreviewed NAND geometry"):
             contract.check_contract(self.patch, changed)
 
+    def test_unreviewed_read_window_regression(self) -> None:
+        changed = self.defconfig.replace(
+            "CONFIG_SPL_SUNXI_SPI_NAND_BLOCK_COUNT=32",
+            "CONFIG_SPL_SUNXI_SPI_NAND_BLOCK_COUNT=128",
+        )
+        self.assertNotEqual(changed, self.defconfig)
+        with self.assertRaisesRegex(AssertionError, "unreviewed NAND read window"):
+            contract.check_contract(self.patch, changed)
+
     def test_resolved_config_synthetic(self) -> None:
         contract.check_resolved_config(self.defconfig, self.defconfig)
 

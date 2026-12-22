@@ -24,6 +24,7 @@ from __future__ import annotations
 import importlib.util
 import json
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -72,10 +73,13 @@ def _make_matched_synthetic_inputs(
             "    status = \"okay\";"
         ),
     )
-    machine_conf = base.machine_conf.replace(
-        'C2A_APPEND = "quiet"',
-        'C2A_APPEND = "quiet console=ttyGS0,115200"',
-    )
+    # Normalise the real board bootargs to the historical quiet baseline so
+    # each console fixture starts from a known string; the real board policy is
+    # asserted separately by RealPackagedYunlianTests.
+    machine_conf = re.sub(r'(?m)^C2A_APPEND = ".*"$',
+                          'C2A_APPEND = "quiet console=ttyGS0,115200"',
+                          base.machine_conf)
+    assert machine_conf != base.machine_conf
     defconfig = base.defconfig
 
     if board_dts_patch is not None:
@@ -136,8 +140,11 @@ class RealPackagedYunlianTests(unittest.TestCase):
         self.assertEqual(result["driver_provenance"]["recipe_srcrev"], PINNED_SRCREV)
         self.assertEqual(result["driver_provenance"]["provenance"], MOD.PROVENANCE_UNRESOLVED)
 
-        # Console: quiet (no console=), serial0=&uart0 disabled, only &uart2 enabled
-        self.assertEqual(result["console"]["effective_bootargs"], "quiet")
+        # Console: board policy has no console=, serial0=&uart0 disabled and
+        # only &uart2 enabled, so the default 8250 console would be the BT UART.
+        machine = MOD.DEFAULT_MACHINE_CONF.read_text()
+        expected_bootargs = re.search(r'(?m)^C2A_APPEND = "([^"]*)"$', machine).group(1)
+        self.assertEqual(result["console"]["effective_bootargs"], expected_bootargs)
         self.assertEqual(result["console"]["explicit_console_args"], [])
         self.assertEqual(result["console"]["enabled_uarts"], ["uart2"])
         self.assertEqual(result["console"]["serial_aliases"]["serial0"]["label"], "uart0")

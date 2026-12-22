@@ -193,22 +193,27 @@ class StartupColdReconnectContract(unittest.TestCase):
         self.assertIn("start-stop-daemon --start --quiet", self.catplay_sh)
         self.assertIn("exit 0", self.catplay_sh.split("esac", 1)[1])
 
-    def test_first_offline_failure_reproduces_hostapd_country_preflight(self):
-        # Deterministic first reproducible offline failure (not a DHCP code
-        # defect): rendering the real HOSTAPD_ULTRA source template and
-        # running the repository preflight CLI exits 1 because the template
-        # has no explicit two-letter regulatory country_code. P2P_ULTRA
-        # hardcodes country=CN; offline work must not invent a country.
-        body = self.hostapd_templates.split("pub const HOSTAPD_ULTRA:", 1)[1].split(
+    def test_hostapd_country_preflight_passes_with_operator_au(self):
+        # COO/operator country gate cleared (#991 comment 5120, 2026-12-22): AU.
+        # PR #878 (rev4, c46992f, merged) makes the regulatory country a single
+        # configurable default applied to both AP and P2P templates. Assert the
+        # real templates declare AU and the offline preflight passes for a
+        # rendered HOSTAPD_ULTRA config. No RF, no hardware, no country guess.
+        ap_body = self.hostapd_templates.split("pub const HOSTAPD_ULTRA:", 1)[1].split(
             "pub const HOSTAPD_IMX:", 1
         )[0]
-        lines = re.findall(r'^\s*"([^"\\]*)",?\s*$', body, re.MULTILINE)
-        self.assertIn("channel=48", lines)
-        self.assertNotIn("country_code=AU", lines)
+        ap_lines = re.findall(r'^\s*"([^"\\]*)",?\s*$', ap_body, re.MULTILINE)
+        self.assertIn("country_code=AU", ap_lines)
+        self.assertIn("channel=48", ap_lines)
+        p2p_body = self.hostapd_templates.split("pub const P2P_ULTRA:", 1)[1].split(
+            "pub const P2P_RTL8733BS:", 1
+        )[0]
+        p2p_lines = re.findall(r'^\s*"([^"\\]*)",?\s*$', p2p_body, re.MULTILINE)
+        self.assertIn("country=AU", p2p_lines)
         rendered = "\n".join(
             "ssid=CarPlay-Test" if line.startswith("ssid=") else
             "wpa_passphrase=private-pair-key" if line.startswith("wpa_passphrase=") else line
-            for line in lines
+            for line in ap_lines
         ) + "\n"
         with tempfile.TemporaryDirectory() as temp:
             config = Path(temp) / "hostapd.conf"
@@ -224,13 +229,8 @@ class StartupColdReconnectContract(unittest.TestCase):
                 capture_output=True,
                 text=True,
             )
-            self.assertEqual(proc.returncode, 1)
-            self.assertIn(
-                "V851SE hostapd config preflight FAILED: "
-                "hostapd missing explicit two-letter regulatory country_code",
-                proc.stderr,
-            )
-            self.assertFalse(report.exists())
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            self.assertTrue(report.exists())
 
 
 if __name__ == "__main__":

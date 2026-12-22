@@ -1,7 +1,6 @@
 # V851SE cold-start and saved-phone reconnect — offline preparation (#991 / #992)
 
-**Status: provisional offline evidence at `27b786e53d21d9b3e43638384393e9a8da82b022`
-(2026-12-20; rebased from rev 1 at `10a2ddba120a8a15b90d3c31730832d01d1da3fa`).** Between
+**Status: provisional offline evidence rebased onto `port/v851se-i2c` head containing PR #878 (`c46992f8cd8fd1e35fe2c7236ab11b5eeffe864f`, AU country gate, 2026-12-22; original base `27b786e53d21d9b3e43638384393e9a8da82b022`).** Between
 those bases only unrelated `stock-encoder-bench` and `V851SE-BT-UART-NAND-PARITY` files
 changed; every cited runtime/service path below is unchanged. This change adds and runs
 offline documentation/static checks only; it does not edit product runtime code. No radio,
@@ -75,27 +74,20 @@ if the #991 firmware/runtime pins or `catplay-firmware` HEAD move.
   therefore cannot claim success until #991 supplies that evidence; this is intended
   fail-closed behavior, not a #992 DHCP defect.
 
-## First reproducible offline failure (deterministic, no hardware)
+## Regulatory country gate (cleared offline; operator decision recorded)
 
-Rendering the current AIC AP template `HOSTAPD_ULTRA` (`hostapd_templates.rs:9-32`) with test
-SSID/passphrase values and running `tools/v851se-wireless/check_hostapd_policy.py` produces:
+Operator decision (#991 comment 5120, 2026-12-22): **AU**. PR #878 (rev4 @
+`c46992f8cd8fd1e35fe2c7236ab11b5eeffe864f`, merged, review 1417 approved) sets
+`DEFAULT_REGULATORY_COUNTRY = "AU"` and applies the same configurable value to both
+`HOSTAPD_ULTRA` (`country_code=AU`) and `P2P_ULTRA` (`country=AU`).
 
-```text
-V851SE hostapd config preflight FAILED: hostapd missing explicit two-letter regulatory country_code
-(exit status 1)
-```
-
-This exact CLI failure is asserted by the new
-`test_first_offline_failure_reproduces_hostapd_country_preflight` in
-`test_startup_cold_reconnect.py` using a temporary rendered config and report path (no
-credentials/SSID in output).
-
-The AP template has no `country_code`, while `P2P_ULTRA` hardcodes `country=CN`
-(`hostapd_templates.rs:115`). `check_hostapd_policy.py` requires an explicit matching AP/P2P
-country choice, so choosing a regulatory country is an operator/regulatory decision that
-offline work must not invent. A reviewed template change (explicit AP country plus matching
-P2P) and preflight re-run are needed before real association can be claimed. This is a policy
-gate, not evidence of a DHCP code defect.
+Deterministic offline confirmation (no RF/hardware): rendering the real `HOSTAPD_ULTRA`
+template with test SSID/passphrase values and running
+`tools/v851se-wireless/check_hostapd_policy.py` exits 0 and writes the report. This is
+asserted by `test_hostapd_country_preflight_passes_with_operator_au` in
+`test_startup_cold_reconnect.py` (temporary rendered config/report; no credentials/SSID in
+output). It confirms the template/preflight contract only — not regulatory compliance,
+not real RF permission, and not on-device association.
 
 ## Offline checks run at `27b786e` (no product/hardware)
 
@@ -124,15 +116,15 @@ The new `test_startup_cold_reconnect.py` checks packaged BusyBox/SysV definition
 radio services, catplay config-before-start ordering, the shared persist/radio path for cold
 setup and saved-phone restart, the remembered-pairing flash+bind gate, bounded DHCP retry/
 liveness and ephemeral lease path, recovery admission/one-attempt gating, the exact
-post-start-watchdog scope (hostapd/wpa_supplicant only, no udhcpd) and the reproduced
-`check_hostapd_policy.py` CLI failure. These are source contracts plus one CLI fixture, not
-target runtime proof.
+post-start-watchdog scope (hostapd/wpa_supplicant only, no udhcpd) and the AU
+AP/P2P `check_hostapd_policy.py` preflight passing on a rendered HOSTAPD_ULTRA config. These
+are source contracts plus one CLI fixture, not target runtime proof.
 
 ## Coverage and remaining uncertainty per path
 
 | Path | Verified offline at `27b786e` | Remaining uncertainty / next proof |
 |---|---|---|
-| First cold setup | Packaged BusyBox/SysV init + manually disabled radio services; one persist+radio path; AP IPv4/IPv6/link-up before DHCP; bounded udhcpd launch/liveness/fail-closed; policy CLI failure reproduced deterministically; Rust `udhcpd` 8/8, `boot_radio` 7/7, Python `test_startup_cold_reconnect` 7/7 + `test_radio_startup` 6/6. | Hostapd regulatory-country policy preflight fails; `catplay.sh` masks CatPlay start failure; no real SDIO/WLAN association, DHCP lease, CatPlay service start or phone setup proof. |
+| First cold setup | Packaged BusyBox/SysV init + manually disabled radio services; one persist+radio path; AP IPv4/IPv6/link-up before DHCP; bounded udhcpd launch/liveness/fail-closed; operator AU country gate cleared (#878) and AP/P2P preflight passes offline; Rust `udhcpd` 8/8, `boot_radio` 7/7, Python `test_startup_cold_reconnect` 7/7 + `test_radio_startup` 6/6. | `catplay.sh` masks CatPlay start failure; no real SDIO/WLAN association, DHCP lease, CatPlay service start or phone setup proof; no regulatory-compliance/RF claim. |
 | Saved-phone cold restart | `/persist/config.txt` load before radio start; remembered pairing requires verified flash backing + verified BlueZ bind; tmpfs overlay makes `/var/lib` leases ephemeral. | No real hardware proof of flash backing classification, BlueZ remembered-pairing reconnect, saved-network WPA association, DHCP renewal/lease, or cold reboot persistence. |
 | Delayed addressing / association without lease | Strict AP address/link setup before DHCP; 3 attempts, 250 ms settle, per-config liveness probe, 500 ms between-attempt delay, exhaustion -> hostapd off; fixtures cover exec-fail-then-ok and exit-0-then-die. | BusyBox `ps` argv rendering on target; udhcpd dying after the 250 ms settle; udhcpd death after hostapd start is not covered by the hostapd/wpa_supplicant-only 10 s watchdog; real association/DHCP lease unproven. |
 | Recovery after failed attempt | Bounded retries inside one radio start; hostapd gated on `radio_started`; recovery only via admission gate at most once per boot; Yunlian admission remains fail-closed. | No whole-radio restart; no physical dhcpd/hostapd failure simulation; recovery gadget denied on Yunlian by design until #991 evidence; no target recovery/restore proof. |
@@ -148,12 +140,13 @@ Physical acceptance (#991) and #332/#333 remain open.
 
 ## Remaining blockers and recheck trigger
 
-1. Operator/regulatory decision for an explicit AP/P2P regulatory country, then a reviewed
-   template change and `check_hostapd_policy.py` re-run. Offline work must not pick a country.
+1. ~~Operator/regulatory decision for an explicit AP/P2P regulatory country~~ — **cleared**
+   (AU, #991 5120; PR #878 c46992f merged). Artifact manifest must still record the configured
+   country+source when the candidate artifact is produced (follow-up, not in #992).
 2. #991 verified Yunlian board/UDC/MFi/recovery/persist evidence to clear the admission gate.
 3. Real hardware/radio/iPhone acceptance: WPA association, DHCP lease, saved-phone reconnect,
    udhcpd survival after the settle window, and CatPlay service-start failure propagation
    (requires a reviewed product change for `catplay.sh` masking and optionally the post-start
    watchdog coverage gap).
-4. Recheck this offline prep if #991 pins or `catplay-firmware` HEAD move beyond `27b786e`;
-   current evidence is provisional to this HEAD.
+4. Recheck this offline prep if #991 pins or `catplay-firmware` HEAD move beyond the current
+   reviewed base; current evidence is provisional to this HEAD.

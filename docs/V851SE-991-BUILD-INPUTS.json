@@ -243,7 +243,7 @@
     ],
     "working_tree_matches_effective_input": true
   },
-  "generated_utc": "2026-12-22T10:54:30.671502+00:00",
+  "generated_utc": "2026-12-22T11:00:46.473844+00:00",
   "inputs": [
     {
       "bytes": 964,
@@ -362,10 +362,10 @@
     "built_artifact_country": {
       "HOSTAPD_IMX": "US",
       "HOSTAPD_RTL8733BS": "US",
-      "HOSTAPD_ULTRA": "US",
+      "HOSTAPD_ULTRA": "unset (no country directive; hostapd default)",
       "P2P_ULTRA": "CN"
     },
-    "built_artifact_country_source": "same file at effective input commit 0260330 (country_code=US lines 56 and 94, country=CN line 115)",
+    "built_artifact_country_source": "same file at effective input commit 0260330: HOSTAPD_ULTRA has no country directive, HOSTAPD_IMX country_code=US line 56, HOSTAPD_RTL8733BS country_code=US line 94, P2P_ULTRA country=CN line 115",
     "configured_country": "AU",
     "configured_country_note": "operator-recorded deployment default; HOSTAPD_ULTRA and P2P_ULTRA both use it on the AU-gate branch",
     "configured_country_source": "meta-carlinkit/recipes-bsp/carlinkit-otalib/src/boot/hostapd/hostapd_templates.rs:DEFAULT_REGULATORY_COUNTRY (PR #878, commit c46992f)",

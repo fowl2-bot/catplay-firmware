@@ -164,8 +164,9 @@ Symlinks (16) point at the versioned files above, including
   -> `DEFAULT_REGULATORY_COUNTRY` (PR #878, commit `c46992f`), used for both
   `HOSTAPD_ULTRA` and `P2P_ULTRA`.
 - **These artifacts were built before that gate.** At their effective input commit
-  `0260330` the same file still has `country_code=US` (ULTRA and IMX/RTK) and
-  `country=CN` (P2P). The manifest therefore records both values and
+  `0260330` the same file has no country directive for `HOSTAPD_ULTRA` (hostapd
+  default), `country_code=US` for `HOSTAPD_IMX` and `HOSTAPD_RTL8733BS`, and
+  `country=CN` for `P2P_ULTRA`. The manifest therefore records both values and
   `match: false`: the produced binaries must not be labelled AU. Rebuilding from an
   AU-gated input set is required before claiming AU regulatory configuration.
   No RF, legality or compliance claim is made.

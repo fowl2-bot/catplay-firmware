@@ -1,4 +1,5 @@
 """#991 reproducibility records: hermetic shallow reuse, no private mirror or hardware."""
+import hashlib
 import importlib.util
 import json
 import os
@@ -78,13 +79,15 @@ class BuildInputManifestTests(unittest.TestCase):
     def setUpClass(cls):
         cls.data = json.loads(MANIFEST.read_text())
 
-    def test_every_recorded_input_has_exact_hash_and_size(self):
+    def test_every_recorded_input_matches_committed_file(self):
         inputs = self.data["inputs"]
         self.assertEqual(len(inputs), 10)
         for item in inputs:
-            self.assertRegex(item["sha256"], r"^[0-9a-f]{64}$")
-            self.assertGreater(item["bytes"], 0)
-            self.assertTrue(item["path"])
+            committed = ROOT / item["path"]
+            self.assertTrue(committed.is_file(), item["path"])
+            self.assertEqual(committed.stat().st_size, item["bytes"], item["path"])
+            self.assertEqual(hashlib.sha256(committed.read_bytes()).hexdigest(),
+                             item["sha256"], item["path"])
 
     def test_regulatory_country_and_source_are_recorded(self):
         regulatory = self.data["regulatory"]

@@ -44,6 +44,12 @@ def number(values: dict[str, str], name: str) -> int:
     return int(values[f"CONFIG_{name}"], 0)
 
 
+def dts_node(source: str, name: str) -> str:
+    match = re.search(rf'&{re.escape(name)}\s*\{{(.*?)\n\}};', source, re.S)
+    require(match is not None, f"Linux DT node &{name} missing")
+    return match.group(1)
+
+
 def check() -> None:
     machine = MACHINE.read_text()
     values = config(UBOOT)
@@ -130,9 +136,17 @@ def check() -> None:
             "V851SE persistence must select UBI for image validation")
     require('INITRAMFS_IMAGE = ""' in (ROOT / 'meta-carplay/conf/system/include/c2a/machine-boot/fit-erofs-light.conf').read_text(),
             "V851SE light FIT policy must not package a ramdisk")
-    require('C2A_APPEND = "root=/dev/mtdblock_bbt_ro2 rootfstype=erofs ro"' in machine.splitlines() and
+    require('C2A_APPEND = "console=ttyS0,115200 root=/dev/mtdblock_bbt_ro2 rootfstype=erofs ro"' in machine.splitlines() and
             'C2A_BOOTARGS = "${C2A_APPEND}"' in machine.splitlines(),
             "Yunlian must name the defined EROFS rootfs partition explicitly")
+    uart0 = dts_node(linux_dts, 'uart0')
+    require('status = "okay";' in uart0 and 'pinctrl-0 = <&uart0_ph9_pins>;' in uart0,
+            "UART0 console (serial0/ttyS0) must be enabled on PH9/PH10")
+    uart2 = dts_node(linux_dts, 'uart2')
+    require('status = "okay";' in uart2,
+            "BT UART2 must stay enabled (serdev owns it, not the console)")
+    require(re.search(r'&uart2\s*\{.*?compatible = "aic,aic-bt";', linux_dts, re.S) is not None,
+            "UART2 must remain the AIC Bluetooth serdev UART")
     require('MKUBIFS_ARGS = "-m 4096 -e 253952 -c 128 -x zlib"' in machine.splitlines() and
             'UBINIZE_ARGS = "-m 4096 -p 262144 -s 4096"' in machine.splitlines(),
             "Persist UBI geometry must match the 256 KiB MTD erase geometry")

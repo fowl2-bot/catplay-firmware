@@ -121,8 +121,17 @@ def check() -> None:
     require('status = "okay"' in spi, 'SPI0 NAND controller disabled')
     require('compatible = "spi-nand"' in dts and 'flash@0' in dts,
             'SPI0 NAND child missing')
-    require('partition@' not in dts and 'fixed-partitions' not in dts,
-            'Do not import a guessed physical NAND/UBI partition map')
+    # The candidate partition map is CatPlay's own build-only layout
+    # (docs/V851SE-BOOT-LAYOUT.md), not an imported stock/reference map. Keep it
+    # exact here; physical NAND identity and bootability remain unproven.
+    for label, offset, size in (("boot0", 0x00000000, 0x00100000),
+                                ("uboot", 0x00100000, 0x00800000),
+                                ("rootfs", 0x00900000, 0x01000000),
+                                ("persist", 0x01900000, 0x02000000)):
+        require(f'label = "{label}";' in dts,
+                f'Candidate NAND partition missing: {label}')
+        require(f'reg = <0x{offset:08x} 0x{size:08x}>;' in dts,
+                f'Candidate NAND partition drifted: {label}')
     require('status = "disabled"' in node_header(dts, 'spif'),
             'SPIF conflicts with stock-enabled SPI0')
     require('status = "okay"' in node_header(dts, 'mmc1'), 'SDIO1 disabled')

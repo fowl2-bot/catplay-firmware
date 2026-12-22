@@ -192,7 +192,7 @@ def inspect_recovery_contract(sources: dict[str, str]) -> dict[str, object]:
     # Candidate root policy: the EROFS system is the read-only NAND rootfs
     # partition (see .ci/v851se-root-medium-proof.py); still not boot-verified.
     _require_regex(machine_conf,
-                   r'^C2A_APPEND\s*=\s*"root=/dev/mtdblock_bbt_ro2 rootfstype=erofs ro"\s*$',
+                   r'^C2A_APPEND\s*=\s*"console=ttyS0,115200 root=/dev/mtdblock_bbt_ro2 rootfstype=erofs ro"\s*$',
                    "v851se-yunlian.conf")
     if re.search(r"(?m)^\s*(?:require|include)\s+.*flash-(?:nand|nor)\.conf\s*$", machine_conf):
         raise RecoveryContractError("v851se-yunlian.conf imported reference flash partition config")

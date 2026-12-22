@@ -14,7 +14,7 @@ LIGHT = ROOT / 'meta-carplay/conf/system/include/c2a/machine-boot/fit-erofs-ligh
 PARENT = ROOT / 'meta-carplay/conf/system/include/c2a/machine-boot/fit-erofs.conf'
 DTS = ROOT / 'meta-sunxi/recipes-kernel/v851s3-dtb/files/v851se-yunlian.dts'
 
-EXPECTED_BOOTARGS = 'root=/dev/mtdblock_bbt_ro2 rootfstype=erofs ro'
+EXPECTED_BOOTARGS = 'console=ttyS0,115200 root=/dev/mtdblock_bbt_ro2 rootfstype=erofs ro'
 
 
 def assign(content: str, key: str) -> str:
@@ -41,6 +41,11 @@ class YunlianRootPolicy(unittest.TestCase):
         bootargs = assign(source, 'C2A_APPEND')
         self.assertEqual(bootargs, EXPECTED_BOOTARGS)
         self.assertEqual(assign(source, 'C2A_BOOTARGS'), '${C2A_APPEND}')
+        self.assertIn('console=ttyS0,115200', bootargs)
+        uart0 = re.search(r'&uart0\s*\{([^}]*)\}', dts)
+        self.assertIsNotNone(uart0)
+        self.assertIn('status = "okay";', uart0.group(1))
+        self.assertIn('pinctrl-0 = <&uart0_ph9_pins>;', uart0.group(1))
         labels = partition_labels(dts)
         self.assertEqual(labels, ['boot0', 'uboot', 'rootfs', 'persist'])
         root_device = re.search(r'\broot=(\S+)', bootargs)

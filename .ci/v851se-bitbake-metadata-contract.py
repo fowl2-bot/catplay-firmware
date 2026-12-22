@@ -24,7 +24,7 @@ VARS = ('C2A_APPEND', 'C2A_BOOTARGS', 'INITRAMFS_IMAGE', 'MACHINE',
         'UBI_VOLNAME', 'IMAGE_FSTYPES', 'C2A_SYSTEM_IMAGE',
         'C2A_WIC_INITRAMFS_EXT', 'C2A_BUNDLE_ARTIFACTS',
         'C2A_USE_FITIMAGE', 'C2A_FLASH_PARTITIONS', 'C2A_OTA_PARTITIONS')
-EXPECTED_BOOTARGS = 'root=/dev/mtdblock_bbt_ro2 rootfstype=erofs ro'
+EXPECTED_BOOTARGS = 'console=ttyS0,115200 root=/dev/mtdblock_bbt_ro2 rootfstype=erofs ro'
 ASSIGNMENT = re.compile(r'^([A-Za-z][A-Za-z0-9_:/+.-]*)=(.*)$')
 
 

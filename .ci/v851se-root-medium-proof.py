@@ -66,6 +66,15 @@ def without_dts_comments(text: str) -> str:
     return re.sub(r'/\*.*?\*/|//[^\n]*', '', text, flags=re.S)
 
 
+def dts_node(text: str, name: str) -> str:
+    """Body of one board-DT override; nested children end indented, not at column 0."""
+    match = re.search(rf'&{re.escape(name)}\s*\{{(.*?)\n\}};',
+                      without_dts_comments(text), re.S)
+    if match is None:
+        raise ProofError(f'board DT node &{name} missing')
+    return match.group(1)
+
+
 def uboot_values(text: str) -> dict[str, str]:
     result: dict[str, str] = {}
     for line in text.splitlines():
@@ -219,6 +228,18 @@ def inspect_sources(machine: str, linux_dts: str, boot_dts: str,
         raise ProofError(f'bootargs must name one {expected_root} erofs root')
     if 'ro' not in tokens or 'rw' in tokens or any(token.startswith(('ubi', 'initrd')) for token in tokens):
         raise ProofError('bootargs must be a read-only non-initrd, non-UBI root policy')
+    consoles = [token for token in tokens if token.startswith('console=')]
+    if consoles != ['console=ttyS0,115200']:
+        raise ProofError('bootargs must name exactly the UART0 ttyS0 console')
+    uart_overrides = sorted(re.findall(r'&(uart\d+)\s*\{', without_dts_comments(linux_dts)))
+    if uart_overrides != ['uart0', 'uart2']:
+        raise ProofError('board DT must override exactly UART0 (console) and UART2 (BT)')
+    uart0 = dts_node(linux_dts, 'uart0')
+    if 'status = "okay";' not in uart0 or 'pinctrl-0 = <&uart0_ph9_pins>;' not in uart0:
+        raise ProofError('UART0 console must be enabled on the PH9/PH10 pins')
+    uart2 = dts_node(linux_dts, 'uart2')
+    if 'status = "okay";' not in uart2 or 'compatible = "aic,aic-bt";' not in uart2:
+        raise ProofError('UART2 must stay the enabled Bluetooth serdev UART')
     if source_value(light_fit, 'INITRAMFS_IMAGE', r'^INITRAMFS_IMAGE\s*=\s*"([^"]*)"\s*$'):
         raise ProofError('FIT now includes a ramdisk; the block root policy contradicts it')
     machine_live = re.sub(r'(?m)^[ \t]*#.*$', '', machine)
@@ -292,6 +313,9 @@ def inspect_sources(machine: str, linux_dts: str, boot_dts: str,
                 'min_required_lebs': MIN_PERSIST_LEBS},
         'fit_initramfs_declared': False,
         'effective_bootargs': bootargs,
+        'console': {'device': 'ttyS0', 'uart': 'uart0', 'pins': 'PH9/PH10',
+                    'bt_uart': 'uart2', 'bt_uart_is_console': False,
+                    'usb_gadget_console_proven': False},
         'ubi_volume_name': volume_name,
         'ubi_image_geometry_verified_against_hardware': False,
         'source_kernel_ubi_block_enabled': False,

@@ -129,7 +129,7 @@ class NandParityFixtureTests(unittest.TestCase):
         self.assertIsNone(parity["controller_explicit_baud"]["packaged"])
         self.assertEqual(parity["controller_explicit_baud"]["nand"], 115200)
         self.assertFalse(parity["console_args"]["match"])
-        self.assertEqual(parity["console_args"]["packaged"], [])
+        self.assertEqual(parity["console_args"]["packaged"], ["ttyS0,115200"])
         self.assertEqual(parity["console_args"]["nand"], ["ttyGS0,115200"])
 
         codes = _finding_codes(result)

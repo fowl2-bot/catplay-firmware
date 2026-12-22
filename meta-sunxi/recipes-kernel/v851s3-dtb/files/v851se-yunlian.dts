@@ -27,8 +27,8 @@
     };
 
     /* Boot policy comes only from the machine's C2A_BOOTARGS
-     * (root=/dev/mtdblock_bbt_ro2 rootfstype=erofs ro); the partition it
-     * names is defined below in the SPI-NAND node. */
+     * (console=ttyS0,115200 root=/dev/mtdblock_bbt_ro2 rootfstype=erofs ro);
+     * the partition it names is defined below in the SPI-NAND node. */
 #ifdef C2A_BOOTARGS
     chosen {
         bootargs = C2A_BOOTARGS;
@@ -146,6 +146,18 @@
      * Stock FDT has an "allwinner,fm11" device at 0x57.
      * Driver/function not yet confirmed: do not invent a compatible node.
      */
+};
+
+/*
+ * Debug console UART0 on PH9/PH10 (pinmux 5), the same pins the Yunlian
+ * U-Boot board DT already uses. serial0 aliases it, so it is ttyS0 and the
+ * BT UART2 below cannot become the default 8250 console. The machine
+ * bootargs pass console=ttyS0,115200 explicitly.
+ */
+&uart0 {
+    status = "okay";
+    pinctrl-names = "default";
+    pinctrl-0 = <&uart0_ph9_pins>;
 };
 
 &uart2 {

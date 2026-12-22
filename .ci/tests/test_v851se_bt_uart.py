@@ -53,6 +53,14 @@ def _finding_codes(result: dict) -> set[str]:
     return {f["code"] for f in result["findings"]}
 
 
+def _uart0_disabled(source: str) -> str:
+    """Disable the real board's UART0 for fixtures that need the old state."""
+    patched, count = re.subn(r'&uart0\s*\{[^}]*\};',
+                            '&uart0 {\n    status = "disabled";\n};', source, count=1)
+    assert count == 1
+    return patched
+
+
 def _make_matched_synthetic_inputs(
     *,
     board_dts_patch=None,
@@ -140,24 +148,25 @@ class RealPackagedYunlianTests(unittest.TestCase):
         self.assertEqual(result["driver_provenance"]["recipe_srcrev"], PINNED_SRCREV)
         self.assertEqual(result["driver_provenance"]["provenance"], MOD.PROVENANCE_UNRESOLVED)
 
-        # Console: board policy has no console=, serial0=&uart0 disabled and
-        # only &uart2 enabled, so the default 8250 console would be the BT UART.
+        # Console: the board enables UART0 (serial0) on PH9/PH10 and passes
+        # console=ttyS0, so BT UART2 shifts to ttyS1 and no console collision remains.
         machine = MOD.DEFAULT_MACHINE_CONF.read_text()
         expected_bootargs = re.search(r'(?m)^C2A_APPEND = "([^"]*)"$', machine).group(1)
         self.assertEqual(result["console"]["effective_bootargs"], expected_bootargs)
-        self.assertEqual(result["console"]["explicit_console_args"], [])
-        self.assertEqual(result["console"]["enabled_uarts"], ["uart2"])
+        self.assertEqual(result["console"]["explicit_console_args"], ["ttyS0,115200"])
+        self.assertEqual(result["console"]["enabled_uarts"], ["uart0", "uart2"])
         self.assertEqual(result["console"]["serial_aliases"]["serial0"]["label"], "uart0")
-        self.assertFalse(result["console"]["serial_aliases"]["serial0"]["enabled"])
-        self.assertEqual(result["console"]["source_model_bt_tty_candidate"], "ttyS0")
-        self.assertEqual(result["console"]["console_mode"], "default_8250_only_bt_uart")
+        self.assertTrue(result["console"]["serial_aliases"]["serial0"]["enabled"])
+        self.assertEqual(result["console"]["source_model_uart_ttys"]["uart0"], "ttyS0")
+        self.assertEqual(result["console"]["source_model_bt_tty_candidate"], "ttyS1")
+        self.assertEqual(result["console"]["console_mode"], "explicit_non_bt")
 
-        # Expected source-level findings
+        # Expected source-level findings (the console collision is fixed)
         self.assertIn("CONTROLLER_BAUD_MISSING_ON_SDIO_HOST", codes)
         self.assertIn("CONTROLLER_BAUD_UNRESOLVED", codes)
         self.assertIn("CONTROLLER_FLOWCTRL_MISSING_ON_SDIO_HOST", codes)
         self.assertIn("DRIVER_PROVENANCE_UNRESOLVED", codes)
-        self.assertIn("CONSOLE_DEFAULT_BT_UART_CONFLICT_RISK", codes)
+        self.assertNotIn("CONSOLE_DEFAULT_BT_UART_CONFLICT_RISK", codes)
 
     def test_real_packaged_yunlian_with_audit_fallback_hint_detects_baud_mismatch(self):
         # Supplying the audit-copy 1500000 fallback hint exposes the 115200 vs 1500000
@@ -179,7 +188,7 @@ class RealPackagedYunlianTests(unittest.TestCase):
         self.assertIn("BAUD_MISMATCH", codes)
         self.assertIn("CONTROLLER_BAUD_MISSING_ON_SDIO_HOST", codes)
         self.assertIn("DRIVER_PROVENANCE_UNVERIFIED_AUDIT_HINT", codes)
-        self.assertIn("CONSOLE_DEFAULT_BT_UART_CONFLICT_RISK", codes)
+        self.assertNotIn("CONSOLE_DEFAULT_BT_UART_CONFLICT_RISK", codes)
 
 
 class PassingMatchedSyntheticTests(unittest.TestCase):
@@ -419,6 +428,7 @@ class ConsoleAndAliasTests(unittest.TestCase):
 
     def test_default_console_quiet_with_only_bt_uart_enabled_flags_conflict_risk(self):
         inputs = _make_matched_synthetic_inputs(
+            board_dts_patch=_uart0_disabled,
             machine_conf_patch=lambda s: s.replace(
                 'C2A_APPEND = "quiet console=ttyGS0,115200"', 'C2A_APPEND = "quiet"'
             )
@@ -445,6 +455,7 @@ class ConsoleAndAliasTests(unittest.TestCase):
         # serial0 = &uart0 is disabled, so the only enabled 8250 UART (&uart2)
         # takes line 0 (ttyS0) in the source model.
         inputs = _make_matched_synthetic_inputs(
+            board_dts_patch=_uart0_disabled,
             machine_conf_patch=lambda s: s.replace(
                 'C2A_APPEND = "quiet console=ttyGS0,115200"',
                 'C2A_APPEND = "quiet console=ttyS0,115200"',
@@ -458,7 +469,6 @@ class ConsoleAndAliasTests(unittest.TestCase):
     def test_explicit_ttys0_passes_when_serial0_uart0_is_enabled(self):
         # When &uart0 (serial0) is enabled, uart0 takes ttyS0 and BT &uart2 shifts to ttyS1.
         inputs = _make_matched_synthetic_inputs(
-            board_dts_patch=lambda s: s + '\n&uart0 {\n    status = "okay";\n};\n',
             machine_conf_patch=lambda s: s.replace(
                 'C2A_APPEND = "quiet console=ttyGS0,115200"',
                 'C2A_APPEND = "quiet console=ttyS0,115200"',
@@ -472,7 +482,7 @@ class ConsoleAndAliasTests(unittest.TestCase):
 
     def test_stdout_path_pointing_to_disabled_serial0_fails(self):
         inputs = _make_matched_synthetic_inputs(
-            board_dts_patch=lambda s: s.replace(
+            board_dts_patch=lambda s: _uart0_disabled(s).replace(
                 "bootargs = C2A_BOOTARGS;",
                 'bootargs = C2A_BOOTARGS;\n        stdout-path = "serial0:115200n8";',
             ),
@@ -489,8 +499,7 @@ class ConsoleAndAliasTests(unittest.TestCase):
             board_dts_patch=lambda s: s.replace(
                 "bootargs = C2A_BOOTARGS;",
                 'bootargs = C2A_BOOTARGS;\n        stdout-path = "serial0:115200n8";',
-            )
-            + '\n&uart0 {\n    status = "okay";\n};\n',
+            ),
             machine_conf_patch=lambda s: s.replace(
                 'C2A_APPEND = "quiet console=ttyGS0,115200"', 'C2A_APPEND = "quiet"'
             ),
@@ -524,9 +533,9 @@ class ConsoleAndAliasTests(unittest.TestCase):
 
     def test_stdout_path_to_disabled_uart_conflicts_even_with_explicit_non_bt_console(self):
         # stdout-path is evaluated independently of console= for the
-        # disabled-UART branch as well (serial0=&uart0 remains disabled).
+        # disabled-UART branch as well (uart0 explicitly disabled here).
         inputs = _make_matched_synthetic_inputs(
-            board_dts_patch=lambda s: s.replace(
+            board_dts_patch=lambda s: _uart0_disabled(s).replace(
                 "bootargs = C2A_BOOTARGS;",
                 'bootargs = C2A_BOOTARGS;\n        stdout-path = "serial0:115200n8";',
             )
@@ -738,7 +747,7 @@ class CliContractTests(unittest.TestCase):
         codes = _finding_codes(payload)
         self.assertIn("CONTROLLER_BAUD_MISSING_ON_SDIO_HOST", codes)
         self.assertIn("DRIVER_PROVENANCE_UNRESOLVED", codes)
-        self.assertIn("CONSOLE_DEFAULT_BT_UART_CONFLICT_RISK", codes)
+        self.assertNotIn("CONSOLE_DEFAULT_BT_UART_CONFLICT_RISK", codes)
 
         proc_text = subprocess.run(
             [sys.executable, str(CHECKER_PATH)],

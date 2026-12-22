@@ -59,6 +59,10 @@ class RootMediumProofTests(unittest.TestCase):
         self.assertEqual(output['ubi_volume_name'], 'persist')
         self.assertGreaterEqual(output['ubi']['usable_pebs'], output['ubi']['min_required_lebs'])
         self.assertFalse(output['actual_cma_base_verified'])
+        self.assertEqual(output['console']['device'], 'ttyS0')
+        self.assertEqual(output['console']['uart'], 'uart0')
+        self.assertFalse(output['console']['bt_uart_is_console'])
+        self.assertFalse(output['console']['usb_gadget_console_proven'])
         self.assertFalse(output['rootfs_bootability_verified'])
         self.assertFalse(output['ubi_image_geometry_verified_against_hardware'])
         self.assertFalse(output['flashable'])
@@ -83,6 +87,18 @@ class RootMediumProofTests(unittest.TestCase):
                       '\nUBINIZE_ARGS:append = " -p 131072"\n'):
             with self.subTest(extra=extra):
                 self.assertRejected(self.append(0, extra))
+
+    def test_console_policy_must_stay_uart0_and_bt_uart2(self):
+        for index, before, after in (
+            (0, 'console=ttyS0,115200 ', ''),
+            (0, 'console=ttyS0,115200 ', 'console=ttyS1,115200 '),
+            (0, 'console=ttyS0,115200 ', 'console=ttyGS0,115200 '),
+            (1, '&uart0 {\n    status = "okay";', '&uart0 {\n    status = "disabled";'),
+            (1, 'pinctrl-0 = <&uart0_ph9_pins>;', 'pinctrl-0 = <&uart1_pa_pins>;'),
+            (1, 'compatible = "aic,aic-bt";', 'compatible = "example,not-bt";'),
+        ):
+            with self.subTest(index=index, before=before):
+                self.assertRejected(self.mutate(index, before, after))
 
     def test_partition_table_changes_are_rejected(self):
         for index, before, after in (

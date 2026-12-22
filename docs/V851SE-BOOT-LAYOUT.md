@@ -38,9 +38,12 @@ V851S3 offsets (`v851s3-aic8800d80` uses boot0/kernel/rootfs/persist at
 2. The SPL's raw SPI-NAND reader reads the FIT from MTD1 and boots it directly
    (`CONFIG_SPL_OS_BOOT`); U-Boot proper is not required in the OS path.
 3. The FIT contains kernel + DTB only (`fit-erofs-light`: `INITRAMFS_IMAGE = ""`).
-4. `C2A_APPEND = "root=/dev/mtdblock_bbt_ro2 rootfstype=erofs ro"` mounts MTD2
-   through the read-only bad-block-aware block device, then
-   `c2a-overlay-init` pivots to a tmpfs overlay.
+4. `C2A_APPEND = "console=ttyS0,115200 root=/dev/mtdblock_bbt_ro2
+   rootfstype=erofs ro"`: `console=ttyS0` is UART0 (the `serial0` alias on
+   PH9/PH10, enabled in the kernel DTS exactly as the Yunlian U-Boot board DT
+   uses it), so 8250 console output cannot attach to the Bluetooth UART2
+   (`ttyS1`). The kernel mounts MTD2 through the read-only bad-block-aware
+   block device, then `c2a-overlay-init` pivots to a tmpfs overlay.
 5. `carlinkit-init` runs `carlinkit_otalib ultraboot`, which mounts `/persist`
    from the `persist` MTD partition (UBI volume 0) before loading board state.
 
@@ -121,15 +124,36 @@ feature, and a partition map beyond 128 MiB. It still reports
 2. **Physical NAND identity and recovery.** Chip ID, ECC/OOB, bad-block map,
    BootROM scan and a tested restore path remain unproven; no partition table
    can be trusted as physical until then.
-3. **Console collision.** No `console=` is set and only `&uart2` (Bluetooth) is
-   enabled, so the default 8250 console would attach to the BT UART
-   (`CONSOLE_DEFAULT_BT_UART_CONFLICT_RISK`). A reviewed fix is to enable
-   `&uart0` (PH9/PH10, as U-Boot already does) and pass `console=ttyS0`, or to
-   prove the USB `ttyGS0` console.
-4. **Audio/display/input/gadget minimums.** `g_iphone`, UDC/MFi wiring, USB
-   gadget function configs, display/touch and audio codecs are not proven by
-   config alone; each needs a kernel-config + DTS + packaged-source audit and
-   then hardware evidence. None is claimed here.
-5. **CMA placement** under 64 MiB remains unmeasured.
+3. **Console visibility is fixed in source, not on hardware.** `console=ttyS0`
+   now targets UART0 on PH9/PH10 (see above); whether those pads are reachable
+   on the PCB is unproven, and no USB `ttyGS0` console exists (userspace never
+   instantiates an ACM function).
+4. **Audio/display/input/gadget minimums.** See the audit table below: the
+   headless dongle intentionally has no DRM/SOUND/INPUT stack, so only the USB
+   gadget path and packaged services are "usable image" minimums. `g_iphone`,
+   UDC/MFi wiring and the actual NCM/ACM function instantiation are not proven
+   by config alone and need hardware evidence.
+5. **CMA placement** under 64 MiB remains unmeasured. Offline only the request
+   (`CONFIG_CMA_SIZE_MBYTES=16`) and the 64 MiB memory node are known; the base
+   is assigned at boot. Measure with `dmesg | grep -i cma`,
+   `/proc/meminfo` (`CmaTotal`/`CmaFree`) and the reserved-memory entries, then
+   compare against the FIT staging (`0x41000000..0x42000000`), FDT load
+   (`0x43000000`), SPL stack/malloc/BSS and the kernel Image range.
 6. **No flashing or OTA bundle** is defined for these partitions; writing them
    would itself be a separate, hardware-authorized step.
+
+## Usable-image minimums (offline audit)
+
+"Usable" here means the headless CarPlay/Wi-Fi/BT dongle can reach its packaged
+services, not that a display or speaker exists. Evidence is source-level only.
+
+| Requirement | Evidence in this tree | Status |
+|---|---|---|
+| Debug console | `console=ttyS0,115200`; `&uart0` PH9/PH10 enabled; `serial0` alias | Source-consistent; PCB access unproven |
+| BT transport | `&uart2` PE10-PE13 serdev with `aic,aic-bt`, BT UART is `ttyS1` | Source-consistent; radio needs hardware |
+| USB device mode | `CONFIG_USB_MUSB_HDRC/SUNXI`, dual role, `USB_CONFIGFS`, `USB_CONFIGFS_ACM/NCM`, `g_iphone` module | Config-level; UDC/MFi wiring unproven |
+| USB recovery gadget | `carlinkit-otalib` `recovery_gadget.rs` creates an NCM configfs gadget | Packaged-source evidence |
+| Persist state | UBI on MTD3, volume `persist`, `/persist`, `boot_persist.rs` | Layout arithmetic only; mount needs hardware |
+| Wi-Fi | AIC8800 SDIO host + firmware package (separate wireless suites) | Out of this document's scope |
+| Display / audio / input | `CONFIG_DRM`, `CONFIG_SOUND`, `CONFIG_INPUT_*`, `CONFIG_HID_SUPPORT` are deliberately unset in the shared V851 defconfig | Exact gap if the product ever needs them: a kernel-config + DTS + packaged-source audit, then hardware proof |
+| Rootfs boot source | EROFS on MTD2 via `mtdblock_bbt_ro2`; `MTD_BLOCK_BBT_RO=y` | Source-consistent; boot unproven |

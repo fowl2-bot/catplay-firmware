@@ -5,6 +5,9 @@ pub struct HostapdConfigParams<'a> {
     pub ssid: &'a str,
     pub wpa_passphrase: &'a str,
     pub channel_override: Option<&'a str>,
+    /// Two-letter regulatory country; same value must be used for AP and P2P.
+    /// Default for operator candidate is AU (see DEFAULT_REGULATORY_COUNTRY).
+    pub regulatory_country: &'a str,
 }
 
 impl<'a> HostapdConfigParams<'a> {
@@ -43,6 +46,10 @@ impl<'a> HostapdConfigParams<'a> {
                 } else {
                     pushf!("{line}");
                 }
+            } else if line.starts_with("country_code=") {
+                pushf!("country_code={}", self.regulatory_country);
+            } else if trimmed.starts_with("country=") {
+                pushf!("{indent}country={}", self.regulatory_country);
             } else {
                 pushf!("{line}");
             }
@@ -68,6 +75,7 @@ network={
         ssid: "ssid",
         wpa_passphrase: "pass",
         channel_override: None,
+        regulatory_country: "AU",
     };
     let config = params.format(template).unwrap();
     assert_eq!(
@@ -89,6 +97,7 @@ fn format_hostapd() {
         ssid: "ssid",
         wpa_passphrase: "pass",
         channel_override: Some("44"),
+        regulatory_country: "AU",
     };
     let config = params.format(HOSTAPD_ULTRA).unwrap();
 
@@ -96,6 +105,7 @@ fn format_hostapd() {
         config,
         r#"interface=wlan0
 driver=nl80211
+country_code=AU
 channel=44
 ieee80211n=1
 ieee80211ac=1

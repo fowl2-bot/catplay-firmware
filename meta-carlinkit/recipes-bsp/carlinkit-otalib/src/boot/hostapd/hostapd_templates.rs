@@ -6,9 +6,14 @@ macro_rules! concat_nl {
     };
 }
 
+/// Operator-recorded deployment default (issue #991, 2026-12-22): AU.
+/// Single configurable regulatory country; callers may override via HostapdConfigParams.
+pub const DEFAULT_REGULATORY_COUNTRY: &str = "AU";
+
 pub const HOSTAPD_ULTRA: &str = concat_nl!(
     "interface=wlan0",
     "driver=nl80211",
+    "country_code=AU",
     "channel=48",
     "ieee80211n=1",
     "ieee80211ac=1",
@@ -112,7 +117,7 @@ pub const P2P_ULTRA: &str = concat_nl!(
     "ctrl_interface=/var/run/wpa_supplicant",
     "disable_scan_offload=1",
     "update_config=0",
-    "country=CN",
+    "country=AU",
     "device_name=box",
     "device_type=1-0050F204-1",
     "config_methods=virtual_push_button",

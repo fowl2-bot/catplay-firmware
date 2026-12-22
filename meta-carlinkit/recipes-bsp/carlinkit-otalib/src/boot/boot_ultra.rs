@@ -394,6 +394,7 @@ impl BootUltra {
                             ssid: ssid_p2p.as_str(),
                             wpa_passphrase: pass,
                             channel_override: Some(channel),
+                            regulatory_country: crate::boot::hostapd::DEFAULT_REGULATORY_COUNTRY,
                         },
                     ) {
                         Ok(_) => {
@@ -422,6 +423,7 @@ impl BootUltra {
                     ssid: ssid.as_str(),
                     wpa_passphrase: pass,
                     channel_override: Some(channel),
+                    regulatory_country: crate::boot::hostapd::DEFAULT_REGULATORY_COUNTRY,
                 },
             )
         {

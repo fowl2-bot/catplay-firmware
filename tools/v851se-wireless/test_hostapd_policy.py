@@ -82,21 +82,25 @@ class HostapdPolicyTest(unittest.TestCase):
         self.assertTrue(result["credential_form_present"])
         self.assertNotIn("b"*64, str(result))
 
-    def test_current_aic_hostapd_template_fails_regulatory_preflight(self):
-        # The real source template has no explicit country_code. This test
-        # documents a known *policy gate*, not an assertion that RF is illegal.
+    def test_current_aic_hostapd_template_has_explicit_country_default(self):
+        # Source template includes an explicit country_code default (operator
+        # candidate AU, issue #991). The value is configurable via
+        # HostapdConfigParams.regulatory_country; template default is a single
+        # source. This is a config/policy gate, not RF/regulatory approval.
         source = (Path(__file__).resolve().parents[2] / "meta-carlinkit/recipes-bsp/carlinkit-otalib/src/boot/hostapd/hostapd_templates.rs").read_text()
+        self.assertIn('pub const DEFAULT_REGULATORY_COUNTRY: &str = "AU";', source)
         body = source.split("pub const HOSTAPD_ULTRA:", 1)[1].split("pub const HOSTAPD_IMX:", 1)[0]
         lines = re.findall(r'^\s*"([^"\\]*)",?\s*$', body, re.MULTILINE)
         self.assertIn("channel=48", lines)
-        self.assertNotIn("country_code=AU", lines)
+        self.assertIn("country_code=AU", lines)
         rendered = "\n".join(
             "ssid=CarPlay-Test" if line.startswith("ssid=") else
             "wpa_passphrase=private-pair-key" if line.startswith("wpa_passphrase=") else line
             for line in lines
         ) + "\n"
-        with self.assertRaisesRegex(HostapdPolicyError, "country_code"):
-            self.inspect(rendered)
+        report = self.inspect(rendered, "AU")
+        self.assertTrue(report["explicit_country_verified"])
+        self.assertFalse(report["regulatory_compliance_verified"])
 
     def test_p2p_regulatory_country_must_match_ap(self):
         p2p = self.path.parent / "wpa_supplicant.conf"
@@ -114,11 +118,14 @@ class HostapdPolicyTest(unittest.TestCase):
                 with self.assertRaisesRegex(HostapdPolicyError, "exactly one two-letter country"):
                     inspect_hostapd(self.path, p2p_config=p2p)
 
-    def test_p2p_source_country_is_hardcoded_cn(self):
+    def test_p2p_source_country_uses_same_default_as_ap(self):
+        # P2P and AP must share the same configured regulatory country.
+        # Default is operator-candidate AU (#991); callers can override via
+        # HostapdConfigParams.regulatory_country.
         src = (Path(__file__).resolve().parents[2] / "meta-carlinkit/recipes-bsp/carlinkit-otalib/src/boot/hostapd/hostapd_templates.rs").read_text()
         p2p = src.split("pub const P2P_ULTRA:", 1)[1].split("pub const ", 1)[0]
-        self.assertIn('"country=CN"', p2p)
-        self.assertNotIn('"country=AU"', p2p)
+        self.assertIn('"country=AU"', p2p)
+        self.assertNotIn('"country=CN"', p2p)
 
     def test_missing_file_or_symlink_is_rejected(self):
         self.path.unlink()

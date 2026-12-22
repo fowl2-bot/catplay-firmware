@@ -1,0 +1,27 @@
+From: CatPlay build integration <build@catplay.invalid>
+Date: Tue, 22 Dec 2026 00:00:00 +0000
+Subject: [PATCH] nostd: make println! usable in expression position
+
+The println! macro expands to a trailing statement, so it cannot be used
+as a match-arm expression. Wrap the expansion in a block so it is valid in
+both statement and expression position.
+
+Upstream-Status: Inappropriate [configuration]
+---
+diff --git a/src/nostd/args.rs b/src/nostd/args.rs
+index 0003b52..6019e34 100644
+--- a/src/nostd/args.rs
++++ b/src/nostd/args.rs
+@@ -56,10 +56,10 @@ macro_rules! stdout {
+ 
+ #[macro_export]
+ macro_rules! println {
+-    ($($t:tt)*) => {
++    ($($t:tt)*) => {{
+         $crate::stdout!($($t)*);
+         $crate::stdout!("\n");
+-    };
++    }};
+ }
+ 
+ #[macro_export]

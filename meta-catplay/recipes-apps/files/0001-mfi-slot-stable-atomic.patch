@@ -1,0 +1,34 @@
+From: CatPlay build integration <build@catplay.invalid>
+Date: Tue, 22 Dec 2026 00:00:00 +0000
+Subject: [PATCH] mfi: replace unstable AtomicUsize::try_update with a CAS loop
+
+try_update is unstable in the pinned Rust 1.94.1. The CAS loop is the
+stable equivalent with identical AcqRel/Acquire semantics and bound.
+
+Upstream-Status: Inappropriate [configuration]
+---
+diff --git a/core/catplay_mfi/src/server/mfi_server.rs b/core/catplay_mfi/src/server/mfi_server.rs
+index 132d031..541c237 100644
+--- a/core/catplay_mfi/src/server/mfi_server.rs
++++ b/core/catplay_mfi/src/server/mfi_server.rs
+@@ -17,9 +17,17 @@ struct MfiClientSlot(Arc<AtomicUsize>);
+ 
+ impl MfiClientSlot {
+     fn acquire(active: &Arc<AtomicUsize>) -> Option<Self> {
+-        active.try_update(Ordering::AcqRel, Ordering::Acquire, |count| {
+-            (count < MAX_MFI_CLIENTS).then_some(count + 1)
+-        }).ok().map(|_| Self(Arc::clone(active)))
++        // Stable equivalent of AtomicUsize::try_update (unstable): CAS loop.
++        let mut cur = active.load(Ordering::Acquire);
++        loop {
++            if cur >= MAX_MFI_CLIENTS {
++                return None;
++            }
++            match active.compare_exchange_weak(cur, cur + 1, Ordering::AcqRel, Ordering::Acquire) {
++                Ok(_) => return Some(Self(Arc::clone(active))),
++                Err(actual) => cur = actual,
++            }
++        }
+     }
+ }
+ 

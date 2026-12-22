@@ -6,6 +6,8 @@ selecting MMC_SUNXI_HAS_NEW_MODE without MMC_SUNXI creates an unmet
 dependency warning for SUNXI_GEN_NCAT2 and V851S. Keep the same feature
 selected whenever MMC_SUNXI is enabled; do not switch on MMC globally.
 
+Upstream-Status: Inappropriate [CatPlay V851S board port]
+
 ---
 --- a/arch/arm/mach-sunxi/Kconfig
 +++ b/arch/arm/mach-sunxi/Kconfig

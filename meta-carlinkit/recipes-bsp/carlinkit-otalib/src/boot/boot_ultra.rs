@@ -429,7 +429,7 @@ impl BootUltra {
                     // Only the V851SE/AIC ULTRA path uses the operator-recorded
                     // country. IMX/RTL templates keep their own defaults.
                     regulatory_country: match radio {
-                        Radio::AIC8800D80 => Some(crate::boot::hostapd::DEFAULT_REGULATORY_COUNTRY),
+                        crate::radio::Radio::AIC8800D80 => Some(crate::boot::hostapd::DEFAULT_REGULATORY_COUNTRY),
                         _ => None,
                     },
                 },

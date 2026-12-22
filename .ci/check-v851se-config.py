@@ -45,6 +45,7 @@ def number(values: dict[str, str], name: str) -> int:
 
 
 def dts_node(source: str, name: str) -> str:
+    source = re.sub(r'/\*.*?\*/|//[^\n]*', '', source, flags=re.S)
     match = re.search(rf'&{re.escape(name)}\s*\{{(.*?)\n\}};', source, re.S)
     require(match is not None, f"Linux DT node &{name} missing")
     return match.group(1)

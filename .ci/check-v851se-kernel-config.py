@@ -122,16 +122,25 @@ def check() -> None:
     require('compatible = "spi-nand"' in dts and 'flash@0' in dts,
             'SPI0 NAND child missing')
     # The candidate partition map is CatPlay's own build-only layout
-    # (docs/V851SE-BOOT-LAYOUT.md), not an imported stock/reference map. Keep it
-    # exact here; physical NAND identity and bootability remain unproven.
-    for label, offset, size in (("boot0", 0x00000000, 0x00100000),
-                                ("uboot", 0x00100000, 0x00800000),
-                                ("rootfs", 0x00900000, 0x01000000),
-                                ("persist", 0x01900000, 0x02000000)):
-        require(f'label = "{label}";' in dts,
-                f'Candidate NAND partition missing: {label}')
-        require(f'reg = <0x{offset:08x} 0x{size:08x}>;' in dts,
-                f'Candidate NAND partition drifted: {label}')
+    # (docs/V851SE-BOOT-LAYOUT.md), not an imported stock/reference map. Each
+    # node's label and reg are checked together so a label swap cannot pass;
+    # physical NAND identity and bootability remain unproven.
+    nodes = re.findall(r'\bpartition@([0-9a-fA-F]+)\s*\{([^{}]*)\}', dts)
+    parsed = []
+    for address, body in nodes:
+        labels = re.findall(r'\blabel\s*=\s*"([^"]+)"\s*;', body)
+        regs = re.findall(r'\breg\s*=\s*<\s*(0x[0-9a-fA-F]+)\s+(0x[0-9a-fA-F]+)\s*>\s*;', body)
+        require(len(labels) == 1 and len(regs) == 1,
+                'Candidate NAND partition needs exactly one label and two-cell reg')
+        offset, size = int(regs[0][0], 16), int(regs[0][1], 16)
+        require(int(address, 16) == offset,
+                f'Candidate NAND partition node address disagrees with reg: {labels[0]}')
+        parsed.append((labels[0], offset, size))
+    require(parsed == [("boot0", 0x00000000, 0x00100000),
+                       ("uboot", 0x00100000, 0x00800000),
+                       ("rootfs", 0x00900000, 0x01000000),
+                       ("persist", 0x01900000, 0x02000000)],
+            f'Candidate NAND partition map drifted: {parsed}')
     require('status = "disabled"' in node_header(dts, 'spif'),
             'SPIF conflicts with stock-enabled SPI0')
     require('status = "okay"' in node_header(dts, 'mmc1'), 'SDIO1 disabled')

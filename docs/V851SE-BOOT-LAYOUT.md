@@ -42,8 +42,10 @@ V851S3 offsets (`v851s3-aic8800d80` uses boot0/kernel/rootfs/persist at
    rootfstype=erofs ro"`: `console=ttyS0` is UART0 (the `serial0` alias on
    PH9/PH10, enabled in the kernel DTS exactly as the Yunlian U-Boot board DT
    uses it), so 8250 console output cannot attach to the Bluetooth UART2
-   (`ttyS1`). The kernel mounts MTD2 through the read-only bad-block-aware
-   block device, then `c2a-overlay-init` pivots to a tmpfs overlay.
+   (the next 8250 index, `ttyS1` in the source model; serdev binds UART2, so
+   Linux registers no tty for it at all). The kernel mounts MTD2 through the
+   read-only bad-block-aware block device, then `c2a-overlay-init` pivots to a
+   tmpfs overlay.
 5. `carlinkit-init` runs `carlinkit_otalib ultraboot`, which mounts `/persist`
    from the `persist` MTD partition (UBI volume 0) before loading board state.
 
@@ -150,7 +152,7 @@ services, not that a display or speaker exists. Evidence is source-level only.
 | Requirement | Evidence in this tree | Status |
 |---|---|---|
 | Debug console | `console=ttyS0,115200`; `&uart0` PH9/PH10 enabled; `serial0` alias | Source-consistent; PCB access unproven |
-| BT transport | `&uart2` PE10-PE13 serdev with `aic,aic-bt`, BT UART is `ttyS1` | Source-consistent; radio needs hardware |
+| BT transport | `&uart2` PE10-PE13 serdev with `aic,aic-bt`; next 8250 index is `ttyS1` in the source model (serdev binds it, so no tty is registered for UART2) | Source-consistent; radio needs hardware |
 | USB device mode | `CONFIG_USB_MUSB_HDRC/SUNXI`, dual role, `USB_CONFIGFS`, `USB_CONFIGFS_ACM/NCM`, `g_iphone` module | Config-level; UDC/MFi wiring unproven |
 | USB recovery gadget | `carlinkit-otalib` `recovery_gadget.rs` creates an NCM configfs gadget | Packaged-source evidence |
 | Persist state | UBI on MTD3, volume `persist`, `/persist`, `boot_persist.rs` | Layout arithmetic only; mount needs hardware |

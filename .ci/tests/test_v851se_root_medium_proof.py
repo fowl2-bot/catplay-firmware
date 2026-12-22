@@ -95,10 +95,16 @@ class RootMediumProofTests(unittest.TestCase):
             (0, 'console=ttyS0,115200 ', 'console=ttyGS0,115200 '),
             (1, '&uart0 {\n    status = "okay";', '&uart0 {\n    status = "disabled";'),
             (1, 'pinctrl-0 = <&uart0_ph9_pins>;', 'pinctrl-0 = <&uart1_pa_pins>;'),
+            (1, '&uart2 {\n    status = "okay";', '&uart2 {\n    status = "disabled";'),
             (1, 'compatible = "aic,aic-bt";', 'compatible = "example,not-bt";'),
         ):
             with self.subTest(index=index, before=before):
                 self.assertRejected(self.mutate(index, before, after))
+        # Any third UART override, or a duplicate, must also be rejected.
+        for extra in ('\n&uart1 {\n    status = "okay";\n};\n',
+                      '\n&uart0 {\n    status = "disabled";\n};\n'):
+            with self.subTest(extra=extra.strip()):
+                self.assertRejected(self.append(1, extra))
 
     def test_partition_table_changes_are_rejected(self):
         for index, before, after in (

@@ -30,7 +30,7 @@ with `git show 88ef195b...:<path>` when the commit is present, or from explicit
 | Host HCI UART speed | `meta-sunxi/recipes-kernel/v851s3-dtb/files/v851se-yunlian.dts:149-160` (`max-speed` `:157`, RTS/CTS `:153`/`:158`) | **115200**, RTS/CTS present → matches NAND host side |
 | Driver reads host DT | `meta-sunxi/recipes-kernel/linux-sunxi/files/drivers/bluetooth/0002-bluetooth-add-basic-HCI-driver-for-AIC8800.patch:219-228` | reads `max-speed`/`speed` on the serdev child and calls `hci_uart_set_speeds`; default 1500000 if absent |
 | Controller UART programming (separate knob) | `meta-carplay/recipes-radio/drivers/aic8800/ax1800.patch:145-149` reads `c2a,uart_baud` / `c2a,uart_flowctrl` from the SDIO host parent | **reader present**, but packaged `&mmc1` (`v851se-yunlian.dts:190-204`) **omits both properties**; absent baud falls back to the pinned vendor default (1,500,000 per #802/#999 cmt 4750) |
-| Console / bootargs | `meta-sunxi/conf/machine/v851se-yunlian.conf`; DTS chosen node | `C2A_APPEND = "console=ttyS0,115200 root=/dev/mtdblock_bbt_ro2 rootfstype=erofs ro"`, `C2A_BOOTARGS = "${C2A_APPEND}"`; `&uart0` (serial0, PH9/PH10) is enabled, so the 8250 console is UART0 `ttyS0` and BT `&uart2` is `ttyS1` (no console collision in the source model) |
+| Console / bootargs | `meta-sunxi/conf/machine/v851se-yunlian.conf`; DTS chosen node | `C2A_APPEND = "console=ttyS0,115200 root=/dev/mtdblock_bbt_ro2 rootfstype=erofs ro"`, `C2A_BOOTARGS = "${C2A_APPEND}"`; `&uart0` (serial0, PH9/PH10) is enabled, so the 8250 console is UART0 `ttyS0` and BT `&uart2` is the next 8250 index (`ttyS1` in the source model; serdev binds it, so no tty is registered) - no console collision |
 
 ## Offline check
 

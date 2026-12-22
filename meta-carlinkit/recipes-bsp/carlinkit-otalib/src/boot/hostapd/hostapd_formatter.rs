@@ -6,8 +6,10 @@ pub struct HostapdConfigParams<'a> {
     pub wpa_passphrase: &'a str,
     pub channel_override: Option<&'a str>,
     /// Two-letter regulatory country; same value must be used for AP and P2P.
-    /// Default for operator candidate is AU (see DEFAULT_REGULATORY_COUNTRY).
-    pub regulatory_country: &'a str,
+    /// When Some, overrides the template country/country_code line (use for the
+    /// operator candidate / AIC ULTRA path). When None, preserves the template
+    /// value (non-AIC platforms keep their own template defaults).
+    pub regulatory_country: Option<&'a str>,
 }
 
 impl<'a> HostapdConfigParams<'a> {
@@ -47,9 +49,17 @@ impl<'a> HostapdConfigParams<'a> {
                     pushf!("{line}");
                 }
             } else if line.starts_with("country_code=") {
-                pushf!("country_code={}", self.regulatory_country);
+                if let Some(country) = self.regulatory_country {
+                    pushf!("country_code={country}");
+                } else {
+                    pushf!("{line}");
+                }
             } else if trimmed.starts_with("country=") {
-                pushf!("{indent}country={}", self.regulatory_country);
+                if let Some(country) = self.regulatory_country {
+                    pushf!("{indent}country={country}");
+                } else {
+                    pushf!("{line}");
+                }
             } else {
                 pushf!("{line}");
             }
@@ -75,7 +85,7 @@ network={
         ssid: "ssid",
         wpa_passphrase: "pass",
         channel_override: None,
-        regulatory_country: "AU",
+        regulatory_country: Some("AU"),
     };
     let config = params.format(template).unwrap();
     assert_eq!(
@@ -97,7 +107,7 @@ fn format_hostapd() {
         ssid: "ssid",
         wpa_passphrase: "pass",
         channel_override: Some("44"),
-        regulatory_country: "AU",
+        regulatory_country: Some("AU"),
     };
     let config = params.format(HOSTAPD_ULTRA).unwrap();
 
@@ -128,4 +138,49 @@ beacon_int=25
 dtim_period=1
 "#
     );
+}
+
+#[test]
+fn format_hostapd_ultra_country_configurable_and_consistent() {
+    use crate::boot::hostapd::{DEFAULT_REGULATORY_COUNTRY, HOSTAPD_ULTRA, P2P_ULTRA};
+    assert_eq!(DEFAULT_REGULATORY_COUNTRY, "AU");
+
+    let ap_params = HostapdConfigParams {
+        ssid: "ssid",
+        wpa_passphrase: "pass",
+        channel_override: Some("44"),
+        regulatory_country: Some("NZ"),
+    };
+    let p2p_params = HostapdConfigParams {
+        ssid: "ssid",
+        wpa_passphrase: "pass",
+        channel_override: Some("44"),
+        regulatory_country: Some("NZ"),
+    };
+    let ap = ap_params.format(HOSTAPD_ULTRA).unwrap();
+    let p2p = p2p_params.format(P2P_ULTRA).unwrap();
+    assert!(ap.contains("\ncountry_code=NZ\n"));
+    assert!(p2p.contains("\ncountry=NZ\n"));
+    assert!(!ap.contains("country_code=AU"));
+    assert!(!p2p.contains("country=AU"));
+
+    // Template defaults remain the operator-candidate default (AU).
+    let ap_default = HostapdConfigParams {
+        ssid: "ssid",
+        wpa_passphrase: "pass",
+        channel_override: Some("44"),
+        regulatory_country: Some(DEFAULT_REGULATORY_COUNTRY),
+    }
+    .format(HOSTAPD_ULTRA)
+    .unwrap();
+    let p2p_default = HostapdConfigParams {
+        ssid: "ssid",
+        wpa_passphrase: "pass",
+        channel_override: Some("44"),
+        regulatory_country: Some(DEFAULT_REGULATORY_COUNTRY),
+    }
+    .format(P2P_ULTRA)
+    .unwrap();
+    assert!(ap_default.contains("\ncountry_code=AU\n"));
+    assert!(p2p_default.contains("\ncountry=AU\n"));
 }

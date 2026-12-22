@@ -394,7 +394,10 @@ impl BootUltra {
                             ssid: ssid_p2p.as_str(),
                             wpa_passphrase: pass,
                             channel_override: Some(channel),
-                            regulatory_country: crate::boot::hostapd::DEFAULT_REGULATORY_COUNTRY,
+                            // P2P_ULTRA is the V851SE/AIC path; use the single
+                            // operator-configured country. Other platforms do not
+                            // use this P2P template.
+                            regulatory_country: Some(crate::boot::hostapd::DEFAULT_REGULATORY_COUNTRY),
                         },
                     ) {
                         Ok(_) => {
@@ -423,7 +426,12 @@ impl BootUltra {
                     ssid: ssid.as_str(),
                     wpa_passphrase: pass,
                     channel_override: Some(channel),
-                    regulatory_country: crate::boot::hostapd::DEFAULT_REGULATORY_COUNTRY,
+                    // Only the V851SE/AIC ULTRA path uses the operator-recorded
+                    // country. IMX/RTL templates keep their own defaults.
+                    regulatory_country: match radio {
+                        Radio::AIC8800D80 => Some(crate::boot::hostapd::DEFAULT_REGULATORY_COUNTRY),
+                        _ => None,
+                    },
                 },
             )
         {

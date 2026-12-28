@@ -169,6 +169,7 @@ do_compile:v851s() {
         grep -qx 'CONFIG_DEFAULT_DEVICE_TREE="sun8i-v851s-yunlian"' "${B}/v851-main/.config"
         grep -qx 'CONFIG_SPL_SUNXI_SPI_NAND_MFR=0xcd' "${B}/v851-main/.config"
         grep -qx 'CONFIG_SPL_SUNXI_SPI_NAND_DEVID=0x71' "${B}/v851-main/.config"
+        grep -qx 'CONFIG_SPL_SUNXI_SPI_NAND_DEVID2=0x71' "${B}/v851-main/.config"
         grep -qx 'CONFIG_SPL_SUNXI_SPI_NAND_PAGE_SIZE=2048' "${B}/v851-main/.config"
         grep -qx 'CONFIG_SPL_SUNXI_SPI_NAND_OOB_SIZE=64' "${B}/v851-main/.config"
         grep -qx 'CONFIG_SPL_SUNXI_SPI_NAND_PAGES_PER_BLOCK=64' "${B}/v851-main/.config"

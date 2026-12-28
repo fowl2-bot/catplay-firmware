@@ -29,7 +29,7 @@ Device profile: soldered FORESEE **F35SQA001G** SPI-NAND — 2048 B main +
 | 2 | **secure_storage** | `0x00400000..0x00500000` | 32..39 — **SACRED, NEVER TOUCHED** |
 | 3 | fit_a | `0x00500000..0x01500000` | 40..167 |
 | 4 | fit_b | `0x01500000..0x02500000` | 168..295 |
-| 5 | ubi | `0x02500000..0x08000000` | 296..1023 |
+| 5 | persist | `0x02500000..0x08000000` | 296..1023 |
 
 ## Safety model
 

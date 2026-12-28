@@ -2,7 +2,7 @@
   "issue": 991,
   "status": "FULL_OFFLINE_YOCTO_BUILD_PASS_NOT_FLASHED",
   "base_target": "29b1b5b06c6134501e3a85612fb0595477fccb59",
-  "merged_pr940_head": "56fda0654c797821126ba3a81143dd7188984935",
+  "merged_pr940_rev1_head": "56fda0654c797821126ba3a81143dd7188984935",
   "build_host": "jlap-build",
   "deploy_dir": "/home/fowl/v851se-991-build/tmp/deploy/images/v851se-yunlian",
   "build_logs": [
@@ -86,6 +86,25 @@
     "CATPLAY_FEATURE_CHACHA_FUSED": "0",
     "CATPLAY_FEATURE_CODEC_C_FALLBACK_OPUS": "0",
     "CATPLAY_FEATURE_CODEC_C_FALLBACK_AAC": "0"
+  },
+  "fit_and_reloc_verification_rev3": {
+    "fit_default_config": "conf-v851se-yunlian.dtb",
+    "fit_embedded_data": true,
+    "fit_external_data_props_present": false,
+    "linux_bin_is_zimage": true,
+    "zimage_bytes": 3705336,
+    "uncompressed_image_bytes": 8381348,
+    "vmlinux_edata_phys": "0x408063a4",
+    "vmlinux_end_bss_stop_phys": "0x40856b14",
+    "zimage_reloc_end_approx_phys": "0x40bf4000",
+    "ramdisk_bytes": 8638464,
+    "fdt_bytes": 33056,
+    "initrd_high_0x41000000_check": "FAIL_OVERLAP",
+    "ramdisk_start_if_initrd_high_0x41000000_no_fdt": "0x407c3000",
+    "ramdisk_start_if_initrd_high_0x41000000_below_fdt": "0x407ba000",
+    "overlap_with_bss_stop_bytes_no_fdt": 604948,
+    "overlap_with_bss_stop_bytes_below_fdt": 641812,
+    "note": "Patch 0065 sets initrd_high=41000000 and fdt_high=41000000 with load_addr=0x41000000; downward allocation collides with kernel .data/.bss and zImage self-relocation. Must move FIT arena and initrd_high/fdt_high to 0x42000000 (or shrink ramdisk well below ~4.0 MiB) and rebuild virtual/bootloader before booting."
   },
   "hardware_verified": false,
   "flashed": false

@@ -254,7 +254,7 @@ class TestSecureStorageGuards(unittest.TestCase):
                     nl.assert_label_not_sacred(label)
 
     def test_innocent_labels_pass(self):
-        for label in ("boot0", "uboot", "fit_a", "fit_b", "ubi", "data", "raw@0x500000"):
+        for label in ("boot0", "uboot", "fit_a", "fit_b", "persist", "ubi", "data", "raw@0x500000"):
             nl.assert_label_not_sacred(label)  # must not raise
 
     def test_region_guard_matrix(self):
@@ -452,10 +452,10 @@ class TestPlanAndFlashNand(unittest.TestCase):
         bad_page = 40 * nl.PAGES_PER_BLOCK
         device = MockMtdFlasherDevice(corrupt_pages={bad_page})
         plan = self.plan([("uboot", self.uboot), ("fit_a", self.fit_a),
-                          ("ubi", self.ubi)])
+                          ("persist", self.ubi)])
         with self.assertRaises(nl.ReadBackMismatch):
             nl.NandExecutor(device).execute(plan)
-        # uboot fully written; fit_a halted at its first block; ubi untouched.
+        # uboot fully written; fit_a halted at its first block; persist untouched.
         self.assertIn(8, device.erase_log)
         self.assertIn(40, device.erase_log)
         self.assertNotIn(41, device.erase_log)
@@ -469,6 +469,26 @@ class TestPlanAndFlashNand(unittest.TestCase):
         with self.assertRaises(nl.PreflightError):
             nl.NandExecutor(device).execute(plan)
         self.assertEqual(device.erase_log, [])
+
+    def test_preflight_rejects_legacy_ubi_label_for_mtd5(self):
+        legacy_parts = tuple(
+            nl.Partition("ubi", p.index, p.start, p.size) if p.index == 5 else p
+            for p in nl.FIXED_PARTITIONS
+        )
+        with self.assertRaisesRegex(nl.PreflightError, "persist"):
+            nl.preflight_partition_table(legacy_parts)
+
+    def test_cli_ubi_file_targets_persist_mtd5(self):
+        proc = subprocess.run(
+            [sys.executable, str(HERE / "plan_and_flash_nand.py"),
+             "--ubi-file", str(self.ubi)],
+            capture_output=True, text=True)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        payload = json.loads(proc.stdout)
+        self.assertEqual(len(payload["steps"]), 1)
+        self.assertEqual(payload["steps"][0]["label"], "persist")
+        self.assertEqual(payload["steps"][0]["mtd"], 5)
+        self.assertEqual(payload["partitions"][5]["label"], "persist")
 
     def test_script_emission_for_valid_plan(self):
         plan = self.plan([("boot0", self.boot0), ("uboot", self.uboot)])
@@ -555,7 +575,7 @@ def build_factory_backup(directory: Path, bad_blocks=(0, 5),
     uboot_main = pattern(3 * 1024 * 1024, seed=11)
     fit_a = pattern(16 * 1024 * 1024, seed=12)
     fit_b = pattern(16 * 1024 * 1024, seed=13)
-    ubi_main = pattern(91 * 1024 * 1024, seed=14)   # ubi partition is 91 MiB
+    ubi_main = pattern(91 * 1024 * 1024, seed=14)   # persist (UBI) partition is 91 MiB
     post_main = fit_a + fit_b + ubi_main            # 123 MiB: 0x500000..0x8000000
     secure_main = bytearray(pattern(1024 * 1024, seed=99))
     secure_main[1234:1234 + len(SENTINEL_MARK)] = SENTINEL_MARK
@@ -652,7 +672,7 @@ class TestRestoreFactoryNand(unittest.TestCase):
         plan = rfn.build_restore_plan(paths, self.bad, report)
         payload = plan.to_dict()
         self.assertEqual([s["label"] for s in payload["steps"]],
-                         ["boot0", "uboot", "fit_a", "fit_b", "ubi"])
+                         ["boot0", "uboot", "fit_a", "fit_b", "persist"])
         self.assertEqual([s["mtd"] for s in payload["steps"]], [0, 1, 3, 4, 5])
         self.assertTrue(payload["secure_storage"]["protected"])
         # No step ever enters the sacred byte range or blocks 32..39.
@@ -697,7 +717,7 @@ class TestRestoreFactoryNand(unittest.TestCase):
             self.assertEqual(device.read_block_main(block),
                              self.uboot_main_expected[(block - 8) * nl.BLOCK_MAIN:(block - 7) * nl.BLOCK_MAIN])
 
-        # fit_a / fit_b / ubi restored verbatim (no bad blocks past block 5).
+        # fit_a / fit_b / persist restored verbatim (no bad blocks past block 5).
         post = paths["post_secure"].read_bytes()
         for block in (40, 100, 167, 168, 250, 295, 296, 512, 700, 1023):
             self.assertEqual(device.read_block_main(block),
@@ -712,7 +732,7 @@ class TestRestoreFactoryNand(unittest.TestCase):
             rfn.validate_extracted_boot0(paths["boot0"], bad)
 
     def test_restore_refuses_infeasible_bad_blocks_in_exact_partition(self):
-        """A bad block inside the exactly-sized ubi partition cannot hold the
+        """A bad block inside the exactly-sized persist partition cannot hold the
         full 91 MiB image; the planner must refuse loudly, not silently."""
         backup_path, _, bad = build_factory_backup(self.tmp / "ubibad", bad_blocks=(300,))
         paths = rfn.extract_main_regions(backup_path, self.tmp / "extract-ubibad")

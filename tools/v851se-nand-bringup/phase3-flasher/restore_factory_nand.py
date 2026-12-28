@@ -44,7 +44,7 @@ import nand_lib as nl  # noqa: E402
 
 # Extraction regions: (device byte offset, length). secure_storage is
 # deliberately absent -- it is skipped ALWAYS and never emitted.
-# post_secure spans fit_a + fit_b + ubi: 0x00500000..0x08000000 (123 MiB).
+# post_secure spans fit_a + fit_b + persist: 0x00500000..0x08000000 (123 MiB).
 EXTRACT_REGIONS: Tuple[Tuple[str, int, int], ...] = (
     ("boot0", 0x00000000, 0x00100000),
     ("uboot", 0x00100000, 0x00300000),
@@ -125,7 +125,7 @@ def build_restore_plan(paths: Dict[str, Path], bad_blocks: Iterable[int],
     uboot_part = nl.FIXED_BY_LABEL["uboot"]
     fit_a_part = nl.FIXED_BY_LABEL["fit_a"]
     fit_b_part = nl.FIXED_BY_LABEL["fit_b"]
-    ubi_part = nl.FIXED_BY_LABEL["ubi"]
+    persist_part = nl.FIXED_BY_LABEL["persist"]
 
     # All step builds re-assert the IRONCLAD sacred guards internally
     # (label check + assigned-block span check inside nand_lib.build_step).
@@ -142,8 +142,8 @@ def build_restore_plan(paths: Dict[str, Path], bad_blocks: Iterable[int],
         nl.build_step("fit_b", fit_b_part.start, fit_b_part.size, paths["post_secure"],
                       "stream", bad, partition=fit_b_part, source_offset=0x1000000,
                       note="post-secure_storage region slice 2/3"),
-        nl.build_step("ubi", ubi_part.start, ubi_part.size, paths["post_secure"],
-                      "stream", bad, partition=ubi_part, source_offset=0x2000000,
+        nl.build_step("persist", persist_part.start, persist_part.size, paths["post_secure"],
+                      "stream", bad, partition=persist_part, source_offset=0x2000000,
                       note="post-secure_storage region slice 3/3"),
     ]
     nl.assert_steps_disjoint(steps)

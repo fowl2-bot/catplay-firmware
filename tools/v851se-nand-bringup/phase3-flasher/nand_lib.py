@@ -246,7 +246,7 @@ FIXED_PARTITIONS: Tuple[Partition, ...] = (
     Partition("secure_storage", 2, 0x00400000, 0x00100000, writable=False, sacred=True),
     Partition("fit_a", 3, 0x00500000, 0x01000000),
     Partition("fit_b", 4, 0x01500000, 0x01000000),
-    Partition("ubi", 5, 0x02500000, 0x05B00000),
+    Partition("persist", 5, 0x02500000, 0x05B00000),
 )
 FIXED_BY_LABEL: Dict[str, Partition] = {p.label: p for p in FIXED_PARTITIONS}
 

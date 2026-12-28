@@ -9,7 +9,7 @@ Historical `5842ffbb` build receipt (`docs/V851SE-991-BUILD-RECEIPT.md` / `.json
 ## Scope & Preserved Holds
 
 - Issue: `#991` (`catplay-firmware`), workspace `ws-3116-6whsej`, checkout `chk-3083-0aqbjv`.
-- Base: `port/v851se-i2c` @ `29b1b5b0` (includes PR #938 `tools/v851se-nand-preflight` and PR #939), merged with PR #940 (`56fda065`).
+- Base: `port/v851se-i2c` @ `29b1b5b0` (includes PR #938 `tools/v851se-nand-preflight` and PR #939), merged with PR #940 rev/1 (`56fda065`).
 - Build host: `jlap-build` (`/home/fowl/v851se-991-build/build-940`, layers in `fw-940/`, isolated per-recipe `C2A_CARGO_HOME:pn-*` symlinking shared `cargo-home-940/{registry,git}`).
 - Runtime pin: `catplay` `c81b0c8437974296455fc01c9faa937aa799bbe6` with patches `0001-mfi-slot-stable-atomic.patch` and `0002-c2a-feature-forwarding-and-codec-selector.patch`.
 - Offline only: `BB_NO_NETWORK=1`, `BB_FETCH_PREMIRRORONLY=1`, `C2A_CARGO_OFFLINE=1`, `--offline --locked`. No device, no flash, no NAND dump/write, no GitHub Actions, no paid services.
@@ -101,7 +101,13 @@ Inside `c2a-initrd-image-v851se-yunlian.tar.gz`:
 - `carlinkit-otalib` `boot::` tests: 54/54 PASS.
 - `.ci/` contract tests: `check-v851se-config.py`, `v851se-root-medium-proof.py`, `v851se_boot_failure_recovery_contract.py`, `v851se_boot_health_contract.py`, `test_v851se_rootfs_components.py` (6/6), `test_v851se_rootfs_boot_policy.py` (3/3), `test_v851se_root_medium_proof.py` (5/5), `test_v851se_bitbake_metadata_contract.py` (7/7), `test_v851se_reviewed_source_provenance.py` (22/22), `test_v851se_boot_failure_recovery_contract.py` (6/6), `test_v851se_bt_nand_parity.py` (6/6).
 - **Still pending before any flash / car-ready acceptance**:
-  1. `main_udc`, `main_rs_name`, and `main_role_switch` admission in `boot_params_v851se_yunlian()` (currently `None`; 2026-11-26 test configs used `musb-hdrc.2.auto`).
-  2. Live ARM validation of `CATPLAY_FEATURE_CODEC_C_FALLBACK_OPUS=1` if stereo Opus is required (current image keeps it off by default; `[audio] opus_backend = "c"` fails closed when not compiled in).
-  3. Note from BitBake build: sharing one `C2A_CARGO_HOME` across concurrent Rust recipes collides on `config.toml`; builds must use per-recipe `C2A_CARGO_HOME:pn-<recipe>` (or `c2a-rust-app.bbclass` can symlink caches into per-recipe `CARGO_HOME`).
-  4. Hardware qualification, NAND readback/ECC/timing at 24 MHz, ROM FEL window WDT reset preserving RTC GP3, Stage-N1/product restore verification, and explicit flash approval (#5719).
+  1. **CRITICAL boot-time memory overlap (`initrd_high=0x41000000` FAIL — verified on `jlap-build` rev/2 artifacts):**
+     - `fit-image.its` (`4320b71b...`) and `fitImage` (`05fde00e...`, 12,378,555 B) PASS structure checks: `configurations/default = "conf-v851se-yunlian.dtb"`, all 3 subimages (`kernel-1`, `fdt-v851se-yunlian.dtb`, `ramdisk-1`) use embedded `data` (no `data-offset`/`data-position`/`data-size`).
+     - `linux.bin` is a gzip ARM `zImage` (`magic=0x016f2818`, 3,705,336 B / `0x3889f8`); uncompressed `Image` = 8,381,348 B (`0x7fe3a4`, matches piggy gzip output byte-for-byte); `System.map` places `_text` at `0x40008000`, `_edata`/`__bss_start` at `0x408063a4`, `__bss_stop`/`_end` at `0x40856b14`; `compressed/vmlinux` `_end = 0x388a10` implies self-relocation to `~0x4086b000..0x40bf4000`.
+     - With patch `0065` setting `initrd_high=41000000` and `fdt_high=41000000`, downward LMB allocation of the 8,638,464 B (`0x83d000`) EROFS ramdisk starts at `0x407c3000` (or `0x407ba000` below page-aligned 33,056 B FDT), **overlapping kernel `.data`/`.bss` (`0x408063a4..0x40856b14`) by `0x93b14`–`0x9cb14` (605–642 KiB) and colliding with `zImage` self-relocation (`~0x40bf4000`)**.
+     - Fix required before booting: move `0065`'s FIT read arena, `initrd_high`, and `fdt_high` to `0x42000000` (matching default `loadaddr=0x42000000`; `ramdisk` lands at `~0x417ba000..0x41ff7000`, leaving `~11.7 MiB` above `zImage` reloc and `~13.4 MiB` below relocated U-Boot+malloc `~0x43d50000..0x44000000`) and rebuild `virtual/bootloader`, or shrink the EROFS ramdisk well below `~4.0 MiB`.
+  2. `main_udc`, `main_rs_name`, and `main_role_switch` admission in `boot_params_v851se_yunlian()` (currently `None`; `BoardNotAdmitted` and `RecoveryEvidence::Unproven` kept closed). `gp2-cold-boot.log` records `udc=musb-hdrc.2.auto` under the 2026-11-26 `7.2.13-c2a` kernel, but `/sys/class/usb_role/*`, `g_iphone.ko` bind/unbind, and recovery gadget bind/unbind are uncaptured (`jlap` Admin SSH unreachable during rev/3).
+  3. Live ARM validation of `CATPLAY_FEATURE_CODEC_C_FALLBACK_OPUS=1` if stereo Opus is required (current image keeps it off by default; `[audio] opus_backend = "c"` fails closed when not compiled in).
+  4. `u-boot_%.bbappend` now asserts `CONFIG_SPL_SUNXI_SPI_NAND_DEVID2=0x71` (rev/3); `v851se-yunlian-u-boot-proper.bin` was not rebuilt in rev/3.
+  5. Note from BitBake build: sharing one `C2A_CARGO_HOME` across concurrent Rust recipes collides on `config.toml`; builds must use per-recipe `C2A_CARGO_HOME:pn-<recipe>` (or `c2a-rust-app.bbclass` can symlink caches into per-recipe `CARGO_HOME`).
+  6. Hardware qualification, NAND readback/ECC/timing at 24 MHz, ROM FEL window WDT reset preserving RTC GP3, Stage-N1/product restore verification, and explicit flash approval (#5719).

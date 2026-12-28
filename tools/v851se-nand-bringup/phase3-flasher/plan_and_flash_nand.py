@@ -8,7 +8,7 @@ Fixed partition layout (128 KiB erase blocks):
     mtd2 secure_storage  0x00400000..0x00500000   blocks 32..39   SACRED, NEVER TOUCHED
     mtd3 fit_a           0x00500000..0x01500000   blocks  40..167
     mtd4 fit_b           0x01500000..0x02500000   blocks 168..295
-    mtd5 ubi             0x02500000..0x08000000   blocks 296..1023
+    mtd5 persist         0x02500000..0x08000000   blocks 296..1023
 
 IRONCLAD secure_storage guard: nothing built or executed by this tool may
 write, erase or overlap 0x00400000..0x00500000 (blocks 32..39), the
@@ -245,7 +245,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     parser.add_argument("--uboot-file", type=Path)
     parser.add_argument("--fit-a-file", type=Path)
     parser.add_argument("--fit-b-file", type=Path)
-    parser.add_argument("--ubi-file", type=Path)
+    parser.add_argument("--ubi-file", type=Path,
+                        help="UBI image written to the mtd5 'persist' partition")
     parser.add_argument("--custom-partition", action="append", default=[],
                         metavar="LABEL,START,SIZE",
                         help="define an extra (or relocated) partition; sacred names/ranges are refused")
@@ -282,7 +283,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     if args.fit_b_file:
         writes.append(("fit_b", args.fit_b_file))
     if args.ubi_file:
-        writes.append(("ubi", args.ubi_file))
+        writes.append(("persist", args.ubi_file))
     for custom in args.custom_write:
         label, _, path = custom.partition("=")
         if not path:

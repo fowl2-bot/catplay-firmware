@@ -2992,10 +2992,15 @@ mod tests {
         let mtds: Vec<u32> = plan.steps.iter().map(|s| s.mtd).collect();
         assert_eq!(mtds, vec![3, 4, 5, 1]);
         let preflight = plan.preflight_command;
-        let pos_fit_a = preflight.find("/dev/mtd3").unwrap();
-        let pos_fit_b = preflight.find("/dev/mtd4").unwrap();
-        let pos_persist = preflight.find("/dev/mtd5").unwrap();
-        let pos_uboot = preflight.find("/dev/mtd1").unwrap();
+        let pos = |needle: &str| -> Result<usize, Box<dyn std::error::Error>> {
+            preflight
+                .find(needle)
+                .ok_or_else(|| format!("preflight missing {needle}").into())
+        };
+        let pos_fit_a = pos("/dev/mtd3")?;
+        let pos_fit_b = pos("/dev/mtd4")?;
+        let pos_persist = pos("/dev/mtd5")?;
+        let pos_uboot = pos("/dev/mtd1")?;
         assert!(pos_fit_a < pos_fit_b && pos_fit_b < pos_persist && pos_persist < pos_uboot);
         let _ = fs::remove_dir_all(&tmp);
         Ok(())

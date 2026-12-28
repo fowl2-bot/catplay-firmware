@@ -5,7 +5,9 @@
 
 /*
  * Experimental Yunlian V851SE bootloader DT from the 2026-11-17 stock FDT.
- * Only verified clock/pin/memory geometry is represented; not flashable.
+ * Verified clock/pin/memory geometry; SPI-NAND is FORESEE F35SQA001G
+ * (JEDEC cd:71:71) with the fixed 6-partition layout preserving boot0,
+ * uboot, and secure_storage. Offline-built; not yet flash-tested.
  */
 / {
     model = "CatPlay experimental V851SE Yunlian";
@@ -54,13 +56,51 @@
     flash@0 {
         compatible = "spi-nand";
         reg = <0>;
-        spi-max-frequency = <5000000>;
+        spi-max-frequency = <24000000>;
 
         /*
-         * Deliberately NO partition table: stock MTD has boot0/uboot/
-         * secure_storage/sys with UBI inside sys; no CatPlay FIT boot
-         * scheme is validated for this board.
+         * FORESEE F35SQA001G (cd:71:71): 2048 B pages, 64 B OOB,
+         * 64 pages per 128 KiB block, 1024 blocks = 128 MiB.
+         * Preserves installed boot0, uboot, and secure_storage ranges.
          */
+        partitions {
+            compatible = "fixed-partitions";
+            #address-cells = <1>;
+            #size-cells = <1>;
+
+            boot0@0 {
+                label = "boot0";
+                reg = <0x00000000 0x00100000>;
+                read-only;
+            };
+
+            uboot@100000 {
+                label = "uboot";
+                reg = <0x00100000 0x00300000>;
+                read-only;
+            };
+
+            secure_storage@400000 {
+                label = "secure_storage";
+                reg = <0x00400000 0x00100000>;
+                read-only;
+            };
+
+            fit_a@500000 {
+                label = "fit_a";
+                reg = <0x00500000 0x01000000>;
+            };
+
+            fit_b@1500000 {
+                label = "fit_b";
+                reg = <0x01500000 0x01000000>;
+            };
+
+            ubi@2500000 {
+                label = "ubi";
+                reg = <0x02500000 0x05b00000>;
+            };
+        };
     };
 };
 

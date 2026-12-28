@@ -1,0 +1,29 @@
+/dts-v1/;
+/ {
+	description = "CatPlay V851SE F35SQA001G U-Boot proper firmware FIT";
+	#address-cells = <1>;
+
+	images {
+		uboot {
+			description = "U-Boot proper for the V851SE Yunlian board";
+			data = /incbin/("u-boot-f35sqa001g.bin");
+			type = "firmware";
+			arch = "arm";
+			os = "u-boot";
+			compression = "none";
+			load = <0x42000000>;
+			entry = <0x42000000>;
+			hash-1 {
+				algo = "crc32";
+			};
+		};
+	};
+
+	configurations {
+		default = "conf-1";
+		conf-1 {
+			description = "CatPlay F35SQA001G U-Boot proper (crc32)";
+			firmware = "uboot";
+		};
+	};
+};

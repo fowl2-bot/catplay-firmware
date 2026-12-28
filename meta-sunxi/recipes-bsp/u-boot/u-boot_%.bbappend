@@ -67,6 +67,9 @@ C2A_UBOOT_V851_FILES = " \
     file://dram/0034-v851s-mbus-enable-ce-master.patch \
     file://fel/0035-sunxi-arm-fel-api-poc.patch \
     file://fel/0036-v851s-fel-recovery-flow.patch \
+    file://fel/0063-v851s-spl-5s-fel-boot-window.patch \
+    file://fel/0064-f35sqa001g-spl-wdt-ddr-and-explicit-gp2.patch \
+    file://board/0065-sunxi-ab-fit-slot-fallback.patch \
     file://watchdog/0037-sunxi-spl-watchdog-dt.patch \
     file://spl/0039-sunxi-spinand-spl-loader.patch \
     file://spl/0040-v851s-fel-spinand-linux-stage.patch \
@@ -154,7 +157,8 @@ do_compile:v851s() {
     grep -q '^CONFIG_SPL_SUNXI_SPI_NAND=y$' "${B}/v851-main/.config"
     grep -q '^CONFIG_EGON_MAX_SIZE=0x1e000$' "${B}/v851-main/.config"
     # Only Yunlian's standalone eGON SPL contract is FIT-only with mandatory
-    # image hashes. Do not accidentally force the reference V851S3 boot flow.
+    # image hashes, F35SQA001G geometry, and C A/B slot fallback. Do not
+    # accidentally force the reference V851S3 boot flow.
     if [ "${MACHINE}" = "v851se-yunlian" ]; then
         grep -qx 'CONFIG_SPL_LOAD_FIT=y' "${B}/v851-main/.config"
         grep -qx 'CONFIG_SPL_FIT_HASH_VERIFY=y' "${B}/v851-main/.config"
@@ -162,8 +166,21 @@ do_compile:v851s() {
         grep -qx '# CONFIG_SPL_RAW_IMAGE_SUPPORT is not set' "${B}/v851-main/.config"
         grep -qx '# CONFIG_SPL_LEGACY_IMAGE_FORMAT is not set' "${B}/v851-main/.config"
         grep -qx 'CONFIG_DEFAULT_DEVICE_TREE="sun8i-v851s-yunlian"' "${B}/v851-main/.config"
+        grep -qx 'CONFIG_SPL_SUNXI_SPI_NAND_MFR=0xcd' "${B}/v851-main/.config"
+        grep -qx 'CONFIG_SPL_SUNXI_SPI_NAND_DEVID=0x71' "${B}/v851-main/.config"
+        grep -qx 'CONFIG_SPL_SUNXI_SPI_NAND_PAGE_SIZE=2048' "${B}/v851-main/.config"
+        grep -qx 'CONFIG_SPL_SUNXI_SPI_NAND_OOB_SIZE=64' "${B}/v851-main/.config"
+        grep -qx 'CONFIG_SPL_SUNXI_SPI_NAND_PAGES_PER_BLOCK=64' "${B}/v851-main/.config"
+        grep -qx 'CONFIG_SPL_SUNXI_SPI_NAND_PAGE_COUNT=65536' "${B}/v851-main/.config"
+        grep -qx 'CONFIG_SPL_SUNXI_SPI_NAND_FIRST_BLOCK=8' "${B}/v851-main/.config"
+        grep -qx 'CONFIG_SPL_SUNXI_SPI_NAND_BLOCK_COUNT=24' "${B}/v851-main/.config"
+        grep -qx 'CONFIG_SPL_SUNXI_SPI_NAND_ECC_MASK=0x20' "${B}/v851-main/.config"
+        grep -qx 'CONFIG_SPL_SUNXI_SPI_NAND_ECC_UNCORRECTABLE=0x20' "${B}/v851-main/.config"
+        grep -qx 'CONFIG_SUNXI_AB_FIT_BOOT=y' "${B}/v851-main/.config"
+        grep -Fq 'CONFIG_BOOTCOMMAND="catplay_ab_boot"' "${B}/v851-main/.config"
+    else
+        grep -Fq 'CONFIG_BOOTCOMMAND="bootm 0x41000000"' "${B}/v851-main/.config"
     fi
-    grep -Fq 'CONFIG_BOOTCOMMAND="bootm 0x41000000"' "${B}/v851-main/.config"
     oe_runmake -C "${S}" O="${B}/v851-main" CROSS_COMPILE="${TARGET_PREFIX}" \
         KCFLAGS=-Oz NPROC=8 LTO_FINAL_LDFLAGS="-fuse-linker-plugin -flto=2 -no-pie" -j"$jobs" u-boot.bin
     oe_runmake -C "${S}" O="${B}/v851-main" CROSS_COMPILE="${TARGET_PREFIX}" \

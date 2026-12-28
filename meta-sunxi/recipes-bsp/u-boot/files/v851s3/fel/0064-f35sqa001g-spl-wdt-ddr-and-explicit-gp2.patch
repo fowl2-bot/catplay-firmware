@@ -1,0 +1,130 @@
+Subject: [PATCH] sunxi: v851s: close DDR2-training WDT gap and add explicit GP2 fallback
+
+- Arm the sun20i watchdog at its longest direct encoding (16 s) in
+  board_init_f() right before DDR2 training, after the FEL window
+  logic consumed GP3 and stopped the window watchdog. A DDR2 hang
+  now resets; on the timed-window build the reset reopens the ROM
+  FEL window.
+- Add SUNXI_FEL_EXPLICIT_ONLY for the GP2-only fallback build: SPL
+  and U-Boot proper never arm the GP2 FEL request automatically and
+  enter ROM FEL only when software wrote the RTC magic explicitly.
+
+Upstream-Status: Pending
+---
+ arch/arm/include/asm/arch-sunxi/fel.h |  2 ++
+ arch/arm/mach-sunxi/Kconfig           | 12 ++++++++++++
+ arch/arm/mach-sunxi/board.c           | 10 ++++++++++
+ arch/arm/mach-sunxi/fel.c             | 19 +++++++++++++++++++
+ board/sunxi/board.c                   |  6 ++++--
+ 5 files changed, 47 insertions(+), 2 deletions(-)
+
+diff --git a/arch/arm/include/asm/arch-sunxi/fel.h b/arch/arm/include/asm/arch-sunxi/fel.h
+index 795bc32a..09650300 100644
+--- a/arch/arm/include/asm/arch-sunxi/fel.h
++++ b/arch/arm/include/asm/arch-sunxi/fel.h
+@@ -24,6 +24,8 @@ int sunxi_fel_clear(void);
+ int sunxi_fel_jump(void);
+ /* Request FEL and reset on V851S; return -EOPNOTSUPP on other SoCs. */
+ int sunxi_fel_recover(void);
++/* Arm the sun20i watchdog (16 s) for boot phases without DM watchdog. */
++void sunxi_fel_boot_watchdog(void);
+ /* Consume a pending request, then arm recovery for the next reset. */
+ void sunxi_fel_jump_if_requested(void);
+ 
+diff --git a/arch/arm/mach-sunxi/Kconfig b/arch/arm/mach-sunxi/Kconfig
+index 83bd6ba2..a9a7a840 100644
+--- a/arch/arm/mach-sunxi/Kconfig
++++ b/arch/arm/mach-sunxi/Kconfig
+@@ -549,6 +549,18 @@ config SUNXI_FEL_BOOT_WINDOW_TIMEOUT
+ 	  Select a timeout that the V851S watchdog encodes directly. USB
+ 	  enumeration consumes part of this interval.
+ 
++config SUNXI_FEL_EXPLICIT_ONLY
++	bool "V851S: enter FEL only on an explicit GP2 request"
++	depends on MACH_SUN8I_V851S && SUNXI_FEL_RECOVERY
++	depends on !SUNXI_FEL_BOOT_WINDOW
++	help
++	  Never arm the GP2 FEL request automatically. SPL keeps booting
++	  from SPI NAND unless software writes the RTC GP2 magic itself,
++	  for example from the U-Boot proper recovery command. Use this
++	  for the explicit GP2-only fallback build. The SUNXI_FEL_RECOVERY
++	  failure hooks still deliberately request FEL on handled panics
++	  and boot failures.
++
+ config MACH_SUN9I
+ 	bool "sun9i (Allwinner A80)"
+ 	select CPU_V7A
+diff --git a/arch/arm/mach-sunxi/board.c b/arch/arm/mach-sunxi/board.c
+--- a/arch/arm/mach-sunxi/board.c
++++ b/arch/arm/mach-sunxi/board.c
+@@ -555,6 +555,16 @@ void board_init_f(ulong dummy)
+ 	     readb(&egon_head->boot_media) == SUNXI_BOOTED_FROM_SPI_NAND))
+ 		sunxi_fel_jump_if_requested();
+ 
++#if defined(CONFIG_MACH_SUN8I_V851S)
++	/*
++	 * DDR2 training runs in sunxi_board_init() below, before the
++	 * board_init_r() DM watchdog takes over. After a consumed FEL
++	 * window the window watchdog is already stopped; arm a safe
++	 * 16-second watchdog so a DDR2-training hang also recovers.
++	 */
++	sunxi_fel_boot_watchdog();
++#endif
++
+ #if CONFIG_IS_ENABLED(I2C) && CONFIG_IS_ENABLED(SYS_I2C_LEGACY)
+ 	/* Needed early by sunxi_board_init if PMU is enabled */
+ 	i2c_init_board();
+diff --git a/arch/arm/mach-sunxi/fel.c b/arch/arm/mach-sunxi/fel.c
+index bdf95c65..8211b2e8 100644
+--- a/arch/arm/mach-sunxi/fel.c
++++ b/arch/arm/mach-sunxi/fel.c
+@@ -114,6 +114,22 @@ int sunxi_fel_recover(void)
+ #endif
+ }
+ 
++#if defined(CONFIG_MACH_SUN8I_V851S)
++/*
++ * Cover the boot gap between the early FEL window logic and the
++ * board_init_r() DM watchdog: no watchdog protects DDR2 training.
++ * After a consumed FEL window the window watchdog is already stopped.
++ * Arm the sun20i watchdog at its longest direct 4-bit encoding,
++ * wdt_timeout_map[16] == 0xb (16 seconds), so a DDR2-training hang
++ * resets the board; on the timed-window build the reset reopens the
++ * ROM FEL window instead of hanging forever.
++ */
++void sunxi_fel_boot_watchdog(void)
++{
++	v851s_fel_wdt_start(0xb);
++}
++#endif
++
+ #if defined(CONFIG_XPL_BUILD) && defined(CONFIG_SUNXI_FEL_BOOT_WINDOW)
+ #define V851S_FEL_WINDOW_REG	((void __iomem *)0x0709010c)
+ #define V851S_FEL_WINDOW_MAGIC	0x43504635
+@@ -163,6 +179,9 @@ void sunxi_fel_jump_if_requested(void)
+ 		if (sunxi_fel_jump())
+ 			sunxi_fel_recover();
+ 	}
++	if (IS_ENABLED(CONFIG_SUNXI_FEL_EXPLICIT_ONLY))
++		return; /* No automatic GP2 arming: only an explicit
++			    request may enter FEL. */
+ 	if (fel_requested < 0 || sunxi_fel_set())
+ 		sunxi_fel_recover();
+ #endif
+diff --git a/board/sunxi/board.c b/board/sunxi/board.c
+index b0b233df..ed6ef09d 100644
+--- a/board/sunxi/board.c
++++ b/board/sunxi/board.c
+@@ -196,8 +196,10 @@ int board_init(void)
+ 	__maybe_unused int id_pfr1, ret;
+ 
+ #ifdef CONFIG_SUNXI_FEL_RECOVERY
+-	/* The timed window uses GP2 only for explicit recovery requests. */
+-	if (!IS_ENABLED(CONFIG_SUNXI_FEL_BOOT_WINDOW) && sunxi_fel_set())
++	/* The timed window and the explicit-only fallback build use GP2
++	 * only for explicit recovery requests. */
++	if (!IS_ENABLED(CONFIG_SUNXI_FEL_BOOT_WINDOW) &&
++	    !IS_ENABLED(CONFIG_SUNXI_FEL_EXPLICIT_ONLY) && sunxi_fel_set())
+ 		sunxi_fel_recover();
+ #endif
+ 

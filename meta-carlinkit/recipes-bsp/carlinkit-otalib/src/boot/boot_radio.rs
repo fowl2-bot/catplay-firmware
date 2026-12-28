@@ -144,6 +144,11 @@ impl BootRadio {
     fn setup_wlan() -> Result<(), &'static str> {
         let _ = SystemUtil::write_file("/proc/sys/net/ipv6/conf/wlan0/addr_gen_mode", "1");
         let _ = SystemUtil::write_file("/proc/sys/net/ipv6/conf/wlan0/accept_dad", "0");
+        // Keep the explicit AP link-local address if hostapd bounces wlan0.
+        let _ = SystemUtil::write_file(
+            "/proc/sys/net/ipv6/conf/wlan0/keep_addr_on_down",
+            "1",
+        );
         setup_ap_addresses("wlan0", "192.168.50.2/24", "fe80::1234:5678:9abc:def4/64",
             BootPlatform::is_v851se_yunlian(), SystemUtil::exec)
     }

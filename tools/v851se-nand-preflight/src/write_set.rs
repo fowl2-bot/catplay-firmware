@@ -836,13 +836,13 @@ fn verify_ubi(ubi: &[u8]) -> Result<u64, String> {
         if &ubi[base..base + 4] != b"UBI#" {
             return Err(format!("UBI PEB {index} missing UBI# EC magic"));
         }
-        let vid_off = u32::from_le_bytes([
+        let vid_off = u32::from_be_bytes([
             ubi[base + 16],
             ubi[base + 17],
             ubi[base + 18],
             ubi[base + 19],
         ]);
-        let data_off = u32::from_le_bytes([
+        let data_off = u32::from_be_bytes([
             ubi[base + 20],
             ubi[base + 21],
             ubi[base + 22],

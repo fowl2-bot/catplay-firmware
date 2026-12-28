@@ -10,6 +10,12 @@ use crate::{
 
 pub struct SystemUtil;
 
+/// ENOENT means the path is already gone; EINVAL is Linux's error when a
+/// privileged `umount2(2)` target is legitimately not a mount point.
+fn umount_errno_is_tolerable(errno: libc::c_int) -> bool {
+    errno == libc::ENOENT || errno == libc::EINVAL
+}
+
 pub struct ForkGuard {
     exit_code: libc::c_int,
 }
@@ -29,9 +35,20 @@ impl Drop for ForkGuard {
 impl SystemUtil {
     pub fn write_file(path: &str, value: &str) -> Result<(), &'static str> {
         let fd = SmallFd::open_writeonly_or_create(path)?;
-        let mut written = 0usize;
-        let bytes = value.as_bytes();
+        Self::write_all_to_fd(&fd, value.as_bytes())
+    }
 
+    /// Writes an existing file and treats ENOENT as already gone rather than
+    /// creating a replacement. Used for configfs UDC unbind on partial trees.
+    pub fn write_file_if_exists(path: &str, value: &str) -> Result<(), &'static str> {
+        let Some(fd) = SmallFd::open_writeonly_if_exists(path)? else {
+            return Ok(());
+        };
+        Self::write_all_to_fd(&fd, value.as_bytes())
+    }
+
+    fn write_all_to_fd(fd: &SmallFd, bytes: &[u8]) -> Result<(), &'static str> {
+        let mut written = 0usize;
         while written < bytes.len() {
             let n = fd.write(&bytes[written..])?;
             if n == 0 {
@@ -317,8 +334,16 @@ impl SystemUtil {
 
     pub fn path_umount(path: &str) -> Result<(), &'static str> {
         let c_path = Self::to_cstring::<256>(path)?;
-        let _ = unsafe { libc::umount2(c_path.as_ptr(), 0) };
-        Ok(())
+        let ret = unsafe { libc::umount2(c_path.as_ptr(), 0) };
+        if ret == 0 {
+            return Ok(());
+        }
+        let errno = unsafe { *libc::__errno_location() };
+        if umount_errno_is_tolerable(errno) {
+            Ok(())
+        } else {
+            Err("umount failed")
+        }
     }
 
     pub fn mount_bind(source: &str, target: &str) -> Result<(), &'static str> {
@@ -450,7 +475,7 @@ impl SystemUtil {
 
 #[cfg(test)]
 mod runtime_startup_environment_tests {
-    use super::SystemUtil;
+    use super::{SystemUtil, umount_errno_is_tolerable};
 
     #[test]
     fn shell_init_scripts_receive_minimal_path_and_home() {
@@ -477,5 +502,42 @@ mod runtime_startup_environment_tests {
         std::fs::write(&path, "x".repeat(300)).unwrap();
         assert!(SystemUtil::read_file::<512>(&path).is_err());
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn write_file_if_exists_tolerates_missing_without_creating() {
+        let base = format!("/tmp/carlinkit-write-if-exists-{}", std::process::id());
+        let existing = format!("{base}.existing");
+        let missing = format!("{base}.missing");
+        let _ = std::fs::remove_file(&existing);
+        let _ = std::fs::remove_file(&missing);
+
+        SystemUtil::write_file_if_exists(&existing, "ignored").unwrap();
+        assert!(!std::path::Path::new(&existing).exists());
+        std::fs::write(&existing, "").unwrap();
+        SystemUtil::write_file_if_exists(&existing, "usb1\n").unwrap();
+        assert_eq!(std::fs::read_to_string(&existing).unwrap(), "usb1\n");
+        assert!(!std::path::Path::new(&missing).exists());
+        let _ = std::fs::remove_file(&existing);
+    }
+
+    #[test]
+    fn unlink_and_rmdir_tolerate_missing_paths() {
+        let dir = format!("/tmp/carlinkit-missing-cleanup-{}", std::process::id());
+        let file = format!("{dir}/absent");
+        SystemUtil::unlink_if_exists(&file).unwrap();
+        SystemUtil::rmdir_if_exists(&dir).unwrap();
+    }
+
+    #[test]
+    fn umount_tolerates_only_enoent_and_not_mounted_einval() {
+        assert!(umount_errno_is_tolerable(libc::ENOENT));
+        assert!(umount_errno_is_tolerable(libc::EINVAL));
+        for errno in [libc::EPERM, libc::EACCES, libc::EBUSY, libc::ENOMEM] {
+            assert!(!umount_errno_is_tolerable(errno), "errno {errno} is a real failure");
+        }
+        let missing = format!("/tmp/carlinkit-umount-missing-{}", std::process::id());
+        assert_eq!(SystemUtil::path_umount(&missing), Ok(()));
+        assert_eq!(SystemUtil::path_umount(&format!("{}/{}", missing, "x".repeat(260))), Err("path too long"));
     }
 }

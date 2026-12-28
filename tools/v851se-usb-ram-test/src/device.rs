@@ -6,11 +6,11 @@ use std::env;
 use std::ffi::{CString, c_char, c_long, c_void};
 use std::fmt;
 use std::fs;
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::net::TcpListener;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Child, Command, ExitCode, Output, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -37,18 +37,24 @@ pub const ACM_FUNCTION_DIR: &str = "/sys/kernel/config/usb_gadget/ncm_gadget/fun
 
 /// Configuration symlinks removed before their backing function directories.
 pub const CLEANUP_UNLINKS: [&str; 2] = [NCM_LINK, ACM_LINK];
-/// Configfs directories removed deepest-first (root last).
-pub const CLEANUP_RMDIRS: [&str; 9] = [
+/// Non-default user-created configfs directories removed deepest-first (root
+/// last). Configfs default groups (`configs/c.1/strings`, gadget `strings`,
+/// and `functions`) are removed automatically with their parent and reject
+/// direct rmdir with EPERM.
+pub const CLEANUP_RMDIRS: [&str; 6] = [
     "/sys/kernel/config/usb_gadget/ncm_gadget/configs/c.1/strings/0x409",
-    "/sys/kernel/config/usb_gadget/ncm_gadget/configs/c.1/strings",
     "/sys/kernel/config/usb_gadget/ncm_gadget/configs/c.1",
     "/sys/kernel/config/usb_gadget/ncm_gadget/strings/0x409",
-    "/sys/kernel/config/usb_gadget/ncm_gadget/strings",
     NCM_FUNCTION_DIR,
     ACM_FUNCTION_DIR,
-    "/sys/kernel/config/usb_gadget/ncm_gadget/functions",
     NCM_GADGET_DIR,
 ];
+
+/// Hidden command-line flag used by the self-spawned reboot guard child.
+pub const REBOOT_GUARD_FLAG: &str = "--reboot-guard";
+/// Deadline for the self-armed reboot safety net. Normal runs finish well
+/// inside this; a hang/crash restores Stage-N1 diagnostic USB via reboot.
+pub const REBOOT_GUARD_TIMEOUT_SECS: u64 = 120;
 
 /// Log file writer that flushes each line so diagnostics survive serial
 /// disconnects and abrupt target reboots.
@@ -344,12 +350,29 @@ pub fn create_mock_old_ncm_gadget() -> io::Result<()> {
     Ok(())
 }
 
-/// Removes the configfs gadget tree with Rust fs calls, mirroring
-/// `RecoveryGadget::prepare_cleanup()`: symlinks first, then directories
-/// deepest-first. `rm -rf` is not used because configfs rejects unlink of
-/// attribute files and BusyBox has no `rmdir` applet.
+/// Unbinds the NCM gadget UDC, tolerating ENOENT when already absent, without
+/// creating a missing attribute file.
+fn unbind_ncm_udc() -> io::Result<()> {
+    match fs::OpenOptions::new().write(true).open(NCM_UDC) {
+        Ok(mut file) => file.write_all(b"\n"),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(err),
+    }
+}
+
+/// Removes the NCM configfs gadget tree with Rust fs calls, mirroring
+/// `RecoveryGadget::prepare_cleanup()`: unbind UDC, unlink symlinks first,
+/// then remove non-default directories deepest-first. `rm -rf` is not used
+/// because configfs rejects unlink of attribute files and BusyBox has no
+/// `rmdir` applet. The first real error is returned after best-effort cleanup
+/// while ENOENT is tolerated for partial/crash trees.
 pub fn cleanup_configfs_tree() -> io::Result<()> {
     let mut first_error = None;
+    if let Err(err) = unbind_ncm_udc() {
+        if err.kind() != io::ErrorKind::NotFound && first_error.is_none() {
+            first_error = Some(err);
+        }
+    }
     for link in CLEANUP_UNLINKS {
         if let Err(err) = fs::remove_file(link) {
             if err.kind() != io::ErrorKind::NotFound && first_error.is_none() {
@@ -444,11 +467,11 @@ pub fn configure_recovery_interface(
 }
 
 /// Restores Stage-N1 `catplay_diag` plus the diagnostic `usb0` address.
-pub fn restore_catplay_diag(log: &mut Logger, restore_label: &str) {
-    log.line(format_args!(
-        "{restore_label}={}",
-        write_and_rc(CATPLAY_DIAG_UDC, "musb-hdrc.2.auto\n")
-    ));
+/// Returns the catplay_diag UDC bind return code so callers only cancel the
+/// reboot safety net after diagnostic USB was actually restored.
+pub fn restore_catplay_diag(log: &mut Logger, restore_label: &str) -> i32 {
+    let rc = write_and_rc(CATPLAY_DIAG_UDC, "musb-hdrc.2.auto\n");
+    log.line(format_args!("{restore_label}={rc}"));
     thread::sleep(Duration::from_secs(1));
     let _ = log_ip(log, "RESTORE_USB0_FLUSH_RC", &["addr", "flush", "dev", "usb0"]);
     let _ = log_ip(
@@ -457,25 +480,214 @@ pub fn restore_catplay_diag(log: &mut Logger, restore_label: &str) {
         &["addr", "add", "10.42.0.2/24", "dev", "usb0"],
     );
     let _ = log_ip(log, "RESTORE_USB0_UP_RC", &["link", "set", "usb0", "up"]);
+    rc
 }
 
-/// Cancels a host-armed timed reboot marker if present, matching the old
-/// scripts' `/tmp/<prefix>-reboot.pid` cleanup.
-pub fn cancel_reboot_marker(log: &mut Logger, pid_path: &str, log_prefix: &str) {
-    if !Path::new(pid_path).exists() {
-        return;
-    }
-    let pid = try_read_trim(pid_path).unwrap_or_default();
-    if !pid.is_empty() {
-        match busybox(&["kill", &pid]) {
-            Ok(output) => {
-                log.line(format_args!("{log_prefix}_REBOOT_KILL_RC={}", output_rc(&output)));
+/// A self-armed reboot safety net running in a detached child process.
+/// Dropping this handle does not kill the child or remove its marker: if the
+/// test binary crashes, hangs, or returns early, the child stays armed and
+/// reboots after its deadline. Only [`RebootGuard::disarm`] after verified
+/// restoration cancels it.
+pub struct RebootGuard {
+    marker_path: String,
+    child: Child,
+}
+
+impl RebootGuard {
+    /// Kills the guard child, reaps it, removes its marker, and logs the
+    /// legacy cancellation fields. Call only after catplay_diag was restored.
+    pub fn disarm(mut self, log: &mut Logger, log_prefix: &str) -> Result<(), String> {
+        let kill_ok = match self.child.kill() {
+            Ok(()) => true,
+            Err(_) => matches!(self.child.try_wait(), Ok(Some(_))),
+        };
+        let wait_result = self.child.wait();
+        log.line(format_args!(
+            "{log_prefix}_REBOOT_KILL_RC={}",
+            if kill_ok { 0 } else { 1 }
+        ));
+        if !kill_ok {
+            return Err("failed to stop reboot guard child".to_string());
+        }
+        wait_result.map_err(|err| format!("failed to reap reboot guard child: {err}"))?;
+        match fs::remove_file(&self.marker_path) {
+            Ok(()) => {
+                log.line(format_args!("{log_prefix}_REBOOT_CANCELLED=1"));
+                Ok(())
             }
-            Err(err) => log.line(format_args!("{log_prefix}_REBOOT_KILL_ERR={err}")),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {
+                log.line(format_args!("{log_prefix}_REBOOT_MARKER_MISSING=1"));
+                Ok(())
+            }
+            Err(err) => Err(format!(
+                "failed to remove reboot guard marker {}: {err}",
+                self.marker_path
+            )),
         }
     }
-    let _ = fs::remove_file(pid_path);
-    log.line(format_args!("{log_prefix}_REBOOT_CANCELLED=1"));
+}
+
+// Writes a Linux reboot command. Kept narrow and unsafe-only at the libc
+// wrapper boundary; this is exercised only by the detached guard child.
+#[allow(unsafe_code)]
+unsafe extern "C" {
+    fn reboot(howto: i32) -> i32;
+    fn sync();
+}
+
+const LINUX_REBOOT_CMD_RESTART: i32 = 0x0123_4567;
+
+#[allow(unsafe_code)]
+fn reboot_now() -> Result<(), String> {
+    // SAFETY: `reboot(2)` takes an integer command and has no pointer
+    // arguments; `sync(2)` takes none. Both are standard libc wrappers.
+    unsafe {
+        sync();
+        if reboot(LINUX_REBOOT_CMD_RESTART) == 0 {
+            Ok(())
+        } else {
+            Err(format!(
+                "reboot syscall failed: {}",
+                io::Error::last_os_error()
+            ))
+        }
+    }
+}
+
+/// Child-side guard loop, parameterized for host tests so no test can issue a
+/// real reboot. Writes its PID to the marker with create_new, signals readiness,
+/// waits for the timeout, then invokes `reboot` and removes the marker on
+/// failure. On real success the kernel restarts and `/tmp` state disappears.
+fn run_reboot_guard_with(
+    marker_path: &str,
+    timeout: Duration,
+    ready: &mut dyn Write,
+    sleep: impl FnOnce(Duration),
+    reboot: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+    let pid = std::process::id();
+    let mut marker = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(marker_path)
+        .map_err(|err| format!("failed to create reboot guard marker {marker_path}: {err}"))?;
+    let marker_write = writeln!(marker, "{pid}").and_then(|()| marker.flush());
+    drop(marker);
+    if let Err(err) = marker_write {
+        let _ = fs::remove_file(marker_path);
+        return Err(format!(
+            "failed to write reboot guard marker {marker_path}: {err}"
+        ));
+    }
+    if let Err(err) = ready
+        .write_all(b"ARMED\n")
+        .and_then(|()| ready.flush())
+    {
+        let _ = fs::remove_file(marker_path);
+        return Err(format!("failed to signal reboot guard armed: {err}"));
+    }
+    sleep(timeout);
+    let result = match reboot() {
+        Ok(()) => Err("reboot syscall returned without restarting".to_string()),
+        Err(err) => Err(err),
+    };
+    let _ = fs::remove_file(marker_path);
+    result
+}
+
+fn run_reboot_guard_args(args: &[String]) -> Result<(), String> {
+    if args.len() != 2 {
+        return Err("usage: --reboot-guard <marker-path> <timeout-seconds>".to_string());
+    }
+    let timeout_secs = args[1]
+        .parse::<u64>()
+        .map_err(|err| format!("invalid reboot guard timeout {:?}: {err}", args[1]))?;
+    if timeout_secs == 0 {
+        return Err("reboot guard timeout must be positive".to_string());
+    }
+    let mut stdout = io::stdout();
+    run_reboot_guard_with(
+        &args[0],
+        Duration::from_secs(timeout_secs),
+        &mut stdout,
+        thread::sleep,
+        reboot_now,
+    )
+}
+
+/// Recognizes the hidden guard child mode before any normal test logic or log
+/// truncation runs. Returns `Some` only when invoked as `--reboot-guard`.
+pub fn reboot_guard_cli(args: &[String]) -> Option<ExitCode> {
+    if args.first().map(String::as_str) != Some(REBOOT_GUARD_FLAG) {
+        return None;
+    }
+    Some(match run_reboot_guard_args(&args[1..]) {
+        Ok(()) => ExitCode::from(1),
+        Err(err) => {
+            eprintln!("reboot guard: {err}");
+            ExitCode::from(1)
+        }
+    })
+}
+
+fn cleanup_failed_guard(child: &mut Child, marker_path: &str) {
+    let _ = child.kill();
+    let _ = child.wait();
+    let _ = fs::remove_file(marker_path);
+}
+
+/// Spawns the detached reboot guard and waits for its readiness handshake.
+/// Refuses to proceed if the marker already exists, spawning fails, or the
+/// child does not prove it wrote the matching PID marker. Callers must arm
+/// this before unbinding catplay_diag/dropping `/dev/ttyACM0`.
+pub fn arm_reboot_guard(marker_path: &str, timeout_secs: u64) -> Result<RebootGuard, String> {
+    if timeout_secs == 0 {
+        return Err("reboot guard timeout must be positive".to_string());
+    }
+    if Path::new(marker_path).exists() {
+        return Err(format!(
+            "refusing to overwrite existing reboot guard marker {marker_path}"
+        ));
+    }
+    let exe = env::current_exe()
+        .map_err(|err| format!("failed to locate current binary for reboot guard: {err}"))?;
+    let mut child = Command::new(&exe)
+        .arg(REBOOT_GUARD_FLAG)
+        .arg(marker_path)
+        .arg(timeout_secs.to_string())
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|err| format!("failed to spawn reboot guard: {err}"))?;
+    let mut ready = [0u8; 6];
+    let handshake = match child.stdout.as_mut() {
+        Some(stdout) => stdout.read_exact(&mut ready),
+        None => Err(io::Error::other("missing reboot guard stdout pipe")),
+    };
+    if let Err(err) = handshake {
+        cleanup_failed_guard(&mut child, marker_path);
+        return Err(format!("reboot guard did not arm: {err}"));
+    }
+    let expected = child.id().to_string();
+    if ready != *b"ARMED\n" || try_read_trim(marker_path).as_deref() != Some(expected.as_str()) {
+        cleanup_failed_guard(&mut child, marker_path);
+        return Err("reboot guard handshake or PID marker mismatch".to_string());
+    }
+    Ok(RebootGuard {
+        marker_path: marker_path.to_string(),
+        child,
+    })
+}
+
+/// Unbinds Stage-N1 `catplay_diag` (dropping `/dev/ttyACM0`). The `&RebootGuard`
+/// token makes calling this without a verified self-armed reboot guard a
+/// compile-time error.
+pub fn unbind_catplay_diag(guard: &RebootGuard, log: &mut Logger, label: &str) -> i32 {
+    let _ = guard;
+    let rc = write_and_rc(CATPLAY_DIAG_UDC, "\n");
+    log.line(format_args!("{label}={rc}"));
+    rc
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -546,6 +758,125 @@ mod tests {
         }
         assert!(CLEANUP_UNLINKS.contains(&NCM_LINK));
         assert!(CLEANUP_UNLINKS.contains(&ACM_LINK));
+    }
+
+    #[test]
+    fn cleanup_does_not_attempt_rmdir_on_configfs_default_groups() {
+        let default_groups = [
+            "/sys/kernel/config/usb_gadget/ncm_gadget/configs/c.1/strings",
+            "/sys/kernel/config/usb_gadget/ncm_gadget/strings",
+            "/sys/kernel/config/usb_gadget/ncm_gadget/functions",
+        ];
+        for dir in CLEANUP_RMDIRS {
+            assert!(
+                !default_groups.contains(&dir),
+                "must not rmdir configfs default group {dir}"
+            );
+        }
+        assert!(CLEANUP_RMDIRS.contains(&"/sys/kernel/config/usb_gadget/ncm_gadget/configs/c.1/strings/0x409"));
+        assert!(CLEANUP_RMDIRS.contains(&"/sys/kernel/config/usb_gadget/ncm_gadget/configs/c.1"));
+        assert!(CLEANUP_RMDIRS.contains(&"/sys/kernel/config/usb_gadget/ncm_gadget/strings/0x409"));
+        assert!(CLEANUP_RMDIRS.contains(&NCM_FUNCTION_DIR));
+        assert!(CLEANUP_RMDIRS.contains(&ACM_FUNCTION_DIR));
+    }
+
+    #[test]
+    fn reboot_guard_writes_marker_signals_ready_then_reboots() {
+        let marker = format!("/tmp/v851se-guard-ready-{}.pid", std::process::id());
+        let _ = fs::remove_file(&marker);
+        let mut ready = Vec::new();
+        let observed = std::cell::RefCell::new(None);
+        let result = run_reboot_guard_with(
+            &marker,
+            Duration::from_millis(1),
+            &mut ready,
+            |_| {},
+            || {
+                *observed.borrow_mut() = try_read_trim(&marker);
+                Err("fake reboot".to_string())
+            },
+        );
+        assert_eq!(result, Err("fake reboot".to_string()));
+        assert_eq!(ready.as_slice(), b"ARMED\n");
+        let expected_pid = std::process::id().to_string();
+        assert_eq!(observed.borrow().as_deref(), Some(expected_pid.as_str()));
+        assert!(!Path::new(&marker).exists());
+    }
+
+    #[test]
+    fn reboot_guard_refuses_existing_marker_and_preserves_it() {
+        let marker = format!("/tmp/v851se-guard-existing-{}.pid", std::process::id());
+        let _ = fs::write(&marker, "99999\n");
+        let mut ready = Vec::new();
+        let result = run_reboot_guard_with(
+            &marker,
+            Duration::from_secs(1),
+            &mut ready,
+            |_| {},
+            || Err("must not reboot".to_string()),
+        );
+        assert!(result.is_err());
+        assert!(ready.is_empty(), "must not signal armed on marker collision");
+        assert!(fs::read_to_string(&marker).ok().as_deref() == Some("99999\n"));
+
+        let refused = arm_reboot_guard(&marker, 1);
+        assert!(refused.is_err());
+        assert!(fs::read_to_string(&marker).ok().as_deref() == Some("99999\n"));
+        let _ = fs::remove_file(&marker);
+    }
+
+    #[test]
+    fn reboot_guard_failure_before_ready_removes_its_marker() {
+        struct FailingWriter;
+        impl Write for FailingWriter {
+            fn write(&mut self, _buf: &[u8]) -> io::Result<usize> {
+                Err(io::Error::new(io::ErrorKind::BrokenPipe, "closed"))
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        let marker = format!("/tmp/v851se-guard-fail-{}.pid", std::process::id());
+        let _ = fs::remove_file(&marker);
+        let mut writer = FailingWriter;
+        let result = run_reboot_guard_with(
+            &marker,
+            Duration::from_secs(1),
+            &mut writer,
+            |_| {},
+            || Err("must not reboot".to_string()),
+        );
+        assert!(result.is_err());
+        assert!(!Path::new(&marker).exists());
+        let _ = fs::remove_file(&marker);
+    }
+
+    #[test]
+    fn device_binaries_arm_reboot_guard_before_catplay_diag_unbind() {
+        let sources = [
+            ("test-recovery-gadget", include_str!("bin/test_recovery_gadget.rs")),
+            ("test-g-iphone", include_str!("bin/test_g_iphone.rs")),
+        ];
+        for (name, source) in sources {
+            let arm = source.find("let guard = arm_reboot_guard(");
+            let unbind = source.find("unbind_catplay_diag(&guard,");
+            assert!(
+                arm.is_some(),
+                "{name} must arm the reboot guard before device mutation"
+            );
+            assert!(
+                unbind.is_some(),
+                "{name} must use the guarded catplay_diag unbind helper"
+            );
+            assert!(
+                arm.unwrap_or(usize::MAX) < unbind.unwrap_or(0),
+                "{name} must arm the reboot guard before unbinding catplay_diag"
+            );
+            assert!(
+                !source.contains("CATPLAY_DIAG_UDC"),
+                "{name} must not bypass the guarded unbind helper"
+            );
+        }
     }
 
     #[test]

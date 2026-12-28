@@ -2,6 +2,12 @@
 //! Exercises the RAM-only `g_iphone.ko` admission path (a) plus recovery NCM
 //! after `g_iphone` release (b2) without any shell script, logging to
 //! `/tmp/test_a.log`.
+//!
+//! After the read-only module-file preflight and before unbinding
+//! `catplay_diag` (dropping `/dev/ttyACM0`), this binary self-arms a detached
+//! timed-reboot guard in `/tmp/a-reboot.pid`. If the test fails or hangs, the
+//! guard reboots the device after its deadline; on normal completion the guard
+//! is cancelled only after `catplay_diag` is restored.
 
 use std::path::Path;
 use std::process::ExitCode;
@@ -9,10 +15,11 @@ use std::thread;
 use std::time::Duration;
 
 use v851se_usb_ram_test::device::{
-    Logger, NCM_UDC, ROLE_PATH, UDC_STATE_PATH, busybox, cancel_reboot_marker, combined_output,
-    configure_recovery_interface, create_ncm_gadget_files, filtered_modules, gadget_ifname,
-    init_module, list_dir_names, log_filtered_dmesg, log_ip_addr_show, log_sha256sums, output_rc,
-    read_trim, restore_catplay_diag, tcp_greeting, write_and_rc,
+    Logger, NCM_UDC, REBOOT_GUARD_TIMEOUT_SECS, ROLE_PATH, UDC_STATE_PATH, arm_reboot_guard,
+    busybox, combined_output, configure_recovery_interface, create_ncm_gadget_files,
+    filtered_modules, gadget_ifname, init_module, list_dir_names, log_filtered_dmesg,
+    log_ip_addr_show, log_sha256sums, output_rc, read_trim, reboot_guard_cli, restore_catplay_diag,
+    tcp_greeting, unbind_catplay_diag, write_and_rc,
 };
 
 const MODULES: [&str; 5] = [
@@ -24,6 +31,10 @@ const MODULES: [&str; 5] = [
 ];
 
 fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if let Some(code) = reboot_guard_cli(&args) {
+        return code;
+    }
     match run() {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
@@ -56,11 +67,13 @@ fn run() -> Result<(), String> {
     }
     log_sha256sums(&mut log, "/tmp/mods");
 
+    let guard = arm_reboot_guard("/tmp/a-reboot.pid", REBOOT_GUARD_TIMEOUT_SECS)?;
+    log.line(format_args!("A_REBOOT_GUARD_ARMED=1"));
+
     log.line(format_args!("A_ROLE_BEFORE={}", read_trim(ROLE_PATH)));
     log.line(format_args!("A_UDC_STATE_BEFORE={}", read_trim(UDC_STATE_PATH)));
 
-    let rc = write_and_rc("/sys/kernel/config/usb_gadget/catplay_diag/UDC", "\n");
-    log.line(format_args!("A_CATPLAY_DIAG_UNBIND_RC={rc}"));
+    let _ = unbind_catplay_diag(&guard, &mut log, "A_CATPLAY_DIAG_UNBIND_RC");
     thread::sleep(Duration::from_secs(1));
 
     for module in ["iap2_char.ko", "iap2_usb_bulk.ko", "iap2_scan.ko", "iap2_hid.ko"] {
@@ -161,7 +174,7 @@ fn run() -> Result<(), String> {
         Ok(name) => name,
         Err(err) => {
             log.line(format_args!("B2_NCM_IFNAME_ERR={err}"));
-            "usb0".to_string()
+            return Err(format!("invalid recovery gadget ifname: {err}"));
         }
     };
     log.line(format_args!("B2_NCM_IFNAME={ifname}"));
@@ -195,8 +208,12 @@ fn run() -> Result<(), String> {
         log.line(format_args!("B2_CLEANUP_DOWN_RC={}", output_rc(&output)));
     }
 
-    restore_catplay_diag(&mut log, "A_CATPLAY_DIAG_RESTORE_RC");
+    let restore_rc = restore_catplay_diag(&mut log, "A_CATPLAY_DIAG_RESTORE_RC");
     log.line(format_args!("A_END uptime={}", read_trim("/proc/uptime")));
-    cancel_reboot_marker(&mut log, "/tmp/a-reboot.pid", "A");
+    if restore_rc != 0 {
+        log.line(format_args!("A_REBOOT_GUARD_STAYS_ARMED=1"));
+        return Err(format!("failed to restore catplay_diag (rc={restore_rc})"));
+    }
+    guard.disarm(&mut log, "A")?;
     Ok(())
 }

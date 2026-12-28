@@ -35,6 +35,61 @@ ported to compile-time-checked Rust in this crate:
   admission plus b2 recovery NCM path, Rust `TcpListener` greeting on `:19998`,
   logs `/tmp/test_a.log`).
 
+### Self-armed reboot safety net
+
+Both test binaries unbind Stage-N1 `catplay_diag`, which drops
+`/dev/ttyACM0`. Before any such USB/role mutation they self-arm a detached
+timed-reboot guard by re-executing themselves in the hidden `--reboot-guard`
+mode (no shell script or extra helper binary):
+
+1. The guard child atomically creates `/tmp/<b1|a>-reboot.pid` with its own
+   PID, then signals `ARMED` over a pipe.
+2. The parent verifies both the handshake and that the marker contains the
+   child's exact PID. If the marker already exists, spawning fails, or the
+   handshake/marker does not match, the parent refuses to continue **before**
+   unbinding `catplay_diag`.
+3. If the test crashes, hangs, or fails after arming, the guard stays alive
+   and invokes Linux `reboot(2)` (`LINUX_REBOOT_CMD_RESTART`) after
+   **120 seconds**, restoring Stage-N1 diagnostic USB.
+4. On normal completion, the guard is cancelled (child killed, marker removed)
+   only after `catplay_diag` was successfully rebound and diagnostic `usb0`
+   addressed. A failed restore leaves the guard armed.
+
+Do not pre-create the marker from the host; a stale `/tmp/<prefix>-reboot.pid`
+makes the binary fail closed until removed or the device reboots. Invalid NCM
+`ifname` reads fail fast without falling back to `usb0`.
+
+### RecoveryGadget scope and `/usr/sbin/udhcpd`
+
+Production `RecoveryGadget` (`meta-carlinkit/recipes-bsp/carlinkit-otalib`)
+requires `/usr/sbin/udhcpd`. It now checks that path before any modprobe,
+configfs cleanup, gadget creation, or network mutation and returns
+`Failed("udhcpd missing")` without touching USB.
+
+- Target Yocto rootfs scope: pinned `openembedded-core` `5d1aa5c` BusyBox
+  `meta/recipes-core/busybox/busybox/defconfig` sets `CONFIG_UDHCPD=y`
+  (and `CONFIG_IP=y`, IPv4 link/address, IPv6), `busybox_%.bbappend` uses that
+  defconfig plus `busybox-more.cfg`, and `busybox-more.cfg` now explicitly
+  sets `CONFIG_UDHCPD=y`. `tools/v851se-wireless/check_radio_applets.py`
+  verifies the actual built rootfs `/usr/sbin/udhcpd` executable when run on
+  an image. Effective target rootfs/deployment and live DHCP/SSH remain
+  unverified here.
+- Stage-N1 BusyBox has no `udhcpd`; these RAM test binaries intentionally
+  bypass it with a Rust `TcpListener`. RecoveryGadget is therefore
+  target-Yocto-only and cannot reach `Verified` on Stage-N1. On any image
+  lacking `udhcpd` it now fails before mutating USB instead of leaving a
+  configured NCM gadget behind.
+
+### Configfs cleanup
+
+Cleanup unbinds `UDC`, unlinks configuration symlinks, and rmdirs only
+user-created directories deepest-first. It never attempts `rmdir` on configfs
+default groups (`configs/c.1/strings`, gadget `strings`, `functions`), which
+reject removal with `EPERM` and vanish with their parent. Cleanup propagates
+the first real unbind/umount/unlink/rmdir failure only after best-effort
+teardown, tolerating only ENOENT and privileged not-mounted `EINVAL`, and
+`start_allowed` stops before creating a new gadget on failure.
+
 Build the ARMv7 static device binaries for upload to Stage-N1 (`/tmp/mods`):
 
 ```sh

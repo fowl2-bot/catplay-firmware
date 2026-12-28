@@ -1,17 +1,17 @@
 {
   "version": 1,
   "runtime": {
-    "commit": "c81b0c8437974296455fc01c9faa937aa799bbe6",
+    "commit": "8fba0bf4fdeec8123d3a071b30026959649e1fc6",
     "branch": "main",
-    "approved_runtime_merge": "c81b0c8437974296455fc01c9faa937aa799bbe6",
+    "approved_runtime_merge": "8fba0bf4fdeec8123d3a071b30026959649e1fc6",
     "bundles": {
       "catplay-g-iphone.tar.gz": {
-        "size": 67507,
-        "sha256": "3f10bb473718ded6e2a63a622ff0f9cd42c4a682a25fd62c6b3a06675aca866c"
+        "size": 67978,
+        "sha256": "01972933d3aba5f4d3002f92b984d1ea1941f4a54c411e44a33744a8b1a17072"
       },
       "catplay.tar.gz": {
-        "size": 8498430,
-        "sha256": "bbea144fe57053a29c540eae6a87879d93994249cfbdf664caed2a9407cf4b6e"
+        "size": 8505340,
+        "sha256": "f01e03b6b716f6a04862b48b9bcfb5c2f408df5bf72da0750295e542d968ad7f"
       }
     }
   },

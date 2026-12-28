@@ -91,7 +91,7 @@ Inside `c2a-initrd-image-v851se-yunlian.tar.gz`:
 | Kernel image (`linux.bin`) | 3.53 MiB | Loaded at `0x40008000` |
 | `catplay_c2a` idle RSS (Phase A #5722) | 4.39 MiB | 4,492 KiB VmRSS/VmHWM on prior `5842ffbb` baseline |
 | **Remaining before kernel slab/daemons/streaming** | **~31.84 MiB** | Active CarPlay/BT/Wi-Fi/BlueZ/hostapd RSS unmeasured |
-| Boot-time FIT staging `[0x41000000, 0x42000000)` | 16.00 MiB | Transient; `fitImage` 11.81 MiB leaves 4.19 MiB headroom |
+| Boot-time FIT staging `[0x42000000, 0x43000000)` | 16.00 MiB | Transient; `fitImage` 11.81 MiB leaves 4.19 MiB headroom |
 
 ## rev/4–rev/5 Fix: `0x42000000` FIT Arena / `initrd_high` / `fdt_high` & Full 64 MiB Memory Map
 

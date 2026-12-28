@@ -79,15 +79,32 @@ class BuildInputManifestTests(unittest.TestCase):
     def setUpClass(cls):
         cls.data = json.loads(MANIFEST.read_text())
 
-    def test_every_recorded_input_matches_committed_file(self):
+    def test_every_recorded_input_matches_historical_committed_file(self):
+        # docs/V851SE-991-BUILD-INPUTS.json is the immutable provenance record
+        # for the 20261222073712 candidate, which was built from local commit
+        # 0260330 (committed unchanged at c15cd0ce). Later commits legitimately
+        # changed some of these recipe paths; verify the recorded commit blobs,
+        # not today's working tree.
         inputs = self.data["inputs"]
         self.assertEqual(len(inputs), 10)
+        commit = inputs[0]["recorded_in_repo_commit"]
+        probe = subprocess.run(
+            ["git", "-C", str(ROOT), "cat-file", "-e",
+             f"{commit}:{inputs[0]['path']}"], capture_output=True)
+        if probe.returncode != 0:
+            self.skipTest("checkout lacks the recorded provenance commit")
         for item in inputs:
-            committed = ROOT / item["path"]
-            self.assertTrue(committed.is_file(), item["path"])
-            self.assertEqual(committed.stat().st_size, item["bytes"], item["path"])
-            self.assertEqual(hashlib.sha256(committed.read_bytes()).hexdigest(),
+            commit = item["recorded_in_repo_commit"]
+            blob = subprocess.run(
+                ["git", "-C", str(ROOT), "show", f"{commit}:{item['path']}"],
+                check=True, capture_output=True).stdout
+            self.assertEqual(len(blob), item["bytes"], item["path"])
+            self.assertEqual(hashlib.sha256(blob).hexdigest(),
                              item["sha256"], item["path"])
+            oid = subprocess.run(
+                ["git", "-C", str(ROOT), "rev-parse", f"{commit}:{item['path']}"],
+                check=True, capture_output=True, text=True).stdout.strip()
+            self.assertEqual(oid, item["recorded_git_blob_0260330"], item["path"])
 
     def test_regulatory_country_and_source_are_recorded(self):
         regulatory = self.data["regulatory"]

@@ -19,7 +19,7 @@ ARCHIVE = ROOT / 'meta-catplay/recipes-apps/files/catplay-g-iphone.tar.gz'
 PATCH = ROOT / 'meta-catplay/recipes-apps/src/0001-v851se-clang22-strict-prototypes.patch'
 RECIPE = ROOT / 'meta-catplay/recipes-apps/catplay-g-iphone_git.bb'
 SOURCE_MEMBER = 'usb/catplay_iap2_usb_host/g_iphone/gadget/iphone_class.c'
-ARCHIVE_SHA = '304ff8ed7373d890e260ed265d754dad4c6eaafac0bd0a51eff02e1fdc85e812'
+ARCHIVE_SHA = '01972933d3aba5f4d3002f92b984d1ea1941f4a54c411e44a33744a8b1a17072'
 
 
 class GadgetClang22PatchTests(unittest.TestCase):

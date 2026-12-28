@@ -6,9 +6,9 @@ non-prototypes, fatal under Kbuild -Werror. Match existing header prototypes.
 
 --- a/gadget/iphone_class.c
 +++ b/gadget/iphone_class.c
-@@ -353 +353 @@
+@@ -403 +403 @@
 -int iphone_class_register()
 +int iphone_class_register(void)
-@@ -380 +380 @@
+@@ -430 +430 @@
 -void iphone_class_unregister()
 +void iphone_class_unregister(void)

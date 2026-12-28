@@ -11,7 +11,7 @@ SRC_URI += "file://0001-mfi-slot-stable-atomic.patch"
 # and persisted [audio] runtime codec backend selector (default auto).
 SRC_URI += "file://0002-c2a-feature-forwarding-and-codec-selector.patch"
 
-# #991 c81b0c84 feature switches: forward declared catplay_c2a features.
+# #991 8fba0bf4 feature switches: forward declared catplay_c2a features.
 # Risky/experimental features default off in v851se-yunlian.conf; enabling
 # CATPLAY_FEATURE_CODEC_C_FALLBACK_OPUS=1 links C Opus for stereo Opus /
 # [audio] opus_backend = "c" or "auto" fallback.

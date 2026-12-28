@@ -33,18 +33,28 @@ head cached BitBake receipt is recorded in the artifact manifest at
   bad block local 676/global 972, and read-write UBIFS mount; normal-mode
   `fitImage` boot (without `c2a_no_ovl`, `g_iphone` + `catplay_c2a` +
   `hostapd` + `iap2_char` + MFi `i2c0` + BT persistence + `fel_guard` clear)
-  and web UI/SSH; `v851se_mtd_ubi_tool` real write/erase paths; and item 6
-  normal CarPlay boot with a RAM-backed `persist` MTD. Item 2 hardware DID
+  and web UI/SSH on the exact production image; `v851se_mtd_ubi_tool` real
+  write/erase paths; and normal-mode `fitImage` NAND boot. Item 2 hardware DID
   boot the rebuilt RAM flasher with the exact rebuilt U-Boot proper
   (`fec9914a…9cbd`) and ran read-only `--list-mtd`, `--preflight`, `--dry-run`
   against the live inventory plus a fresh dual-pass raw backup; see §7.
-- **Item 6 outcome: FAIL/blocked, not attempted by weakening NAND guards:**
-  the exact `fitImage` kernel has `CONFIG_MTD_MTDRAM`,
-  `CONFIG_MTD_PHRAM`, `CONFIG_MTD_SLRAM` and `CONFIG_MTD_BLOCK2MTD` unset
-  and its modules archive contains no RAM-backed MTD module, so a RAM-backed
-  MTD named `persist` cannot be created with the exact image without a kernel
-  config/module/fitImage change. It was not implemented by touching NAND or
-  changing the exact image; see §7.
+  Item 6 hardware DID boot the normal CarPlay path (without `c2a_no_ovl`,
+  `g_iphone` + `catplay_c2a` + `hostapd` + `iap2_char` + MFi `i2c0` + BT
+  storage + `fel_guard` clear + web UI/SSH) with a **test-only** PHRAM kernel
+  and RAM-backed `persist` MTD on the sealed dongle; production `fitImage`
+  and write set stayed byte-identical; see §8.
+- **Item 6 outcome: PASS (test-only PHRAM variant; production unchanged):**
+  a real BitBake test build enabled `CONFIG_MTD_PHRAM=y` plus a test-only
+  PHRAM geometry patch through `CATPLAY_TEST_PHRAM=1`, assembled a test FIT
+  with the production DTB+ramdisk, and booted the normal CarPlay path from
+  RAM on the sealed dongle with SPI0 disabled and only a RAM `persist` MTD.
+  UBI attach/autoresize, UBIFS `/persist` mount, `g_iphone`, `catplay_c2a`,
+  hostapd AP + AP-side SSH, web UI, MFi `i2c0`, `fel_guard` GP2 clear,
+  watchdog/hang recovery and memory/timing were exercised; detailed results
+  and the one existing BT limitation are in §8. Off-by-default production
+  rebuild reproduced the exact baseline `fitImage`
+  `e0ed1bd661e7414b649f001a48eb40d6599a3ef84ffd57072624c670f949fe03`
+  and unchanged write set.
 
 ## 1. Complete hash-verified write set and why the build lacked the U-Boot FIT
 
@@ -967,20 +977,198 @@ helper cases and 8/8 new read-loop cases. Exact-head U-Boot proper/FIT built
 and host-verified (`fec9914a…9cbd`/`3ba0c631…2a77`); cold NAND boot still
 not hardware-run.
 
-### Item 6 — normal CarPlay path with RAM-backed MTD `persist`: FAIL (blocked by exact kernel config)
+### Item 6 — normal CarPlay path with RAM-backed MTD `persist`: PASS (test-only PHRAM variant; production unchanged)
 
-Not run by design because the exact `fitImage` kernel cannot provide a
-RAM-backed MTD without a kernel config/module/fitImage change. Evidence from
-the exact kernel build `.config`:
-`# CONFIG_MTD_MTDRAM is not set`, `# CONFIG_MTD_PHRAM is not set`,
-`# CONFIG_MTD_SLRAM is not set`, `# CONFIG_MTD_BLOCK2MTD is not set`
-(`CONFIG_MTD=y`, `CONFIG_MTD_UBI=y`, `CONFIG_MTD_SPI_NAND=y`,
-`CONFIG_MODULES=y`); the built modules archive lists only `btrtl.ko`,
-`hci_uart.ko`, `crc-ccitt.ko` — no RAM-backed MTD module. With SPI0 disabled
-there is no MTD, so `boot_persist` finds no `persist` partition and normal
-admission cannot exercise UBI attach/autoresize, `g_iphone`, `catplay_c2a`,
-hostapd/AP, MFi, `fel_guard` clear or web UI/SSH. Closing this requires a
-separate test-only kernel config/fitImage build (e.g. `CONFIG_MTD_MTDRAM=y`
-or PHRAM) or loading a matching module injected via a test initramfs; NAND
-guards were not weakened and no NAND write was attempted. Recorded as FAIL /
-blocked; normal hardware boot remains untested until that separate change.
+Initially recorded as FAIL/blocked because the exact production kernel has
+`CONFIG_MTD_MTDRAM`, `CONFIG_MTD_PHRAM`, `CONFIG_MTD_SLRAM` and
+`CONFIG_MTD_BLOCK2MTD` unset and no RAM-backed MTD module. Closed on the
+sealed dongle with a **test-only** PHRAM kernel/FIT variant and RAM-only boot,
+without weakening NAND guards or changing the production image. See §8 for
+the full build, layout, hardware evidence and per-item results. The exact
+production `fitImage` remains `e0ed1bd6…fe03` and the write set unchanged,
+confirmed by a real off-by-default BitBake rebuild (§8.1).
+
+## 8. Item 6 closure — test-only PHRAM RAM normal-path validation (2026-12-29 UTC)
+
+Test-only kernel/FIT variant and RAM-only boot on the sealed dongle; no NAND
+write, erase or flash was performed. Production `fitImage`, U-Boot and write
+set are unchanged and byte-identical to the baseline artifacts. Code/tool
+commit: `e31427d534cc22db96a089b03c076991d0dc1583` (includes
+`meta-sunxi/recipes-kernel/linux-sunxi/linux-sunxi_git.bb`, the
+`test-phram/` fragment/patch, and Rust `v851se-usb-ram-test` changes).
+Evidence directory (0700 on `jlap-build`):
+`/home/fowl/v851se-991-bench/out-phram-test/` (logs, launch6 readbacks,
+device captures, receipts). No private keys/MFi secrets were copied or
+printed.
+
+### 8.1 Off-by-default production invariance (real BitBake)
+
+- The kernel recipe keeps the exact baseline `FILESEXTRAPATHS` and `SRC_URI`
+  variable values in production (`CATPLAY_TEST_PHRAM ??= "0"`); all test-only
+  metadata mutation is inside a `python __anonymous()` function gated on
+  `CATPLAY_TEST_PHRAM=1`, so production task hashes are unchanged (verified
+  by diffsig/rebuild; an earlier inline-`${@}` version changed the production
+  task hash despite identical expanded values and was replaced before final
+  receipts).
+- Real off-by-default production BitBake: `source config/env.sh; cd
+  build-940; unset CATPLAY_TEST_PHRAM; bitbake c2a-system-bundle
+  virtual/bootloader virtual/dtb`, log
+  `/home/fowl/v851se-991-bench/out-phram-test/build-production-final2-20261228T213529Z.log`
+  (SHA-256 `2c0297da…5fdf`), rc=0, 3,670 attempted / 3,636 did not rerun
+  (34 reran), 50 warnings, 0 errors. Logged SET/RESTORE in
+  `/home/fowl/v851se-991-build/logs/userns-restore.log` at
+  `2026-12-28T21:35:29Z`→`21:36:22Z`; live readback
+  `kernel.apparmor_restrict_unprivileged_userns=1`. Receipt:
+  `out-phram-test/build-production-final2-receipt.txt` (SHA-256
+  `6a807de3…227a`).
+  - Deployed `fitImage` and artifact `write-set/fitImage` both exactly
+    `e0ed1bd661e7414b649f001a48eb40d6599a3ef84ffd57072624c670f949fe03`
+    (12,403,115 B).
+  - `write-set/persist.ubi` unchanged `19cda7aa…ae95`;
+    artifact `SHA256SUMS` unchanged `707f3c80…d9d8`.
+  - Production kernel `.config` has `# CONFIG_MTD_PHRAM is not set`
+    (`KERNEL_CFG_PHRAM=0`); the test patch/fragment are not applied or
+    shipped.
+- Real test-variant BitBake build: log
+  `out-phram-test/build-test-phram2.log` (SHA-256 `3e8caaf5…61c8`) built
+  test kernel `test-phram-kernel.bin` (SHA-256 `f3883937…4f8e`) with
+  `CONFIG_MTD_PHRAM=y` plus `test-phram-geometry.patch`
+  (`writesize=writebufsize=2048`). After moving the gate into anonymous
+  Python, `out-phram-test/test-enable-parse-check.txt` confirms the committed
+  recipe with `CATPLAY_TEST_PHRAM=1` still adds `test-phram` to
+  `FILESEXTRAPATHS`, `file://test-phram-geometry.patch` to `SRC_URI`, and
+  `CONFIG_MTD_PHRAM=y` to `C2A_KERNEL_EXTRA_CONFIG` (production parse has
+  none of these).
+- Rust tool: `phram-dtb`, `phram-fit`, `phram-boot` in
+  `tools/v851se-usb-ram-test/src/main.rs`; `cargo test --offline` and
+  `cargo clippy --offline --bin v851se-usb-ram-test` pass. No shell helper
+  was added.
+
+### 8.2 Test FIT/DTB and RAM layout
+
+- Test FIT `test-phram2-fitImage` `ce26b83d…a296` (12,403,891 B) was
+  assembled by `phram-fit` from the test kernel, unmodified product DTB
+  `f3cf76e0…afa6`, and the production EROFS ramdisk (extracted
+  `production-ramdisk.erofs`).
+- Test DTB `test-phram4.dtb` `25fa2dba…f72b` (20,831 B) from `phram-dtb`:
+  `/soc/spi@4025000` `status="disabled"`, `reserved-memory` `no-map`
+  `0x40c40000..0x41800000`, bootargs
+  `console=ttyS0,115200 root=/dev/initrd rootfstype=erofs ro
+  phram.phram=persist,0x40c40000,0xbc0000,0x20000` (no `c2a_no_ovl`).
+- PHRAM region `0x40c40000..0x41800000` = 94 × 128 KiB PEBs (11.75 MiB,
+  `0xbc0000`); padded `persist.ubi` = raw production `persist.ubi`
+  `19cda7aa…ae95` + `0xFF` tail, SHA-256 `85013ce7…6597`, uploaded at
+  `0x40c40000` with full readback.
+- FIT uploaded at production-proven `0x42400000..0x42fd44b3`; test DTB at
+  `0x41900000`, uEnv at `0x41a00000`, U-Boot proper at `0x42000000`.
+  `initrd_high=fdt_high=0x43c00000` relocates initrd/FDT above the FIT just
+  below the relocated-U-Boot LMB reserve (~`0x43c84000`). PHRAM starts above
+  the ARM zImage decompression/self-relocation footprint
+  (`~0x40008000..~0x40bf4000`); earlier attempts at FIT `0x42c00000` (FIT
+  overlapped its FDT load address `0x43000000`) and PHRAM `0x40980000`
+  (overlapped the relocated zImage workspace) were rejected by bootm/UBI
+  testing and are not used in the final run.
+- Launch `out-phram-test/09-phram-boot-run6.log` records all upload readback
+  SHA-256 matches and `FEL_HANDOFF_OK CPRAMv01`; `launch6/` holds `rb-*`.
+
+### 8.3 Hardware results — normal path (run6, RAM-only)
+
+Host/target: sealed dongle `device:v851se-stock-usb`; host `jlap-build`;
+host Wi-Fi `device:jlap-wlp2s0`; leases held and released after verified
+stop.
+
+- **NAND untouched / SPI0 disabled / only RAM MTD:** `/proc/mtd` has exactly
+  `mtd0: 00bc0000 00020000 "persist"` (`type=ram`, `writesize=2048`,
+  `size=12320768`); `/sys/bus/spi/devices` is empty; DTB
+  `/proc/device-tree/soc/spi@4025000/status` = `disabled`; no SPI-NAND
+  probe/driver in dmesg; no NAND write/erase/flash command was issued.
+  Evidence `10-run6-state.txt`, `10-run6-dmesg.txt`, `12-run6-identity-mfi-wdt.txt`.
+- **UBI attach + autoresize:** dmesg shows `ubi0: volume 0 ("persist")
+  re-sized from 14 to 90 LEBs`, `attached mtd0 (name "persist", size 11
+  MiB)`, PEB 131072 / LEB 126976, min./max. I/O 2048/2048, VID header offset
+  2048, `good PEBs: 94, bad PEBs: 0, corrupted PEBs: 0`, `available PEBs: 0,
+  total reserved PEBs: 94`. Capacity limit: the RAM MTD is only 94 PEBs
+  (11.75 MiB) versus production NAND `mtd5` 95,420,416 B / 91 MiB (UBIFS
+  max 728 LEBs); 94 PEBs is near the minimum that still fits the production
+  8 MiB UBIFS journal (72 LEBs), leaving 79 main LEBs / 10,031,104 B FS size
+  and no spare PEBs. This matches the production `persist.ubi` layout but
+  represents a tight RAM capacity, not the full NAND partition capacity.
+- **persist mount:** `/dev/ubi0_0 /persist ubifs rw,...` and
+  `/dev/ubi0_0 /var/lib/bluetooth ubifs rw,...`; dmesg `UBIFS: mounted UBI
+  device 0, volume 0, name "persist"`, `[boot] Finished persist mount
+  ("ubifs")`, `[boot] /persist backing verified: expected flash volume`,
+  `[boot] Bluetooth storage verified persistent ...`. `df`: 8.1M size,
+  32K used.
+- **g_iphone + catplay_c2a:** modules `g_iphone`, `iap2_scan`, `iap2_usb_bulk`,
+  `iap2_hid`, `iap2_char` live; dmesg `iPhone: ... ready`,
+  `iPhone: status -> enabled`; host `lsusb` enumerated Apple `05ac:12a8`
+  (Apple Inc. iPhone, 4 configurations/PTP) `11-run6-usb-host.txt`;
+  `catplay_c2a` PID 64 (`16464` VSZ) running from boot; `catplay.log`
+  shows `Started`, `GadgetManager output configured`, `ReceivedEnable`
+  (`11-run6-device-logs.txt`).
+- **MFi on i2c0:0x10:** `/sys/bus/i2c/devices/i2c-0` = `i2c-gpio` adapter;
+  `/dev/i2c-0` open as `/proc/64/fd/9`; `catplay.log`:
+  `Performing MFi self-test`, `MFI booted cert size = 908`, `Starting MFI
+  server on 127.0.0.1:9000`, `MFI server is now running in background`;
+  no i2c/MFi error in dmesg (`12-run6-identity-mfi-wdt.txt`).
+- **hostapd AP + AP-side SSH:** host `wlp2s0` associated to `C2A_AP`,
+  5180 MHz (ch 36), -40 dBm, DHCP `192.168.50.100/24`; ping `192.168.50.2`
+  0% loss; SSH root `uid=0` succeeded; `ps` shows hostapd PID 91 (`-B -K
+  /etc/hostapd.conf`), udhcpd PID 83, wlan0 UP; `dmesg` `wlan0: AP started:
+  ... channel=5180`, hostapd started 4.078 s. Evidence
+  `11-run6-ap-ssh.txt`, `10-run6-dmesg.txt`.
+- **Web UI :8080:** from AP side `GET /` → `200`, 39,750 B (Device
+  Console HTML); `GET /props` → `200`,
+  `[{"name":"ssh_enabled","value":"true","type":"bool"}]`;
+  `GET /api/v1/status` → `503 {"error":"unavailable"}` (expected: no
+  status-v1 snapshot producer in this image); `/api/v1/health` → 404.
+  Evidence `11-run6-web.txt`.
+- **Watchdog + fel_guard + hang recovery:** dmesg
+  `sunxi-wdt ... Watchdog enabled (timeout=16 sec, nowayout=1)`,
+  `[watchdog] Opened /dev/watchdog0; starting supervisor`,
+  `[watchdog] First feed sent` (1.266 s), PID 43 fd 3 → `/dev/watchdog0`;
+  `[fel] cleared RTC GP2 FEL guard after 5 healthy supervisor samples`
+  (8.402 s, after five 1 s health samples). Cheap hang-recovery test:
+  `kill -STOP 43` at `2026-12-28T21:37:09Z`; USB iPhone disappeared by
+  `21:37:26Z` (~17 s WDT expiry); device returned as clean NAND Stage-N1
+  `1d6b:0104` at `21:37:34Z` with no FEL trap (GP2 had been cleared).
+  Stage-N1 `STATUS`: `udc=musb-hdrc.2.auto udc_state=configured ncm=1
+  zero_nand=0`; `/proc/cmdline = rdinit=/init console=ttyGS0,115200`; all
+  mtd0..mtd5 partitions present; `/tmp` empty; no test processes. Evidence
+  `13-run6-hang-recovery.txt`, `14-stage-n1-restored.txt`.
+- **Memory headroom:** `free` shows total 36036 kB, used 12444 kB, free
+  12444 kB, available 16924 kB; `/proc/meminfo` MemFree 12368 kB,
+  MemAvailable 16848 kB, CmaTotal 16384 kB, CmaFree 7392 kB; kernel boot
+  `Memory: 18796K/65536K available ... 29740K reserved, 16384K
+  cma-reserved`; PHRAM reserves 12032 KiB (`0x40c40000..0x417fffff`). No
+  OOM; ~16.5 MiB available with all services up (tighter than NAND boot due
+  to 11.75 MiB PHRAM reservation).
+- **Boot timing:** kernel dmesg: phram persist registered 0.057 s; UBI
+  attached 1.309 s; UBIFS persist mount finished 1.452 s; g_iphone gadget
+  ready 1.750 s; hostapd started 4.078 s; Web UI listening 4.212 s; GP2
+  clear 8.402 s; wlan0 AP started 9.688 s. Host FEL upload + readback
+  verification (helper, FIT, persist, proper, etc.) took ~91 s
+  (`launch6` uEnv/header mtime 08:15:33.876 +1100 → rb-proper 08:17:04.875
+  +1100) before `xfel exec` dispatch.
+- **Bluetooth (existing limitation, not PHRAM regression):**
+  `hci_uart`/`btrtl` modules loaded and `hci0` created under `serial0-0`,
+  but `Bluetooth: hci0: Opcode 0x0c03 failed: -110` (known prior V851SE
+  BT-UART Reset timeout from `HANDOFF-LIVE`), and `bluetoothd` cannot
+  connect to D-Bus because `/etc/init.d/dbus-1` fails closed at
+  `/usr/sbin/c2a-device-identity check-dbus` (`identity unavailable or
+  invalid`, rc=1) on the minimal product `persist.ubi` with no enrolled
+  identity. Recorded as `BT limited/known-blocked`; no new production
+  defect from this test was identified.
+
+### 8.4 Cleanup and receipt status
+
+- DUT left in clean NAND Stage-N1 (`1d6b:0104`, `zero_nand=0`, `/tmp`
+  empty, no test processes); host `wlp2s0` down and temporary NM Wi-Fi
+  profile deleted; no static NCM IP; default route via `eno1`; ModemManager
+  active; AppArmor userns live value `1`; no build/xfel client processes;
+  leases `device:v851se-stock-usb` (`L-4341-80j4g7`),
+  `host:jlap-build` (`L-4342-rj1dd1`) and `device:jlap-wlp2s0`
+  (`L-4346-wy464e`) released after verified stop.
+- No production image change required: final production rebuild matches
+  baseline `fitImage`/write set exactly; test artifacts live only under
+  `out-phram-test/` and are not installed in the production image.

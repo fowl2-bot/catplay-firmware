@@ -30,7 +30,7 @@ class V851SeBootFailureRecoveryContractTests(unittest.TestCase):
             self.assertFalse(stage_data["verified_live_on_dongle"])
 
         self.assertFalse(report["persistent_uboot_bootcount_rollback"])
-        self.assertFalse(report["linux_rtc_fel_disarm_implemented"])
+        self.assertTrue(report["linux_rtc_fel_disarm_implemented"])
         self.assertFalse(report["stock_usb_0x88_recovery_supported"])
         self.assertFalse(report["stock_reboot_efex_sysfs_present"])
         self.assertFalse(report["stock_uboot_extend_recovery_verified"])

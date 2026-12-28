@@ -1,4 +1,5 @@
 pub mod catplay;
+pub mod fel_guard;
 pub mod hostapd;
 
 mod boot_flow;

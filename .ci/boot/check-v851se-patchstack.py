@@ -43,7 +43,7 @@ def recipe_patches(recipe: str, directory: Path = RECIPE_DIR) -> list[Path]:
                            if (folder / item).is_file()), None)
             assert target, f"missing patch {item}"
             patches.append(target)
-    assert len(patches) == 64, f"unexpected V851S patch stack length {len(patches)}"
+    assert len(patches) == 65, f"unexpected V851S patch stack length {len(patches)}"
     assert patches[-15].name == "0061-v851s-spl-require-fit-image-hashes.patch", (
         "V851S optional FIT hash guard not ordered after base SPL loader"
     )

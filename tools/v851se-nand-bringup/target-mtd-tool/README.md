@@ -46,7 +46,9 @@ sacred region.
 v851se_mtd_ubi_tool --list-mtd
 
 v851se_mtd_ubi_tool --write-mtd --dev /dev/mtdN --expect-name NAME \
-    --expect-size BYTES --input PATH [--mode stream|fixed] [--dry-run]
+    --expect-size BYTES --input PATH [--mode stream|fixed|preserve] [--dry-run]
+
+v851se_mtd_ubi_tool --preflight --target DEV NAME SIZE MODE INPUT [--target ...]
 
 v851se_mtd_ubi_tool --ubi-init --dev /dev/mtdN --expect-name ubi \
     --expect-size 95420416 --rootfs-mib R --persist-mib P [--dry-run]
@@ -58,11 +60,20 @@ v851se_mtd_ubi_tool --ubi-init --dev /dev/mtdN --expect-name ubi \
 * `--write-mtd --mode stream` (uboot / fit_a / fit_b / raw ubi) — erases the
   good blocks the image needs, skips bad blocks (`MEMGETBADBLOCK`, data
   shifts forward into the next good block), writes page-aligned data
-  (trailing partial page padded with `0xFF`), then reads back **every
-  written good block** and fails loudly (exit 4) on any byte mismatch.
+  (trailing partial page padded with `0xFF`), **erases every remaining
+  trailing good block in the partition** (removes stale Stage-N1 UBI PEBs),
+  then reads back **every written good block** and fails loudly (exit 4) on
+  any byte mismatch.
 * `--write-mtd --mode fixed` (1 MiB packed boot0) — input block *i* goes to
   physical block *i*; a bad slot is skipped **without shifting** later
   copies (what the BROM expects), then verified byte-for-byte.
+* `--write-mtd --mode preserve` (full-partition raw restore, e.g. 91 MiB
+  mtd5 backup) — requires input size == partition size; block *i* stays at
+  physical block *i* and a known factory bad block is skipped without
+  shifting later blocks (so 728-block mtd5 image fits 727 good blocks).
+* `--preflight --target ...` — validates every target's guard, input size,
+  mode, bad-block map and capacity with read-only opens only; all targets
+  must pass before any write is attempted.
 * `--ubi-init` — checks `name=="ubi"` (Stage-N1 live NAND layout), `size==95420416` and that R+P fits
   within 713 usable 126,976-byte LEBs (≤ 86 MiB); erases all good PEBs;
   attaches via `/dev/ubi_ctrl` `UBI_IOCATT` (`mtd_num=N`,

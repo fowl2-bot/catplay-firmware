@@ -125,7 +125,7 @@ static char g_err[262144];
 static size_t g_err_len;
 
 static char g_root[512];                 /* temp sysfs root */
-static char g_dir_stream[600], g_dir_boot0[600], g_dir_blk[600], g_dir_big[600];
+static char g_dir_stream[600], g_dir_boot0[600], g_dir_blk[600], g_dir_big[600], g_dir_full[600];
 
 /* ------------------------------------------------------------------ */
 /* Sysfs tree helpers.                                                  */
@@ -665,6 +665,7 @@ static void test_write_stream_ok(void)
 {
     mock_reset();
     g_bad[10] = 1;   /* uboot local block 2 (base 8) -> data shifts forward */
+    memset(g_flash + 0x100000u + 10u * 131072u, 0x44, 131072); /* stale tail */
     const char *const args[] = {
         "--write-mtd", "--dev", "/dev/mtd1",
         "--expect-name", "uboot", "--expect-size", "3145728",
@@ -673,7 +674,7 @@ static void test_write_stream_ok(void)
     CHECK(run_tool(args) == EXIT_OK);
     CHECK(g_sacred_hit == 0);
     CHECK(g_rdwr_opens == 1);
-    CHECK(g_erases == 3);              /* blocks 0, 1 and 3 of mtd1 */
+    CHECK(g_erases == 23);             /* 3 written + 20 trailing good blocks */
     CHECK(g_writes == 147);            /* 64 + 64 + 19 pages */
     /* chunk placement: 0->blk0, 1->blk1, 2->blk3 (bad blk2 skipped) */
     CHECK(count_mismatch(0x100000u, 0, 131072, 0x5A) == 0);
@@ -683,11 +684,14 @@ static void test_write_stream_ok(void)
     CHECK(region_is_ff(0x160000u + 38912, 131072 - 38912));
     /* the bad block was left in erased state */
     CHECK(region_is_ff(0x140000u, 131072));
+    /* trailing good block 10 was erased (stale Stage-N1 tail removed) */
+    CHECK(region_is_ff(0x100000u + 10u * 131072u, 131072));
     CHECK(sacred_region_untouched());
     CHECK(out_contains("\"status\":\"ok\""));
     CHECK(out_contains("\"verify\":\"ok\""));
     CHECK(out_contains("\"blocks_written\":3"));
     CHECK(out_contains("\"bad_skipped\":1"));
+    CHECK(out_contains("\"trailing_erased\":20"));
 }
 
 static void test_write_stream_verify_fail(void)
@@ -779,6 +783,103 @@ static void test_write_dry_run(void)
     CHECK(out_contains("\"dry_run\":true"));
     CHECK(out_contains("\"blocks_planned\":3"));
     CHECK(out_contains("\"bad_skipped\":1"));
+    CHECK(out_contains("\"trailing_erase_blocks\":20"));
+}
+
+static void test_write_preserve_ok(void)
+{
+    mock_reset();
+    g_bad[10] = 1;   /* uboot local block 2 (base 8): identity skip, no shift */
+    const char *const args[] = {
+        "--write-mtd", "--dev", "/dev/mtd1",
+        "--expect-name", "uboot", "--expect-size", "3145728",
+        "--input", g_dir_full, "--mode", "preserve", NULL
+    };
+    CHECK(run_tool(args) == EXIT_OK);
+    CHECK(g_sacred_hit == 0);
+    CHECK(g_rdwr_opens == 1);
+    CHECK(g_erases == 23);
+    CHECK(g_writes == 23 * 64);
+    CHECK(region_is_ff(0x100000u + 2u * 131072u, 131072));
+    for (uint32_t i = 0; i < 24; i++) {
+        if (i == 2)
+            continue;
+        CHECK(count_mismatch(0x100000u + (uint64_t)i * 131072u,
+                             (long)(i * 131072), 131072, 0x6B) == 0);
+    }
+    CHECK(out_contains("\"write_mode\":\"preserve\""));
+    CHECK(out_contains("\"blocks_written\":23"));
+    CHECK(out_contains("\"bad_skipped\":1"));
+    CHECK(out_contains("\"trailing_erased\":0"));
+}
+
+static void test_write_preserve_wrong_size(void)
+{
+    mock_reset();
+    const char *const args[] = {
+        "--write-mtd", "--dev", "/dev/mtd1",
+        "--expect-name", "uboot", "--expect-size", "3145728",
+        "--input", g_dir_stream, "--mode", "preserve", NULL
+    };
+    CHECK(run_tool(args) == EXIT_ERROR);
+    CHECK(err_contains("preserve mode requires a full-partition image"));
+    CHECK(g_erases == 0 && g_writes == 0 && g_rdwr_opens == 0);
+}
+
+static void test_write_stream_mtd5_stale_tail(void)
+{
+    mock_reset();
+    part_set(5, "persist", 0x02500000u, 0x05b00000u, 1, 1, 131072u, 2048u);
+    sysfs_sync_part(5);
+    g_bad[296 + 676] = 1;  /* chip-global 972 = mtd5-local 676 */
+    memset(g_flash + 0x02500000u + 16u * 131072u, 0x77, 131072);
+    const char *const args[] = {
+        "--write-mtd", "--dev", "/dev/mtd5",
+        "--expect-name", "persist", "--expect-size", "95420416",
+        "--input", g_dir_stream, "--mode", "stream", NULL
+    };
+    CHECK(run_tool(args) == EXIT_OK);
+    CHECK(g_sacred_hit == 0);
+    CHECK(g_erases == 3 + 724);  /* 3 written + all 724 trailing good blocks */
+    CHECK(region_is_ff(0x02500000u + 16u * 131072u, 131072));
+    CHECK(out_contains("\"write_mode\":\"stream\""));
+    CHECK(out_contains("\"blocks_written\":3"));
+    CHECK(out_contains("\"bad_skipped\":1"));
+    CHECK(out_contains("\"trailing_erased\":724"));
+}
+
+static void test_preflight_all_targets_before_write(void)
+{
+    mock_reset();
+    part_set(5, "persist", 0x02500000u, 0x05b00000u, 1, 1, 131072u, 2048u);
+    sysfs_sync_part(5);
+    const char *const args[] = {
+        "--preflight",
+        "--target", "/dev/mtd1", "uboot", "3145728", "stream", g_dir_full,
+        "--target", "/dev/mtd5", "persist", "95420416", "stream", g_dir_stream,
+        NULL
+    };
+    CHECK(run_tool(args) == EXIT_OK);
+    CHECK(g_erases == 0 && g_writes == 0 && g_rdwr_opens == 0);
+    CHECK(g_sacred_hit == 0);
+    CHECK(out_contains("\"mode\":\"preflight\""));
+    CHECK(out_contains("\"name\":\"uboot\""));
+    CHECK(out_contains("\"name\":\"persist\""));
+}
+
+static void test_preflight_refuses_any_mismatch(void)
+{
+    mock_reset();
+    const char *const args[] = {
+        "--preflight",
+        "--target", "/dev/mtd1", "uboot", "3145728", "stream", g_dir_full,
+        "--target", "/dev/mtd5", "persist", "95420416", "stream", g_dir_stream,
+        NULL
+    };
+    CHECK(run_tool(args) == EXIT_REFUSED);
+    CHECK(err_contains("name mismatch"));
+    CHECK(g_erases == 0 && g_writes == 0 && g_rdwr_opens == 0);
+    CHECK(g_sacred_hit == 0);
 }
 
 /* ---- secure_storage refusal vectors (ironclad) ---- */
@@ -945,9 +1046,11 @@ static void test_write_no_offset_attr(void)
         "--input", g_dir_blk, NULL
     };
     CHECK(run_tool(args) == EXIT_OK);
-    CHECK(g_erases == 1);
+    CHECK(g_erases == 8);
     CHECK(count_mismatch(0x00700000u, 0, 131072, 0x33) == 0);
+    CHECK(region_is_ff(0x00700000u + 131072u, 7u * 131072u));
     CHECK(out_contains("\"verify\":\"ok\""));
+    CHECK(out_contains("\"trailing_erased\":7"));
 }
 
 static void test_refuse_bad_geometry(void)
@@ -1125,10 +1228,12 @@ static void setup(void)
     snprintf(g_dir_boot0, sizeof g_dir_boot0, "%s/boot0.bin", g_root);
     snprintf(g_dir_blk, sizeof g_dir_blk, "%s/blk.bin", g_root);
     snprintf(g_dir_big, sizeof g_dir_big, "%s/big.bin", g_root);
+    snprintf(g_dir_full, sizeof g_dir_full, "%s/full.bin", g_root);
     make_pattern_file(g_dir_stream, 300000, 0x5A);   /* 2.29 blocks: page padding */
     make_pattern_file(g_dir_boot0, 1048576, 0xA7);   /* 1 MiB packed boot0 */
     make_pattern_file(g_dir_blk, 131072, 0x33);      /* single block */
     make_pattern_file(g_dir_big, 4194304, 0x99);      /* larger than uboot */
+    make_pattern_file(g_dir_full, 3145728, 0x6B);    /* full 3 MiB uboot image */
 }
 
 static void teardown(void)
@@ -1139,6 +1244,7 @@ static void teardown(void)
     (void)unlink(g_dir_boot0);
     (void)unlink(g_dir_blk);
     (void)unlink(g_dir_big);
+    (void)unlink(g_dir_full);
     char p[1024];
     snprintf(p, sizeof p, "%s/sys/class/mtd", g_root);
     (void)rmdir(p);
@@ -1157,6 +1263,11 @@ int main(void)
     test_list_mtd();
     test_write_stream_ok();
     test_write_stream_verify_fail();
+    test_write_preserve_ok();
+    test_write_preserve_wrong_size();
+    test_write_stream_mtd5_stale_tail();
+    test_preflight_all_targets_before_write();
+    test_preflight_refuses_any_mismatch();
     test_write_fixed_ok();
     test_write_fixed_wrong_size();
     test_write_input_too_large();

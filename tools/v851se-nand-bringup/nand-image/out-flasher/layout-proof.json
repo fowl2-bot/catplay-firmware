@@ -79,7 +79,7 @@
         [
           "fit-fdt-load",
           1086324736,
-          1086345240
+          1086345278
         ],
         [
           "fit-initrd-load",
@@ -94,7 +94,7 @@
         [
           "relocated-fdt-with-padding",
           1090277376,
-          1090310168
+          1090310206
         ]
       ],
       "Linux entry and initramfs consumption": [
@@ -121,7 +121,7 @@
         [
           "relocated-fdt-with-padding",
           1090277376,
-          1090310168
+          1090310206
         ]
       ],
       "Linux with illustrative top 16 MiB CMA": [
@@ -148,7 +148,7 @@
         [
           "relocated-fdt-with-padding",
           1090277376,
-          1090310168
+          1090310206
         ],
         [
           "cma-if-placed-at-top",
@@ -160,7 +160,7 @@
     "fit": [
       "fit-input",
       1090519040,
-      1099125884
+      1099125924
     ],
     "hashes": 3
   }

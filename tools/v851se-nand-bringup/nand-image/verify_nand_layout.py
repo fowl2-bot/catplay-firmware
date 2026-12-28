@@ -38,8 +38,13 @@ PARTITIONS = [
     ("fit_b", 21 * M, 37 * M, False), ("ubi", 37 * M, 128 * M, False),
 ]
 FLASHER_VARIANT = "ram-flasher"
+# The RAM flasher is the execution environment for both first-install Yocto
+# writes (mtd5 "persist") and raw restore. Label mtd5 "persist" in the
+# flasher DTB so v851se_mtd_ubi_tool --expect-name persist matches the live
+# sysfs name during install; Stage-N1's own boot DTB keeps "ubi".
 FLASHER_PARTITIONS = [
-    (name, start, end, readonly and name not in ("boot0", "uboot"))
+    ("persist" if name == "ubi" else name, start, end,
+     readonly and name not in ("boot0", "uboot"))
     for name, start, end, readonly in PARTITIONS
 ]
 RAM_BASE, RAM_END = 0x40000000, 0x44000000

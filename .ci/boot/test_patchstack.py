@@ -17,9 +17,9 @@ class PatchstackTests(unittest.TestCase):
     def setUpClass(cls) -> None:
         cls.recipe = module.RECIPE.read_text()
 
-    def test_manifest_64_unique_paths(self) -> None:
+    def test_manifest_65_unique_paths(self) -> None:
         patches = module.recipe_patches(self.recipe)
-        self.assertEqual(len(patches), 64)
+        self.assertEqual(len(patches), 65)
         self.assertEqual(len(set(patches)), len(patches))
         self.assertEqual(patches[-15].name, "0061-v851s-spl-require-fit-image-hashes.patch")
         self.assertEqual(patches[0].name, "0043-spl-fit-verify-image-hashes.patch")

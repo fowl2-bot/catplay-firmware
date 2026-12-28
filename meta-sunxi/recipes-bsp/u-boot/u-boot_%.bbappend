@@ -73,6 +73,7 @@ C2A_UBOOT_V851_FILES = " \
     file://fel/0063-v851s-spl-5s-fel-boot-window.patch \
     file://fel/0064-f35sqa001g-spl-wdt-ddr-and-explicit-gp2.patch \
     file://board/0065-sunxi-ab-fit-slot-fallback.patch \
+    file://board/0067-sunxi-ab-boot-fel-guard.patch \
     file://watchdog/0037-sunxi-spl-watchdog-dt.patch \
     file://spl/0039-sunxi-spinand-spl-loader.patch \
     file://spl/0066-sunxi-spinand-spl-devid2.patch \

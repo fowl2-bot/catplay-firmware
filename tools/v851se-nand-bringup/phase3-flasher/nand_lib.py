@@ -335,7 +335,7 @@ class WriteStep:
     start: int                       # device byte offset (block aligned)
     size: int                        # bytes consumed from the source
     source: Path
-    mode: str                        # 'fixed' (identity blocks) | 'stream' (bad-block shift)
+    mode: str                        # 'fixed' | 'stream' | 'preserve'
     source_offset: int = 0           # offset inside the source file
     partition: Optional[Partition] = None
     assignments: List[Tuple[int, int]] = field(default_factory=list)  # (block, src offset)
@@ -345,7 +345,7 @@ class WriteStep:
     bad_hint: frozenset = frozenset()  # bad blocks known at plan time
 
     def __post_init__(self) -> None:
-        if self.mode not in ("fixed", "stream"):
+        if self.mode not in ("fixed", "stream", "preserve"):
             raise PlanError(f"step {self.label!r}: unknown mode {self.mode!r}")
 
     def nominal_blocks(self) -> range:
@@ -410,6 +410,13 @@ def build_step(label: str, start: int, size: int, source: Path, mode: str,
     if mode == "fixed":
         if size % BLOCK_MAIN:
             raise PlanError(f"step {label!r}: fixed mode requires a block-multiple size")
+        assignments = [(b, source_offset + (b - first) * BLOCK_MAIN)
+                       for b in block_range if b not in bad]
+    elif mode == "preserve":
+        # Full-partition raw restore: chunk k stays at physical block k; a
+        # known factory bad block is skipped without shifting later blocks.
+        if size % BLOCK_MAIN:
+            raise PlanError(f"step {label!r}: preserve mode requires a block-multiple size")
         assignments = [(b, source_offset + (b - first) * BLOCK_MAIN)
                        for b in block_range if b not in bad]
     else:  # stream
@@ -843,6 +850,10 @@ def emit_target_scripts(plan: NandPlan, out_dir: Path,
             raise PlanError(
                 f"step {step.label!r} does not map onto a fixed /dev/mtdN partition "
                 f"for layout {layout!r}; refusing to emit a target script for it")
+        if step.mode == "preserve":
+            raise PlanError(
+                f"step {step.label!r}: generic flash_erase/nandwrite scripts cannot "
+                f"preserve physical block indices; use v851se_mtd_ubi_tool --mode preserve")
         lo, hi = step.span()
         assert_region_writable(step.label, lo, hi - lo)
     rendered: Dict[str, str] = {}

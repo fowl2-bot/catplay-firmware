@@ -757,13 +757,28 @@ class TestRestoreFactoryNand(unittest.TestCase):
                          ["boot0", "uboot", "fit_a", "fit_b", "persist"])
         self.assertEqual([s["mtd"] for s in payload["steps"]], [0, 1, 3, 4, 5])
 
-    def test_restore_refuses_infeasible_bad_blocks_in_exact_partition(self):
-        """A bad block inside the exactly-sized mtd5 partition cannot hold the
-        full 91 MiB image; the planner must refuse loudly, not silently."""
+    def test_restore_preserves_block_positions_with_mtd5_factory_bad_block(self):
+        """mtd5 has 728 blocks but one factory bad block (global 972 here via
+        local 676-like fixture): preserve mode restores the 727 good blocks
+        at their exact physical indices and skips the bad block."""
+        # bad_blocks in build_factory_backup are factory-global block numbers.
         backup_path, _, bad = build_factory_backup(self.tmp / "ubibad", bad_blocks=(300,))
+        self.assertIsNotNone(backup_path)
         paths = rfn.extract_main_regions(backup_path, self.tmp / "extract-ubibad")
-        with self.assertRaisesRegex(nl.PlanError, "good blocks"):
-            rfn.build_restore_plan(paths, bad)
+        plan = rfn.build_restore_plan(paths, bad)
+        mtd5 = [s for s in plan.steps if s.partition and s.partition.index == 5][0]
+        self.assertEqual(mtd5.mode, "preserve")
+        self.assertEqual(len(mtd5.assignments), 727)
+        self.assertNotIn(300, [b for b, _ in mtd5.assignments])
+        self.assertIn((301, 0x2000000 + (301 - 296) * nl.BLOCK_MAIN), mtd5.assignments)
+        device = MockMtdFlasherDevice(factory_bad_blocks=bad)
+        result = nl.NandExecutor(device).execute(plan)
+        self.assertEqual(result["status"], "ok")
+        self.assertNotIn(300, device.erase_log)
+        post = paths["post_secure"].read_bytes()
+        for block in (296, 299, 301, 700, 1023):
+            self.assertEqual(device.read_block_main(block),
+                             post[(block - 40) * nl.BLOCK_MAIN:(block - 39) * nl.BLOCK_MAIN])
 
     def test_restore_executor_guard_forged_step(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -169,7 +169,7 @@ class UsbAdmissionFeedbackContracts(unittest.TestCase):
         # Hard reset path: nowayout configured, never magic-close, keep fd open.
         defconfig = (ROOT / "meta-sunxi/recipes-kernel/linux-sunxi/files/v851s_defconfig").read_text()
         self.assertIn("CONFIG_WATCHDOG_NOWAYOUT=y", defconfig)
-        self.assertIn("CONFIG_WATCHDOG_HANDLE_BOOT_ENABLED=y", defconfig)
+        self.assertIn("# CONFIG_WATCHDOG_HANDLE_BOOT_ENABLED is not set", defconfig)
         self.assertNotIn('write(b"V")', watchdog)
         self.assertIn(r'write(b"\0")', watchdog)
         self.assertIn("fd kept open, no magic close", boot)

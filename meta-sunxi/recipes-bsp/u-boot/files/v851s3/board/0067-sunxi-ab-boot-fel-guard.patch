@@ -1,0 +1,135 @@
+Subject: [PATCH] sunxi: v851s: guard U-Boot/Linux handoff with watchdog + GP2 FEL
+
+Set the volatile RTC GP2 FEL request magic in U-Boot proper board_init()
+and keep the 16 s sun20i watchdog armed instead of stopping it for fit slot
+reads. A silent hang in U-Boot, kernel or early init then resets into the
+installed gp2only Boot0/SPL, which consumes GP2 and enters untimed USB FEL.
+The healthy userspace supervisor clears GP2 only after sustained health.
+Also fix catplay_ab_boot bootargs fallback for an empty bootargs env entry.
+No persistent NAND boot state is added.
+
+Upstream-Status: Pending
+---
+diff --git a/arch/arm/mach-sunxi/Kconfig b/arch/arm/mach-sunxi/Kconfig
+--- a/arch/arm/mach-sunxi/Kconfig
++++ b/arch/arm/mach-sunxi/Kconfig
+@@ -581,6 +581,19 @@
+ 	  the sun20i watchdog within 16 s after handoff. Enable only once
+ 	  the target userspace watchdog keeper is verified on hardware.
+ 
++config SUNXI_AB_BOOT_FEL_GUARD
++	bool "V851S: arm watchdog and RTC GP2 FEL marker across Linux handoff"
++	depends on SUNXI_AB_FIT_BOOT && SUNXI_FEL_RECOVERY
++	default n
++	help
++	  Set the volatile RTC GP2 FEL request magic (0x5aa5a55a) in
++	  board_init() and keep the 16 s sun20i watchdog armed instead of
++	  stopping it for fit slot reads. Any silent hang in U-Boot, the
++	  kernel or early init then resets into the installed gp2only
++	  Boot0/SPL, which consumes GP2 and enters untimed USB FEL. The
++	  healthy userspace supervisor clears GP2 only after sustained
++	  health. No persistent NAND boot state is added.
++
+ config SUNXI_AB_BOOT_SLOT_MAX_SIZE
+ 	hex "V851S: maximum FIT read size per A/B slot"
+ 	depends on SUNXI_AB_FIT_BOOT
+diff --git a/board/sunxi/board.c b/board/sunxi/board.c
+--- a/board/sunxi/board.c
++++ b/board/sunxi/board.c
+@@ -208,6 +208,19 @@
+ 		sunxi_fel_recover();
+ #endif
+ 
++#if defined(CONFIG_SUNXI_AB_BOOT_FEL_GUARD)
++	/*
++	 * Arm the FEL guard for the whole Linux handoff: set the volatile RTC
++	 * GP2 request and keep the 16 s watchdog running. A silent hang in
++	 * U-Boot proper, the kernel or early init resets into the installed
++	 * gp2only Boot0/SPL, which consumes GP2 and enters untimed USB FEL.
++	 * Userspace clears GP2 only after a sustained healthy boot.
++	 */
++	if (sunxi_fel_set())
++		puts("AB: warning: RTC GP2 FEL guard write failed\n");
++	sunxi_fel_boot_watchdog();
++#endif
++
+ 	gd->bd->bi_boot_params = (PHYS_SDRAM_0 + 0x100);
+ 
+ #if !defined(CONFIG_ARM64) && !defined(CONFIG_MACH_SUNIV)
+@@ -933,13 +946,17 @@
+ static int sunxi_ab_boot_run(const struct sunxi_ab_boot_ops *ops,
+ 			     const char *const *slots, size_t slot_count,
+ 			     ulong load_addr, ulong page_size, ulong max_size,
+-			     bool rearm_wdt)
++			     bool rearm_wdt, bool fel_guard)
+ {
+ 	size_t i;
+ 	bool lmb_saved = false;
+ 
+-	if (ops->stop_wdt() != 0)
++	if (fel_guard) {
++		if (ops->rearm_wdt != NULL && ops->rearm_wdt() != 0)
++			ops->print("AB: warning: guarded WDT arm failed\n");
++	} else if (ops->stop_wdt() != 0) {
+ 		ops->print("AB: warning: DM wdt stop failed (hw stop attempted)\n");
++	}
+ 	/*
+ 	 * U-Boot proper has already relocated near top of 64 MiB DRAM
+ 	 * (~0x43c84000..0x44000000 with CONFIG_STACK_SIZE=0x100000). Use
+@@ -973,8 +990,12 @@
+ 		u32 magic, totalsize;
+ 		ulong read_size;
+ 
+-		if (rearm_wdt && i > 0 && ops->stop_wdt() != 0)
++		if (fel_guard) {
++			if (i > 0 && ops->rearm_wdt != NULL && ops->rearm_wdt() != 0)
++				ops->print("AB: warning: guarded WDT rearm failed before next slot\n");
++		} else if (rearm_wdt && i > 0 && ops->stop_wdt() != 0) {
+ 			ops->print("AB: warning: DM wdt stop failed before next slot\n");
++		}
+ 		if (ops->read_slot(slots[i], load_addr, page_size) != 0) {
+ 			ops->print(slots[i]);
+ 			ops->print(": FIT header mtd read failed; trying next slot\n");
+@@ -1001,7 +1022,8 @@
+ 			ops->print(": mtd read failed; trying next slot\n");
+ 			continue;
+ 		}
+-		if (rearm_wdt && ops->rearm_wdt() != 0)
++		if ((rearm_wdt || fel_guard) && ops->rearm_wdt != NULL &&
++		    ops->rearm_wdt() != 0)
+ 			ops->print("AB: warning: wdt start 16000 failed\n");
+ 		if (ops->boot_fit(load_addr) == 0)
+ 			return 0;
+@@ -1101,7 +1123,9 @@
+ 
+ static int sunxi_ab_rearm_wdt(void)
+ {
+-	return run_command("wdt start 16000", 0);
++	/* Direct sun20i WDT registers: works before/without DM wdt selection. */
++	sunxi_fel_boot_watchdog();
++	return 0;
+ }
+ 
+ static u32 sunxi_ab_read_be32(ulong addr)
+@@ -1158,13 +1182,18 @@
+ 	};
+ 	int rc;
+ 
+-	if (!env_get("bootargs"))
+-		env_set("bootargs", "console=ttyS0,115200 root=/dev/initrd rootfstype=erofs ro");
++	{
++		const char *bootargs = env_get("bootargs");
++
++		if (bootargs == NULL || bootargs[0] == '\0')
++			env_set("bootargs", "console=ttyS0,115200 root=/dev/initrd rootfstype=erofs ro");
++	}
+ 
+ 	rc = sunxi_ab_boot_run(&ops, slots, ARRAY_SIZE(slots), 0x42000000UL,
+ 			       CONFIG_SPL_SUNXI_SPI_NAND_PAGE_SIZE,
+ 			       CONFIG_SUNXI_AB_BOOT_SLOT_MAX_SIZE,
+-			       IS_ENABLED(CONFIG_SUNXI_AB_BOOT_REARM_WDT));
++			       IS_ENABLED(CONFIG_SUNXI_AB_BOOT_REARM_WDT),
++			       IS_ENABLED(CONFIG_SUNXI_AB_BOOT_FEL_GUARD));
+ 	sunxi_ab_free_lmb_snap();
+ 	return rc ? CMD_RET_FAILURE : CMD_RET_SUCCESS;
+ }

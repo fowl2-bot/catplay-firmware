@@ -52,6 +52,7 @@ SRC_URI += "\
     file://src/boot/boot_radio.rs \
     file://src/boot/boot_tail.rs \
     file://src/boot/boot_ultra.rs \
+    file://src/boot/fel_guard.rs \
     file://src/boot/mod.rs \
     file://src/boot/recovery_gadget.rs \
     file://src/boot/sysctl.rs \

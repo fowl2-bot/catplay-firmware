@@ -600,6 +600,7 @@
 			no-sd;
 			vmmc-supply = <0x0d>;
 			mmc-pwrseq = <0x0e>;
+			c2a,uart_baud = <0x1c200>;
 			phandle = <0x37>;
 		};
 
@@ -680,8 +681,8 @@
 						reg = <0x1500000 0x1000000>;
 					};
 
-					ubi@2500000 {
-						label = "ubi";
+					persist@2500000 {
+						label = "persist";
 						reg = <0x2500000 0x5b00000>;
 					};
 				};

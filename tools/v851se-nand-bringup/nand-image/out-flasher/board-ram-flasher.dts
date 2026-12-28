@@ -600,6 +600,7 @@
 			no-sd;
 			vmmc-supply = <0x0d>;
 			mmc-pwrseq = <0x0e>;
+			c2a,uart_baud = <0x1c200>;
 			phandle = <0x37>;
 		};
 
@@ -948,6 +949,6 @@
         secure_storage@400000 { label = "secure_storage"; reg = <0x00400000 0x00100000>; read-only; };
         fit_a@500000 { label = "fit_a"; reg = <0x00500000 0x01000000>; };
         fit_b@1500000 { label = "fit_b"; reg = <0x01500000 0x01000000>; };
-        ubi@2500000 { label = "ubi"; reg = <0x02500000 0x05b00000>; };
+        persist@2500000 { label = "persist"; reg = <0x02500000 0x05b00000>; };
     };
 };

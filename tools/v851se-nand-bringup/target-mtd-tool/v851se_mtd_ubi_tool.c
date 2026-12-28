@@ -592,7 +592,9 @@ static void msg_line2(const char *a, const char *b)
 static const char usage_text[] =
     "Usage: v851se_mtd_ubi_tool --list-mtd\n"
     "       v851se_mtd_ubi_tool --write-mtd --dev /dev/mtdN --expect-name NAME\n"
-    "         --expect-size BYTES --input PATH [--mode stream|fixed] [--dry-run]\n"
+    "         --expect-size BYTES --input PATH [--mode stream|fixed|preserve] [--dry-run]\n"
+    "       v851se_mtd_ubi_tool --preflight --target DEV NAME SIZE MODE INPUT\n"
+    "         [--target ...]\n"
     "       v851se_mtd_ubi_tool --ubi-init --dev /dev/mtdN --expect-name ubi\n"
     "         --expect-size 95420416 --rootfs-mib R --persist-mib P [--dry-run]\n"
     "\n"
@@ -796,12 +798,13 @@ struct cli {
     const char *dev;
     const char *expect_name;
     const char *input;
-    const char *write_mode;   /* NULL | "stream" | "fixed" */
+    const char *write_mode;   /* NULL | "stream" | "fixed" | "preserve" */
     uint32_t expect_size;
     uint32_t rootfs_mib;
     uint32_t persist_mib;
     int dry_run;
     int fixed;
+    int preserve;
 };
 
 static int parse_cli(int argc, char **argv, struct cli *c)
@@ -903,6 +906,8 @@ static int parse_cli(int argc, char **argv, struct cli *c)
         if (c->write_mode) {
             if (c_streq(c->write_mode, "fixed"))
                 c->fixed = 1;
+            else if (c_streq(c->write_mode, "preserve"))
+                c->preserve = 1;
             else if (!c_streq(c->write_mode, "stream"))
                 return -1;
         }
@@ -1264,141 +1269,175 @@ static int cmd_list(void)
 }
 
 /* ------------------------------------------------------------------ */
-/* --write-mtd (stream | fixed).                                       */
+/* --write-mtd (stream | fixed | preserve) and --preflight.            */
 /* ------------------------------------------------------------------ */
 
 static uint32_t s_chunk_block[PLANNER_BLOCK_LIMIT];
 static uint8_t s_chunk_skip[PLANNER_BLOCK_LIMIT];
 static uint8_t s_block_bad[PLANNER_BLOCK_LIMIT];
+static uint8_t s_block_written[PLANNER_BLOCK_LIMIT];
 static uint8_t s_chunk_buf[131072];
 static uint8_t s_page_buf[2048];
 
-static int cmd_write_mtd(const struct cli *c)
+/* Validate every guard, input, geometry and capacity rule for one target
+ * without opening the MTD read-write or erasing anything.  On success
+ * returns EXIT_OK with in_fd and t->ro_fd open; caller closes both. */
+static int validate_write_target(const struct cli *c, struct target *t,
+                                 long *in_fd_out, uint32_t *input_size_out,
+                                 uint32_t *part_blocks_out, uint32_t *chunks_out,
+                                 uint32_t *bad_skipped_out,
+                                 uint32_t *trailing_blocks_out,
+                                 char *reason, size_t rcap)
 {
-    struct target t;
-    char reason[224];
     long in_fd = -1;
-    long rw_fd = -1;
-    uint32_t input_size, part_blocks, chunks;
-    uint32_t k, next_good = 0, bad_skipped = 0, blocks_written = 0;
-    uint64_t bytes_written = 0;
-    int grc;
+    long sz;
+    uint32_t input_size, part_blocks, chunks, k, next_good = 0;
+    uint32_t bad_skipped = 0, trailing = 0;
+    int grc, rc = EXIT_ERROR;
 
-    grc = guard_target(c, 0, &t, reason, sizeof reason);
+    reason[0] = 0;
+    grc = guard_target(c, 0, t, reason, rcap);
     if (grc != EXIT_OK)
-        return report_guard("write-mtd", c, grc, reason);
+        return grc;
 
     in_fd = sys_open(c->input, O_RDONLY);
     if (in_fd < 0) {
-        ap_str(reason, 0, sizeof reason, "cannot open --input ");
-        ap_str(reason, c_strlen(reason), sizeof reason, c->input);
-        sys_close(t.ro_fd);
-        return report_guard("write-mtd", c, EXIT_ERROR, reason);
+        ap_str(reason, 0, rcap, "cannot open --input ");
+        ap_str(reason, c_strlen(reason), rcap, c->input);
+        goto fail;
     }
-    {
-        long sz = sys_lseek(in_fd, 0, SEEK_END);
-        if (sz <= 0 || sys_lseek(in_fd, 0, SEEK_SET) != 0) {
-            ap_str(reason, 0, sizeof reason,
-                   "cannot determine --input size (or input is empty)");
-            sys_close(in_fd);
-            sys_close(t.ro_fd);
-            return report_guard("write-mtd", c, EXIT_ERROR, reason);
-        }
-        input_size = (uint32_t)sz;
+    sz = sys_lseek(in_fd, 0, SEEK_END);
+    if (sz <= 0 || sys_lseek(in_fd, 0, SEEK_SET) != 0) {
+        ap_str(reason, 0, rcap,
+               "cannot determine --input size (or input is empty)");
+        goto fail;
     }
+    input_size = (uint32_t)sz;
 
     part_blocks = 0;
     while (part_blocks < PLANNER_BLOCK_LIMIT) {
-        uint64_t pos = (uint64_t)part_blocks * t.erasesize;
-        if (pos >= t.size)
+        uint64_t pos = (uint64_t)part_blocks * t->erasesize;
+        if (pos >= t->size)
             break;
         part_blocks++;
     }
     if (part_blocks == 0) {
-        ap_str(reason, 0, sizeof reason, "partition has no erase blocks");
-        sys_close(in_fd);
-        sys_close(t.ro_fd);
-        return report_guard("write-mtd", c, EXIT_ERROR, reason);
+        ap_str(reason, 0, rcap, "partition has no erase blocks");
+        goto fail;
     }
-
     if (c->fixed && input_size != BOOT0_FIXED_BYTES) {
-        ap_str(reason, 0, sizeof reason,
+        ap_str(reason, 0, rcap,
                "fixed mode requires a packed 1 MiB (1048576-byte) boot0 image, got ");
-        ap_u32(reason, c_strlen(reason), sizeof reason, input_size);
-        sys_close(in_fd);
-        sys_close(t.ro_fd);
-        return report_guard("write-mtd", c, EXIT_ERROR, reason);
+        ap_u32(reason, c_strlen(reason), rcap, input_size);
+        goto fail;
     }
-    if ((uint64_t)input_size > (uint64_t)t.size) {
-        ap_str(reason, 0, sizeof reason, "input (");
-        ap_u32(reason, c_strlen(reason), sizeof reason, input_size);
-        ap_str(reason, c_strlen(reason), sizeof reason,
+    if (c->preserve && input_size != t->size) {
+        ap_str(reason, 0, rcap,
+               "preserve mode requires a full-partition image matching partition size ");
+        ap_u32(reason, c_strlen(reason), rcap, t->size);
+        ap_str(reason, c_strlen(reason), rcap, " bytes, got ");
+        ap_u32(reason, c_strlen(reason), rcap, input_size);
+        goto fail;
+    }
+    if ((uint64_t)input_size > (uint64_t)t->size) {
+        ap_str(reason, 0, rcap, "input (");
+        ap_u32(reason, c_strlen(reason), rcap, input_size);
+        ap_str(reason, c_strlen(reason), rcap,
                " bytes) is larger than the partition (");
-        ap_u32(reason, c_strlen(reason), sizeof reason, t.size);
-        ap_str(reason, c_strlen(reason), sizeof reason, " bytes)");
-        sys_close(in_fd);
-        sys_close(t.ro_fd);
-        return report_guard("write-mtd", c, EXIT_ERROR, reason);
+        ap_u32(reason, c_strlen(reason), rcap, t->size);
+        ap_str(reason, c_strlen(reason), rcap, " bytes)");
+        goto fail;
     }
 
     chunks = 0;
-    while ((uint64_t)chunks * t.erasesize < input_size)
+    while ((uint64_t)chunks * t->erasesize < input_size)
         chunks++;
     if (chunks > part_blocks) {
-        ap_str(reason, 0, sizeof reason,
+        ap_str(reason, 0, rcap,
                "input needs more erase blocks than the partition has");
-        sys_close(in_fd);
-        sys_close(t.ro_fd);
-        return report_guard("write-mtd", c, EXIT_ERROR, reason);
-    }
-    if (part_blocks < chunks) {
-        sys_close(in_fd);
-        sys_close(t.ro_fd);
-        return report_guard("write-mtd", c, EXIT_ERROR, "impossible plan");
+        goto fail;
     }
 
-    /* full bad-block scan with the read-only fd (still nothing erased) */
+    /* Full bad-block scan with the read-only fd (still nothing erased). */
     for (k = 0; k < part_blocks; k++) {
-        int bad = block_is_bad(t.ro_fd, k, t.erasesize);
+        int bad = block_is_bad(t->ro_fd, k, t->erasesize);
         if (bad < 0) {
-            ap_str(reason, 0, sizeof reason,
-                   "MEMGETBADBLOCK failed on block ");
-            ap_u32(reason, c_strlen(reason), sizeof reason, k);
-            sys_close(in_fd);
-            sys_close(t.ro_fd);
-            return report_guard("write-mtd", c, EXIT_ERROR, reason);
+            ap_str(reason, 0, rcap, "MEMGETBADBLOCK failed on block ");
+            ap_u32(reason, c_strlen(reason), rcap, k);
+            goto fail;
         }
         s_block_bad[k] = (uint8_t)bad;
+        s_block_written[k] = 0;
+        if (bad)
+            bad_skipped++;
     }
 
     for (k = 0; k < chunks; k++)
         s_chunk_skip[k] = 0;
 
-    /* plan: fixed maps chunk k -> physical block k (no shift);
-     * stream packs chunks into successive good blocks. */
-    for (k = 0; k < chunks; k++) {
-        if (c->fixed) {
+    if (c->fixed || c->preserve) {
+        /* identity block mapping: chunk k -> physical block k, no shift */
+        for (k = 0; k < chunks; k++) {
             if (s_block_bad[k]) {
                 s_chunk_skip[k] = 1;
-                bad_skipped++;
                 continue;
             }
             s_chunk_block[k] = k;
-        } else {
-            while (next_good < part_blocks && s_block_bad[next_good]) {
-                next_good++;
-                bad_skipped++;
-            }
-            if (next_good == part_blocks) {
-                ap_str(reason, 0, sizeof reason,
-                       "not enough good blocks in partition for input");
-                sys_close(in_fd);
-                sys_close(t.ro_fd);
-                return report_guard("write-mtd", c, EXIT_ERROR, reason);
-            }
-            s_chunk_block[k] = next_good++;
+            s_block_written[k] = 1;
         }
+    } else {
+        /* stream: pack chunks into successive good blocks, then erase every
+         * remaining good block in the partition (stale UBI/PEB tail). */
+        for (k = 0; k < chunks; k++) {
+            while (next_good < part_blocks && s_block_bad[next_good])
+                next_good++;
+            if (next_good == part_blocks) {
+                ap_str(reason, 0, rcap,
+                       "not enough good blocks in partition for input");
+                goto fail;
+            }
+            s_chunk_block[k] = next_good;
+            s_block_written[next_good] = 1;
+            next_good++;
+        }
+        for (k = 0; k < part_blocks; k++)
+            if (!s_block_bad[k] && !s_block_written[k])
+                trailing++;
     }
+
+    *in_fd_out = in_fd;
+    *input_size_out = input_size;
+    *part_blocks_out = part_blocks;
+    *chunks_out = chunks;
+    *bad_skipped_out = bad_skipped;
+    *trailing_blocks_out = trailing;
+    return EXIT_OK;
+
+fail:
+    if (in_fd >= 0)
+        sys_close(in_fd);
+    if (t->ro_fd >= 0)
+        sys_close(t->ro_fd);
+    t->ro_fd = -1;
+    return rc;
+}
+
+static int cmd_write_mtd(const struct cli *c)
+{
+    struct target t;
+    char reason[224];
+    long in_fd = -1, rw_fd = -1;
+    uint32_t input_size, part_blocks, chunks, bad_skipped = 0;
+    uint32_t trailing_blocks = 0, trailing_erased = 0;
+    uint32_t k, blocks_written = 0;
+    uint64_t bytes_written = 0;
+    int grc;
+
+    grc = validate_write_target(c, &t, &in_fd, &input_size, &part_blocks,
+                                &chunks, &bad_skipped, &trailing_blocks,
+                                reason, sizeof reason);
+    if (grc != EXIT_OK)
+        return report_guard("write-mtd", c, grc, reason);
 
     if (c->dry_run) {
         struct jbuf j;
@@ -1434,7 +1473,8 @@ static int cmd_write_mtd(const struct cli *c)
         jb_raw(&j, ",");
         jb_u32_field(&j, "input_size", input_size);
         jb_raw(&j, ",");
-        jb_str_field(&j, "write_mode", c->fixed ? "fixed" : "stream");
+        jb_str_field(&j, "write_mode",
+                     c->fixed ? "fixed" : (c->preserve ? "preserve" : "stream"));
         jb_raw(&j, ",");
         jb_raw(&j, "\"dry_run\":true,");
         jb_u32_field(&j, "chunk_blocks", chunks);
@@ -1442,6 +1482,8 @@ static int cmd_write_mtd(const struct cli *c)
         jb_u32_field(&j, "blocks_planned", planned_blocks);
         jb_raw(&j, ",");
         jb_u32_field(&j, "bad_skipped", bad_skipped);
+        jb_raw(&j, ",");
+        jb_u32_field(&j, "trailing_erase_blocks", trailing_blocks);
         jb_raw(&j, ",");
         jb_raw(&j, "\"bytes_planned\":");
         {
@@ -1526,6 +1568,35 @@ static int cmd_write_mtd(const struct cli *c)
         blocks_written++;
     }
 
+    /* stream mode: erase every remaining good block in the partition so
+     * stale Stage-N1 UBI PEBs after the new image cannot confuse attach. */
+    if (!c->fixed && !c->preserve) {
+        for (k = 0; k < part_blocks; k++) {
+            if (s_block_written[k] || s_block_bad[k])
+                continue;
+            if (block_is_bad(rw_fd, k, t.erasesize) != 0) {
+                ap_str(reason, 0, sizeof reason,
+                       "trailing block turned bad before erase (block ");
+                ap_u32(reason, c_strlen(reason), sizeof reason, k);
+                ap_str(reason, c_strlen(reason), sizeof reason, ")");
+                sys_close(rw_fd);
+                sys_close(in_fd);
+                sys_close(t.ro_fd);
+                return report_guard("write-mtd", c, EXIT_ERROR, reason);
+            }
+            if (erase_block(rw_fd, k, t.erasesize) != 0) {
+                ap_str(reason, 0, sizeof reason,
+                       "MEMERASE failed on trailing block ");
+                ap_u32(reason, c_strlen(reason), sizeof reason, k);
+                sys_close(rw_fd);
+                sys_close(in_fd);
+                sys_close(t.ro_fd);
+                return report_guard("write-mtd", c, EXIT_ERROR, reason);
+            }
+            trailing_erased++;
+        }
+    }
+
     /* read back every written good block and verify byte-for-byte */
     for (k = 0; k < chunks; k++) {
         uint32_t block, clen, extent, off;
@@ -1537,7 +1608,6 @@ static int cmd_write_mtd(const struct cli *c)
             clen = t.erasesize;
         extent = (clen + t.writesize - 1) & ~(t.writesize - 1);
 
-        /* refill the expected image for this chunk from the input file */
         if (sys_lseek(in_fd, (long)((uint64_t)k * t.erasesize), SEEK_SET) < 0 ||
             read_exact(in_fd, s_chunk_buf, clen) != 0) {
             sys_close(rw_fd);
@@ -1607,13 +1677,16 @@ static int cmd_write_mtd(const struct cli *c)
         jb_raw(&j, ",");
         jb_u32_field(&j, "input_size", input_size);
         jb_raw(&j, ",");
-        jb_str_field(&j, "write_mode", c->fixed ? "fixed" : "stream");
+        jb_str_field(&j, "write_mode",
+                     c->fixed ? "fixed" : (c->preserve ? "preserve" : "stream"));
         jb_raw(&j, ",\"dry_run\":false,");
         jb_u32_field(&j, "chunk_blocks", chunks);
         jb_raw(&j, ",");
         jb_u32_field(&j, "blocks_written", blocks_written);
         jb_raw(&j, ",");
         jb_u32_field(&j, "bad_skipped", bad_skipped);
+        jb_raw(&j, ",");
+        jb_u32_field(&j, "trailing_erased", trailing_erased);
         jb_raw(&j, ",\"bytes_written\":");
         {
             char tmp[24];
@@ -1623,6 +1696,116 @@ static int cmd_write_mtd(const struct cli *c)
         jb_raw(&j, ",");
         jb_str_field(&j, "verify", "ok");
         jb_raw(&j, "}\n");
+        jb_flush(&j);
+    }
+    return EXIT_OK;
+}
+
+/* Preflight every target (all read-only) before a plan's first write. */
+#define PREFLIGHT_MAX_TARGETS 16
+static int cmd_preflight(int argc, char **argv)
+{
+    struct pf_result {
+        const char *dev;
+        char name[64];
+        uint32_t size;
+        const char *input;
+        const char *mode;
+        uint32_t input_size, chunks, bad_skipped, trailing_blocks;
+    } results[PREFLIGHT_MAX_TARGETS];
+    int count = 0, i = 2;
+    char reason[224];
+
+    while (i < argc) {
+        struct cli c;
+        struct target t;
+        uint32_t input_size = 0, part_blocks = 0, chunks = 0;
+        uint32_t bad_skipped = 0, trailing_blocks = 0;
+        long in_fd = -1;
+        int grc;
+
+        if (!c_streq(argv[i], "--target") || i + 5 >= argc)
+            return EXIT_USAGE;
+        if (count >= PREFLIGHT_MAX_TARGETS)
+            return EXIT_USAGE;
+        memset(&c, 0, sizeof c);
+        c.mode = MODE_WRITE;
+        c.dev = argv[i + 1];
+        c.expect_name = argv[i + 2];
+        if (parse_u32(argv[i + 3], &c.expect_size))
+            return EXIT_USAGE;
+        c.write_mode = argv[i + 4];
+        if (c_streq(c.write_mode, "fixed"))
+            c.fixed = 1;
+        else if (c_streq(c.write_mode, "preserve"))
+            c.preserve = 1;
+        else if (!c_streq(c.write_mode, "stream"))
+            return EXIT_USAGE;
+        c.input = argv[i + 5];
+        i += 6;
+
+        grc = validate_write_target(&c, &t, &in_fd, &input_size, &part_blocks,
+                                    &chunks, &bad_skipped, &trailing_blocks,
+                                    reason, sizeof reason);
+        (void)part_blocks;
+        if (grc != EXIT_OK)
+            return report_guard("preflight", &c, grc, reason);
+        sys_close(in_fd);
+        sys_close(t.ro_fd);
+
+        results[count].dev = c.dev;
+        {
+            size_t n = c_strlen(t.name);
+            if (n >= sizeof results[count].name)
+                n = sizeof results[count].name - 1;
+            memcpy(results[count].name, t.name, n);
+            results[count].name[n] = 0;
+        }
+        results[count].size = t.size;
+        results[count].input = c.input;
+        results[count].mode = c.write_mode;
+        results[count].input_size = input_size;
+        results[count].chunks = chunks;
+        results[count].bad_skipped = bad_skipped;
+        results[count].trailing_blocks = trailing_blocks;
+        count++;
+    }
+    if (count == 0)
+        return EXIT_USAGE;
+
+    {
+        struct jbuf j;
+        memset(&j, 0, sizeof j);
+        j.fd = 1;
+        jb_ch(&j, '{');
+        jb_str_field(&j, "status", "ok");
+        jb_raw(&j, ",");
+        jb_str_field(&j, "mode", "preflight");
+        jb_raw(&j, ",\"targets\":[");
+        for (i = 0; i < count; i++) {
+            if (i > 0)
+                jb_ch(&j, ',');
+            jb_ch(&j, '{');
+            jb_str_field(&j, "dev", results[i].dev);
+            jb_raw(&j, ",");
+            jb_str_field(&j, "name", results[i].name);
+            jb_raw(&j, ",");
+            jb_u32_field(&j, "size", results[i].size);
+            jb_raw(&j, ",");
+            jb_str_field(&j, "input", results[i].input);
+            jb_raw(&j, ",");
+            jb_u32_field(&j, "input_size", results[i].input_size);
+            jb_raw(&j, ",");
+            jb_str_field(&j, "write_mode", results[i].mode);
+            jb_raw(&j, ",");
+            jb_u32_field(&j, "chunk_blocks", results[i].chunks);
+            jb_raw(&j, ",");
+            jb_u32_field(&j, "bad_skipped", results[i].bad_skipped);
+            jb_raw(&j, ",");
+            jb_u32_field(&j, "trailing_erase_blocks", results[i].trailing_blocks);
+            jb_raw(&j, "}");
+        }
+        jb_raw(&j, "]}\n");
         jb_flush(&j);
     }
     return EXIT_OK;
@@ -1893,6 +2076,8 @@ int tool_main(int argc, char **argv)
         (void)write_all(2, usage_text, sizeof usage_text - 1);
         return EXIT_USAGE;
     }
+    if (c_streq(argv[1], "--preflight"))
+        return cmd_preflight(argc, argv);
     if (parse_cli(argc, argv, &c) != 0) {
         (void)write_all(2, usage_text, sizeof usage_text - 1);
         return EXIT_USAGE;

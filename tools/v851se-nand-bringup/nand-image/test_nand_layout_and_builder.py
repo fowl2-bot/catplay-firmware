@@ -84,6 +84,18 @@ class ArtifactTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "read-only"):
                 v.verify_dtb(dtb, "nand-mtd")
 
+    def test_ram_flasher_dtb_labels_mtd5_persist_and_enables_spi0(self):
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            dtb = directory / "board-ram-flasher.dtb"
+            v.run(v.DTC, "-I", "dts", "-O", "dtb", "-o", dtb,
+                  v.ROOT / "out-flasher/board-ram-flasher.dts", cwd=directory)
+            dts = v.verify_dtb(dtb, "ram-flasher")
+        self.assertRegex(dts, r'persist@2500000\s*\{[^{}]*label = "persist";')
+        self.assertNotRegex(dts, r'ubi@2500000')
+        self.assertRegex(dts, r'spi@4025000\s*\{[^{}]*status = "okay";')
+        self.assertRegex(dts, r'secure_storage@400000\s*\{[^{}]*read-only;')
+
     def test_fits_sizes_payloads_and_hashes(self):
         _, config = v.reference().HANDOFF.check_sources()
         for variant in v.VARIANTS:

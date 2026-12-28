@@ -50,24 +50,38 @@ The same crate now builds `v851se-write-set` (Rust, offline, no hardware or
 shell tooling):
 
 ```sh
-# Prove the built write set against the SPL FIT/fitImage/UBI requirements.
+# Prove the built write set and installed Boot0 against SPL/FIT/UBI rules.
 cargo run --offline --manifest-path tools/v851se-nand-preflight/Cargo.toml \
-  --bin v851se-write-set -- verify --spl <egon> --spl-config <uboot .config> \
+  --bin v851se-write-set -- verify --spl <built egon> --spl-config <uboot .config> \
   --u-boot <raw proper> --uboot-fit <uboot-proper-fit.itb> --fit <fitImage> \
-  --ubi <persist.ubi> --json
+  --ubi <persist.ubi> --boot0-packed <installed mtd0 1MiB backup> \
+  [--live-uboot <raw mtd1 backup>] --json
 
-# Generate a guarded, bad-block-aware, secure_storage-excluding write plan.
+# Generate a guarded write plan (chip-global bad block 972 = mtd5-local 676).
 cargo run --offline --manifest-path tools/v851se-nand-preflight/Cargo.toml \
-  --bin v851se-write-set -- plan --layout yocto --json \
-  --inventory <read-only list-mtd.json> \
+  --bin v851se-write-set -- plan --layout yocto --bad-blocks 972 --json \
   --write uboot=<uboot-proper-fit.itb> --write fit_a=<fitImage> \
   --write fit_b=<fitImage> --write persist=<persist.ubi>
+
+# Restore Stage-N1 full-partition raw backups in the persist-labelled RAM
+# flasher environment using preserve (identity) block mapping.
+cargo run --offline --manifest-path tools/v851se-nand-preflight/Cargo.toml \
+  --bin v851se-write-set -- plan --layout stage-n1 --device-mtd5-name persist \
+  --write-mode uboot=preserve --write-mode fit_a=preserve \
+  --write-mode fit_b=preserve --write-mode ubi=preserve --json \
+  --write uboot=<mtd1-backup> --write fit_a=<mtd3-backup> \
+  --write fit_b=<mtd4-backup> --write ubi=<mtd5-backup>
 ```
 
-`verify` checks the SPL eGON checksum/config/mandatory-hash/no-raw-fallback
-contract, parses the U-Boot FIT and verifies the exact raw U-Boot payload and
-non-ignored CRC32 hash, verifies all Linux FIT images, and checks the UBI
-PEB/header basics. `plan` rejects `secure_storage`/mtd2 and overlapping spans,
-skips bad blocks in stream partitions (fixed for boot0), checks capacity, and
-prints target `v851se_mtd_ubi_tool` dry-run/write commands. Neither command
-touches a device.
+`verify` checks the built SPL eGON checksum/config/mandatory-hash contract
+and reports it as not written, verifies the installed 1 MiB Boot0 window
+(8 identical full-page slots; records `daab83f9…`), optionally parses live
+mtd1 FIT (`0a20eacf…`), verifies the U-Boot FIT exact raw payload and
+non-ignored CRC32 hash, checks all Linux FIT image properties/config hash/
+compatible/load/entry/arch/os and 16 MiB arena headroom, and verifies UBI EC/
+VID/VTBL CRCs, layout copies, persist volume name/autoresize/flags/image_seq.
+`plan` rejects `secure_storage`/mtd2, duplicate labels, basename collisions,
+overlapping spans and bad Boot0 sizes; maps local inventory bad blocks
+robustly; supports stream/fixed/preserve modes; emits one read-only
+`v851se_mtd_ubi_tool --preflight` command for all targets plus per-step
+dry-run/write commands. Neither command touches a device.

@@ -1031,14 +1031,40 @@ impl BootUltra {
         };
         let mut state = SupervisorState::new(start);
         let mut recovery_child: Option<libc::pid_t> = None;
+        let mut healthy_streak: u32 = 0;
+        let mut fel_marker_cleared = false;
         loop {
             let Some(now) = monotonic_ms() else {
                 dmesg!("[supervisor] ERROR: monotonic clock unavailable; stopping feeds");
                 Self::stop_feeding_forever(recovery_child.take());
             };
             let healthy = Self::supervisor_healthy();
+            if healthy {
+                healthy_streak = healthy_streak.saturating_add(1);
+            } else {
+                healthy_streak = 0;
+            }
             match state.step(now, healthy) {
                 SupervisorAction::Feed => {
+                    if crate::boot::fel_guard::fel_clear_gate(healthy_streak, fel_marker_cleared) {
+                        match crate::boot::fel_guard::clear_if_armed() {
+                            Ok(crate::boot::fel_guard::FelClearOutcome::Cleared) => {
+                                fel_marker_cleared = true;
+                                dmesg!(
+                                    "[fel] cleared RTC GP2 FEL guard after {healthy_streak} healthy supervisor samples"
+                                );
+                            }
+                            Ok(crate::boot::fel_guard::FelClearOutcome::AlreadyDisarmed(value)) => {
+                                fel_marker_cleared = true;
+                                dmesg!(
+                                    "[fel] RTC GP2 FEL marker already disarmed (value={value:#x})"
+                                );
+                            }
+                            Err(err) => {
+                                dmesg!("<4>[fel] WARN: RTC GP2 FEL guard clear failed: {err}");
+                            }
+                        }
+                    }
                     if let Err(err) = watchdog.feed() {
                         dmesg!("<4>[watchdog] WARN: {err}");
                     }

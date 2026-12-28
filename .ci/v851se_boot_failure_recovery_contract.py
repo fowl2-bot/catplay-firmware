@@ -30,6 +30,8 @@ SOURCE_FILES = {
     "machine_conf": "meta-sunxi/conf/machine/v851se-yunlian.conf",
     "otalib_watchdog": "meta-carlinkit/recipes-bsp/carlinkit-otalib/src/watchdog.rs",
     "otalib_flasher": "meta-carlinkit/recipes-bsp/carlinkit-otalib/src/mini/ota_nand_flasher.rs",
+    "otalib_fel_guard": "meta-carlinkit/recipes-bsp/carlinkit-otalib/src/boot/fel_guard.rs",
+    "otalib_boot_ultra": "meta-carlinkit/recipes-bsp/carlinkit-otalib/src/boot/boot_ultra.rs",
 }
 
 FORBIDDEN_FALSE_MECHANISMS = frozenset({
@@ -180,7 +182,7 @@ def inspect_recovery_contract(sources: dict[str, str]) -> dict[str, object]:
     for line in (
         "CONFIG_WATCHDOG=y",
         "CONFIG_WATCHDOG_NOWAYOUT=y",
-        "CONFIG_WATCHDOG_HANDLE_BOOT_ENABLED=y",
+        "# CONFIG_WATCHDOG_HANDLE_BOOT_ENABLED is not set",
         "CONFIG_WATCHDOG_OPEN_TIMEOUT=0",
         "CONFIG_SUNXI_WATCHDOG=y",
         "CONFIG_PANIC_ON_OOPS=y",
@@ -210,9 +212,10 @@ def inspect_recovery_contract(sources: dict[str, str]) -> dict[str, object]:
             "ota_nand_flasher.rs unexpectedly added v851se-yunlian Boot0 flashing support"
         )
 
-    linux_clears_rtc_fel = any(
-        "07090108" in sources[k] or "5aa5a55a" in sources[k]
-        for k in ("linux_defconfig", "otalib_watchdog", "otalib_flasher")
+    linux_clears_rtc_fel = (
+        "07090108" in sources["otalib_fel_guard"]
+        and "5aa5a55a" in sources["otalib_fel_guard"]
+        and "clear_if_armed" in sources["otalib_boot_ultra"]
     )
 
     stages = {
@@ -243,7 +246,7 @@ def inspect_recovery_contract(sources: dict[str, str]) -> dict[str, object]:
         "kernel": {
             "stage_order": 4,
             "stock_detector": "Linux 4.9.191 #2824; zero literal 'efex'/'reboot_mode'; live /sys/.../rtc/flag absent; sunxi_dump/write raw MMIO only",
-            "catplay_detector": "CONFIG_PANIC_ON_OOPS=y, CONFIG_PANIC_TIMEOUT=2, CONFIG_WATCHDOG_HANDLE_BOOT_ENABLED=y, OPEN_TIMEOUT=0",
+            "catplay_detector": "CONFIG_PANIC_ON_OOPS=y, CONFIG_PANIC_TIMEOUT=2, CONFIG_WATCHDOG_HANDLE_BOOT_ENABLED unset (no kernel auto-feed), OPEN_TIMEOUT=0",
             "persistent_attempt_state": "No kernel handler clears SPL-armed RTC 0x07090108=0x5aa5a55a; PANIC_TIMEOUT=2 reboots into FEL if armed",
             "recovery_branch": "OPEN_TIMEOUT=0 keeps kernel feeding SPL WDT indefinitely until userspace opens /dev/watchdog0",
             "verified_live_on_dongle": False,
@@ -261,7 +264,7 @@ def inspect_recovery_contract(sources: dict[str, str]) -> dict[str, object]:
             "stock_detector": "05ac:12a8 4 USB configs without DFU fe/01; apple_{mux,vsc}_sim_setup reject bRequest=0x88 with -EOPNOTSUPP (-95)",
             "catplay_detector": "carlinkit-otalib WebUI tools/actions disabled for unverified V851SeYunlian; blind 1s watchdog child ignores catplay_c2a hangs",
             "persistent_attempt_state": "No post-boot health commit clearing RTC 0x07090108",
-            "recovery_branch": "Requires future health-gated RTC FEL disarm + health-coupled watchdog feeder + proven L2 USB-ROM FEL",
+            "recovery_branch": "U-Boot GP2+WDT guard + health-gated userspace RTC GP2 clear implemented in source; installed gp2only Boot0 honors GP2, live hardware proof still required",
             "verified_live_on_dongle": False,
         },
     }

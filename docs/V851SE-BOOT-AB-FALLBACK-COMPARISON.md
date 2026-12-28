@@ -3,8 +3,13 @@
 Offline design analysis comparing mechanisms for `fit_a` / `fit_b` fallback in
 U-Boot proper on the V851SE FORESEE `F35SQA001G` board. Code inside U-Boot
 cannot practically be Rust, so this document compares the three realistic
-options against the pinned downstream U-Boot tree
-(`https://github.com/u-boot/u-boot.git` @ `3cb2cbbc75aa7fe2391f662607d6b2f46c1292a7`).
+options against the U-Boot tree recorded in
+[`tools/v851se-nand-bringup/f35sqa001g-boot/patches/captured-from-uboot-src/UPSTREAM-REF.txt`](../tools/v851se-nand-bringup/f35sqa001g-boot/patches/captured-from-uboot-src/UPSTREAM-REF.txt):
+upstream `https://github.com/u-boot/u-boot.git` (grafted HEAD
+`3cb2cbbc75aa7fe2391f662607d6b2f46c1292a7`), local baseline commit
+`b6e8422840dfd37f01f688cd75b4a4c769eb7338`, local commits `6b98fd83` and
+`73cd751a`, and the uncommitted `configs/f35sqa001g_yunlian_defconfig` diff
+captured alongside it.
 
 ## Root bug in current `CONFIG_BOOTCOMMAND`
 

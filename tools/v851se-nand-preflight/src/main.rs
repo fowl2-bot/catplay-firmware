@@ -73,12 +73,17 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<CliArgs, String>
                     parse_u64(&next_value(&mut iter, "--devid")?).map_err(|e| e.to_string())?,
                 );
             }
+            "--devid2" => {
+                overrides.devid2 = Some(
+                    parse_u64(&next_value(&mut iter, "--devid2")?).map_err(|e| e.to_string())?,
+                );
+            }
             "--json" => json = true,
             "--help" | "-h" => {
                 return Err(
                     "usage: v851se-nand-preflight <layout.dts|layout.dtb> [--config <defconfig>] \
                      [--page-size N] [--oob-size N] [--pages-per-block N] [--page-count N] \
-                     [--eraseblock-size N] [--mfr N] [--devid N] [--json]"
+                     [--eraseblock-size N] [--mfr N] [--devid N] [--devid2 N] [--json]"
                         .to_string(),
                 );
             }
@@ -112,6 +117,7 @@ fn run() -> Result<bool, String> {
     let parts = parse_layout_bytes(&raw_layout)
         .map_err(|e| format!("failed to parse {}: {e}", cli.layout.display()))?;
 
+    let require_complete_geometry = cli.config.is_some();
     let base_geo = match &cli.config {
         Some(path) => {
             let text = fs::read_to_string(path)
@@ -122,7 +128,7 @@ fn run() -> Result<bool, String> {
         None => CandidateGeometry::default(),
     };
     let geo = base_geo.with_overrides(cli.overrides);
-    let report = validate_candidate(parts, geo);
+    let report = validate_candidate(parts, geo, require_complete_geometry);
 
     if cli.json {
         println!(
@@ -136,10 +142,16 @@ fn run() -> Result<bool, String> {
              (boot0/uboot/secure_storage RO, 128 MiB, 2048+64 B pages, 128 KiB blocks)",
             report.partitions.len()
         );
+        for note in &report.notes {
+            println!("  NOTE: {note}");
+        }
     } else {
         println!("PREFLIGHT FAIL: {}", cli.layout.display());
         for v in &report.violations {
             println!("  ERROR [{}]: {}", v.code, v.message);
+        }
+        for note in &report.notes {
+            println!("  NOTE: {note}");
         }
     }
 

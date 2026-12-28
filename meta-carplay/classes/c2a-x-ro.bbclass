@@ -28,6 +28,15 @@ create_c2a_core_mountpoints() {
 	done
 }
 
+# V851SE: Dropbear is started only by carlinkit_otalib after checking the
+# persisted ssh_enabled setting or a verified recovery gadget. Remove any
+# update-rc.d SysV autostart links from the final rootfs.
+remove_v851se_dropbear_rc_links() {
+    rm -f "${IMAGE_ROOTFS}${sysconfdir}"/rcS.d/[SK][0-9][0-9]dropbear \
+          "${IMAGE_ROOTFS}${sysconfdir}"/rc[0-9].d/[SK][0-9][0-9]dropbear
+}
+ROOTFS_POSTPROCESS_COMMAND:append:v851se-yunlian = " remove_v851se_dropbear_rc_links;"
+
 PACKAGE_INSTALL:append = " \
     packagegroup-core-c2a \
     kernel-modules \

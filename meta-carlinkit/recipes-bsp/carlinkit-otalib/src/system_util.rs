@@ -552,17 +552,28 @@ impl SystemUtil {
         }
     }
 
+    /// Perform fork; returns `Ok(Some(guard))` in child, `Ok(None)` in
+    /// parent, and `Err(errno)` when fork failed (no child exists). Dropping
+    /// the guard exits the child process to avoid falling back into PID1 boot
+    /// flow.<br>Never panics.
+    pub fn fork_guard_checked() -> Result<Option<ForkGuard>, libc::c_int> {
+        let pid = unsafe { libc::fork() };
+        match pid {
+            0 => Ok(Some(ForkGuard::new(0))),
+            n if n > 0 => Ok(None),
+            _ => Err(unsafe { *libc::__errno_location() }),
+        }
+    }
+
     /// Perform fork; returns a guard in child and None in parent (and on
     /// failure). Dropping the guard exits the child process to avoid falling
     /// back into PID1 boot flow. Never panics: a failed optional fork must not
     /// abort boot and skip recovery.
     pub fn fork_guard() -> Option<ForkGuard> {
-        let pid = unsafe { libc::fork() };
-        match pid {
-            0 => Some(ForkGuard::new(0)),
-            n if n > 0 => None,
-            _ => {
-                println!("fork_guard failed: {}", unsafe { *libc::__errno_location() });
+        match Self::fork_guard_checked() {
+            Ok(guard) => guard,
+            Err(errno) => {
+                println!("fork_guard failed: {errno}");
                 None
             }
         }

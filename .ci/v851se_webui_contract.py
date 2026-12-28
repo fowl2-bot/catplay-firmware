@@ -288,6 +288,8 @@ class OfflineServerContract:
             return response(400, b'{"error":"bad_request"}')
         if req.headers.get("host") != self.approved_host:
             return response(403, b'{"error":"forbidden"}')
+        if req.method != "GET" and "origin" in req.headers and req.headers["origin"] != "http://" + self.approved_host:
+            return response(403, b'{"error":"forbidden"}')
         if req.path == "/api/v1/status":
             if req.method != "GET":
                 answer = response(405, b'{"error":"method_not_allowed"}')

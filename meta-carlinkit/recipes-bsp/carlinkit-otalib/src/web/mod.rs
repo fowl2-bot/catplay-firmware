@@ -200,9 +200,17 @@ impl WebServer {
             let _ = write_response(cfd, "403 Forbidden", "application/json; charset=utf-8", b"{\"error\":\"forbidden\"}");
             return;
         }
+        // Open-access writes are still bound to the served local origin: reject
+        // any write whose Origin is present and not http://<local socket>.
+        if req.method != "GET" && req.origin.is_some_and(|origin| {
+            !origin_matches_local_socket(cfd, origin)
+        }) {
+            let _ = write_response(cfd, "403 Forbidden", "application/json; charset=utf-8", b"{\"error\":\"forbidden\"}");
+            return;
+        }
         let response = self.route_client(cfd, &req);
         if response.code == "200 OK" && req.method == "PUT" && req.path == "/prop/ssh_enabled" {
-            let enabled = self.props.get("ssh_enabled") == Some("true");
+            let enabled = crate::boot::BootUltra::ssh_enabled_from_value(self.props.get("ssh_enabled"));
             if let Err(err) = crate::boot::BootUltra::apply_ssh_setting(enabled) {
                 crate::dmesg!("[web] ERROR: applying SSH setting failed: {err}");
             }
@@ -397,6 +405,16 @@ fn ipv4_host(octets: [u8; 4], port: u16) -> String {
 
 fn host_matches_local_socket(fd: libc::c_int, host: &str) -> bool {
     socket_ipv4(fd, false).is_some_and(|(ip, port)| host == ipv4_host(ip, port))
+}
+
+fn origin_matches_host(origin: &str, host: &str) -> bool {
+    origin == format!("http://{host}")
+}
+
+fn origin_matches_local_socket(fd: libc::c_int, origin: &str) -> bool {
+    socket_ipv4(fd, false).is_some_and(|(ip, port)| {
+        origin_matches_host(origin, &ipv4_host(ip, port))
+    })
 }
 
 /// Firmware-resident static assets are borrowed directly (zero heap copy).
@@ -685,7 +703,7 @@ mod tests {
         call(&mut server, "GET", "/api/v1/actions", &same, "HTTP/1.1 503");
         let props_out = call(&mut server, "GET", "/props", &same, "HTTP/1.1 200");
         assert!(props_out.contains("\"name\":\"ssh_enabled\""), "{props_out}");
-        assert!(props_out.contains("\"value\":\"false\""), "{props_out}");
+        assert!(props_out.contains("\"value\":\"true\""), "{props_out}");
         call(&mut server, "GET", "/props", "Host: evil.example\r\n", "HTTP/1.1 403");
         fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
         call(&mut server, "GET", path, &good, "HTTP/1.1 503");
@@ -837,6 +855,21 @@ mod tests {
         raw.extend_from_slice(b"\r\n");
         raw.extend_from_slice(body);
         raw
+    }
+
+    #[test]
+    fn write_origin_must_match_served_local_host_when_present() {
+        assert!(super::origin_matches_host("http://192.168.50.2:8080", "192.168.50.2:8080"));
+        assert!(super::origin_matches_host("http://192.168.51.2:8080", "192.168.51.2:8080"));
+        for bad in [
+            "https://192.168.50.2:8080",
+            "http://evil.example:8080",
+            "http://192.168.50.2:80",
+            "null",
+            "",
+        ] {
+            assert!(!super::origin_matches_host(bad, "192.168.50.2:8080"), "{bad}");
+        }
     }
 
     #[test]

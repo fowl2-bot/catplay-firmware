@@ -26,32 +26,38 @@ fn ap_subnet(is_yunlian: bool) -> &'static str {
     if is_yunlian { "255.255.255.0" } else { "255.255.0.0" }
 }
 
+fn params_for_mode<'a>(mode: UdhcpdMode<'a>, ap_subnet: &'a str) -> UdhcpdConfigParams<'a> {
+    match mode {
+        UdhcpdMode::Wlan => UdhcpdConfigParams {
+            interface: "wlan0",
+            start: "192.168.50.100",
+            end: "192.168.50.200",
+            subnet: ap_subnet,
+            instance: "wifi",
+        },
+        UdhcpdMode::Recovery(iface) => UdhcpdConfigParams {
+            interface: iface,
+            // The recovery gadget configures 192.168.51.2/24; advertise the
+            // matching /24 mask so clients do not get a conflicting /16.
+            start: "192.168.51.100",
+            end: "192.168.51.200",
+            subnet: "255.255.255.0",
+            instance: "recov",
+        },
+        UdhcpdMode::P2P => UdhcpdConfigParams {
+            interface: "p2p0",
+            start: "192.168.52.100",
+            end: "192.168.52.200",
+            subnet: ap_subnet,
+            instance: "p2p",
+        },
+    }
+}
+
 impl Udhcpd {
     pub fn start(mode: UdhcpdMode<'_>) -> Result<(), &'static str> {
-        let ap_subnet = ap_subnet(BootPlatform::is_v851se_yunlian());
-        let params = match mode {
-            UdhcpdMode::Wlan => UdhcpdConfigParams {
-                interface: "wlan0",
-                start: "192.168.50.100",
-                end: "192.168.50.200",
-                subnet: ap_subnet,
-                instance: "wifi",
-            },
-            UdhcpdMode::Recovery(iface) => UdhcpdConfigParams {
-                interface: iface,
-                start: "192.168.51.100",
-                end: "192.168.51.200",
-                subnet: "255.255.0.0",
-                instance: "recov",
-            },
-            UdhcpdMode::P2P => UdhcpdConfigParams {
-                interface: "p2p0",
-                start: "192.168.52.100",
-                end: "192.168.52.200",
-                subnet: ap_subnet,
-                instance: "p2p",
-            },
-        };
+        let subnet = ap_subnet(BootPlatform::is_v851se_yunlian());
+        let params = params_for_mode(mode, subnet);
         let cfg = format_udhcpd_config(&params).map_err(|_| "failed to format udhcpd config")?;
 
         let path = format!(256; "/tmp/udhcpd.{}.conf", params.instance).map_err(|_| "failed to create udhcpd path")?;
@@ -143,12 +149,33 @@ fn udhcpd_is_alive(path: &str) -> bool {
 mod tests {
     use core::cell::Cell;
 
-    use super::{UDHCPD_START_ATTEMPTS, ap_subnet, launch_udhcpd, launch_udhcpd_with_retries};
+    use super::{
+        UDHCPD_START_ATTEMPTS, UdhcpdMode, ap_subnet, launch_udhcpd,
+        launch_udhcpd_with_retries, params_for_mode,
+    };
+    use crate::boot::udhcpd::format_udhcpd_config;
 
     #[test]
     fn yunlian_ap_mask_matches_assigned_prefix_without_changing_legacy_boards() {
         assert_eq!(ap_subnet(true), "255.255.255.0");
         assert_eq!(ap_subnet(false), "255.255.0.0");
+    }
+
+    #[test]
+    fn recovery_dhcp_matches_gadget_24_prefix_and_supplied_iface() {
+        let params = params_for_mode(UdhcpdMode::Recovery("usb1"), ap_subnet(true));
+        assert_eq!(params.interface, "usb1");
+        assert_eq!(params.start, "192.168.51.100");
+        assert_eq!(params.subnet, "255.255.255.0");
+        let rendered = format_udhcpd_config(&params).unwrap();
+        assert!(rendered.contains("interface\tusb1\n"), "{rendered:?}");
+        assert!(rendered.contains("option\tsubnet\t255.255.255.0\n"), "{rendered:?}");
+        assert!(!rendered.contains("255.255.0.0"), "{rendered:?}");
+        // Legacy boards keep /16 AP config; recovery remains /24 everywhere.
+        let legacy_ap = params_for_mode(UdhcpdMode::Wlan, ap_subnet(false));
+        assert_eq!(legacy_ap.subnet, "255.255.0.0");
+        let legacy_rec = params_for_mode(UdhcpdMode::Recovery("usb0"), ap_subnet(false));
+        assert_eq!(legacy_rec.subnet, "255.255.255.0");
     }
 
     #[test]

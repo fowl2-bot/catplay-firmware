@@ -278,6 +278,22 @@ class ContractFixtures(unittest.TestCase):
         )
         self.assertEqual(evil_host.status, 403)
 
+    def test_open_property_write_rejects_foreign_origin_when_present(self):
+        for origin in ("http://evil.example", "https://192.168.50.2:8080", "null"):
+            r = self.server.handle(
+                request("PUT", "/prop/volume", b"42", {"Origin": origin, "Content-Type": "text/plain"}),
+                NOW,
+            )
+            self.assertEqual(r.status, 403, origin)
+        r = self.server.handle(
+            request("PUT", "/prop/volume", b"42", {"Origin": "http://192.168.50.2:8080", "Content-Type": "text/plain"}),
+            NOW,
+        )
+        self.assertEqual(r.status, 200)
+        # No Origin (non-browser/local tools) remains allowed; Host still checked.
+        r = self.server.handle(request("PUT", "/prop/volume", b"42", {"Content-Type": "text/plain"}), NOW)
+        self.assertEqual(r.status, 200)
+
     def test_open_property_write_accepts_browser_charset_and_rejects_bad_mime(self):
         for content_type in ("text/plain", "text/plain; charset=utf-8", "TEXT/PLAIN; CHARSET=UTF-8"):
             r = self.server.handle(

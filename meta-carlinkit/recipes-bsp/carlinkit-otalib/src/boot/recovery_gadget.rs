@@ -47,6 +47,7 @@ pub trait RecoveryUsbActions {
     fn ensure_symlink(&self, target: &str, link: &str) -> Result<(), &'static str>;
     fn sleep(&self, duration: Duration);
     fn start_udhcpd(&self, iface: &str) -> Result<(), &'static str>;
+    fn catplay_running(&self) -> bool;
 }
 
 pub struct SystemRecoveryUsbActions;
@@ -88,6 +89,15 @@ impl RecoveryUsbActions for SystemRecoveryUsbActions {
     fn start_udhcpd(&self, iface: &str) -> Result<(), &'static str> {
         Udhcpd::start(UdhcpdMode::Recovery(iface))
     }
+    fn catplay_running(&self) -> bool {
+        let Ok(text) = SystemUtil::read_file::<32>("/var/run/catplay.pid") else {
+            return false;
+        };
+        let Ok(pid) = text.trim().parse::<i32>() else {
+            return false;
+        };
+        pid > 0 && unsafe { libc::kill(pid, 0) } == 0
+    }
 }
 
 fn valid_interface_name(name: &str) -> bool {
@@ -111,8 +121,12 @@ impl RecoveryGadget {
     const UDHCPD_PATH: &str = "/usr/sbin/udhcpd";
     const IPHONE_DEFAULT_PATH: &str = "/sys/class/iphone/default";
     const IPHONE_REMOVE_PATH: &str = "/sys/class/iphone/remove";
+    const IPHONE_CREATE_PATH: &str = "/sys/class/iphone/create";
     const G_IPHONE_REMOVE_ATTEMPTS: usize = 10;
     const G_IPHONE_REMOVE_POLL: Duration = Duration::from_millis(100);
+    /// Stop only the recovery DHCP instance; never kill the CarPlay AP udhcpd
+    /// while hostapd is still serving Wi-Fi.
+    const STOP_RECOVERY_UDHCPD_CMD: &str = "for p in $(ps | grep -F 'udhcpd /tmp/udhcpd.recov.conf' | grep -v grep | awk '{print $1}'); do kill \"$p\" 2>/dev/null || true; done";
     /// Configuration links removed before their backing function directories.
     const CLEANUP_UNLINKS: [&'static str; 2] = [
         "/sys/kernel/config/usb_gadget/ncm_gadget/configs/c.1/ncm.usb0",
@@ -204,7 +218,7 @@ impl RecoveryGadget {
         // Any stale/partial gadget tree is torn down before we stage the new
         // one. Teardown errors abort before CarPlay state is touched.
         Self::teardown_configfs(actions)?;
-        let _ = actions.run_shell("killall udhcpd");
+        Self::stop_recovery_udhcpd(actions);
 
         // Stage the full configfs gadget tree (everything except UDC bind)
         // while CarPlay/g_iphone is still alive. A staging failure cannot
@@ -216,35 +230,33 @@ impl RecoveryGadget {
 
         // Stop the userspace CatPlay process (keep its binary until recovery
         // is verified) then release the bound g_iphone class device. A failed
-        // removal is retried and reported, not ignored.
+        // removal is retried and reported, not ignored. Remember whether
+        // CarPlay was actually running so boot-only diagnostics does not start
+        // it against carplay_enabled=false on rollback.
+        let carplay_was_running = actions.catplay_running();
         Self::stop_catplay_process(actions);
         if let Err(err) = Self::remove_g_iphone(actions) {
-            let _ = Self::teardown_configfs(actions);
-            // g_iphone is still present on this failure path; best-effort
-            // restart CarPlay so the runtime switch did not silently strand it.
-            let _ = actions.run_shell("/etc/init.d/catplay start");
+            Self::cleanup_failed_switch(udc, role_switch, actions, carplay_was_running);
             return Err(err);
         }
 
         if let Err(err) = Self::bind_ncm_gadget(udc, actions) {
-            let _ = Self::teardown_configfs(actions);
+            Self::cleanup_failed_switch(udc, role_switch, actions, carplay_was_running);
             return Err(err);
         }
         let iface = match Self::gadget_interface(actions) {
             Ok(iface) => iface,
             Err(err) => {
-                let _ = Self::teardown_configfs(actions);
+                Self::cleanup_failed_switch(udc, role_switch, actions, carplay_was_running);
                 return Err(err);
             }
         };
         if let Err(err) = Self::configure_network(iface.as_str(), actions) {
-            let _ = actions.run_shell("killall udhcpd");
-            let _ = Self::teardown_configfs(actions);
+            Self::cleanup_failed_switch(udc, role_switch, actions, carplay_was_running);
             return Err(err);
         }
         if let Err(err) = actions.start_udhcpd(iface.as_str()) {
-            let _ = actions.run_shell("killall udhcpd");
-            let _ = Self::teardown_configfs(actions);
+            Self::cleanup_failed_switch(udc, role_switch, actions, carplay_was_running);
             return Err(err);
         }
 
@@ -265,6 +277,47 @@ impl RecoveryGadget {
         let _ = actions.run_shell("killall -9 catplay_c2a");
         let _ = actions.run_shell("rm -f /var/run/catplay.pid");
         actions.sleep(Duration::from_millis(200));
+    }
+
+    fn stop_recovery_udhcpd<A: RecoveryUsbActions>(actions: &A) {
+        let _ = actions.run_shell(Self::STOP_RECOVERY_UDHCPD_CMD);
+    }
+
+    fn restore_carplay_best_effort<A: RecoveryUsbActions>(
+        udc: &str,
+        role_switch: &str,
+        actions: &A,
+    ) {
+        // If g_iphone was already released, try the class create/bind path
+        // before restarting CatPlay. This is best-effort; BootUltra still
+        // retries recovery / requests a guarded reboot if CatPlay does not return.
+        if !actions.path_exists(Self::IPHONE_DEFAULT_PATH).unwrap_or(false) {
+            let _ = actions.write_file(Self::IPHONE_CREATE_PATH, "default");
+        }
+        if actions.path_exists(Self::IPHONE_DEFAULT_PATH).unwrap_or(false) {
+            // Reapply udc+bind even if the class node survived a partial
+            // remove: udc returns EBUSY when already bound (ignored) and bind
+            // is idempotent when bound, but restores binding when unbound.
+            let _ = actions.write_file("/sys/class/iphone/default/udc", udc);
+            let _ = actions.write_file("/sys/class/iphone/default/bind", "1");
+        }
+        if let Ok(path) = Self::usb_role_path(role_switch) {
+            let _ = actions.write_file(path.as_str(), "device\n");
+        }
+        let _ = actions.run_shell("/etc/init.d/catplay start");
+    }
+
+    fn cleanup_failed_switch<A: RecoveryUsbActions>(
+        udc: &str,
+        role_switch: &str,
+        actions: &A,
+        restore_carplay: bool,
+    ) {
+        Self::stop_recovery_udhcpd(actions);
+        let _ = Self::teardown_configfs(actions);
+        if restore_carplay {
+            Self::restore_carplay_best_effort(udc, role_switch, actions);
+        }
     }
 
     fn remove_g_iphone<A: RecoveryUsbActions>(actions: &A) -> Result<(), &'static str> {
@@ -372,7 +425,7 @@ impl RecoveryGadget {
         let up = heapless::format!(128; "ip link set {} up", iface)
             .map_err(|_| "gadget interface name too long")?;
         actions.run_shell(up.as_str())?;
-        let addr = heapless::format!(128; "ip addr add 192.168.51.2/24 dev {}", iface)
+        let addr = heapless::format!(128; "ip addr replace 192.168.51.2/24 dev {}", iface)
             .map_err(|_| "gadget interface name too long")?;
         actions.run_shell(addr.as_str())?;
         Ok(())
@@ -411,6 +464,7 @@ mod tests {
         fail_udhcpd: bool,
         iphone_default: Cell<bool>,
         iphone_remove_sticks: bool,
+        carplay_running: Cell<bool>,
         ifname: &'static str,
         bind_gates_ifname: bool,
         pre_bind_ifname: &'static str,
@@ -441,6 +495,7 @@ mod tests {
                 fail_udhcpd: false,
                 iphone_default: Cell::new(true),
                 iphone_remove_sticks: false,
+                carplay_running: Cell::new(true),
                 ifname: "usb0\n",
                 bind_gates_ifname: false,
                 pre_bind_ifname: "prebind placeholder\n",
@@ -546,6 +601,9 @@ mod tests {
             if path == "/sys/class/iphone/remove" && !self.iphone_remove_sticks {
                 self.iphone_default.set(false);
             }
+            if path == RecoveryGadget::IPHONE_CREATE_PATH && data == "default" {
+                self.iphone_default.set(true);
+            }
             if self.fail_write == Some(path) {
                 return Err("injected write failure");
             }
@@ -572,6 +630,9 @@ mod tests {
             }
             if path == RecoveryGadget::IPHONE_DEFAULT_PATH {
                 return Ok(self.iphone_default.get());
+            }
+            if path == RecoveryGadget::IPHONE_CREATE_PATH {
+                return Ok(true);
             }
             Ok(self.gadget_exists.get() && path == RecoveryGadget::GADGET_DIR)
         }
@@ -614,6 +675,9 @@ mod tests {
             self.udhcpd_starts.set(self.udhcpd_starts.get() + 1);
             self.udhcpd_ifaces.borrow_mut().push(iface.to_string());
             Ok(())
+        }
+        fn catplay_running(&self) -> bool {
+            self.carplay_running.get()
         }
     }
 
@@ -742,7 +806,7 @@ mod tests {
         );
         assert!(
             shells.iter().any(|c| c == "/etc/init.d/catplay start"),
-            "g_iphone still present -> best-effort CarPlay restart: {shells:?}"
+            "best-effort CarPlay restart after failed switch: {shells:?}"
         );
         assert!(actions.unlinks.borrow().len() >= RecoveryGadget::CLEANUP_UNLINKS.len());
     }
@@ -775,7 +839,56 @@ mod tests {
                 !shells.iter().any(|c| c == "mv /usr/bin/catplay_c2a /usr/bin/catplay_c2a.bak"),
                 "{label}: binary move only after Verified: {shells:?}"
             );
+            assert!(
+                shells.iter().any(|c| c == "/etc/init.d/catplay start"),
+                "{label}: post-stop failure must attempt CarPlay restore: {shells:?}"
+            );
+            let events = actions.events.borrow();
+            assert!(
+                events.iter().any(|e| e == "write:/sys/class/iphone/create=\"default\""),
+                "{label}: must recreate g_iphone class node after teardown: {events:?}"
+            );
+            assert!(
+                events.iter().any(|e| e == "write:/sys/class/iphone/default/udc=\"musb-hdrc.2.auto\""),
+                "{label}: must reapply g_iphone udc: {events:?}"
+            );
+            assert!(
+                events.iter().any(|e| e == "write:/sys/class/iphone/default/bind=\"1\""),
+                "{label}: must rebind g_iphone before restarting CarPlay: {events:?}"
+            );
+            assert!(
+                !shells.iter().any(|c| c == "killall udhcpd"),
+                "{label}: must not kill AP DHCP while hostapd stays up: {shells:?}"
+            );
+            assert!(
+                shells.iter().any(|c| c.contains("udhcpd /tmp/udhcpd.recov.conf")),
+                "{label}: cleanup only stops recovery DHCP instance: {shells:?}"
+            );
         }
+    }
+
+    #[test]
+    fn boot_only_recovery_failure_does_not_start_disabled_carplay() {
+        let profile = BootPlatform::boot_params_v851se_yunlian();
+        let admission = decide_recovery_admission(&profile);
+        let mut actions = RecordingActions::clean();
+        actions.carplay_running.set(false);
+        actions.fail_udhcpd = true;
+        let outcome = RecoveryGadget::start_with_admission(admission, &actions);
+        assert!(matches!(outcome, RecoveryStartOutcome::Failed("udhcpd start failed")), "{outcome:?}");
+        let shells = actions.shell_cmds.borrow();
+        assert!(
+            !shells.iter().any(|c| c == "/etc/init.d/catplay start"),
+            "carplay_enabled=false boot diagnostics must not start CarPlay on rollback: {shells:?}"
+        );
+        let events = actions.events.borrow();
+        assert!(
+            !events.iter().any(|e| {
+                e.starts_with("write:/sys/class/iphone/create")
+                    || e.starts_with("write:/sys/class/iphone/default/")
+            }),
+            "boot-only diagnostics rollback must not recreate/rebind g_iphone: {events:?}"
+        );
     }
 
     #[test]
@@ -1023,7 +1136,7 @@ mod tests {
             "must bring up actual gadget ifname: {cmds:?}"
         );
         assert!(
-            cmds.iter().any(|cmd| cmd == "ip addr add 192.168.51.2/24 dev usb1"),
+            cmds.iter().any(|cmd| cmd == "ip addr replace 192.168.51.2/24 dev usb1"),
             "must address actual gadget ifname: {cmds:?}"
         );
         assert!(

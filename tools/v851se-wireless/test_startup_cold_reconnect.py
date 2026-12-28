@@ -174,7 +174,7 @@ class StartupColdReconnectContract(unittest.TestCase):
         self.assertIn("RecoveryGadget::start_with_admission(admission, actions);", self.ultra)
         self.assertIn("SystemRecoveryUsbActions", self.ultra)
         self.assertIn("recovery_attempted = true;", self.ultra)
-        self.assertIn("Self::monitor_carplay_health(&boot);", self.ultra)
+        self.assertIn("Self::monitor_carplay_health(&boot)", self.ultra)
         self.assertIn("CarPlay or hostapd exited post-start", self.ultra)
         self.assertIn("Self::restart_diagnostics_dropbear()", self.ultra)
         flow = (BOOT / "boot_flow.rs").read_text()

@@ -218,16 +218,28 @@ def inspect_current_sources(root: Path) -> dict[str, object]:
         for key, text in src.items()
     }
     exact_invariants = {
-        "watchdog": ("pub fn run_forked(self)", "libc::fork()", "SystemUtil::sleep(Duration::from_secs(1))"),
+        "watchdog": (
+            "pub fn run_forked(self)",
+            "libc::fork()",
+            "pub const BOOT_READY_PATH",
+            "pub const BOOT_DEADLINE",
+            "now.saturating_sub(start) >= deadline_ms",
+        ),
         "boot": (
             "Watchdog::start_best_effort();",
+            "SystemUtil::unlink_if_exists(BOOT_READY_PATH)",
             "pub fn boot_early()",
             "if boot.platform == BootPlatform::V851SeYunlian {",
             "let outcome = Self::run_yunlian_boot_flow(",
             "runtime_recovery_evidence(boot: &Boot<'_>)",
             "Self::start_recovery_if_admitted(&boot);",
             "Self::start_web_best_effort();",
-            "Self::monitor_carplay_health(&boot);",
+            "Self::monitor_carplay_health(&boot)",
+            "pub fn perform_runtime_switch",
+            "Self::request_guarded_reboot()",
+            "SystemUtil::fork_guard_checked()",
+            "Self::mark_boot_ready()",
+            "RECOVERY_START_ATTEMPTS",
         ),
         "platform": (
             "V851SeYunlian",

@@ -19,7 +19,6 @@ PIDFILE=/var/run/dropbear.pid
 
 # These values may be replaced by those from /etc/default/dropbear
 DROPBEAR_PORT=22
-DROPBEAR_EXTRA_ARGS=
 NO_START=0
 
 set -e
@@ -30,31 +29,47 @@ test -x "$DAEMON" || exit 0
 test ! -h /var/service/dropbear || exit 0
 
 
-# V851SE open-access decision (#991): SSH is exposed only when the persisted
-# WebUI setting enables it on normal CarPlay (wlan0), or always on the recovery
-# USB gadget interface. Root + blank password are accepted like stock ADB;
-# Wi-Fi password authentication is not relied on beyond the AP passphrase.
+# V851SE open-access policy: carlinkit_otalib is the single owner of Dropbear
+# start on this board and passes both owner+mode only after evaluating the
+# persisted ssh_enabled setting (normal Wi-Fi) or a verified recovery gadget
+# (USB diagnostics). A stray SysV/rc invocation gets no SSH listener.
 DROPBEAR_RSAKEY=/persist/c2a_identity_v1/ssh/dropbear_rsa_host_key
-if [ "${C2A_DIAGNOSTICS:-0}" = "1" ]; then
-    # Rust supplies the actual NCM interface name; never silently fall back to
-    # usb0 (a missing name must fail closed rather than open another iface).
-    SSH_IFACE="${C2A_DIAGNOSTICS_IFACE:-}"
-    if [ -z "$SSH_IFACE" ]; then
-        echo "dropbear: missing C2A_DIAGNOSTICS_IFACE" >&2
+SSH_IFACE=""
+if [ "${C2A_SSH_OWNER:-}" = "carlinkit_otalib" ]; then
+    case "${C2A_SSH_MODE:-}" in
+        wifi)
+            SSH_IFACE="wlan0"
+            ;;
+        diagnostics)
+            SSH_IFACE="${C2A_DIAGNOSTICS_IFACE:-}"
+            if [ -z "$SSH_IFACE" ]; then
+                echo "dropbear: missing C2A_DIAGNOSTICS_IFACE" >&2
+                exit 1
+            fi
+            ;;
+        *)
+            SSH_IFACE=""
+            ;;
+    esac
+fi
+if [ -n "$SSH_IFACE" ]; then
+    case "$SSH_IFACE" in
+        *[!A-Za-z0-9_.-]*)
+            echo "dropbear: invalid interface name" >&2
+            exit 1
+            ;;
+    esac
+    if [ "${#SSH_IFACE}" -gt 15 ]; then
+        echo "dropbear: interface name too long" >&2
         exit 1
     fi
-else
-    SSH_IFACE="wlan0"
 fi
-# No -w (root allowed), no -s (blank password allowed), bind only to the
-# selected AP or recovery USB interface. Patched Dropbear fails closed if
-# SO_BINDTODEVICE cannot be applied.
-DROPBEAR_EXTRA_ARGS="-B -l $SSH_IFACE"
+
 check_key() {
     /usr/sbin/c2a-device-identity check-ssh
 }
 
-if ! check_key; then
+if [ -n "$SSH_IFACE" ] && ! check_key; then
     # No factory key is baked in. Without explicit enrollment use a per-boot
     # tmpfs host key; never write /persist from ordinary boot.
     DROPBEAR_RSAKEY=/tmp/dropbear_diag_host_key
@@ -64,26 +79,35 @@ if ! check_key; then
     fi
 fi
 
+start_dropbear() {
+    start-stop-daemon -S -p "$PIDFILE" -x "$DAEMON" -- \
+        -r "$DROPBEAR_RSAKEY" -p "$DROPBEAR_PORT" -B -l "$SSH_IFACE"
+}
+
 case "$1" in
   start)
+	if [ "${C2A_SSH_OWNER:-}" != "carlinkit_otalib" ] || [ -z "$SSH_IFACE" ]; then
+		echo "dropbear: start refused (owned by carlinkit_otalib SSH policy)" >&2
+		exit 0
+	fi
 	echo -n "Starting $DESC: "
-	start-stop-daemon -S -p $PIDFILE \
-	  -x "$DAEMON" -- -r $DROPBEAR_RSAKEY \
-	    -p "$DROPBEAR_PORT" $DROPBEAR_EXTRA_ARGS
+	start_dropbear
 	echo "$NAME."
 	;;
   stop)
 	echo -n "Stopping $DESC: "
-	start-stop-daemon -K -x "$DAEMON" -p $PIDFILE
+	start-stop-daemon -K -x "$DAEMON" -p "$PIDFILE" || true
 	echo "$NAME."
 	;;
   restart|force-reload)
+	if [ "${C2A_SSH_OWNER:-}" != "carlinkit_otalib" ] || [ -z "$SSH_IFACE" ]; then
+		echo "dropbear: restart refused (owned by carlinkit_otalib SSH policy)" >&2
+		exit 0
+	fi
 	echo -n "Restarting $DESC: "
-	start-stop-daemon -K -x "$DAEMON" -p $PIDFILE
+	start-stop-daemon -K -x "$DAEMON" -p "$PIDFILE" || true
 	sleep 1
-	start-stop-daemon -S -p $PIDFILE \
-	  -x "$DAEMON" -- -r $DROPBEAR_RSAKEY \
-	    -p "$DROPBEAR_PORT" $DROPBEAR_EXTRA_ARGS
+	start_dropbear
 	echo "$NAME."
 	;;
   *)

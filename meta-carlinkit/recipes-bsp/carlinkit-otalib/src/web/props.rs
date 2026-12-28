@@ -654,6 +654,26 @@ mod tests {
     }
 
     #[test]
+    fn ssh_enabled_defaults_on_when_config_missing_corrupt_or_unknown() {
+        let (dir, file) = private_fixture();
+        let missing = super::PropStore::load_with_paths("/nonexistent-defs", "/nonexistent-values");
+        assert_eq!(missing.get("ssh_enabled"), Some("true"));
+        let path: &'static str = std::boxed::Box::leak(
+            file.to_string_lossy().into_owned().into_boxed_str(),
+        );
+        std::fs::write(&file, "corrupt\n").unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let corrupt = super::PropStore::load_with_paths("/nonexistent-defs", path);
+        assert_eq!(corrupt.get("ssh_enabled"), Some("true"));
+        std::fs::write(&file, "ssh_enabled\tbool\t-\tfalse\n").unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let disabled = super::PropStore::load_with_paths("/nonexistent-defs", path);
+        assert_eq!(disabled.get("ssh_enabled"), Some("false"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn serialize_roundtrip() {
         let text = "wifi.band\tenum\t2.4g,5g,auto\tauto\n";
         let props = parse_props_file(text).unwrap();

@@ -94,8 +94,22 @@ class UsbAdmissionFeedbackContracts(unittest.TestCase):
         self.assertEqual(positions, sorted(positions), positions)
         self.assertIn("Self::teardown_configfs(actions)?;", prod)
         # Failures roll back partial configfs and never return Verified.
-        self.assertGreaterEqual(prod.count("let _ = Self::teardown_configfs(actions);"), 4)
-        self.assertIn("g_iphone is still present on this failure path", prod)
+        self.assertIn("let _ = Self::teardown_configfs(actions);", prod)
+        cleanup = prod.split("fn cleanup_failed_switch", 1)[1].split("fn remove_g_iphone", 1)[0]
+        self.assertIn("Self::stop_recovery_udhcpd(actions);", cleanup)
+        self.assertIn("Self::teardown_configfs(actions)", cleanup)
+        self.assertIn("Self::restore_carplay_best_effort(udc, role_switch, actions)", cleanup)
+        self.assertGreaterEqual(prod.count("Self::cleanup_failed_switch("), 5)
+        # Runtime failure rollback restores g_iphone/CarPlay best effort, uses
+        # the /24 recovery network, and stops only recovery DHCP (never AP DHCP).
+        self.assertIn("ip addr replace 192.168.51.2/24", prod)
+        self.assertIn("udhcpd /tmp/udhcpd.recov.conf", prod)
+        self.assertNotIn("killall udhcpd", prod)
+        self.assertIn("Self::write_file(Self::IPHONE_CREATE_PATH", prod.replace("actions.write_file", "Self::write_file"))
+        self.assertIn('actions.write_file("/sys/class/iphone/default/udc", udc)', prod)
+        self.assertIn('actions.write_file("/sys/class/iphone/default/bind", "1")', prod)
+        self.assertIn('actions.run_shell("/etc/init.d/catplay start")', prod)
+        self.assertIn("Self::remove_g_iphone(actions)", prod)
         self.assertNotIn("stop_diagnostic_gadget", prod)
         self.assertNotIn("prepare_diagnostic_cleanup", prod)
 
@@ -112,22 +126,30 @@ class UsbAdmissionFeedbackContracts(unittest.TestCase):
             "if boot.platform == BootPlatform::V851SeYunlian && target == BootTarget::CatPlay {",
             boot,
         )
-        self.assertIn("Self::monitor_carplay_health(&boot);", boot)
+        self.assertIn("Self::monitor_carplay_health(&boot)", boot)
+        self.assertIn("SystemUtil::fork_guard_checked()", boot)
+        switch_fn = boot.split("pub fn perform_runtime_switch", 1)[1].split(
+            "fn spawn_recovery_retry_worker", 1
+        )[0]
+        self.assertLess(
+            switch_fn.index("Self::set_diagnostics_active(true);"),
+            switch_fn.index("Self::start_recovery_with_retries(boot)"),
+        )
+        self.assertIn("Self::restore_carplay_after_recovery_failure()", switch_fn)
+        self.assertIn("Self::request_guarded_reboot()", switch_fn)
+        self.assertIn("Self::mark_boot_ready()", switch_fn)
+        self.assertIn("Self::restart_diagnostics_dropbear()", switch_fn)
         monitor = boot.split("fn monitor_carplay_health", 1)[1].split("pub fn start_web_best_effort", 1)[0]
         self.assertIn("loop {", monitor)
         self.assertNotIn("for _ in 0..1 ", monitor)
-        self.assertLess(
-            monitor.index("Self::set_diagnostics_active(true);"),
-            monitor.index("let outcome = Self::start_recovery_if_admitted(boot);"),
-        )
-        self.assertIn("restart_diagnostics_dropbear", monitor)
+        self.assertIn("Self::perform_runtime_switch(boot, true)", monitor)
+        self.assertIn("Self::recovery_gadget_ready()", monitor)
+        self.assertNotIn("Self::set_diagnostics_active(true);", monitor)
+        # Late/runtime recovery needs no 10s blind sleep before detection.
+        self.assertNotIn("Duration::from_secs(10)", monitor)
         gadget_arm = main.split('"gadget" => {', 1)[1].split('"ultraboot"', 1)[0]
-        self.assertLess(
-            gadget_arm.index("BootUltra::set_diagnostics_active(true);"),
-            gadget_arm.index("RecoveryGadget::start_best_effort_with_admission(admission)"),
-        )
-        self.assertIn("BootUltra::restart_diagnostics_dropbear()", gadget_arm)
-        self.assertIn("BootUltra::set_diagnostics_active(false);", gadget_arm)
+        self.assertIn("BootUltra::perform_runtime_switch(&boot, true)", gadget_arm)
+        self.assertNotIn("RecoveryGadget::start_best_effort_with_admission", gadget_arm)
 
     def test_bounded_waits_and_panic_or_fork_failure_cannot_skip_recovery(self):
         system = (OTALIB / "src/system_util.rs").read_text()
@@ -147,11 +169,16 @@ class UsbAdmissionFeedbackContracts(unittest.TestCase):
         self.assertNotIn("panic!", fork_guard)
         fork = system.split("pub fn fork()", 1)[1].split("pub fn fork_guard()", 1)[0]
         self.assertNotIn("panic!", fork)
+        self.assertIn("pub fn fork_guard_checked", system)
+        self.assertIn("pub fn fork_guard()", system)
         self.assertIn("spawn_panic_recovery_helper", main)
+        self.assertIn("exec_panic_recovery_helper", main)
         self.assertIn("C2A_PANIC_RECOVERY", main)
         self.assertIn('c"/usr/bin/carlinkit_otalib"', main)
         self.assertIn('c"gadget"', main)
         self.assertIn("PANIC_RECOVERY_ATTEMPTED", main)
+        self.assertIn("BOOT_READY_PATH", main)
+        self.assertIn("libc::SYS_reboot", main)
 
     def test_open_access_webui_persisted_ssh_toggle_and_interface_binding(self):
         cargo = (OTALIB / "Cargo.toml").read_text()
@@ -166,7 +193,7 @@ class UsbAdmissionFeedbackContracts(unittest.TestCase):
 
         self.assertIn("Open-access decision (#991)", cargo)
         self.assertNotIn("never wired to the\n# plaintext manual WebUI listener", cargo)
-        self.assertIn("ssh_enabled\tbool\t-\tfalse", props_tsv)
+        self.assertIn("ssh_enabled\tbool\t-\ttrue", props_tsv)
         self.assertIn("file://props.tsv", recipe)
         self.assertIn("${D}${sysconfdir}/carlinkit/props.tsv", recipe)
         self.assertIn('pub const PROP_VALUES_PATH: &str = "/persist/c2a_config/props.tsv";', props)
@@ -185,7 +212,9 @@ class UsbAdmissionFeedbackContracts(unittest.TestCase):
         self.assertGreaterEqual(boot.count("Self::start_web_best_effort();"), 2)
         self.assertIn("SshMode::from_state(false, Self::persisted_ssh_enabled())", boot)
         self.assertIn("fn persisted_ssh_enabled()", boot)
-        self.assertIn('store.get("ssh_enabled") == Some("true")', boot)
+        self.assertIn("pub(crate) fn ssh_enabled_from_value(value: Option<&str>) -> bool", boot)
+        self.assertIn('value != Some("false")', boot)
+        self.assertIn("let enabled = crate::boot::BootUltra::ssh_enabled_from_value(self.props.get(\"ssh_enabled\"));", web)
         self.assertIn("pub fn apply_ssh_setting(enabled: bool)", boot)
         self.assertIn("SshMode::Wifi", boot)
         self.assertIn("SshMode::Diagnostics", boot)
@@ -195,15 +224,30 @@ class UsbAdmissionFeedbackContracts(unittest.TestCase):
         active = active_lines(dropbear)
         self.assertNotIn("usb0", active)
         self.assertIn('SSH_IFACE="wlan0"', active)
-        self.assertIn('DROPBEAR_EXTRA_ARGS="-B -l $SSH_IFACE"', active)
-        self.assertIn("if ! check_key; then", active)
+        self.assertIn('-B -l "$SSH_IFACE"', active)
+        self.assertNotIn("DROPBEAR_EXTRA_ARGS", active)
+        self.assertIn("C2A_SSH_OWNER", active)
+        self.assertIn("C2A_SSH_MODE", active)
+        self.assertIn("start refused", active)
+        self.assertIn("restart refused", active)
+        self.assertIn("if [ -n \"$SSH_IFACE\" ] && ! check_key; then", active)
         self.assertNotIn("check_key || exit 1", active)
         self.assertIn("/tmp/dropbear_diag_host_key", active)
         self.assertIn("C2A_DIAGNOSTICS_IFACE", active)
         self.assertIn("0001-dropbear-fail-closed-interface-bind.patch", dropbear_bb)
+        self.assertIn('INITSCRIPT_PACKAGES:v851se-yunlian = ""', dropbear_bb)
         self.assertIn("SO_BINDTODEVICE", patch)
         self.assertIn("close(sock);", patch)
         self.assertIn("continue;", patch)
+        # WebUI writes with a foreign Origin are rejected; missing Origin stays
+        # allowed for local tooling, matching the Python contract oracle.
+        self.assertIn("fn origin_matches_local_socket", web)
+        self.assertIn("req.method != \"GET\"", web)
+        self.assertIn("origin_matches_local_socket(cfd, origin)", web)
+        self.assertIn('("C2A_SSH_OWNER", "carlinkit_otalib")', boot)
+        self.assertIn('("C2A_SSH_MODE", "diagnostics")', boot)
+        self.assertIn('("C2A_SSH_MODE", "wifi")', boot)
+        self.assertIn("remove_v851se_dropbear_rc_links", (ROOT / "meta-carplay/classes/c2a-x-ro.bbclass").read_text())
 
     def test_unbound_udc_enodev_is_tolerated_only_on_udc_unbind(self):
         system = (OTALIB / "src/system_util.rs").read_text()

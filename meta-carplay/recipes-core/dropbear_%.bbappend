@@ -40,8 +40,14 @@ python __anonymous () {
         if 'systemd' in features or 'sysvinit' not in features:
             bb.fatal('V851SE persistent Dropbear requires guarded SysV startup')
 }
+# V851SE: only carlinkit_otalib owns Dropbear start (persisted ssh_enabled /
+# verified recovery policy). Suppress update-rc.d autostart package hooks and
+# remove any SysV rc links so rcS cannot start wlan0 blank-root SSH by default.
+INITSCRIPT_PACKAGES:v851se-yunlian = ""
 do_install:append:v851se-yunlian() {
     install -Dm 0755 ${UNPACKDIR}/v851se-init ${D}${sysconfdir}/init.d/dropbear
+    rm -f ${D}${sysconfdir}/rcS.d/[SK][0-9][0-9]dropbear \
+          ${D}${sysconfdir}/rc[0-9].d/[SK][0-9][0-9]dropbear
     # Do not ship alternate key-generating systemd entrypoints on this board.
     rm -f ${D}${systemd_system_unitdir}/dropbearkey.service \
           ${D}${systemd_system_unitdir}/dropbear@.service \

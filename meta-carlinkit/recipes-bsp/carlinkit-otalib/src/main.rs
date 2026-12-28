@@ -2,11 +2,7 @@
 #![no_main]
 use carlinkit_otalib::{
     Flash, Hwid, Radio, SystemUtil,
-    boot::{
-        BootUltra,
-        boot_platform::{BootPlatform, decide_recovery_admission},
-        recovery_gadget::{RecoveryGadget, RecoveryStartOutcome},
-    },
+    boot::{BootUltra, boot_platform::BootPlatform},
     dmesg,
     mini::{
         ota::OtaExtractor,
@@ -16,64 +12,89 @@ use carlinkit_otalib::{
     nostd::{SmallFd, argv_to_heapless, sanitize_filename},
     println, sign_wic, stdout,
     telnet::TelnetServer,
+    watchdog::BOOT_READY_PATH,
     web::WebServer,
 };
 use heapless::{CString, String, format};
 use libc::S_IRWXU;
 
 #[cfg(panic = "abort")]
-fn spawn_panic_recovery_helper() {
+fn exec_panic_recovery_helper() -> ! {
+    unsafe {
+        let _ = libc::setpgid(0, 0);
+        let fd = libc::open(c"/dev/null".as_ptr(), libc::O_RDWR);
+        if fd >= 0 {
+            libc::dup2(fd, 0);
+            libc::dup2(fd, 1);
+            libc::dup2(fd, 2);
+            if fd > 2 {
+                libc::close(fd);
+            }
+        }
+        let envp = [
+            c"HOME=/".as_ptr(),
+            c"PATH=/usr/sbin:/usr/bin:/sbin:/bin".as_ptr(),
+            c"C2A_PANIC_RECOVERY=1".as_ptr(),
+            core::ptr::null(),
+        ];
+        let argv = [
+            c"/usr/bin/carlinkit_otalib".as_ptr(),
+            c"gadget".as_ptr(),
+            core::ptr::null(),
+        ];
+        libc::execve(
+            argv[0],
+            argv.as_ptr() as *const *mut libc::c_char,
+            envp.as_ptr() as *const *mut libc::c_char,
+        );
+        libc::_exit(127);
+    }
+}
+
+#[cfg(panic = "abort")]
+fn spawn_panic_recovery_helper() -> bool {
     // One attempt per process; the helper inherits C2A_PANIC_RECOVERY so a
     // panic inside the helper itself cannot recurse forever.
     let recursive = unsafe { !libc::getenv(c"C2A_PANIC_RECOVERY".as_ptr()).is_null() };
     if recursive {
-        return;
+        return false;
     }
-    unsafe {
-        let pid = libc::fork();
-        if pid == 0 {
-            let _ = libc::setpgid(0, 0);
-            let fd = libc::open(c"/dev/null".as_ptr(), libc::O_RDWR);
-            if fd >= 0 {
-                libc::dup2(fd, 0);
-                libc::dup2(fd, 1);
-                libc::dup2(fd, 2);
-                if fd > 2 {
-                    libc::close(fd);
-                }
-            }
-            let envp = [
-                c"HOME=/".as_ptr(),
-                c"PATH=/usr/sbin:/usr/bin:/sbin:/bin".as_ptr(),
-                c"C2A_PANIC_RECOVERY=1".as_ptr(),
-                core::ptr::null(),
-            ];
-            let argv = [
-                c"/usr/bin/carlinkit_otalib".as_ptr(),
-                c"gadget".as_ptr(),
-                core::ptr::null(),
-            ];
-            libc::execve(
-                argv[0],
-                argv.as_ptr() as *const *mut libc::c_char,
-                envp.as_ptr() as *const *mut libc::c_char,
-            );
-            libc::_exit(127);
-        }
+    let pid = unsafe { libc::fork() };
+    if pid == 0 {
+        exec_panic_recovery_helper();
     }
+    pid > 0
 }
 
 #[panic_handler]
 #[cfg(panic = "abort")]
 fn panic(_info: &core::panic::PanicInfo) -> ! {
     stdout!("Panic: {}\n", _info.message());
-    // panic=abort cannot unwind into a guard; spawn the existing public
-    // recovery gadget path so a boot panic does not skip recovery USB.
+    let pid = unsafe { libc::getpid() };
     let first = !PANIC_RECOVERY_ATTEMPTED.swap(true, core::sync::atomic::Ordering::SeqCst);
-    if first {
-        spawn_panic_recovery_helper();
+    let recursive = unsafe { !libc::getenv(c"C2A_PANIC_RECOVERY".as_ptr()).is_null() };
+    if first && !recursive {
+        if pid == 1 {
+            // PID1 panic: stop feeding the watchdog and request a reboot so a
+            // dead init cannot spin forever with health masked.
+            let _ = SystemUtil::unlink_if_exists(BOOT_READY_PATH);
+            unsafe {
+                libc::sync();
+                libc::syscall(
+                    libc::SYS_reboot,
+                    libc::LINUX_REBOOT_MAGIC1,
+                    libc::LINUX_REBOOT_MAGIC2,
+                    libc::LINUX_REBOOT_CMD_RESTART,
+                    core::ptr::null::<libc::c_void>(),
+                );
+            }
+        } else if !spawn_panic_recovery_helper() {
+            // Fork failed: replace this non-PID1 boot/CLI process with the
+            // recovery helper instead of exiting without recovery.
+            exec_panic_recovery_helper();
+        }
     }
-    if unsafe { libc::getpid() } == 1 {
+    if pid == 1 {
         loop {
             SystemUtil::sleep(core::time::Duration::from_secs(1));
         }
@@ -434,34 +455,18 @@ pub unsafe extern "C" fn main(_argc: i32, _argv: *const *const u8) -> i32 {
         }
         "gadget" => {
             // Runtime vendor request 0x99 -> g_iphone launches this command.
-            // Mark diagnostics active before tearing down CarPlay so the
-            // boot health monitor sees the handoff and does not fight it.
+            // perform_runtime_switch marks diagnostics active before tearing
+            // down CarPlay, retries recovery boundedly, and restores CarPlay or
+            // requests one guarded reboot on failure while the health monitor
+            // remains alive.
             dmesg!("[gadget] runtime recovery requested (vendor request 0x99)");
-            BootUltra::set_diagnostics_active(true);
             let boot = BootPlatform::detect().params();
-            let admission = decide_recovery_admission(&boot);
-            match RecoveryGadget::start_best_effort_with_admission(admission) {
-                RecoveryStartOutcome::Verified => {
-                    match BootUltra::restart_diagnostics_dropbear() {
-                        Ok(()) => {
-                            println!("Recovery gadget started; diagnostics SSH ready");
-                        }
-                        Err(err) => {
-                            dmesg!("[gadget] ERROR: diagnostics Dropbear restart failed: {err}");
-                            println!("Recovery gadget started; diagnostics SSH failed: {err}");
-                        }
-                    }
-                }
-                RecoveryStartOutcome::Skipped(reason) => {
-                    BootUltra::set_diagnostics_active(false);
-                    dmesg!("[gadget] ERROR: USB recovery skipped: {reason:?}");
-                    println!("USB recovery not started: {reason:?}");
-                }
-                RecoveryStartOutcome::Failed(err) => {
-                    BootUltra::set_diagnostics_active(false);
-                    dmesg!("[gadget] ERROR: USB recovery failed: {err}");
-                    println!("USB recovery start failed: {err}");
-                }
+            let recovered = BootUltra::perform_runtime_switch(&boot, true);
+            if recovered {
+                println!("Recovery gadget started; diagnostics SSH ready");
+            } else {
+                dmesg!("[gadget] ERROR: runtime recovery failed; fallback attempted");
+                println!("Recovery gadget failed; fallback attempted");
             }
         }
         "ultraboot" => {

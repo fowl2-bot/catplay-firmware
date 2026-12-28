@@ -9,6 +9,10 @@ description = "RAM-only host runner for the #991 V851SE app-smoke test on jlap-b
 name = "v851se-bench"
 path = "src/main.rs"
 
+[[bin]]
+name = "v851se-userspace-bench"
+path = "src/userspace_main.rs"
+
 [dependencies]
 libc = "0.2.191"
 sha2 = "0.10.9"

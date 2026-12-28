@@ -181,9 +181,31 @@ pub struct SerialRequest<'a> {
     pub ignore_stop: bool,
 }
 
+/// Parameters for a raw `SH ...` wire-line exchange with an `SH_BEGIN`/`SH_END`
+/// response frame. Used by runners that extend the closed [`DeviceCommand`] set
+/// without changing the existing app-smoke protocol surface.
+#[derive(Debug, Clone, Copy)]
+pub struct LineRequest<'a> {
+    pub path: &'a Path,
+    pub line: &'a str,
+    pub drain: Duration,
+    pub timeout: Duration,
+    pub max_bytes: usize,
+    pub ignore_stop: bool,
+}
+
 /// Serial port transport abstraction.
 pub trait SerialTransport {
     fn send_command(&mut self, req: SerialRequest<'_>) -> Result<SerialExchange, TransportError>;
+
+    /// Send one raw `SH ...` line and wait for a complete `SH_BEGIN`/`SH_END`
+    /// frame. The default fails closed so existing test transports unchanged.
+    fn send_line(&mut self, req: LineRequest<'_>) -> Result<SerialExchange, TransportError> {
+        let _ = req;
+        Err(TransportError::Io(
+            "raw serial line transport not implemented".to_owned(),
+        ))
+    }
 }
 
 /// Closed RAM-only FEL transport abstraction.
@@ -544,111 +566,146 @@ fn write_all_bounded(
     Ok(())
 }
 
-impl SerialTransport for RealSerialTransport {
-    fn send_command(&mut self, req: SerialRequest<'_>) -> Result<SerialExchange, TransportError> {
-        let SerialRequest {
-            path,
-            cmd,
-            drain,
-            timeout,
-            max_bytes,
-            status_version_needle,
-            ignore_stop,
-        } = req;
-        let c_path = CString::new(path.as_os_str().as_bytes())
-            .map_err(|e| TransportError::Io(format!("invalid serial path: {e}")))?;
-        // SAFETY: valid NUL-terminated path string.
-        let fd = unsafe {
-            libc::open(
-                c_path.as_ptr(),
-                libc::O_RDWR | libc::O_NOCTTY | libc::O_NONBLOCK | libc::O_CLOEXEC,
-            )
-        };
-        if fd < 0 {
-            return Err(TransportError::Io(format!(
-                "open {}: {}",
-                path.display(),
-                io::Error::last_os_error()
-            )));
+enum SerialExpectation<'a> {
+    Status { version_needle: &'a str },
+    RebootFelAck,
+    ShFrame,
+}
+
+fn exchange_serial_line(
+    path: &Path,
+    wire_line: &str,
+    drain: Duration,
+    timeout: Duration,
+    max_bytes: usize,
+    expectation: SerialExpectation<'_>,
+    ignore_stop: bool,
+) -> Result<SerialExchange, TransportError> {
+    let c_path = CString::new(path.as_os_str().as_bytes())
+        .map_err(|e| TransportError::Io(format!("invalid serial path: {e}")))?;
+    // SAFETY: valid NUL-terminated path string.
+    let fd = unsafe {
+        libc::open(
+            c_path.as_ptr(),
+            libc::O_RDWR | libc::O_NOCTTY | libc::O_NONBLOCK | libc::O_CLOEXEC,
+        )
+    };
+    if fd < 0 {
+        return Err(TransportError::Io(format!(
+            "open {}: {}",
+            path.display(),
+            io::Error::last_os_error()
+        )));
+    }
+
+    let mut old: libc::termios = unsafe { std::mem::zeroed() };
+    if unsafe { libc::tcgetattr(fd, &mut old) } != 0 {
+        let err = io::Error::last_os_error();
+        unsafe {
+            let _ = libc::close(fd);
         }
+        return Err(TransportError::Io(format!("tcgetattr: {err}")));
+    }
 
-        let mut old: libc::termios = unsafe { std::mem::zeroed() };
-        if unsafe { libc::tcgetattr(fd, &mut old) } != 0 {
-            let err = io::Error::last_os_error();
-            unsafe {
-                let _ = libc::close(fd);
-            }
-            return Err(TransportError::Io(format!("tcgetattr: {err}")));
+    let guard = RawFdGuard {
+        fd,
+        old_termios: Some(old),
+    };
+
+    let mut raw_t = old;
+    // SAFETY: valid termios struct pointer.
+    unsafe { libc::cfmakeraw(&mut raw_t) };
+    if unsafe { libc::tcsetattr(guard.fd, libc::TCSANOW, &raw_t) } != 0 {
+        return Err(TransportError::Io(format!(
+            "tcsetattr raw: {}",
+            io::Error::last_os_error()
+        )));
+    }
+
+    let drain_deadline = Instant::now() + drain;
+    let mut discard = Vec::new();
+    while Instant::now() < drain_deadline {
+        if !ignore_stop && stop_requested() {
+            return Err(TransportError::Interrupted);
         }
-
-        let guard = RawFdGuard {
-            fd,
-            old_termios: Some(old),
-        };
-
-        let mut raw_t = old;
-        // SAFETY: valid termios struct pointer.
-        unsafe { libc::cfmakeraw(&mut raw_t) };
-        if unsafe { libc::tcsetattr(guard.fd, libc::TCSANOW, &raw_t) } != 0 {
-            return Err(TransportError::Io(format!(
-                "tcsetattr raw: {}",
-                io::Error::last_os_error()
-            )));
+        match poll_readable(guard.fd, 100) {
+            Ok(true) => {
+                discard.clear();
+                let _ = drain_nonblocking(guard.fd, &mut discard, 65_536);
+            }
+            Ok(false) => {}
+            Err(e) => return Err(TransportError::Io(format!("serial drain poll: {e}"))),
         }
+    }
 
-        let drain_deadline = Instant::now() + drain;
-        let mut discard = Vec::new();
-        while Instant::now() < drain_deadline {
-            if !ignore_stop && stop_requested() {
-                return Err(TransportError::Interrupted);
-            }
-            match poll_readable(guard.fd, 100) {
-                Ok(true) => {
-                    discard.clear();
-                    let _ = drain_nonblocking(guard.fd, &mut discard, 65_536);
-                }
-                Ok(false) => {}
-                Err(e) => return Err(TransportError::Io(format!("serial drain poll: {e}"))),
-            }
+    // SAFETY: valid open tty fd.
+    let _ = unsafe { libc::tcflush(guard.fd, libc::TCIFLUSH) };
+
+    let framed = format!("\n{wire_line}\n");
+    let write_deadline = Instant::now() + Duration::from_secs(5);
+    write_all_bounded(guard.fd, framed.as_bytes(), write_deadline, ignore_stop)?;
+
+    let read_deadline = Instant::now() + timeout;
+    let mut data = Vec::new();
+    while Instant::now() < read_deadline {
+        if !ignore_stop && stop_requested() {
+            return Err(TransportError::Interrupted);
         }
-
-        // SAFETY: valid open tty fd.
-        let _ = unsafe { libc::tcflush(guard.fd, libc::TCIFLUSH) };
-
-        let framed = format!("\n{}\n", cmd.wire_line());
-        let write_deadline = Instant::now() + Duration::from_secs(5);
-        write_all_bounded(guard.fd, framed.as_bytes(), write_deadline, ignore_stop)?;
-
-        let read_deadline = Instant::now() + timeout;
-        let mut data = Vec::new();
-        while Instant::now() < read_deadline {
-            if !ignore_stop && stop_requested() {
-                return Err(TransportError::Interrupted);
-            }
-            match poll_readable(guard.fd, 200) {
-                Ok(true) => match drain_nonblocking(guard.fd, &mut data, max_bytes) {
-                    Ok(true) => break,
-                    Ok(false) => {}
-                    Err(_) => break,
-                },
+        match poll_readable(guard.fd, 200) {
+            Ok(true) => match drain_nonblocking(guard.fd, &mut data, max_bytes) {
+                Ok(true) => break,
                 Ok(false) => {}
                 Err(_) => break,
-            }
-
-            let done = match cmd {
-                DeviceCommand::Status => {
-                    let needle = status_version_needle.unwrap_or("7.2.13");
-                    has_complete_status_line(&data, needle)
-                }
-                DeviceCommand::RebootFel => has_reboot_fel_ack(&data),
-                _ => has_complete_sh_frame(&data),
-            };
-            if done || data.len() >= max_bytes {
-                break;
-            }
+            },
+            Ok(false) => {}
+            Err(_) => break,
         }
 
-        Ok(SerialExchange { raw: data })
+        let done = match expectation {
+            SerialExpectation::Status { version_needle } => {
+                has_complete_status_line(&data, version_needle)
+            }
+            SerialExpectation::RebootFelAck => has_reboot_fel_ack(&data),
+            SerialExpectation::ShFrame => has_complete_sh_frame(&data),
+        };
+        if done || data.len() >= max_bytes {
+            break;
+        }
+    }
+
+    Ok(SerialExchange { raw: data })
+}
+
+impl SerialTransport for RealSerialTransport {
+    fn send_command(&mut self, req: SerialRequest<'_>) -> Result<SerialExchange, TransportError> {
+        let expectation = match req.cmd {
+            DeviceCommand::Status => SerialExpectation::Status {
+                version_needle: req.status_version_needle.unwrap_or("7.2.13"),
+            },
+            DeviceCommand::RebootFel => SerialExpectation::RebootFelAck,
+            _ => SerialExpectation::ShFrame,
+        };
+        exchange_serial_line(
+            req.path,
+            req.cmd.wire_line(),
+            req.drain,
+            req.timeout,
+            req.max_bytes,
+            expectation,
+            req.ignore_stop,
+        )
+    }
+
+    fn send_line(&mut self, req: LineRequest<'_>) -> Result<SerialExchange, TransportError> {
+        exchange_serial_line(
+            req.path,
+            req.line,
+            req.drain,
+            req.timeout,
+            req.max_bytes,
+            SerialExpectation::ShFrame,
+            req.ignore_stop,
+        )
     }
 }
 

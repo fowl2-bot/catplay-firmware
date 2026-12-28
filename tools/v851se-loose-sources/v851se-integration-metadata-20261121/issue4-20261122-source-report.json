@@ -1,0 +1,31 @@
+{
+  "actual_cma_base_verified": false,
+  "actual_target_kernel_config_verified": false,
+  "bootrom_spl_scan_and_recovery_verified": false,
+  "cma_requested_mib": 16,
+  "dram_bytes": 67108864,
+  "dram_end_exclusive": "0x44000000",
+  "dram_start": "0x40000000",
+  "effective_bootargs_expected": "quiet",
+  "fdt_load_candidate": "0x43000000",
+  "fdt_load_offset_mib": 48,
+  "fit_initramfs_declared": false,
+  "flashable": false,
+  "maximum_non_cma_memory_mib_if_reservation_succeeds": 48,
+  "next_proofs": [
+    "independent physical SPI-NAND ID/partition/ECC/OOB and safe restore evidence",
+    "real target kernel EROFS, MTD/UBI/block and device-node capabilities",
+    "matching exact-source FIT and DTB, kernel payload sizes and load/decompression addresses",
+    "actual CMA placement and DRAM/SPL/FIT/DTB overlap analysis under 64 MiB",
+    "approved mountable external root medium/bootargs or sized bundled recovery ramdisk"
+  ],
+  "physical_nand_id_geometry_ecc_oob_verified": false,
+  "production_fit_placements_verified": false,
+  "rootfs_bootability_verified": false,
+  "source_kernel_ubi_block_enabled": false,
+  "standalone_erofs_external_root_mapping_verified": false,
+  "status": "PASS_SOURCE_PRECONDITIONS_NOT_BOOTABLE",
+  "top16_cma_overlap_hypothesis_only": true,
+  "ubi_image_geometry_verified_against_hardware": false,
+  "ubi_volume_name": "persist"
+}

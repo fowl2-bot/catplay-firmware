@@ -1,0 +1,41 @@
+# BT UART fix live test — variant A (host raised to 1.5M), 2026-11-26
+
+RAM-only test of catplay-diag-l3b-bt1500.fit
+(SHA-256 368fbe115aff7e30c3383264dae807262cf47375620bd9061fb676df71020713,
+baseline cf7f4958... with only serial@2500800/bluetooth max-speed 0x1c200 -> 0x16e360
+plus its FIT crc32 hash node updated). NAND untouched (zero_nand=1, spi0 disabled).
+
+Boot path: COM4 REBOOT_FEL -> xfel SPL helper 0x28000 -> handoff record verified
+-> FIT @ 0x41000000 + U-Boot @ 0x42000000 -> L3b diag PID1 -> wifi stage tarball
+(catplay-diag-wifi-761f7d01.tar.gz) pushed over NCM 10.42.0.2:9001.
+
+## Result: patch ACTIVE, BT still failing — 1.5M is unstable
+
+dmesg (RAM system, ~81 s after stage start):
+
+    aicbt_patch_table_load bt btmode[3]:5
+    aicbt_patch_table_load bt uart_baud[3]:1500000     <- chip stays at its 1.5M default
+    aicbt_patch_table_load bt uart_flowctrl[3]:1
+    hci_uart_aic serial0-0: AIC UART flow control: on
+    hci_uart_aic serial0-0: AIC UART speed: 1500000     <- host now at 1.5M (was 115200)
+    Bluetooth: hci0: Frame reassembly failed (-84)      <- NEW: bytes now arrive but corrupt
+    Bluetooth: hci0: Opcode 0x0c03 failed: -110
+    Bluetooth: hci0: hardware error 0x00
+
+Interpretation:
+- At host 115200 (NAND image): pure silence, -110 only — chip answers on a
+  1.5M line, host listens at 115200.
+- At host 1.5M (this test): chip answers, host receives BYTES, but frames are
+  corrupt (-84) and HCI Reset still times out.
+- Vendor reviewed tree states the same experience:
+  meta-sunxi/recipes-kernel/v851s3-dtb/files/v851s3-aic8800d80.dts and
+  v553-aic8800d80.dts contain
+  `/* TODO: 1.5M baudrate unstable - random command timeouts */` with
+  c2a,uart_baud = <115200> on the SDIO host node and max-speed = <115200> on
+  the aic,aic-bt serdev node.
+
+Conclusion: the reliable vendor configuration is BOTH sides at 115200.
+Next test (variant B): keep max-speed = <0x1c200>, add c2a,uart_baud = <0x1c200>
+to mmc@4021000 so the chip patches its BT UART down to 115200.
+
+Wi-Fi AP also came up on the RAM system (CATPLAY_WIFI_STARTED, AP-ENABLED).

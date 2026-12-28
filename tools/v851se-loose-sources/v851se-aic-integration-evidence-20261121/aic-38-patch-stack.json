@@ -1,0 +1,211 @@
+{
+  "bsp_symbol_source_contract_checked": true,
+  "effective_makefile_sha256": {
+    "bsp": "139a0e15f56629349f2544f70b6dd71ab993405617f227909f6f2e5e11d7d876",
+    "fdrv": "5feae1125fcd762c7e3a80f8fa089b395c7932e4b9f43d1f90e98f34cc78c8f3",
+    "top_level": "368d03084949641bce73d806f391e9cf976807daae1862002ba6df65c4bc7b41"
+  },
+  "fuzzy_hunks": 0,
+  "inspection": "offline GNU patch replay, not BitBake nor ARM target compilation",
+  "loadable_module_compiled": false,
+  "normalized_crlf_text_files": 186,
+  "not_hardware_tested": true,
+  "offset_hunks": 92,
+  "product_count": 13,
+  "product_patches": [
+    {
+      "fuzzy_hunks": 0,
+      "name": "fix-linux-7.2-sdio-build.patch",
+      "offset_hunks": 3
+    },
+    {
+      "fuzzy_hunks": 0,
+      "name": "logger-ring-name-safety.patch",
+      "offset_hunks": 0
+    },
+    {
+      "fuzzy_hunks": 0,
+      "name": "he-radiotap-zero-init.patch",
+      "offset_hunks": 0
+    },
+    {
+      "fuzzy_hunks": 0,
+      "name": "regulators.patch",
+      "offset_hunks": 19
+    },
+    {
+      "fuzzy_hunks": 0,
+      "name": "ax1800.patch",
+      "offset_hunks": 4
+    },
+    {
+      "fuzzy_hunks": 0,
+      "name": "rwnx_send_bcn.patch",
+      "offset_hunks": 1
+    },
+    {
+      "fuzzy_hunks": 0,
+      "name": "set_mon_chan.patch",
+      "offset_hunks": 2
+    },
+    {
+      "fuzzy_hunks": 0,
+      "name": "mips-pc-macro-fix.patch",
+      "offset_hunks": 0
+    },
+    {
+      "fuzzy_hunks": 0,
+      "name": "rwnx-msg-tx-add-vmalloc-include.patch",
+      "offset_hunks": 0
+    },
+    {
+      "fuzzy_hunks": 0,
+      "name": "config.patch",
+      "offset_hunks": 2
+    },
+    {
+      "fuzzy_hunks": 0,
+      "name": "bsp-prealloc-txq-off.patch",
+      "offset_hunks": 0
+    },
+    {
+      "fuzzy_hunks": 0,
+      "name": "d80-rf-calib-file.patch",
+      "offset_hunks": 1
+    },
+    {
+      "fuzzy_hunks": 0,
+      "name": "rwnx_cfg80211_init.patch",
+      "offset_hunks": 1
+    }
+  ],
+  "vendor_count": 25,
+  "vendor_patches": [
+    {
+      "fuzzy_hunks": 0,
+      "name": "fix-sdio-firmware-path.patch",
+      "offset_hunks": 0
+    },
+    {
+      "fuzzy_hunks": 0,
+      "name": "fix-sdio-fall-through.patch",
+      "offset_hunks": 8
+    },
+    {
+      "fuzzy_hunks": 0,
+      "name": "fix-debug-file-with-no-debug-symbols.patch",
+      "offset_hunks": 0
+    },
+    {
+      "fuzzy_hunks": 0,
+      "name": "fix-pcie-build.patch",
+      "offset_hunks": 2
+    },
+    {
+      "fuzzy_hunks": 0,
+      "name": "fix-pcie-firmware-path.patch",
+      "offset_hunks": 0
+    },
+    {
+      "fuzzy_hunks": 0,
+      "name": "fix-usb-firmware-path.patch",
+      "offset_hunks": 0
+    },
+    {
+      "fuzzy_hunks": 0,
+      "name": "fix-linux-6.1-build.patch",
+      "offset_hunks": 12
+    },
+    {
+      "fuzzy_hunks": 0,
+      "name": "fix-linux-6.7-build.patch",
+      "offset_hunks": 0
+    },
+    {
+      "fuzzy_hunks": 0,
+      "name": "fix-linux-6.5-build.patch",
+      "offset_hunks": 1
+    },
+    {
+      "fuzzy_hunks": 0,
+      "name": "fix-linux-6.9-build.patch",
+      "offset_hunks": 1
+    },
+    {
+      "fuzzy_hunks": 0,
+      "name": "fix-linux-6.13-build.patch",
+      "offset_hunks": 0
+    },
+    {
+      "fuzzy_hunks": 0,
+      "name": "fix-linux-6.14-build.patch",
+      "offset_hunks": 0
+    },
+    {
+      "fuzzy_hunks": 0,
+      "name": "fix-linux-6.15-build.patch",
+      "offset_hunks": 14
+    },
+    {
+      "fuzzy_hunks": 0,
+      "name": "fix-allwinner-dkms.patch",
+      "offset_hunks": 2
+    },
+    {
+      "fuzzy_hunks": 0,
+      "name": "fix-linux-6.16-build.patch",
+      "offset_hunks": 8
+    },
+    {
+      "fuzzy_hunks": 0,
+      "name": "fix-usb-build.patch",
+      "offset_hunks": 1
+    },
+    {
+      "fuzzy_hunks": 0,
+      "name": "fix-aic_btusb-use-bluez-by-default.patch",
+      "offset_hunks": 0
+    },
+    {
+      "fuzzy_hunks": 0,
+      "name": "fix-usbc1-controller-wifi-rate-of-sun60iw2p1.patch",
+      "offset_hunks": 0
+    },
+    {
+      "fuzzy_hunks": 0,
+      "name": "fix-linux-6.17-build.patch",
+      "offset_hunks": 0
+    },
+    {
+      "fuzzy_hunks": 0,
+      "name": "fix-Lower-the-debugging-log-level.patch",
+      "offset_hunks": 0
+    },
+    {
+      "fuzzy_hunks": 0,
+      "name": "fix-linux-6.19-build.patch",
+      "offset_hunks": 5
+    },
+    {
+      "fuzzy_hunks": 0,
+      "name": "fix-vmalloc-not-include.patch",
+      "offset_hunks": 0
+    },
+    {
+      "fuzzy_hunks": 0,
+      "name": "fix-build-on-low-memory-devices.patch",
+      "offset_hunks": 2
+    },
+    {
+      "fuzzy_hunks": 0,
+      "name": "fix-linux-7.1-build.patch",
+      "offset_hunks": 3
+    },
+    {
+      "fuzzy_hunks": 0,
+      "name": "fix-usb-suspend-reboot-hang.patch",
+      "offset_hunks": 0
+    }
+  ],
+  "vendor_src_rev": "6e076049b719ac2ff7ce5c92786a680407b11cdb"
+}

@@ -1,0 +1,29 @@
+FIT description: V851SE host-only open-components FIT, NOT FOR BOOT
+Created:         Thu Nov 19 20:57:25 2026
+ Image 0 (firmware-1)
+  Description:  Locally compiled U-Boot proper from disposable integration
+  Created:      Thu Nov 19 20:57:25 2026
+  Type:         Firmware
+  Compression:  uncompressed
+  Data Size:    212152 Bytes = 207.18 KiB = 0.20 MiB
+  Architecture: ARM
+  OS:           U-Boot
+  Load Address: 0x42000000
+  Hash algo:    crc32
+  Hash value:   ec89a063
+ Image 1 (fdt-1)
+  Description:  Locally compiled V851SE DTB
+  Created:      Thu Nov 19 20:57:25 2026
+  Type:         Flat Device Tree
+  Compression:  uncompressed
+  Data Size:    32367 Bytes = 31.61 KiB = 0.03 MiB
+  Architecture: ARM
+  Load Address: 0x43000000
+  Hash algo:    crc32
+  Hash value:   939a7e26
+ Default Configuration: 'conf-1'
+ Configuration 0 (conf-1)
+  Description:  V851SE local open component fit contract only
+  Kernel:       unavailable
+  Firmware:     firmware-1
+  FDT:          fdt-1

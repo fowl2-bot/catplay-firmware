@@ -1,0 +1,2 @@
+/data/workspace/v851se-boot-fit-sample/public-baseline.dts: Warning (interrupt_provider): /soc/pinctrl@2000000: Missing #address-cells in interrupt provider
+/data/workspace/v851se-boot-fit-sample/public-baseline.dts: Warning (interrupt_provider): /soc/interrupt-controller@3021000: Missing #address-cells in interrupt provider

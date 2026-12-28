@@ -1,0 +1,28 @@
+{
+  "bitbake_compilation_performed": false,
+  "bootargs": "quiet",
+  "fit_ramdisk_declared": false,
+  "flashable": false,
+  "image_layout": {
+    "bundle_requires_separate_erofs": true,
+    "external_erofs_partition_map_verified": false,
+    "fit_contains_initramfs": false,
+    "flash_image_bundle_enabled": false,
+    "flashable": false,
+    "rootfs_bootability_verified": false,
+    "rootfs_storage_location_verified": false,
+    "separate_readonly_image_type": "erofs-lz4hc",
+    "status": "PASS_EFFECTIVE_IMAGE_LAYOUT_ONLY",
+    "system_image_type": "ubi",
+    "system_ubi_volume_name": "persist",
+    "target_image_generated": false
+  },
+  "kernel_provider": "linux-sunxi",
+  "kernel_version": "7.2.13",
+  "limitations": "No target build, private production FIT, measured NAND, or booted rootfs verified",
+  "machine": "v851se-yunlian",
+  "machine_override_armv7ve": true,
+  "rootfs_bootability_verified": false,
+  "rootfs_storage_location_verified": false,
+  "status": "PASS_EFFECTIVE_BITBAKE_METADATA_ONLY"
+}

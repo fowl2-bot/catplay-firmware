@@ -1,0 +1,6 @@
+{"status":"ok","mode":"write-mtd","dev":"/dev/mtd1","mtd":1,"name":"uboot","size":3145728,"input":"/tmp/uboot-proper-fit.itb","input_size":302118,"write_mode":"stream","dry_run":false,"chunk_blocks":3,"blocks_written":3,"bad_skipped":0,"bytes_written":303104,"verify":"ok"}
+head: unrecognized option: c
+BusyBox v1.37.0 (2026-11-25 21:27:47 AEDT) multi-call binary.
+
+Usage: head [OPTIONS] [FILE]...
+UBOOT_PADDED_READBACK=be77331af42e2559e9bf8981280c43bb7cc5bd0f3ee66ae8b47a06c1a784a23b

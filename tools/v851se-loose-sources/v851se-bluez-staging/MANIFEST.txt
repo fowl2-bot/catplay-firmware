@@ -1,0 +1,68 @@
+V851SE BlueZ5 + D-Bus staging manifest
+Issue: Orch #408
+Date: 2026-11-30 UTC
+Mode: offline; no hardware/radio/flash/NAND operations
+
+Source build root (read-only reuse):
+  /data/workspace/v851se-kernel-target-trial-20261120/build/tmp/work
+
+Staged path -> source path
+  rootfs/usr/libexec/bluetooth/bluetoothd
+    <- .../cortexa7t2hf-neon-oe-linux-musleabi/bluez5/5.86/packages-split/bluez5/usr/libexec/bluetooth/bluetoothd
+  rootfs/usr/libexec/bluetooth/bluetoothd-logged
+    <- .../cortexa7t2hf-neon-oe-linux-musleabi/bluez5/5.86/packages-split/bluez5/usr/libexec/bluetooth/bluetoothd-logged
+  rootfs/usr/lib/libbluetooth.so.3.19.16
+    <- .../cortexa7t2hf-neon-oe-linux-musleabi/bluez5/5.86/packages-split/bluez5/usr/lib/libbluetooth.so.3.19.16
+  rootfs/etc/bluetooth/main.conf
+    <- .../cortexa7t2hf-neon-oe-linux-musleabi/bluez5/5.86/packages-split/bluez5/etc/bluetooth/main.conf
+  rootfs/usr/share/dbus-1/system.d/bluetooth.conf
+    <- .../cortexa7t2hf-neon-oe-linux-musleabi/bluez5/5.86/packages-split/bluez5/usr/share/dbus-1/system.d/bluetooth.conf
+
+  rootfs/usr/bin/dbus-daemon
+    <- .../v851se_yunlian-oe-linux-musleabi/dbus/1.16.2/packages-split/dbus/usr/bin/dbus-daemon
+  rootfs/usr/bin/dbus-uuidgen
+    <- .../v851se_yunlian-oe-linux-musleabi/dbus/1.16.2/packages-split/dbus-tools/usr/bin/dbus-uuidgen
+  rootfs/usr/bin/dbus-send
+    <- .../v851se_yunlian-oe-linux-musleabi/dbus/1.16.2/packages-split/dbus-tools/usr/bin/dbus-send
+  rootfs/usr/lib/libdbus-1.so.3.38.3
+    <- .../v851se_yunlian-oe-linux-musleabi/dbus/1.16.2/packages-split/dbus-lib/usr/lib/libdbus-1.so.3.38.3
+  rootfs/etc/dbus-1/system.conf
+    <- .../v851se_yunlian-oe-linux-musleabi/dbus/1.16.2/packages-split/dbus-common/etc/dbus-1/system.conf
+  rootfs/etc/dbus-1/session.conf
+    <- .../v851se_yunlian-oe-linux-musleabi/dbus/1.16.2/packages-split/dbus-common/etc/dbus-1/session.conf
+  rootfs/usr/share/dbus-1/system.conf
+    <- .../v851se_yunlian-oe-linux-musleabi/dbus/1.16.2/packages-split/dbus-common/usr/share/dbus-1/system.conf
+
+  rootfs/usr/lib/libexpat.so.1.11.3
+    <- .../cortexa7t2hf-neon-oe-linux-musleabi/expat/2.7.5/image/usr/lib/libexpat.so.1.11.3
+  rootfs/usr/lib/libunwind.so.1.0
+    <- .../cortexa7t2hf-neon-oe-linux-musleabi/compiler-rt/22.1.3/image/usr/lib/libunwind.so.1.0
+  rootfs/usr/lib/libc.so
+    <- .../cortexa7t2hf-neon-oe-linux-musleabi/musl/1.2.6+git/packages-split/musl/usr/lib/libc.so
+
+Generated paths:
+  rootfs/usr/lib/libbluetooth.so.3 -> libbluetooth.so.3.19.16
+  rootfs/usr/lib/libdbus-1.so.3 -> libdbus-1.so.3.38.3
+  rootfs/usr/lib/libexpat.so.1 -> libexpat.so.1.11.3
+  rootfs/usr/lib/libunwind.so.1 -> libunwind.so.1.0
+  rootfs/lib/ld-musl-armhf.so.1 -> ../usr/lib/libc.so
+  rootfs/lib/libc.musl-armv7.so.1 -> ld-musl-armhf.so.1
+  rootfs/opt/catplay/start-bluez.sh
+  README.md
+  VERIFY.txt
+  SHA256SUMS
+
+Key artifact SHA-256:
+  bluetoothd       b24266808976220450e5a847928f964c93466a158d20ed6ccee5a0d680a75327
+  dbus-daemon      f0e8a9c6c21b84c9e793c47a0681f59b4f2203acd8a5b76fbb1cb9867f39f249
+  libbluetooth     69f9a0146e1f3e434e63884219ae8253229cca8ae7807881637c2661aa9ca6d2
+  libdbus-1        43664d51b21eb2398ff91c6f05931c822119130191424387722afc2aa83a5db7
+  libexpat         df2abad0256bfb79a34f75b868402cad4032bd729a0895b3fc78bfcd5e6c6baf
+  libunwind        41c87b923405d25f237d6394aadc35735fe3ff4bc5e9b3be18b96b6436fa3f64
+  musl libc/loader fa3f951dd9a3055e447d517b2ac2609101dab8fcb5459f1b68b2027d93caca64
+
+Build/guard evidence:
+  /data/workspace/v851se-kernel-target-trial-20261120/build-bluez-musl/logs/dry-run-guard.txt
+  /data/workspace/v851se-kernel-target-trial-20261120/build-bluez-musl/logs/dry-run.log
+  /data/workspace/v851se-kernel-target-trial-20261120/build-bluez-musl/logs/build-stop-note.txt
+  /data/workspace/meta-orchestrator-state/logs/op-332-f6gxmn.log

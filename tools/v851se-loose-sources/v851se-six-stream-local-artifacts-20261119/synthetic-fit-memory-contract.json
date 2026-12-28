@@ -1,0 +1,36 @@
+{
+  "fit_contract": "PASS (libfdt and all payload hashes)",
+  "fit_bytes": 732,
+  "fdt_bytes": 640,
+  "image_count": 1,
+  "hash_count": 1,
+  "algorithms": [
+    "crc32"
+  ],
+  "memory": {
+    "fit_header_bytes": 640,
+    "fit_header_exceeds_spl_malloc_simple_budget": false,
+    "spl_malloc_simple_budget_bytes": 1048576,
+    "spl_malloc_arena_start": "0x43b00000",
+    "spl_malloc_arena_end_exclusive": "0x43c00000",
+    "fit_header_runtime_allocation_verified": false,
+    "gzip_images_decompressed_and_bounded": 1,
+    "validated_gzip_expanded_bytes": 2816,
+    "explicit_load_ranges_checked": 1,
+    "entry_points_checked": 1,
+    "auto_placed_images_not_proven": false,
+    "overlap_with_hypothetical_top_16m_cma": 0,
+    "actual_cma_placement_verified": false,
+    "spl_stack_extent_verified": false
+  },
+  "configuration": {
+    "configurations_checked": 1,
+    "all_configuration_refs_checked": 1,
+    "default_configuration_refs_checked": 1,
+    "default_configuration_is_only_runtime_candidate": true,
+    "runtime_selected_configuration_verified": false
+  },
+  "signed_or_authenticated": false,
+  "bootrom_or_spl_execution_verified": false,
+  "flashable": false
+}

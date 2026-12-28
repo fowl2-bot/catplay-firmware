@@ -1,0 +1,28 @@
+{
+  "phase": "phase2c",
+  "conclusive": true,
+  "missing_tags": [],
+  "abort_reason": null,
+  "artifacts_pinned": true,
+  "sram_media": "4",
+  "fel_dispatch_ok": true,
+  "gadget_enumerated": true,
+  "local_addr_ok": true,
+  "com4_port": true,
+  "com4_diag_ok": true,
+  "ping_ok": true,
+  "status_ok": true,
+  "zero_nand_confirmed": true,
+  "wdt_report_ok": true,
+  "mem_report_ok": true,
+  "mtd_absent": true,
+  "sh_ls_mtd": {
+    "ok": "1",
+    "rc": "1",
+    "mtd_listed": "0",
+    "first": "ls: /dev/mtd*: No such file or directory"
+  },
+  "ncm_up": true,
+  "tcp_reachable": true,
+  "ram_preview_boot_proven": true
+}

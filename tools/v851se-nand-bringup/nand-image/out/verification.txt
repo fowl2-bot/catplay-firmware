@@ -1,0 +1,78 @@
+boot0            0x00000000..0x00100000   1024 KiB blocks 0..7 read-only
+uboot            0x00100000..0x00400000   3072 KiB blocks 8..31 read-only
+secure_storage   0x00400000..0x00500000   1024 KiB blocks 32..39 read-only
+fit_a            0x00500000..0x01500000  16384 KiB blocks 40..167 writable
+fit_b            0x01500000..0x02500000  16384 KiB blocks 168..295 writable
+ubi              0x02500000..0x08000000  93184 KiB blocks 296..1023 writable
+PASS NAND fixed-partitions and SPI0 DTB checks (exclusive ends)
+ram-preview (FIT 8607952 bytes, 3 hashes)
+  SPL loading firmware FIT
+    0x41fff000..0x42000000  spl-initial-fit-header-probe
+    0x42000000..0x42033ce0  u-boot-proper-file-and-bss
+    0x43a00000..0x43c00000  spl-downward-stack-and-simple-heap
+    0x43c00000..0x43e80000  spl-stack-pointer-through-bss-ceiling
+  U-Boot proper relocation
+    0x42000000..0x42033ce0  u-boot-proper-file-and-bss
+    0x42033ce0..0x42100000  u-boot-proper-linked-window-remainder
+    0x42c00000..0x44000000  u-boot-relocated-monitor-heap-stack
+  bootm loading FIT and copying handoff
+    0x40000000..0x40008000  kernel-arm-startup-page-tables
+    0x40008000..0x408063a4  kernel-Image
+    0x408063a4..0x40856b14  kernel-tail-through-bss
+    0x40c00000..0x40c04e28  fit-fdt-load
+    0x40d00000..0x40d3222e  fit-initrd-load
+    0x40fc5000..0x40fcce28  relocated-fdt-with-padding
+    0x40fcd000..0x40fff22e  relocated-initrd
+    0x41000000..0x41836000  fit-input-read-through-page
+    0x42000000..0x42033ce0  u-boot-proper-file-and-bss
+    0x42033ce0..0x42100000  u-boot-proper-linked-window-remainder
+    0x42c00000..0x44000000  u-boot-relocated-monitor-heap-stack
+  Linux entry and initramfs consumption
+    0x40000000..0x40008000  kernel-arm-startup-page-tables
+    0x40008000..0x408063a4  kernel-Image
+    0x408063a4..0x40856b14  kernel-tail-through-bss
+    0x40fc5000..0x40fcce28  relocated-fdt-with-padding
+    0x40fcd000..0x40fff22e  relocated-initrd
+  Linux with illustrative top 16 MiB CMA
+    0x40000000..0x40008000  kernel-arm-startup-page-tables
+    0x40008000..0x408063a4  kernel-Image
+    0x408063a4..0x40856b14  kernel-tail-through-bss
+    0x40fc5000..0x40fcce28  relocated-fdt-with-padding
+    0x40fcd000..0x40fff22e  relocated-initrd
+    0x43000000..0x44000000  cma-if-placed-at-top
+nand-mtd (FIT 8608464 bytes, 3 hashes)
+  SPL loading firmware FIT
+    0x41fff000..0x42000000  spl-initial-fit-header-probe
+    0x42000000..0x42033ce0  u-boot-proper-file-and-bss
+    0x43a00000..0x43c00000  spl-downward-stack-and-simple-heap
+    0x43c00000..0x43e80000  spl-stack-pointer-through-bss-ceiling
+  U-Boot proper relocation
+    0x42000000..0x42033ce0  u-boot-proper-file-and-bss
+    0x42033ce0..0x42100000  u-boot-proper-linked-window-remainder
+    0x42c00000..0x44000000  u-boot-relocated-monitor-heap-stack
+  bootm loading FIT and copying handoff
+    0x40000000..0x40008000  kernel-arm-startup-page-tables
+    0x40008000..0x408063a4  kernel-Image
+    0x408063a4..0x40856b14  kernel-tail-through-bss
+    0x40c00000..0x40c05030  fit-fdt-load
+    0x40d00000..0x40d3222e  fit-initrd-load
+    0x40fc4000..0x40fcc030  relocated-fdt-with-padding
+    0x40fcd000..0x40fff22e  relocated-initrd
+    0x41000000..0x41836000  fit-input-read-through-page
+    0x42000000..0x42033ce0  u-boot-proper-file-and-bss
+    0x42033ce0..0x42100000  u-boot-proper-linked-window-remainder
+    0x42c00000..0x44000000  u-boot-relocated-monitor-heap-stack
+  Linux entry and initramfs consumption
+    0x40000000..0x40008000  kernel-arm-startup-page-tables
+    0x40008000..0x408063a4  kernel-Image
+    0x408063a4..0x40856b14  kernel-tail-through-bss
+    0x40fc4000..0x40fcc030  relocated-fdt-with-padding
+    0x40fcd000..0x40fff22e  relocated-initrd
+  Linux with illustrative top 16 MiB CMA
+    0x40000000..0x40008000  kernel-arm-startup-page-tables
+    0x40008000..0x408063a4  kernel-Image
+    0x408063a4..0x40856b14  kernel-tail-through-bss
+    0x40fc4000..0x40fcc030  relocated-fdt-with-padding
+    0x40fcd000..0x40fff22e  relocated-initrd
+    0x43000000..0x44000000  cma-if-placed-at-top
+PASS 64 MiB DRAM with measured artifacts and native host bootm handoff (zero overlaps)

@@ -1,0 +1,32 @@
+debug = true
+persist_dir = "/mnt/c2a/state"
+
+[bluetooth]
+device = "hci0"
+enabled = false
+name = "CatPlay app smoke"
+
+[gadget]
+enabled = false
+pinned = false
+udc_car = "musb-hdrc.2.auto"
+
+[mfi]
+selftest = false
+
+# Loopback remote signer: never contacted with the gadget disabled, and no I2C open.
+[mfi.client]
+remote = "127.0.0.1:1"
+
+[mfi.server]
+bind = "127.0.0.1:9000"
+enabled = false
+
+[wifi]
+device = "wlan0"
+enabled = false
+
+[wifi_network]
+password = ""
+ssid = "CatPlay-app-smoke"
+wpa = true

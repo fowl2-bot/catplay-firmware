@@ -1,0 +1,361 @@
+{
+  "artifacts": [
+    {
+      "bytes": 3582241,
+      "path": "tmp/deploy/images/v851se-yunlian/c2a-initrd-image-v851se-yunlian-20261118234950.spdx.json",
+      "sha256": "c04265675995d56558618edf0f85a4d970654c0a2aff1cd8c0cf6be5898ddae8"
+    },
+    {
+      "bytes": 9379840,
+      "path": "tmp/deploy/images/v851se-yunlian/c2a-initrd-image-v851se-yunlian-20261119003310.erofs-lz4hc",
+      "sha256": "13a13eeb1c7a76db4b6251f90f2185247288fdb700d95c51958c0024f7383081"
+    },
+    {
+      "bytes": 2293,
+      "path": "tmp/deploy/images/v851se-yunlian/c2a-initrd-image-v851se-yunlian-20261119003310.manifest",
+      "sha256": "65b3e1d5a73ffaed44b016acfd43761916b8741ff2acede3cfaf0294b4b30d64"
+    },
+    {
+      "bytes": 7289580,
+      "path": "tmp/deploy/images/v851se-yunlian/c2a-initrd-image-v851se-yunlian-20261119003310.tar.gz",
+      "sha256": "c74d8bf44f9cd83137a1381af3db3a68403077f79ab21ab804566aa5df5103fa"
+    },
+    {
+      "bytes": 359760,
+      "path": "tmp/deploy/images/v851se-yunlian/c2a-initrd-image-v851se-yunlian-20261119003310.testdata.json",
+      "sha256": "1026776dd4a3f5f46b435e009208fd39ca954283aae571659e757b97c0c3850f"
+    },
+    {
+      "bytes": 9379840,
+      "path": "tmp/deploy/images/v851se-yunlian/c2a-initrd-image-v851se-yunlian.erofs-lz4hc",
+      "sha256": "13a13eeb1c7a76db4b6251f90f2185247288fdb700d95c51958c0024f7383081"
+    },
+    {
+      "bytes": 2293,
+      "path": "tmp/deploy/images/v851se-yunlian/c2a-initrd-image-v851se-yunlian.manifest",
+      "sha256": "65b3e1d5a73ffaed44b016acfd43761916b8741ff2acede3cfaf0294b4b30d64"
+    },
+    {
+      "bytes": 3582241,
+      "path": "tmp/deploy/images/v851se-yunlian/c2a-initrd-image-v851se-yunlian.spdx.json",
+      "sha256": "c04265675995d56558618edf0f85a4d970654c0a2aff1cd8c0cf6be5898ddae8"
+    },
+    {
+      "bytes": 7289580,
+      "path": "tmp/deploy/images/v851se-yunlian/c2a-initrd-image-v851se-yunlian.tar.gz",
+      "sha256": "c74d8bf44f9cd83137a1381af3db3a68403077f79ab21ab804566aa5df5103fa"
+    },
+    {
+      "bytes": 359760,
+      "path": "tmp/deploy/images/v851se-yunlian/c2a-initrd-image-v851se-yunlian.testdata.json",
+      "sha256": "1026776dd4a3f5f46b435e009208fd39ca954283aae571659e757b97c0c3850f"
+    },
+    {
+      "bytes": 12626,
+      "path": "tmp/deploy/images/v851se-yunlian/c2a-system-image-v851se-yunlian.rootfs-20261118234950.spdx.json",
+      "sha256": "bc0fcdab515fe3422a023594b7b8973ebf06a901714143cea04419ce8d533655"
+    },
+    {
+      "bytes": 0,
+      "path": "tmp/deploy/images/v851se-yunlian/c2a-system-image-v851se-yunlian.rootfs-20261119003310.manifest",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "bytes": 277,
+      "path": "tmp/deploy/images/v851se-yunlian/c2a-system-image-v851se-yunlian.rootfs-20261119003310.tar.gz",
+      "sha256": "4e8419250847c78c05175c497a6f85a1d8ee6005a8da2ca37f4c3b9c238f1a7f"
+    },
+    {
+      "bytes": 361310,
+      "path": "tmp/deploy/images/v851se-yunlian/c2a-system-image-v851se-yunlian.rootfs-20261119003310.testdata.json",
+      "sha256": "45faf1f44688037ada0335dfe682da3ce1fe21a86fb4f67368260522a60b1dfa"
+    },
+    {
+      "bytes": 1966080,
+      "path": "tmp/deploy/images/v851se-yunlian/c2a-system-image-v851se-yunlian.rootfs-20261119003310.ubi",
+      "sha256": "f0a93560de91ca0484e4944c40f71cc4fe3c2d9a7664087be4f174aa7ac8f717"
+    },
+    {
+      "bytes": 1650688,
+      "path": "tmp/deploy/images/v851se-yunlian/c2a-system-image-v851se-yunlian.rootfs-20261119003310.ubifs",
+      "sha256": "9a5000a0e1f58066550afe62f219849165d890f8d4772e6a65acc26abf82bfec"
+    },
+    {
+      "bytes": 0,
+      "path": "tmp/deploy/images/v851se-yunlian/c2a-system-image-v851se-yunlian.rootfs.manifest",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "bytes": 12626,
+      "path": "tmp/deploy/images/v851se-yunlian/c2a-system-image-v851se-yunlian.rootfs.spdx.json",
+      "sha256": "bc0fcdab515fe3422a023594b7b8973ebf06a901714143cea04419ce8d533655"
+    },
+    {
+      "bytes": 277,
+      "path": "tmp/deploy/images/v851se-yunlian/c2a-system-image-v851se-yunlian.rootfs.tar.gz",
+      "sha256": "4e8419250847c78c05175c497a6f85a1d8ee6005a8da2ca37f4c3b9c238f1a7f"
+    },
+    {
+      "bytes": 361310,
+      "path": "tmp/deploy/images/v851se-yunlian/c2a-system-image-v851se-yunlian.rootfs.testdata.json",
+      "sha256": "45faf1f44688037ada0335dfe682da3ce1fe21a86fb4f67368260522a60b1dfa"
+    },
+    {
+      "bytes": 1966080,
+      "path": "tmp/deploy/images/v851se-yunlian/c2a-system-image-v851se-yunlian.rootfs.ubi",
+      "sha256": "f0a93560de91ca0484e4944c40f71cc4fe3c2d9a7664087be4f174aa7ac8f717"
+    },
+    {
+      "bytes": 1650688,
+      "path": "tmp/deploy/images/v851se-yunlian/c2a-system-image-v851se-yunlian.rootfs.ubifs",
+      "sha256": "9a5000a0e1f58066550afe62f219849165d890f8d4772e6a65acc26abf82bfec"
+    },
+    {
+      "bytes": 32323,
+      "path": "tmp/deploy/images/v851se-yunlian/devicetree/v851se-yunlian.dtb",
+      "sha256": "d574c58d4f4b6909398d6d140b5a4a5df7aad4a0ceb55eda414ec74250da49d7"
+    },
+    {
+      "bytes": 5196,
+      "path": "tmp/deploy/images/v851se-yunlian/devicetree/v851se-yunlian.dtb.gz",
+      "sha256": "9867707fce7c5961bb3465ee2c1d4272e43379f4e2661aa989ef77c7b541cdc1"
+    },
+    {
+      "bytes": 1671,
+      "path": "tmp/deploy/images/v851se-yunlian/fit-image.its",
+      "sha256": "1919ba30d9ec7e07ae4694afbd0da697ccc39b071ed7d66878fa1bd30ccec35d"
+    },
+    {
+      "bytes": 3733855,
+      "path": "tmp/deploy/images/v851se-yunlian/fitImage",
+      "sha256": "ca53d5ed61fa83524a0149bf61a664116d79a8716f6e32e717c1217d8913bffb"
+    },
+    {
+      "bytes": 1671,
+      "path": "tmp/deploy/images/v851se-yunlian/fitImage-its--7.2.13-r0-v851se-yunlian-20261118234950.its",
+      "sha256": "1919ba30d9ec7e07ae4694afbd0da697ccc39b071ed7d66878fa1bd30ccec35d"
+    },
+    {
+      "bytes": 1671,
+      "path": "tmp/deploy/images/v851se-yunlian/fitImage-its-v851se-yunlian",
+      "sha256": "1919ba30d9ec7e07ae4694afbd0da697ccc39b071ed7d66878fa1bd30ccec35d"
+    },
+    {
+      "bytes": 92129,
+      "path": "tmp/deploy/images/v851se-yunlian/linux-defconfig-v851se-yunlian-7.2.13+git-r7.txt",
+      "sha256": "416b7d1b8bad91552c216f2c8d6767a535ac0053e05c59a6a3b11bc3f4e18c5e"
+    },
+    {
+      "bytes": 4536518,
+      "path": "tmp/deploy/images/v851se-yunlian/linux-vmlinux-v851se-yunlian-7.2.13+git-r7.gz",
+      "sha256": "03f8b929461de66aa689af0b13ce6efc446d9fb41387fec4d8d12c6fe8343691"
+    },
+    {
+      "bytes": 3700176,
+      "path": "tmp/deploy/images/v851se-yunlian/linux.bin",
+      "sha256": "cb95343bced6a7909a6208b758929357e2a931bb1b84134aeba205cceb0a5c38"
+    },
+    {
+      "bytes": 4,
+      "path": "tmp/deploy/images/v851se-yunlian/linux_comp",
+      "sha256": "140bedbf9c3f6d56a9846d2ba7088798683f4da0c248231336e6a05679e4fdfe"
+    },
+    {
+      "bytes": 51878,
+      "path": "tmp/deploy/images/v851se-yunlian/modules--7.2.13+git0+3c172eede0-r7-v851se-yunlian-20261118234950.tgz",
+      "sha256": "d6018a040d0364674fa6429c8395a4ba0de657a5dfd3139c6bcc227f69a12304"
+    },
+    {
+      "bytes": 51878,
+      "path": "tmp/deploy/images/v851se-yunlian/modules-v851se-yunlian.tgz",
+      "sha256": "d6018a040d0364674fa6429c8395a4ba0de657a5dfd3139c6bcc227f69a12304"
+    },
+    {
+      "bytes": 262,
+      "path": "tmp/deploy/images/v851se-yunlian/ubinize-c2a-system-image-v851se-yunlian.rootfs-20261119003310.cfg",
+      "sha256": "11a971fae7c9791fe52b75c61cfa0786b00d286a37aff4b131926c4e8f39923c"
+    },
+    {
+      "bytes": 57344,
+      "path": "tmp/deploy/images/v851se-yunlian/v851se-yunlian-u-boot-fel.egon.bin",
+      "sha256": "2dbed652ef96d7fc244f7a9f6a076ae3a44c81b50e9e686a3261bf1914394c6e"
+    },
+    {
+      "bytes": 208240,
+      "path": "tmp/deploy/images/v851se-yunlian/v851se-yunlian-u-boot-proper.bin",
+      "sha256": "3f8b5b0c8d90b79ef7fd6559d1cd5e4fae946103a13cbe6ba95335b945c84764"
+    },
+    {
+      "bytes": 57344,
+      "path": "tmp/deploy/images/v851se-yunlian/v851se-yunlian-u-boot-spl.egon.bin",
+      "sha256": "9f1769e8b1f88b1ecbaad35ed1cbfbd6501253c406ea9691bc0a53f62210c41f"
+    },
+    {
+      "bytes": 208280,
+      "path": "tmp/deploy/images/v851se-yunlian/v851se-yunlian-u-boot-staging-proper.bin",
+      "sha256": "c229dc07cd0134e1e470a68955c688d1c94bedd29360bcc9cd9141c7ac604237"
+    },
+    {
+      "bytes": 57344,
+      "path": "tmp/deploy/images/v851se-yunlian/v851se-yunlian-u-boot-staging.egon.bin",
+      "sha256": "1ab516e8f0a3bcd4fea257bc17e921778749affaba708e3fa1d22578fc623176"
+    },
+    {
+      "bytes": 3700176,
+      "path": "tmp/deploy/images/v851se-yunlian/zImage",
+      "sha256": "cb95343bced6a7909a6208b758929357e2a931bb1b84134aeba205cceb0a5c38"
+    },
+    {
+      "bytes": 3700176,
+      "path": "tmp/deploy/images/v851se-yunlian/zImage--7.2.13+git0+3c172eede0-r7-v851se-yunlian-20261118234950.bin",
+      "sha256": "cb95343bced6a7909a6208b758929357e2a931bb1b84134aeba205cceb0a5c38"
+    },
+    {
+      "bytes": 3700176,
+      "path": "tmp/deploy/images/v851se-yunlian/zImage-v851se-yunlian.bin",
+      "sha256": "cb95343bced6a7909a6208b758929357e2a931bb1b84134aeba205cceb0a5c38"
+    },
+    {
+      "bytes": 3733855,
+      "path": "tmp-c2a/v851se-yunlian/v851se-yunlian.fitImage",
+      "sha256": "ca53d5ed61fa83524a0149bf61a664116d79a8716f6e32e717c1217d8913bffb"
+    },
+    {
+      "bytes": 9379840,
+      "path": "tmp-c2a/v851se-yunlian/v851se-yunlian.initrd.bin",
+      "sha256": "13a13eeb1c7a76db4b6251f90f2185247288fdb700d95c51958c0024f7383081"
+    }
+  ],
+  "build_errors": [],
+  "build_exit_code": 0,
+  "build_phase": "bitbake",
+  "build_warnings": [
+    "WARNING: /workdir/meta-carlinkit/recipes-bsp/carlinkit-dtb/carlinkit-dtb_git.bb: Using offset helper list: ['C2A_FLASH_SIZE', 'C2A_UBOOT_OFFSET', 'C2A_UBOOT_SIZE', 'C2A_UBOOT_SPL_OFFSET', 'C2A_UBOOT_SPL_SIZE', 'C2A_KERNEL_OFFSET', 'C2A_KERNEL_SIZE', 'C2A_ROOTFS_OFFSET', 'C2A_ROOTFS_SIZE']",
+    "WARNING: /workdir/meta-carlinkit/recipes-bsp/carlinkit-dtb/carlinkit-dtb_git.bb: \u274c Skipping vars ['C2A_FLASH_SIZE', 'C2A_UBOOT_OFFSET', 'C2A_UBOOT_SIZE', 'C2A_UBOOT_SPL_OFFSET', 'C2A_UBOOT_SPL_SIZE', 'C2A_KERNEL_OFFSET', 'C2A_KERNEL_SIZE', 'C2A_ROOTFS_OFFSET', 'C2A_ROOTFS_SIZE'] for offset helper, undefined in current context!",
+    "WARNING: /workdir/meta-carlinkit-mini/recipes-letux/linux-letux/linux-letux_6.18.bb: C2A_KERNEL_EXTRA_CONFIG[CONFIG_LOCALVERSION] has unusual value '-c2a'",
+    "WARNING: /workdir/meta-sunxi/recipes-kernel/linux-sunxi/linux-sunxi_git.bb: C2A_KERNEL_EXTRA_CONFIG[CONFIG_LOCALVERSION] has unusual value '-c2a'",
+    "WARNING: /workdir/meta-sunxi/recipes-kernel/v851s3-dtb/v851s3-dtb_git.bb: Using offset helper list: ['C2A_FLASH_SIZE', 'C2A_UBOOT_OFFSET', 'C2A_UBOOT_SIZE', 'C2A_UBOOT_SPL_OFFSET', 'C2A_UBOOT_SPL_SIZE', 'C2A_KERNEL_OFFSET', 'C2A_KERNEL_SIZE', 'C2A_ROOTFS_OFFSET', 'C2A_ROOTFS_SIZE']",
+    "WARNING: /workdir/meta-sunxi/recipes-kernel/v851s3-dtb/v851s3-dtb_git.bb: \u274c Skipping vars ['C2A_FLASH_SIZE', 'C2A_UBOOT_OFFSET', 'C2A_UBOOT_SIZE', 'C2A_UBOOT_SPL_OFFSET', 'C2A_UBOOT_SPL_SIZE', 'C2A_KERNEL_OFFSET', 'C2A_KERNEL_SIZE', 'C2A_ROOTFS_OFFSET', 'C2A_ROOTFS_SIZE'] for offset helper, undefined in current context!",
+    "WARNING: /workdir/meta-sunxi/recipes-kernel/woo-dtb/woo-dtb_git.bb: Using offset helper list: ['C2A_FLASH_SIZE', 'C2A_UBOOT_OFFSET', 'C2A_UBOOT_SIZE', 'C2A_UBOOT_SPL_OFFSET', 'C2A_UBOOT_SPL_SIZE', 'C2A_KERNEL_OFFSET', 'C2A_KERNEL_SIZE', 'C2A_ROOTFS_OFFSET', 'C2A_ROOTFS_SIZE']",
+    "WARNING: /workdir/meta-sunxi/recipes-kernel/woo-dtb/woo-dtb_git.bb: \u274c Skipping vars ['C2A_FLASH_SIZE', 'C2A_UBOOT_OFFSET', 'C2A_UBOOT_SIZE', 'C2A_UBOOT_SPL_OFFSET', 'C2A_UBOOT_SPL_SIZE', 'C2A_KERNEL_OFFSET', 'C2A_KERNEL_SIZE', 'C2A_ROOTFS_OFFSET', 'C2A_ROOTFS_SIZE'] for offset helper, undefined in current context!",
+    "WARNING: No bb files in default matched BBFILE_PATTERN_meta-python '^/workdir/meta-openembedded/meta-python/'",
+    "WARNING: Using offset helper list: ['C2A_FLASH_SIZE', 'C2A_UBOOT_OFFSET', 'C2A_UBOOT_SIZE', 'C2A_UBOOT_SPL_OFFSET', 'C2A_UBOOT_SPL_SIZE', 'C2A_KERNEL_OFFSET', 'C2A_KERNEL_SIZE', 'C2A_ROOTFS_OFFSET', 'C2A_ROOTFS_SIZE']",
+    "WARNING: \u274c Skipping vars ['C2A_FLASH_SIZE', 'C2A_UBOOT_OFFSET', 'C2A_UBOOT_SIZE', 'C2A_UBOOT_SPL_OFFSET', 'C2A_UBOOT_SPL_SIZE', 'C2A_KERNEL_OFFSET', 'C2A_KERNEL_SIZE', 'C2A_ROOTFS_OFFSET', 'C2A_ROOTFS_SIZE'] for offset helper, undefined in current context!",
+    "WARNING: Using offset helper list: ['C2A_FLASH_SIZE', 'C2A_UBOOT_OFFSET', 'C2A_UBOOT_SIZE', 'C2A_UBOOT_SPL_OFFSET', 'C2A_UBOOT_SPL_SIZE', 'C2A_KERNEL_OFFSET', 'C2A_KERNEL_SIZE', 'C2A_ROOTFS_OFFSET', 'C2A_ROOTFS_SIZE']",
+    "WARNING: \u274c Skipping vars ['C2A_FLASH_SIZE', 'C2A_UBOOT_OFFSET', 'C2A_UBOOT_SIZE', 'C2A_UBOOT_SPL_OFFSET', 'C2A_UBOOT_SPL_SIZE', 'C2A_KERNEL_OFFSET', 'C2A_KERNEL_SIZE', 'C2A_ROOTFS_OFFSET', 'C2A_ROOTFS_SIZE'] for offset helper, undefined in current context!",
+    "WARNING: Using offset helper list: ['C2A_FLASH_SIZE', 'C2A_UBOOT_OFFSET', 'C2A_UBOOT_SIZE', 'C2A_UBOOT_SPL_OFFSET', 'C2A_UBOOT_SPL_SIZE', 'C2A_KERNEL_OFFSET', 'C2A_KERNEL_SIZE', 'C2A_ROOTFS_OFFSET', 'C2A_ROOTFS_SIZE']",
+    "WARNING: \u274c Skipping vars ['C2A_FLASH_SIZE', 'C2A_UBOOT_OFFSET', 'C2A_UBOOT_SIZE', 'C2A_UBOOT_SPL_OFFSET', 'C2A_UBOOT_SPL_SIZE', 'C2A_KERNEL_OFFSET', 'C2A_KERNEL_SIZE', 'C2A_ROOTFS_OFFSET', 'C2A_ROOTFS_SIZE'] for offset helper, undefined in current context!",
+    "WARNING: Using offset helper list: ['C2A_FLASH_SIZE', 'C2A_UBOOT_OFFSET', 'C2A_UBOOT_SIZE', 'C2A_UBOOT_SPL_OFFSET', 'C2A_UBOOT_SPL_SIZE', 'C2A_KERNEL_OFFSET', 'C2A_KERNEL_SIZE', 'C2A_ROOTFS_OFFSET', 'C2A_ROOTFS_SIZE']",
+    "WARNING: \u274c Skipping vars ['C2A_FLASH_SIZE', 'C2A_UBOOT_OFFSET', 'C2A_UBOOT_SIZE', 'C2A_UBOOT_SPL_OFFSET', 'C2A_UBOOT_SPL_SIZE', 'C2A_KERNEL_OFFSET', 'C2A_KERNEL_SIZE', 'C2A_ROOTFS_OFFSET', 'C2A_ROOTFS_SIZE'] for offset helper, undefined in current context!",
+    "WARNING: Using offset helper list: ['C2A_FLASH_SIZE', 'C2A_UBOOT_OFFSET', 'C2A_UBOOT_SIZE', 'C2A_UBOOT_SPL_OFFSET', 'C2A_UBOOT_SPL_SIZE', 'C2A_KERNEL_OFFSET', 'C2A_KERNEL_SIZE', 'C2A_ROOTFS_OFFSET', 'C2A_ROOTFS_SIZE']",
+    "WARNING: \u274c Skipping vars ['C2A_FLASH_SIZE', 'C2A_UBOOT_OFFSET', 'C2A_UBOOT_SIZE', 'C2A_UBOOT_SPL_OFFSET', 'C2A_UBOOT_SPL_SIZE', 'C2A_KERNEL_OFFSET', 'C2A_KERNEL_SIZE', 'C2A_ROOTFS_OFFSET', 'C2A_ROOTFS_SIZE'] for offset helper, undefined in current context!",
+    "WARNING: Using offset helper list: ['C2A_FLASH_SIZE', 'C2A_UBOOT_OFFSET', 'C2A_UBOOT_SIZE', 'C2A_UBOOT_SPL_OFFSET', 'C2A_UBOOT_SPL_SIZE', 'C2A_KERNEL_OFFSET', 'C2A_KERNEL_SIZE', 'C2A_ROOTFS_OFFSET', 'C2A_ROOTFS_SIZE']",
+    "WARNING: \u274c Skipping vars ['C2A_FLASH_SIZE', 'C2A_UBOOT_OFFSET', 'C2A_UBOOT_SIZE', 'C2A_UBOOT_SPL_OFFSET', 'C2A_UBOOT_SPL_SIZE', 'C2A_KERNEL_OFFSET', 'C2A_KERNEL_SIZE', 'C2A_ROOTFS_OFFSET', 'C2A_ROOTFS_SIZE'] for offset helper, undefined in current context!",
+    "WARNING: Using offset helper list: ['C2A_FLASH_SIZE', 'C2A_UBOOT_OFFSET', 'C2A_UBOOT_SIZE', 'C2A_UBOOT_SPL_OFFSET', 'C2A_UBOOT_SPL_SIZE', 'C2A_KERNEL_OFFSET', 'C2A_KERNEL_SIZE', 'C2A_ROOTFS_OFFSET', 'C2A_ROOTFS_SIZE']",
+    "WARNING: \u274c Skipping vars ['C2A_FLASH_SIZE', 'C2A_UBOOT_OFFSET', 'C2A_UBOOT_SIZE', 'C2A_UBOOT_SPL_OFFSET', 'C2A_UBOOT_SPL_SIZE', 'C2A_KERNEL_OFFSET', 'C2A_KERNEL_SIZE', 'C2A_ROOTFS_OFFSET', 'C2A_ROOTFS_SIZE'] for offset helper, undefined in current context!",
+    "WARNING: C2A_KERNEL_EXTRA_CONFIG[CONFIG_LOCALVERSION] has unusual value '-c2a'",
+    "WARNING: C2A_KERNEL_EXTRA_CONFIG[CONFIG_LOCALVERSION] has unusual value '-c2a'",
+    "WARNING: C2A_KERNEL_EXTRA_CONFIG[CONFIG_LOCALVERSION] has unusual value '-c2a'",
+    "WARNING: C2A_KERNEL_EXTRA_CONFIG[CONFIG_LOCALVERSION] has unusual value '-c2a'",
+    "WARNING: C2A_KERNEL_EXTRA_CONFIG[CONFIG_LOCALVERSION] has unusual value '-c2a'",
+    "WARNING: Using offset helper list: ['C2A_FLASH_SIZE', 'C2A_UBOOT_OFFSET', 'C2A_UBOOT_SIZE', 'C2A_UBOOT_SPL_OFFSET', 'C2A_UBOOT_SPL_SIZE', 'C2A_KERNEL_OFFSET', 'C2A_KERNEL_SIZE', 'C2A_ROOTFS_OFFSET', 'C2A_ROOTFS_SIZE']",
+    "WARNING: \u274c Skipping vars ['C2A_FLASH_SIZE', 'C2A_UBOOT_OFFSET', 'C2A_UBOOT_SIZE', 'C2A_UBOOT_SPL_OFFSET', 'C2A_UBOOT_SPL_SIZE', 'C2A_KERNEL_OFFSET', 'C2A_KERNEL_SIZE', 'C2A_ROOTFS_OFFSET', 'C2A_ROOTFS_SIZE'] for offset helper, undefined in current context!"
+  ],
+  "errors_in_build_log": 0,
+  "generated_utc": "2026-11-19T00:35:45.586072+00:00",
+  "image": {
+    "image_directory": "tmp/deploy/images/v851se-yunlian",
+    "installed_packages": [
+      "aic8800",
+      "aic8800-fw-aic8800d80",
+      "base-files",
+      "bluez5",
+      "busybox",
+      "busybox-inittab",
+      "busybox-udhcpc",
+      "c2a-overlay-init",
+      "carlinkit-init",
+      "carlinkit-mini-nvram",
+      "carlinkit-otalib",
+      "catplay",
+      "catplay-g-iphone",
+      "dbus-1",
+      "dbus-common",
+      "dbus-tools",
+      "dropbear",
+      "hostapd",
+      "init-system-helpers-service",
+      "initscripts",
+      "initscripts-functions",
+      "kernel-7.2.13",
+      "kernel-module-aic8800-bsp-7.2.13",
+      "kernel-module-aic8800-btlpm-7.2.13",
+      "kernel-module-aic8800-fdrv-7.2.13",
+      "kernel-module-btrtl-7.2.13",
+      "kernel-module-crc-ccitt-7.2.13",
+      "kernel-module-g-iphone-7.2.13",
+      "kernel-module-hci-uart-7.2.13",
+      "kernel-module-iap2-char-7.2.13",
+      "kernel-module-iap2-hid-7.2.13",
+      "kernel-module-iap2-scan-7.2.13",
+      "kernel-module-iap2-usb-bulk-7.2.13",
+      "kernel-module-sunxi-mmc-7.2.13",
+      "kernel-modules",
+      "libdbus-1-3",
+      "libexpat1",
+      "libnl-3-200",
+      "libnl-genl-3-200",
+      "libopus0",
+      "libtommath1",
+      "libunwind1",
+      "libz1",
+      "musl",
+      "openssh-sftp-server",
+      "packagegroup-core-c2a",
+      "shadow-base",
+      "shadow-securetty",
+      "ttyrun",
+      "util-linux-flock",
+      "wireless-regdb-static"
+    ]
+  },
+  "limitations": [
+    "No device access, board boot test, or USB/BT/Wi-Fi functional test",
+    "Raw SPI-NAND identification, ECC, layout and recovery unverified",
+    "Artifact hashes do not imply bit-for-bit reproducibility across independent clean builds",
+    "Build artifacts are experimental CI evidence, not installation or release files",
+    "EROFS/UBI/full-image binaries with opaque AIC8800 radio firmware are withheld from public artifacts pending redistribution review"
+  ],
+  "notice": "NOT FLASHABLE / NO VERIFIED RECOVERY",
+  "problems": [],
+  "provenance": {
+    "cache_mode": "warm",
+    "distribution": "c2a-musl",
+    "elapsed_seconds": 201,
+    "engine_git_revision": "54ab42d657330d49eacb13099de6563a2922a240",
+    "firmware_git_revision": "f8ff8b1e63f5183dc579c4d0b8b5bdb6487e9f3e",
+    "github_run": "https://github.com/fowl2-bot/catplay-firmware/actions/runs/44428782779",
+    "image_recipes": [
+      "c2a-initrd-image",
+      "c2a-system-image",
+      "c2a-system-bundle"
+    ],
+    "machine": "v851se-yunlian",
+    "targets": [
+      "c2a-system-bundle",
+      "virtual/bootloader",
+      "virtual/dtb"
+    ],
+    "yocto_layers": {
+      "bitbake": "acfe02fa38b5da9e6a36c6cedcf91d4fcbefbfbd",
+      "meta-clang": "ef0d22f21910a0c30c967eeb17d8f209806e2d81",
+      "meta-freescale": "2245584775b04e393c6d36daa19037d17e295352",
+      "meta-lts-mixins-rust": "00c30d00f7377ee426b017bb46dd8c4c7eeea03b",
+      "meta-openembedded": "14282a02be9c74a1276a7cda7d6c89e054699a11",
+      "meta-rust": "4751b33ae8aa03a901941454461391dcf80c2988",
+      "openembedded-core": "5d1aa5c806c061a2994f4decb59016610f093213"
+    }
+  },
+  "status": "BUILD VALIDATED (NOT HARDWARE TESTED)",
+  "warnings_in_build_log": 72
+}

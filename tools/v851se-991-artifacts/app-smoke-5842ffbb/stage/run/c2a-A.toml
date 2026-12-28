@@ -1,0 +1,33 @@
+debug = true
+persist_dir = "/mnt/c2a/state"
+
+[bluetooth]
+device = "hci0"
+enabled = false
+name = "CatPlay app smoke"
+
+[gadget]
+enabled = false
+pinned = false
+udc_car = "musb-hdrc.2.auto"
+
+[mfi]
+selftest = false
+
+[mfi.i2c]
+bus_offset = 0
+dev_addr = 16
+timeout_ms = 1000
+
+[mfi.server]
+bind = "127.0.0.1:9000"
+enabled = false
+
+[wifi]
+device = "wlan0"
+enabled = false
+
+[wifi_network]
+password = ""
+ssid = "CatPlay-app-smoke"
+wpa = true

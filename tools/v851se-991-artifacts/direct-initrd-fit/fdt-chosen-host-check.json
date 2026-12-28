@@ -1,0 +1,11 @@
+{
+  "dtb_bootargs": "c2a_no_ovl console=ttyS0,115200 root=/dev/initrd rootfstype=erofs init=/usr/bin/carlinkit_otalib ro",
+  "pass": true,
+  "results": {
+    "patched_env_empty": "c2a_no_ovl console=ttyS0,115200 root=/dev/initrd rootfstype=erofs init=/usr/bin/carlinkit_otalib ro",
+    "patched_env_rdinit": "rdinit=/init",
+    "patched_env_unset": "c2a_no_ovl console=ttyS0,115200 root=/dev/initrd rootfstype=erofs init=/usr/bin/carlinkit_otalib ro",
+    "unpatched_env_empty": "",
+    "unpatched_env_rdinit": "rdinit=/init"
+  }
+}

@@ -1,0 +1,58 @@
+# BT UART fix live test — variant B (chip patched to 115200), 2026-11-26
+
+RAM-only test of catplay-diag-l3b-bt1152.fit
+(SHA-256 e01dab5ae97a344ad09a635b59c53bafa400c71ff033433f5500002c7f9fa5e9;
+baseline cf7f4958... + c2a,uart_baud = <0x1c200> added to mmc@4021000 so
+aic_bsp patches the chip's BT UART DOWN to 115200; host max-speed stays 115200;
+NAND untouched, zero_nand=1).
+
+## Result: baud alignment alone does NOT fix BT — kernel console identified
+
+dmesg (RAM system, after stage):
+
+    aicbt_patch_table_load bt btmode[3]:5
+    aicbt_patch_table_load bt uart_baud[3]:115200      <- property took effect
+    aicbt_patch_table_load bt uart_flowctrl[3]:1
+    hci_uart_aic serial0-0: AIC UART flow control: on
+    hci_uart_aic serial0-0: AIC UART speed: 115200     <- both sides matched
+    Bluetooth: hci0: Frame reassembly failed (-84)
+    Bluetooth: hci0: Opcode 0x0c03 failed: -110
+    Bluetooth: hci0: hardware error 0x00
+
+## Cross-experiment comparison (all three live observations)
+
+| Boot | Host baud | Chip baud | RX at hci attach | Result |
+| --- | --- | --- | --- | --- |
+| NAND image | 115200 | 1500000 (default) | silence | -110 only |
+| Variant A | 1500000 | 1500000 | garbage (-84) | -110 + hw err |
+| Variant B | 115200 | 115200 | garbage (-84) | -110 + hw err |
+
+## Root-cause finding: kernel printk console is attached to UART2 (the HCI port)
+
+Live /proc/consoles on the RAM system:
+
+    ttyS0                -W- (EC  p a)    4:64
+
+despite bootargs being only "rdinit=/init" (/proc/cmdline), no stdout-path in
+/chosen, and CONFIG_CMDLINE="" — the vendor 7.2.13-c2a kernel self-registers
+the first probed 8250 port (serial@2500800, the aic,aic-bt port) as the printk
+console ("printk: legacy console [ttyS0] enabled" at boot).
+
+Explanation consistent with all three rows: every kernel printk line is
+physically transmitted on UART2 TX into the AIC8800D80 BT chip's HCI RX.
+- On the NAND boot the chip listened at 1.5M and could not parse 115200
+  printk bytes -> stayed silent -> host read only silence (-110, no -84).
+- On variants A and B the chip could parse the console bytes; it emits
+  responses/error bytes which sit in the host RX FIFO until hci_uart opens
+  the port -> "Frame reassembly failed (-84)" immediately at attach, the HCI
+  Reset reply gets lost in the corrupted stream -> -110 + "hardware error".
+
+printk console writes also bypass RTS/CTS flow control (consoles ignore CTS),
+so even flow-controlled operation is disrupted at arbitrary times.
+
+## Next: variant C
+
+bootargs -> "rdinit=/init console=ttyGS0,115200" (CONFIG_U_SERIAL_CONSOLE=y)
+plus the variant B c2a,uart_baud fix. This should remove ttyS0 from
+/proc/consoles entirely and keep the HCI line clean. Kernel logs then flow to
+the USB ACM (/dev/ttyGS0, visible on COM4) instead.

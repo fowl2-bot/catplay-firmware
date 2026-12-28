@@ -1,0 +1,4 @@
+{"status":"ok","mode":"write-mtd","dev":"/dev/mtd0","mtd":0,"name":"boot0","size":1048576,"input":"/tmp/boot0-gp2only-full-page.bin","input_size":1048576,"write_mode":"fixed","dry_run":true,"chunk_blocks":8,"blocks_planned":8,"bad_skipped":0,"bytes_planned":1048576}
+{"status":"ok","mode":"write-mtd","dev":"/dev/mtd0","mtd":0,"name":"boot0","size":1048576,"input":"/tmp/boot0-gp2only-full-page.bin","input_size":1048576,"write_mode":"fixed","dry_run":false,"chunk_blocks":8,"blocks_written":8,"bad_skipped":0,"bytes_written":1048576,"verify":"ok"}
+2042dd93ae5e0be37d05902d010cf2f0cb51b50ea5632e914cbe27bdb2381819  /dev/mtd0ro
+f5fb04aa5b882706b9309e885f19477261336ef76a150c3b4d3489dfac3953ec  /dev/mtd2ro

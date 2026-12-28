@@ -1,0 +1,11 @@
+{
+  "source_contract": "PASS (static, no compiler or hardware)",
+  "nand_config_geometry": "stock MTD logical (unverified raw)",
+  "candidate_nand_identity_verified": false,
+  "physical_bootrom_scan_verified": false,
+  "stock_sunxi_package_supported_by_spl": false,
+  "ram_only_rom_fel_entry_verified": false,
+  "restore_grade_backup": false,
+  "flashable": false,
+  "resolved_config_validated": true
+}

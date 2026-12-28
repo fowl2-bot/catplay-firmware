@@ -281,17 +281,32 @@ impl BootPlatform {
         }
     }
 
-    /// The V851S3 reference board has a specific UDC and licensed signer.
     /// Hardware verification (2026-11-26, cert 908 B) confirmed the Yunlian
     /// MFi chip on gpio_i2c0 (/dev/i2c-0, bus_offset = 0) at 0x10 (16).
-    /// Do not open main_udc / role_switch admission until explicitly verified
-    /// and approved (2026-11-26 test configs used udc_car = "musb-hdrc.2.auto").
+    /// Read-only live sysfs capture on the dongle (Stage-N1 RAM system,
+    /// kernel 7.2.13-c2a) confirmed:
+    /// - `/sys/class/udc/` = `musb-hdrc.2.auto` (state `configured`)
+    /// - `/sys/class/usb_role/` = `4100000.usb-role-switch` (role `device`)
+    /// - gadget functions `ncm.usb0`, `acm.usb0`; `/sys/class/typec` absent.
+    ///
+    /// Both `RecoveryGadget::usb_role_path()` and `g_iphone`'s
+    /// `iphone_rs_sysfs_create()` format
+    /// `/sys/class/usb_role/<name>-role-switch/role`, so `main_rs_name` and
+    /// `main_role_switch` take the stem `"4100000.usb"` (NOT
+    /// `"4100000.usb-role-switch"`). `main_rs_name` is required because
+    /// `g_iphone`'s `iphone_rs_sysfs_name()` only maps `2184200.usb` and
+    /// `musb-hdrc.1.auto`, not `musb-hdrc.2.auto`.
+    ///
+    /// Admission gates (`RecoveryEvidence::Unproven`, `PersistBacking::Flash`,
+    /// and `BoardNotAdmitted`) intentionally stay closed: `g_iphone.ko`
+    /// loading/role-switching and `RecoveryGadget` unbind/rebind have NOT
+    /// been tested on this device.
     pub fn boot_params_v851se_yunlian() -> Boot<'static> {
         let mut boot = Self::boot_params_v851();
         boot.platform = Self::V851SeYunlian;
-        boot.main_udc = None;
-        boot.main_rs_name = None;
-        boot.main_role_switch = None;
+        boot.main_udc = Some("musb-hdrc.2.auto");
+        boot.main_rs_name = Some("4100000.usb");
+        boot.main_role_switch = Some("4100000.usb");
         boot.mfi_bus = Some("0");
         boot.mfi_dev_addr = Some("0x10");
         boot
@@ -561,28 +576,40 @@ mod yunlian_startup_admission_tests {
     }
 
     #[test]
-    fn yunlian_profile_clears_every_endpoint_inherited_from_the_reference_board() {
-        // boot_params_v851se_yunlian() starts from boot_params_v851(), which is
-        // a complete reference profile. Every endpoint field must be cleared
-        // explicitly or receiver/recovery admission silently reopens.
-        let reference = BootPlatform::boot_params_v851();
-        assert!(reference.carplay_io().is_some());
-        assert!(reference.recovery_io().is_some());
-
+    fn yunlian_profile_sets_captured_usb_hardware_and_keeps_admission_closed() {
+        // Real dongle Stage-N1 RAM sysfs capture (kernel 7.2.13-c2a) confirms
+        // UDC musb-hdrc.2.auto and role-switch 4100000.usb-role-switch.
+        // Consumers append "-role-switch/role", so rs_name and role_switch must
+        // store the stem "4100000.usb" without the suffix.
         let profile = BootPlatform::boot_params_v851se_yunlian();
         assert_eq!(profile.platform, BootPlatform::V851SeYunlian);
-        for (field, value) in [
-            ("main_udc", profile.main_udc),
-            ("main_rs_name", profile.main_rs_name),
-            ("main_role_switch", profile.main_role_switch),
-        ] {
-            assert_eq!(value, None, "{field} must not be inherited from the V851 reference profile");
-        }
-        assert_eq!(profile.mfi_bus, Some("0"), "mfi_bus must use hardware-verified Yunlian bus_offset=0, not reference V851 bus 3");
-        assert_eq!(profile.mfi_dev_addr, Some("0x10"), "mfi_dev_addr must use hardware-verified Yunlian address 0x10 (16)");
-        assert!(profile.carplay_io().is_none(), "receiver must stay disabled");
-        assert!(profile.recovery_io().is_none(), "unverified recovery must not start");
+        assert_eq!(profile.main_udc, Some("musb-hdrc.2.auto"));
+        assert_eq!(profile.main_rs_name, Some("4100000.usb"));
+        assert_eq!(profile.main_role_switch, Some("4100000.usb"));
+        assert_eq!(profile.extra_udc, None);
+        assert!(
+            !profile.main_rs_name.unwrap().ends_with("-role-switch"),
+            "main_rs_name must omit -role-switch because g_iphone appends it"
+        );
+        assert!(
+            !profile.main_role_switch.unwrap().ends_with("-role-switch"),
+            "main_role_switch must omit -role-switch because RecoveryGadget::usb_role_path appends it"
+        );
+        assert_eq!(
+            profile.mfi_bus,
+            Some("0"),
+            "mfi_bus must use hardware-verified Yunlian bus_offset=0, not reference V851 bus 3"
+        );
+        assert_eq!(
+            profile.mfi_dev_addr,
+            Some("0x10"),
+            "mfi_dev_addr must use hardware-verified Yunlian address 0x10 (16)"
+        );
+        assert_eq!(profile.carplay_io(), Some(("musb-hdrc.2.auto", "0", "0x10")));
+        assert_eq!(profile.recovery_io(), Some(("musb-hdrc.2.auto", "4100000.usb")));
         assert!(!profile.spawn_legacy_debug_telnet());
+        assert!(!decide_receiver_admission(&profile, crate::boot::boot_persist::PersistBacking::Unverified, RecoveryEvidence::Unproven).is_allowed());
+        assert!(!decide_recovery_admission(&profile, crate::boot::boot_persist::PersistBacking::Unverified, RecoveryEvidence::Unproven).is_allowed());
     }
 
     #[test]
@@ -649,16 +676,16 @@ mod v851se_profile_tests {
     use super::*;
 
     #[test]
-    fn yunlian_profile_sets_verified_mfi_and_refuses_unverified_udc() {
+    fn yunlian_profile_sets_verified_usb_and_mfi_and_keeps_gates_closed() {
         let profile = BootPlatform::boot_params_v851se_yunlian();
         assert_eq!(profile.platform, BootPlatform::V851SeYunlian);
-        assert!(profile.carplay_io().is_none());
-        assert!(profile.recovery_io().is_none());
-        assert_eq!(profile.main_udc, None);
+        assert_eq!(profile.carplay_io(), Some(("musb-hdrc.2.auto", "0", "0x10")));
+        assert_eq!(profile.recovery_io(), Some(("musb-hdrc.2.auto", "4100000.usb")));
+        assert_eq!(profile.main_udc, Some("musb-hdrc.2.auto"));
         assert_eq!(profile.mfi_bus, Some("0"));
         assert_eq!(profile.mfi_dev_addr, Some("0x10"));
-        assert_eq!(profile.main_rs_name, None);
-        assert_eq!(profile.main_role_switch, None);
+        assert_eq!(profile.main_rs_name, Some("4100000.usb"));
+        assert_eq!(profile.main_role_switch, Some("4100000.usb"));
         assert!(!profile.p2p_allow);
         assert!(!profile.spawn_legacy_debug_telnet());
     }
@@ -783,9 +810,42 @@ mod yunlian_admission_decision_tests {
             RecoveryAdmission::Denied(RecoveryDenial::PersistNotVerified)
         );
         // Even complete tuple + proven recovery + verified flash stays
-        // disabled by default for Yunlian (no board constants / enablement).
+        // disabled by default for Yunlian (no board enablement yet).
         assert_eq!(
             decide_recovery_admission(&complete, PersistBacking::Flash, RecoveryEvidence::Proven),
+            RecoveryAdmission::Denied(RecoveryDenial::BoardNotAdmitted)
+        );
+    }
+
+    #[test]
+    fn yunlian_default_profile_remains_denied_at_every_gate() {
+        // Now that main_udc/main_rs_name/main_role_switch are populated from
+        // live sysfs capture, admission must advance past *IoIncomplete and
+        // still stop at RecoveryNotProven, PersistNotVerified, and
+        // BoardNotAdmitted until g_iphone.ko and recovery binding are tested.
+        let profile = BootPlatform::boot_params_v851se_yunlian();
+        assert_eq!(
+            decide_receiver_admission(&profile, PersistBacking::Unverified, RecoveryEvidence::Unproven),
+            ReceiverAdmission::Denied(ReceiverDenial::RecoveryNotProven)
+        );
+        assert_eq!(
+            decide_receiver_admission(&profile, PersistBacking::TemporaryTmpfs, RecoveryEvidence::Proven),
+            ReceiverAdmission::Denied(ReceiverDenial::PersistNotVerified)
+        );
+        assert_eq!(
+            decide_receiver_admission(&profile, PersistBacking::Flash, RecoveryEvidence::Proven),
+            ReceiverAdmission::Denied(ReceiverDenial::BoardNotAdmitted)
+        );
+        assert_eq!(
+            decide_recovery_admission(&profile, PersistBacking::Unverified, RecoveryEvidence::Unproven),
+            RecoveryAdmission::Denied(RecoveryDenial::RecoveryNotProven)
+        );
+        assert_eq!(
+            decide_recovery_admission(&profile, PersistBacking::TemporaryTmpfs, RecoveryEvidence::Proven),
+            RecoveryAdmission::Denied(RecoveryDenial::PersistNotVerified)
+        );
+        assert_eq!(
+            decide_recovery_admission(&profile, PersistBacking::Flash, RecoveryEvidence::Proven),
             RecoveryAdmission::Denied(RecoveryDenial::BoardNotAdmitted)
         );
     }

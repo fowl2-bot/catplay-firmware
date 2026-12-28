@@ -29,6 +29,18 @@ use heapless::format;
 pub struct BootUltra(());
 
 impl BootUltra {
+    pub(crate) fn format_g_iphone_params(
+        udc: &str,
+        rs_name: Option<&str>,
+    ) -> Result<heapless::String<256>, core::fmt::Error> {
+        match rs_name {
+            Some(rs_name) => {
+                format!(256; "udc_name={} device_name=default rs_name={}", udc, rs_name)
+            }
+            None => format!(256; "udc_name={} device_name=default", udc),
+        }
+    }
+
     fn start_recovery_if_admitted(
         boot: &Boot<'_>,
         persist_backing: PersistBacking,
@@ -243,13 +255,8 @@ impl BootUltra {
         let g_iphone_params = if target == BootTarget::CatPlay {
             match receiver_admission {
                 crate::boot::boot_platform::ReceiverAdmission::Allowed { udc, .. } => Some(
-                    match boot.main_rs_name {
-                        Some(rs_name) => {
-                            format!(256; "udc_name={} device_name=default rs_name={}", udc, rs_name)
-                        }
-                        None => format!(256; "udc_name={} device_name=default", udc),
-                    }
-                    .expect("g_iphone args too long"),
+                    Self::format_g_iphone_params(udc, boot.main_rs_name)
+                        .expect("g_iphone args too long"),
                 ),
                 crate::boot::boot_platform::ReceiverAdmission::Denied(_) => None,
             }
@@ -484,5 +491,33 @@ impl BootUltra {
                 SystemUtil::sleep(Duration::from_millis(50));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn yunlian_g_iphone_params_pass_captured_udc_and_role_switch_stem() {
+        let profile = BootPlatform::boot_params_v851se_yunlian();
+        let (udc, _, _) = profile.carplay_io().expect("captured Yunlian CarPlay IO");
+        let params = BootUltra::format_g_iphone_params(udc, profile.main_rs_name).unwrap();
+        assert_eq!(
+            params.as_str(),
+            "udc_name=musb-hdrc.2.auto device_name=default rs_name=4100000.usb"
+        );
+        // Boards without an explicit override omit rs_name= to preserve legacy mapping.
+        let imx = BootPlatform::boot_params_imx();
+        let imx_params =
+            BootUltra::format_g_iphone_params(imx.main_udc.unwrap(), imx.main_rs_name).unwrap();
+        assert_eq!(imx_params.as_str(), "udc_name=ci_hdrc.1 device_name=default");
+    }
+
+    #[test]
+    fn yunlian_runtime_recovery_evidence_keeps_receiver_and_recovery_denied() {
+        let profile = BootPlatform::boot_params_v851se_yunlian();
+        assert!(!decide_receiver_admission(&profile, PersistBacking::Unverified, RecoveryEvidence::Unproven).is_allowed());
+        assert!(!decide_recovery_admission(&profile, PersistBacking::Unverified, RecoveryEvidence::Unproven).is_allowed());
     }
 }

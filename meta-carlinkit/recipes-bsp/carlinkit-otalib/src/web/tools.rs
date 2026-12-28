@@ -982,8 +982,9 @@ pub struct ActionPreconditions {
 #[allow(dead_code)]
 impl ActionPreconditions {
     /// Derives conservative action preconditions from the platform profile.
-    /// On unverified boards such as `BootPlatform::V851SeYunlian`, UDC and
-    /// recovery paths are `None`, so disruptive commands stay disabled.
+    /// On unverified boards such as `BootPlatform::V851SeYunlian`,
+    /// `verified_board` stays `false` until admission is opened, so
+    /// disruptive commands stay disabled even with hardware names populated.
     pub fn for_platform(platform: &BootPlatform) -> Self {
         let params = platform.params();
         let has_udc = params.main_udc.is_some();

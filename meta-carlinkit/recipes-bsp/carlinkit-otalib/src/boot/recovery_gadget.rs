@@ -216,7 +216,7 @@ impl RecoveryGadget {
         Ok(())
     }
 
-    fn usb_role_path(role_switch: &str) -> Result<String<128>, &'static str> {
+    pub(crate) fn usb_role_path(role_switch: &str) -> Result<String<128>, &'static str> {
         format!(128; "/sys/class/usb_role/{}-role-switch/role", role_switch).map_err(|_| "udc too long")
     }
 }
@@ -377,5 +377,38 @@ mod tests {
         assert_eq!(outcome, RecoveryStartOutcome::Verified);
         assert!(actions.total_side_effects() > 0, "allowed path must perform startup actions");
         assert_eq!(actions.udhcpd_starts.get(), 1);
+    }
+
+    #[test]
+    fn yunlian_role_switch_path_matches_captured_sysfs() {
+        let profile = BootPlatform::boot_params_v851se_yunlian();
+        let role_switch = profile.main_role_switch.expect("captured Yunlian role switch stem");
+        assert_eq!(
+            RecoveryGadget::usb_role_path(role_switch).unwrap().as_str(),
+            "/sys/class/usb_role/4100000.usb-role-switch/role"
+        );
+        // Passing the full sysfs directory name would double the suffix.
+        assert_eq!(
+            RecoveryGadget::usb_role_path("4100000.usb-role-switch").unwrap().as_str(),
+            "/sys/class/usb_role/4100000.usb-role-switch-role-switch/role"
+        );
+    }
+
+    #[test]
+    fn yunlian_profile_recovery_is_skipped_with_zero_side_effects() {
+        let profile = BootPlatform::boot_params_v851se_yunlian();
+        for (backing, evidence) in [
+            (PersistBacking::Unverified, RecoveryEvidence::Unproven),
+            (PersistBacking::Flash, RecoveryEvidence::Unproven),
+            (PersistBacking::TemporaryTmpfs, RecoveryEvidence::Proven),
+            (PersistBacking::Flash, RecoveryEvidence::Proven),
+        ] {
+            let admission = decide_recovery_admission(&profile, backing, evidence);
+            assert!(!admission.is_allowed(), "must stay denied for {backing:?}/{evidence:?}");
+            let actions = RecordingActions::clean();
+            let outcome = RecoveryGadget::start_with_admission(admission, &actions);
+            assert!(matches!(outcome, RecoveryStartOutcome::Skipped(_)));
+            assert_eq!(actions.total_side_effects(), 0);
+        }
     }
 }

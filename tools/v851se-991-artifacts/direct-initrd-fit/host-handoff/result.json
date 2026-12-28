@@ -1,0 +1,23 @@
+{
+ "fit_sha256": "11e2e4b46b83c67964347e24ddc6ff4e78fa9267bca720e6ffd1a5f1f3a74fac",
+ "ramdisk_addr": "0x41390000",
+ "ramdisk_len": "0xab9000",
+ "inplace": {
+  "rc": 0,
+  "start": "0x41390000",
+  "end": "0x41e49000",
+  "memmove_calls": 0,
+  "lmb_calls": 1,
+  "lmb_type_ALLOC_ADDR": true,
+  "lmb_addr": "0x41390000"
+ },
+ "proper_env_41000000_rc_nonzero_copy_path": true,
+ "in_place_conflict_rejected": true,
+ "fdt_initrd_rc": 0,
+ "initrd_start_prop": "0x41390000",
+ "initrd_end_prop": "0x41e49000",
+ "memreserve": [
+  "0x0000000041390000 0x0000000000ab9000"
+ ],
+ "bootargs_after": "c2a_no_ovl console=ttyS0,115200 root=/dev/initrd rootfstype=erofs init=/usr/bin/carlinkit_otalib ro"
+}

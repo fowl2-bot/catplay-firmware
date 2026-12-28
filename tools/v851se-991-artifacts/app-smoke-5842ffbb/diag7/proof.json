@@ -1,0 +1,108 @@
+{
+  "status": "OFFLINE_ENCODER_DIAGNOSTIC",
+  "kernel_release": "7.2.13-c2a-cedrus-diag",
+  "fit_sha256": "07c94fffd377e458de4d7ac9f20924f10e4afd4130c3b3c1b3a4412363f91d15",
+  "fit": {
+    "fit_contract": "PASS (libfdt and all payload hashes)",
+    "fit_bytes": 7990660,
+    "fdt_bytes": 1212,
+    "image_count": 3,
+    "hash_count": 3,
+    "algorithms": [
+      "crc32"
+    ],
+    "memory": {
+      "explicit_load_placements": [
+        {
+          "role": "kernel",
+          "start": "0x40008000",
+          "end_exclusive": "0x4077161c",
+          "load_bytes": 7771676,
+          "stored_bytes": 7771676,
+          "compression": "none"
+        },
+        {
+          "role": "flat_dt",
+          "start": "0x40c00000",
+          "end_exclusive": "0x40c03c64",
+          "load_bytes": 15460,
+          "stored_bytes": 15460,
+          "compression": "none"
+        },
+        {
+          "role": "ramdisk",
+          "start": "0x40d00000",
+          "end_exclusive": "0x40d31644",
+          "load_bytes": 202308,
+          "stored_bytes": 202308,
+          "compression": "none"
+        }
+      ],
+      "fit_header_bytes": 1212,
+      "fit_header_exceeds_spl_malloc_simple_budget": false,
+      "spl_malloc_simple_budget_bytes": 1048576,
+      "spl_malloc_arena_start": "0x43b00000",
+      "spl_malloc_arena_end_exclusive": "0x43c00000",
+      "fit_header_runtime_allocation_verified": false,
+      "gzip_images_decompressed_and_bounded": 0,
+      "validated_gzip_expanded_bytes": 0,
+      "explicit_load_ranges_checked": 3,
+      "entry_points_checked": 1,
+      "auto_placed_images_not_proven": false,
+      "overlap_with_hypothetical_top_16m_cma": 0,
+      "actual_cma_placement_verified": false,
+      "spl_stack_extent_verified": false
+    },
+    "configuration": {
+      "configurations_checked": 1,
+      "all_configuration_refs_checked": 3,
+      "default_configuration_refs_checked": 3,
+      "default_configuration_is_only_runtime_candidate": true,
+      "runtime_selected_configuration_verified": false
+    },
+    "signed_or_authenticated": false,
+    "bootrom_or_spl_execution_verified": false,
+    "flashable": false
+  },
+  "dtb": {
+    "dtb_bytes": 15460,
+    "dtb_sha256": "8ec4fe197514ec95f4ae633805d9a25dc211ebc3179962327a60e62a8e65d7fb",
+    "bootargs": "rdinit=/init",
+    "spi0_status": "disabled",
+    "usb_otg_status": "okay",
+    "usb_otg_dr_mode": "peripheral",
+    "dram_bytes": 67108864
+  },
+  "ranges": {
+    "kernel_and_bss": [
+      "0x40008000",
+      "0x407c1bec"
+    ],
+    "fit_input": [
+      "0x41000000",
+      "0x4179ed84"
+    ],
+    "fdt": [
+      "0x40c00000",
+      "0x40c03c64"
+    ],
+    "ramdisk": [
+      "0x40d00000",
+      "0x40d31644"
+    ]
+  },
+  "handoff": {
+    "relocated_initrd_bounds": [
+      "0x40e00000",
+      "0x40e31644"
+    ],
+    "native_boot_ramdisk_high_verified": true,
+    "native_fdt_initrd_verified": true,
+    "lmb_alloc_failure_negative_verified": true
+  },
+  "kernel_end": "0x407c1bec",
+  "storage_disabled": true,
+  "device_boot_verified": false,
+  "encoder_test_included": false,
+  "hardware_trial_authorized": false
+}

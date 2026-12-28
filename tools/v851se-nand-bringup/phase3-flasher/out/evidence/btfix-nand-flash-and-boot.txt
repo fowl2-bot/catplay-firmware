@@ -1,0 +1,49 @@
+# NAND BT fix flash + first fully-working NAND boot, 2026-11-26
+
+## Flash session (single RAM-flasher session, minimal writes per user request)
+
+Pre-validated with ZERO writes:
+- New production U-Boot chain-proved from DRAM against real NAND fit_a
+  (btfix-chain-wsl.sh): booted old fit_a with new bootargs, /proc/consoles
+  showed only ttyGS0, BT failed silently (-110, no -84) exactly as predicted.
+- New fit_a DTB config live-proved earlier (RAM variants B/D).
+
+Writes (each partition once, stream mode, tool-verified + independent readback):
+- mtd1 uboot: uboot-proper-fit.itb NEW sha256 0a20eacf88bea68be0bdadb717fa90fba6c59c7f616c6561867eb02cb083112d
+  (302,150 B; old 214fe0ff... / flashed content = old itb + single bootargs fragment change
+  `setenv bootargs rdinit=/init` -> `... rdinit=/init console=ttyGS0,115200`).
+  3 blocks / 303,104 B. Readback dd 148 pages = 9b654350906e5e9a437e189c3ab42a82a4eb00135a99287ea89fb1de4480fac0
+  (== FF-page-padded itb).
+- mtd3 fit_a: stage-n1-nand-mtd.fit NEW sha256 e1364b40116909018c6687fdf86505ba05c614eb690864cabd2fb4738067aebb
+  (8,608,496 B; old 1228f7a2...; only change = c2a,uart_baud = <0x1c200> in mmc@4021000;
+  kernel/ramdisk byte-identical), FF-padded to the 0x900000 U-Boot read window.
+  72 blocks / 9,437,184 B. Readback = d0e7c056cf32acc07aef2faa5b9072145e27442787d5a6aec6f57fa38defbaba.
+
+Untouched: boot0 (gp2only Boot0 sha 2042dd93...), secure_storage — byte-identical
+before/after: f5fb04aa5b882706b9309e885f19477261336ef76a150c3b4d3489dfac3953ec,
+fit_b, ubi (all volumes; known bad block 676 recorded unchanged).
+
+## First boot of the fixed NAND image (reboot -f from the flasher)
+
+    STATUS udc_state=... ncm=1 zero_nand=0   (fresh NAND boot, no host upload)
+    /proc/cmdline  = rdinit=/init console=ttyGS0,115200
+    /proc/consoles = ttyGS0 -W- (EC p ) 251:0        <- ttyS0 GONE (was the BT UART)
+    aicbt_patch_table_load bt uart_baud[3]:115200     <- chip patched down (new fit_a DTB)
+    hci_uart_aic serial0-0: AIC UART speed: 115200
+    (NO "Frame reassembly failed", NO "Opcode 0x0c03 failed", NO "hardware error")
+    /sys/class/bluetooth/hci0 present
+
+    catplay_c2a: start() -> MFi self-test PASSED (cert 908, hash 2d906ff7...) -> Started
+    wlan0: 192.168.50.1/24, AP CatPlay-RAM, persistent key intact (24 hex chars)
+
+## Result
+
+The dongle now boots standalone from NAND with:
+- working Bluetooth HCI (AIC8800D80 @ 115200 both sides, clean line),
+- kernel console on USB ACM (COM4 shows kernel printk too),
+- Wi-Fi AP + DHCP + catplay_c2a + MFi as before,
+- FEL recovery unchanged (Boot0 gp2only untouched; U-Boot fit_a-failure fallback
+  logic identical).
+
+Remaining: end-to-end iPhone CarPlay pairing (needs the physical iPhone),
+and an optional REBOOT_FEL round-trip re-proof on the new chain.

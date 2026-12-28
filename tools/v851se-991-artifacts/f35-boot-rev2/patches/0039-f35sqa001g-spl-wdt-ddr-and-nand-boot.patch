@@ -1,0 +1,396 @@
+From 73cd751aaa017e0704073a8ffa0a323ec7280c61 Mon Sep 17 00:00:00 2001
+From: CatPlay F35SQA001G build <build@catplay.invalid>
+Date: Thu, 26 Nov 2026 14:03:34 +1100
+Subject: [PATCH] sunxi: v851s: close the DDR2-training WDT gap, add the
+ explicit GP2 fallback and the F35SQA001G NAND boot config
+
+- Arm the sun20i watchdog at its longest direct encoding (16 s) in
+  board_init_f() right before DDR2 training, after the FEL window
+  logic consumed GP3 and stopped the window watchdog. A DDR2 hang
+  now resets; on the timed-window build the reset reopens the ROM
+  FEL window.
+- Add SUNXI_FEL_EXPLICIT_ONLY for the GP2-only fallback build: SPL
+  and U-Boot proper never arm the GP2 FEL request automatically and
+  enter ROM FEL only when software wrote the RTC magic explicitly.
+- Add the f35sqa001g_yunlian_defconfig for the soldered FORESEE
+  F35SQA001G SPI NAND: JEDEC 0xcd 0x71, 2048 B pages, 64 B OOB,
+  64 pages per block, 65536 pages, ECC status mask 0x20 (0x20 and
+  0x30 both fail as uncorrectable), U-Boot slot at blocks 8..31,
+  hush boot command reading fit_a/fit_b and booting 41000000#conf-1
+  with GP2 FEL recovery when both slots fail.
+- Define the fixed boot0/uboot/secure_storage/fit_a/fit_b/ubi
+  partitions in the sun8i-v851s-yunlian control DT.
+---
+ arch/arm/dts/sun8i-v851s-yunlian.dts  |  50 +++++++-
+ arch/arm/include/asm/arch-sunxi/fel.h |   2 +
+ arch/arm/mach-sunxi/Kconfig           |  12 ++
+ arch/arm/mach-sunxi/board.c           |  10 ++
+ arch/arm/mach-sunxi/fel.c             |  19 +++
+ board/sunxi/board.c                   |   6 +-
+ configs/f35sqa001g_yunlian_defconfig  | 172 ++++++++++++++++++++++++++
+ 7 files changed, 264 insertions(+), 7 deletions(-)
+ create mode 100644 configs/f35sqa001g_yunlian_defconfig
+
+diff --git a/arch/arm/dts/sun8i-v851s-yunlian.dts b/arch/arm/dts/sun8i-v851s-yunlian.dts
+index c6c46b26..97df0fdd 100644
+--- a/arch/arm/dts/sun8i-v851s-yunlian.dts
++++ b/arch/arm/dts/sun8i-v851s-yunlian.dts
+@@ -5,7 +5,8 @@
+ 
+ /*
+  * Experimental Yunlian V851SE bootloader DT from the 2026-11-17 stock FDT.
+- * Only verified clock/pin/memory geometry is represented; not flashable.
++ * Verified clock/pin/memory geometry; SPI-NAND is a FORESEE F35SQA001G
++ * (0xcd 0x71) with the fixed boot layout below. Not yet flash-tested.
+  */
+ / {
+     model = "CatPlay experimental V851SE Yunlian";
+@@ -54,13 +55,52 @@
+     flash@0 {
+         compatible = "spi-nand";
+         reg = <0>;
+-        spi-max-frequency = <5000000>;
++        spi-max-frequency = <24000000>;
+ 
+         /*
+-         * Deliberately NO partition table: stock MTD has boot0/uboot/
+-         * secure_storage/sys with UBI inside sys; no CatPlay FIT boot
+-         * scheme is validated for this board.
++         * Verified FORESEE F35SQA001G layout (2048 B pages, 64 B OOB,
++         * 64 pages per 128 KiB block, 1024 blocks = 128 MiB):
++         * boot0 on blocks 0..7 and the 3 MiB uboot slot at 0x100000
++         * follow the stock full-page stride scheme.
+          */
++        partitions {
++            compatible = "fixed-partitions";
++            #address-cells = <1>;
++            #size-cells = <1>;
++
++            boot0@0 {
++                label = "boot0";
++                reg = <0x00000000 0x00100000>;
++                read-only;
++            };
++
++            uboot@100000 {
++                label = "uboot";
++                reg = <0x00100000 0x00300000>;
++                read-only;
++            };
++
++            secure_storage@400000 {
++                label = "secure_storage";
++                reg = <0x00400000 0x00100000>;
++                read-only;
++            };
++
++            fit_a@500000 {
++                label = "fit_a";
++                reg = <0x00500000 0x01000000>;
++            };
++
++            fit_b@1500000 {
++                label = "fit_b";
++                reg = <0x01500000 0x01000000>;
++            };
++
++            ubi@2500000 {
++                label = "ubi";
++                reg = <0x02500000 0x05b00000>;
++            };
++        };
+     };
+ };
+ 
+diff --git a/arch/arm/include/asm/arch-sunxi/fel.h b/arch/arm/include/asm/arch-sunxi/fel.h
+index 795bc32a..09650300 100644
+--- a/arch/arm/include/asm/arch-sunxi/fel.h
++++ b/arch/arm/include/asm/arch-sunxi/fel.h
+@@ -24,6 +24,8 @@ int sunxi_fel_clear(void);
+ int sunxi_fel_jump(void);
+ /* Request FEL and reset on V851S; return -EOPNOTSUPP on other SoCs. */
+ int sunxi_fel_recover(void);
++/* Arm the sun20i watchdog (16 s) for boot phases without DM watchdog. */
++void sunxi_fel_boot_watchdog(void);
+ /* Consume a pending request, then arm recovery for the next reset. */
+ void sunxi_fel_jump_if_requested(void);
+ 
+diff --git a/arch/arm/mach-sunxi/Kconfig b/arch/arm/mach-sunxi/Kconfig
+index 83bd6ba2..a9a7a840 100644
+--- a/arch/arm/mach-sunxi/Kconfig
++++ b/arch/arm/mach-sunxi/Kconfig
+@@ -549,6 +549,18 @@ config SUNXI_FEL_BOOT_WINDOW_TIMEOUT
+ 	  Select a timeout that the V851S watchdog encodes directly. USB
+ 	  enumeration consumes part of this interval.
+ 
++config SUNXI_FEL_EXPLICIT_ONLY
++	bool "V851S: enter FEL only on an explicit GP2 request"
++	depends on MACH_SUN8I_V851S && SUNXI_FEL_RECOVERY
++	depends on !SUNXI_FEL_BOOT_WINDOW
++	help
++	  Never arm the GP2 FEL request automatically. SPL keeps booting
++	  from SPI NAND unless software writes the RTC GP2 magic itself,
++	  for example from the U-Boot proper recovery command. Use this
++	  for the explicit GP2-only fallback build. The SUNXI_FEL_RECOVERY
++	  failure hooks still deliberately request FEL on handled panics
++	  and boot failures.
++
+ config MACH_SUN9I
+ 	bool "sun9i (Allwinner A80)"
+ 	select CPU_V7A
+diff --git a/arch/arm/mach-sunxi/board.c b/arch/arm/mach-sunxi/board.c
+index 8171c989..6ee36ce5 100644
+--- a/arch/arm/mach-sunxi/board.c
++++ b/arch/arm/mach-sunxi/board.c
+@@ -555,6 +555,16 @@ void board_init_f(ulong dummy)
+ 	     readb(&egon_head->boot_media) == SUNXI_BOOTED_FROM_SPI_NAND))
+ 		sunxi_fel_jump_if_requested();
+ 
++#if defined(CONFIG_MACH_SUN8I_V851S)
++	/*
++	 * DDR2 training runs in sunxi_board_init() below, before the
++	 * board_init_r() DM watchdog takes over. After a consumed FEL
++	 * window the window watchdog is already stopped; arm a safe
++	 * 16-second watchdog so a DDR2-training hang also recovers.
++	 */
++	sunxi_fel_boot_watchdog();
++#endif
++
+ #if CONFIG_IS_ENABLED(I2C) && CONFIG_IS_ENABLED(SYS_I2C_LEGACY)
+ 	/* Needed early by sunxi_board_init if PMU is enabled */
+ 	i2c_init_board();
+diff --git a/arch/arm/mach-sunxi/fel.c b/arch/arm/mach-sunxi/fel.c
+index bdf95c65..8211b2e8 100644
+--- a/arch/arm/mach-sunxi/fel.c
++++ b/arch/arm/mach-sunxi/fel.c
+@@ -114,6 +114,22 @@ int sunxi_fel_recover(void)
+ #endif
+ }
+ 
++#if defined(CONFIG_MACH_SUN8I_V851S)
++/*
++ * Cover the boot gap between the early FEL window logic and the
++ * board_init_r() DM watchdog: no watchdog protects DDR2 training.
++ * After a consumed FEL window the window watchdog is already stopped.
++ * Arm the sun20i watchdog at its longest direct 4-bit encoding,
++ * wdt_timeout_map[16] == 0xb (16 seconds), so a DDR2-training hang
++ * resets the board; on the timed-window build the reset reopens the
++ * ROM FEL window instead of hanging forever.
++ */
++void sunxi_fel_boot_watchdog(void)
++{
++	v851s_fel_wdt_start(0xb);
++}
++#endif
++
+ #if defined(CONFIG_XPL_BUILD) && defined(CONFIG_SUNXI_FEL_BOOT_WINDOW)
+ #define V851S_FEL_WINDOW_REG	((void __iomem *)0x0709010c)
+ #define V851S_FEL_WINDOW_MAGIC	0x43504635
+@@ -163,6 +179,9 @@ void sunxi_fel_jump_if_requested(void)
+ 		if (sunxi_fel_jump())
+ 			sunxi_fel_recover();
+ 	}
++	if (IS_ENABLED(CONFIG_SUNXI_FEL_EXPLICIT_ONLY))
++		return; /* No automatic GP2 arming: only an explicit
++			    request may enter FEL. */
+ 	if (fel_requested < 0 || sunxi_fel_set())
+ 		sunxi_fel_recover();
+ #endif
+diff --git a/board/sunxi/board.c b/board/sunxi/board.c
+index b0b233df..ed6ef09d 100644
+--- a/board/sunxi/board.c
++++ b/board/sunxi/board.c
+@@ -196,8 +196,10 @@ int board_init(void)
+ 	__maybe_unused int id_pfr1, ret;
+ 
+ #ifdef CONFIG_SUNXI_FEL_RECOVERY
+-	/* The timed window uses GP2 only for explicit recovery requests. */
+-	if (!IS_ENABLED(CONFIG_SUNXI_FEL_BOOT_WINDOW) && sunxi_fel_set())
++	/* The timed window and the explicit-only fallback build use GP2
++	 * only for explicit recovery requests. */
++	if (!IS_ENABLED(CONFIG_SUNXI_FEL_BOOT_WINDOW) &&
++	    !IS_ENABLED(CONFIG_SUNXI_FEL_EXPLICIT_ONLY) && sunxi_fel_set())
+ 		sunxi_fel_recover();
+ #endif
+ 
+diff --git a/configs/f35sqa001g_yunlian_defconfig b/configs/f35sqa001g_yunlian_defconfig
+new file mode 100644
+index 00000000..76c9f88c
+--- /dev/null
++++ b/configs/f35sqa001g_yunlian_defconfig
+@@ -0,0 +1,172 @@
++# CatPlay V851SE boot chain for the soldered FORESEE F35SQA001G SPI NAND
++# (JEDEC 0xcd 0x71 0x71): 2048 B pages, 64 B OOB, 64 pages/block,
++# 65536 pages (1024 blocks, 128 MiB), on-die 2-bit ECC in 0xc0.
++# Stock Boot0 keeps blocks 0..7; SPL loads the U-Boot proper firmware FIT
++# from the 3 MiB slot starting at block 8 (0x100000).
++# Offline-built; not yet flash-tested on hardware.
++CONFIG_ARM=y
++CONFIG_ARCH_SUNXI=y
++CONFIG_SUPPORT_PASSING_ATAGS=y
++CONFIG_CMDLINE_TAG=y
++CONFIG_TEXT_BASE=0x42000000
++CONFIG_DEFAULT_DEVICE_TREE="sun8i-v851s-yunlian"
++CONFIG_SPL_STACK_R_ADDR=0x43c00000
++CONFIG_SPL_TEXT_BASE=0x20060
++CONFIG_SPL_BSS_START_ADDR=0x43e00000
++CONFIG_SPL_BSS_MAX_SIZE=0x80000
++CONFIG_SPL=y
++CONFIG_SPL_DM=y
++CONFIG_SPL_OF_CONTROL=y
++CONFIG_SPL_WDT=y
++CONFIG_SPL_WATCHDOG=y
++CONFIG_LTO=y
++# CONFIG_SPL_SERIAL is not set
++# CONFIG_SPL_SERIAL_PRESENT is not set
++# CONFIG_SPL_BANNER_PRINT is not set
++CONFIG_SPL_MAX_SIZE=0x1dfa0
++CONFIG_SPL_SIZE_LIMIT=0x1dfa0
++CONFIG_EGON_MAX_SIZE=0x1e000
++CONFIG_DRAM_SUNXI_ODT_EN=0x0
++CONFIG_DRAM_SUNXI_TPR11=0x00000022
++CONFIG_DRAM_SUNXI_TPR12=0x00000077
++CONFIG_DRAM_SUNXI_TPR13=0x34000100
++CONFIG_MACH_SUN8I_V851S=y
++CONFIG_SUNXI_FEL_RECOVERY=y
++CONFIG_DRAM_CLK=533
++CONFIG_SUNXI_DRAM_TYPE_DDR2=y
++CONFIG_DRAM_ZQ=8092665
++CONFIG_SUNXI_MINIMUM_DRAM_MB=64
++# CONFIG_SPL_SPI_SUNXI is not set
++CONFIG_SPL_SUNXI_SPI_NAND=y
++CONFIG_SPL_SUNXI_DCACHE=y
++CONFIG_SPL_SUNXI_SPI_NAND_CLOCK_HZ=24000000
++CONFIG_SPL_SUNXI_SPI_NAND_IO_CHUNK=2048
++# CONFIG_SPL_SUNXI_SPI_NAND_QUAD is not set
++# CONFIG_SPL_SUNXI_SPI_NAND_SAMPLING is not set
++CONFIG_SPL_SUNXI_SPI_NAND_MFR=0xcd
++CONFIG_SPL_SUNXI_SPI_NAND_DEVID=0x71
++CONFIG_SPL_SUNXI_SPI_NAND_PAGE_SIZE=2048
++CONFIG_SPL_SUNXI_SPI_NAND_OOB_SIZE=64
++CONFIG_SPL_SUNXI_SPI_NAND_PAGES_PER_BLOCK=64
++CONFIG_SPL_SUNXI_SPI_NAND_PAGE_COUNT=65536
++# Stock MTD 'uboot' starts at 0x100000 (block 8), length 0x300000 (24
++# blocks). Bad blocks in the slot are skipped; the flash writer must
++# use the same mapping as the SPL reader.
++CONFIG_SPL_SUNXI_SPI_NAND_FIRST_BLOCK=8
++CONFIG_SPL_SUNXI_SPI_NAND_BLOCK_COUNT=24
++CONFIG_SPL_SUNXI_SPI_NAND_IMAGE_OFFSET=0x0
++# F35SQA001G status 0xc0 bit4/bit5: 0x00 clean, 0x10 corrected, 0x20 and
++# 0x30 uncorrectable. (status & 0x20) == 0x20 fails both 0x20 and 0x30.
++CONFIG_SPL_SUNXI_SPI_NAND_ECC_MASK=0x20
++CONFIG_SPL_SUNXI_SPI_NAND_ECC_UNCORRECTABLE=0x20
++# CONFIG_MMC is not set
++CONFIG_FIT=y
++# CONFIG_FIT_PRINT is not set
++# CONFIG_ZSTD is not set
++# CONFIG_OF_LIBFDT_OVERLAY is not set
++CONFIG_SYS_BOOTM_LEN=0x01000000
++# CONFIG_SYS_MALLOC_CLEAR_ON_INIT is not set
++# CONFIG_EFI_LOADER is not set
++CONFIG_SPL_FIT=y
++CONFIG_SPL_LOAD_FIT=y
++# CONFIG_SPL_RAW_IMAGE_SUPPORT is not set
++# CONFIG_SPL_LEGACY_IMAGE_FORMAT is not set
++CONFIG_SPL_OS_BOOT=y
++# CONFIG_SPL_OS_BOOT_ARGS is not set
++CONFIG_SPL_GZIP=y
++CONFIG_SPL_CRC32=y
++CONFIG_SPL_CRC32_SLICING4=y
++CONFIG_SPL_FIT_HASH_VERIFY=y
++CONFIG_SPL_FIT_REQUIRE_IMAGE_HASHES=y
++CONFIG_WDT=y
++CONFIG_WDT_SUNXI=y
++CONFIG_WATCHDOG=y
++CONFIG_WATCHDOG_AUTOSTART=y
++CONFIG_WATCHDOG_TIMEOUT_MSECS=16000
++# CONFIG_BOOTSTD is not set
++# CONFIG_DISTRO_DEFAULTS is not set
++CONFIG_BOOTDELAY=1
++CONFIG_USE_BOOTARGS=y
++CONFIG_USE_BOOTCOMMAND=y
++# Properly select and stop WDT (leaving it stopped across fit_a/fit_b reads and bootm),
++# verify FIT signatures, and fall back to GP2 FEL recovery if both slots fail.
++CONFIG_BOOTCOMMAND="wdt dev watchdog@20500a0; wdt stop; mw.l 0x020500b8 0x16aa0000; setenv bootargs rdinit=/init console=ttyGS0,115200; setenv bootm_low 40000000; setenv bootm_size 02000000; setenv bootm_mapsize 02000000; setenv initrd_high 41000000; setenv fdt_high 41000000; setenv verify yes; if mtd read fit_a 41000000 0 900000; then bootm 41000000#conf-1; elif mtd read fit_b 41000000 0 900000; then bootm 41000000#conf-1; else mw.l 0x07090108 0x5aa5a55a; reset; fi; mw.l 0x07090108 0x5aa5a55a; reset"
++CONFIG_HUSH_PARSER=y
++# CONFIG_CONSOLE_MUX is not set
++CONFIG_LAST_STAGE_INIT=y
++# CONFIG_SPL_RAM_DEVICE is not set
++# CONFIG_BOOTM_NETBSD is not set
++# CONFIG_BOOTM_PLAN9 is not set
++# CONFIG_BOOTM_RTEMS is not set
++# CONFIG_BOOTM_VXWORKS is not set
++# CONFIG_CMD_ELF is not set
++# CONFIG_CMD_FDT is not set
++# CONFIG_CMD_IMI is not set
++# CONFIG_CMD_XIMG is not set
++# CONFIG_CMD_EXPORTENV is not set
++# CONFIG_CMD_IMPORTENV is not set
++# CONFIG_CMD_BIND is not set
++# CONFIG_CMD_GPT is not set
++CONFIG_CMD_MEMORY=y
++CONFIG_CMD_MTD=y
++CONFIG_CMD_WDT=y
++# CONFIG_CMD_BDI is not set
++# CONFIG_CMD_BOOTD is not set
++# CONFIG_CMD_CONSOLE is not set
++# CONFIG_CMD_CRC32 is not set
++# CONFIG_CMD_DM is not set
++CONFIG_CMD_ECHO=y
++# CONFIG_CMD_EDITENV is not set
++# CONFIG_CMD_ENV_EXISTS is not set
++# CONFIG_CMD_GO is not set
++# CONFIG_CMD_HELP is not set
++# CONFIG_CMD_ITEST is not set
++# CONFIG_CMD_LOADB is not set
++# CONFIG_CMD_LOADS is not set
++# CONFIG_CMD_PART is not set
++# CONFIG_CMD_PINMUX is not set
++# CONFIG_CMD_RANDOM is not set
++# CONFIG_CMD_RUN is not set
++# CONFIG_CMD_SAVEENV is not set
++# CONFIG_CMD_SF is not set
++CONFIG_CMD_SLEEP=y
++# CONFIG_CMD_SOURCE is not set
++# CONFIG_CMD_BLOCK_CACHE is not set
++CONFIG_ENV_IS_NOWHERE=y
++# CONFIG_CMD_SETEXPR is not set
++# CONFIG_BOOTP_BOOTPATH is not set
++# CONFIG_BOOTP_DNS is not set
++# CONFIG_BOOTP_GATEWAY is not set
++# CONFIG_BOOTP_HOSTNAME is not set
++# CONFIG_BOOTP_SUBNETMASK is not set
++# CONFIG_BOOTP_PXE is not set
++# CONFIG_CMD_MII is not set
++# CONFIG_CMD_CYCLIC is not set
++# CONFIG_EFI_PARTITION is not set
++# CONFIG_ENV_IS_IN_FAT is not set
++# CONFIG_ENV_IS_IN_SPI_FLASH is not set
++CONFIG_MTD=y
++CONFIG_DM_MTD=y
++CONFIG_MTD_SPI_NAND=y
++# CONFIG_SPI_FLASH is not set
++CONFIG_NO_NET=y
++# CONFIG_USB is not set
++# CONFIG_CMDLINE_EDITING is not set
++# CONFIG_AUTO_COMPLETE is not set
++# CONFIG_SYS_LONGHELP is not set
++CONFIG_DRAM_SUNXI_PARA2=0x00000000
++CONFIG_DRAM_SUNXI_PARA1=0x000000d2
++CONFIG_DRAM_SUNXI_MR0=0x00000e73
++CONFIG_DRAM_SUNXI_MR1=0x2
++CONFIG_DRAM_SUNXI_MR2=0x0
++CONFIG_DRAM_SUNXI_TPR4=0x0
++CONFIG_DRAM_SUNXI_TPR7=0x1621121e
++CONFIG_DRAM_SUNXI_TPR0=0x00471992
++CONFIG_DRAM_SUNXI_TPR1=0x0131a10c
++CONFIG_DRAM_SUNXI_TPR2=0x00057041
++CONFIG_DRAM_SUNXI_TPR3=0xb4787896
++CONFIG_SPI=y
++# CONFIG_SHA256 is not set
++# CONFIG_SPL_SHA1 is not set
++# CONFIG_LZMA is not set
++# CONFIG_SPL_LZMA is not set
+-- 
+2.39.5
+

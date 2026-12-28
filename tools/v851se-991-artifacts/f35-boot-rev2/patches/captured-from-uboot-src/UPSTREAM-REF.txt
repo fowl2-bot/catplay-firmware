@@ -1,0 +1,5 @@
+upstream_repo=https://github.com/u-boot/u-boot.git
+upstream_grafted_head=3cb2cbbc75aa7fe2391f662607d6b2f46c1292a7
+local_baseline_commit=b6e8422840dfd37f01f688cd75b4a4c769eb7338
+local_commits=6b98fd83,73cd751a
+uncommitted_files=configs/f35sqa001g_yunlian_defconfig

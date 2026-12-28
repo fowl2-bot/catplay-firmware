@@ -1,0 +1,75 @@
+{
+  "fit": {
+    "sha256": "11e2e4b46b83c67964347e24ddc6ff4e78fa9267bca720e6ffd1a5f1f3a74fac",
+    "bytes": 14979072
+  },
+  "kernel": {
+    "sha256": "7b65cac395db2a1aa74eda08a3182264beb125b367e94d83081169a499b87869",
+    "bytes": 3705336,
+    "load": "0x40008000",
+    "image_bytes": 8381348,
+    "image_sha256": "e569109263c8c82137737d727095ae3816b76102b791cf41ef0cb10775a85515",
+    "vmlinux_load_lo": 3221225472,
+    "vmlinux_load_hi": 3230026408
+  },
+  "dtb": {
+    "sha256": "e2733bc5bea824d88c4c34b5d27b2762d1525391772cf969d21fda56e53c3a11",
+    "bootargs": "c2a_no_ovl console=ttyS0,115200 root=/dev/initrd rootfstype=erofs init=/usr/bin/carlinkit_otalib ro",
+    "spi0": "disabled",
+    "load": "0x40c00000",
+    "source_sha256": "30e93128a850f8f0b5c00a8872869c584a20ed074e751f80f28fcf83cc5f05bf"
+  },
+  "ramdisk": {
+    "sha256": "e256f82c5fa1ca388d3b6236b7766c13d5fe417ccb663b5c7e23a72bb1509417",
+    "bytes": 11243520,
+    "page_aligned": true
+  },
+  "model": {
+    "kernel_end_loaded": 1082155940,
+    "kernel_runtime_end": 1082575528,
+    "fit_end": 1105498112,
+    "ramdisk_dest_start": 1108635648,
+    "ramdisk_dest_end": 1119879168,
+    "ramdisk_dest_overlaps_staging_source": false,
+    "uboot_reserved_assumed": 20971520,
+    "initrd_high": null,
+    "free_after_kernel_and_ramdisk": 47031640,
+    "failures": [],
+    "proper_env_initrd_high_0x41000000": {
+      "kernel_end_loaded": 1082155940,
+      "kernel_runtime_end": 1082575528,
+      "fit_end": 1105498112,
+      "ramdisk_dest_start": 1079275520,
+      "ramdisk_dest_end": 1090519040,
+      "ramdisk_dest_overlaps_staging_source": true,
+      "uboot_reserved_assumed": 20971520,
+      "initrd_high": 1090519040,
+      "free_after_kernel_and_ramdisk": 47031640,
+      "failures": [
+        "relocated ramdisk collides with kernel/FDT/handoff"
+      ]
+    },
+    "inplace_initrd_high_0xffffffff": {
+      "initrd_high": 4294967295,
+      "external_data_base": 1090523136,
+      "ramdisk_start": 1094254592,
+      "ramdisk_end": 1105498112,
+      "lmb": {
+        "kernel_alloc_addr": true,
+        "ramdisk_alloc_addr": true,
+        "fdt_relocated_to": 1090482176,
+        "fdt_relocated_end": 1090515020
+      },
+      "failures": []
+    },
+    "selected_mode": "inplace",
+    "selected_mode_failures": [],
+    "scenario_failures": {
+      "default-env": [],
+      "proper-env": [
+        "relocated ramdisk collides with kernel/FDT/handoff"
+      ],
+      "inplace": []
+    }
+  }
+}

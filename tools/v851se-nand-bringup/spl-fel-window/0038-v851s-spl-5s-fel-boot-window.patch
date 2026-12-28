@@ -1,0 +1,245 @@
+Subject: [PATCH] sunxi: v851s: open a timed FEL window before SPI NAND boot
+
+Use RTC GP3 and the sun20i watchdog for a one-shot ROM FEL window.
+Keep explicit GP2 recovery requests untimed and preserve the normal
+SPL watchdog setup after the window expires.
+
+Upstream-Status: Pending
+---
+diff --git a/arch/arm/mach-sunxi/Kconfig b/arch/arm/mach-sunxi/Kconfig
+index a8e6e00..83bd6ba 100644
+--- a/arch/arm/mach-sunxi/Kconfig
++++ b/arch/arm/mach-sunxi/Kconfig
+@@ -524,9 +524,30 @@ config SUNXI_FEL_RECOVERY
+ 	  Use the RTC FEL request between eGON SPL and the BootROM, and
+ 	  reset to FEL if booting fails in SPL or U-Boot proper. The early
+ 	  SPL request check runs independently of this failure-hook option.
+-	  The RTC FEL flag is not cleared before jumping to Linux. Only a
+-	  Linux kernel configured to clear it during an orderly reboot can
+-	  disarm recovery; otherwise the next start enters FEL.
++	  Without the timed FEL window, the RTC FEL flag is not cleared
++	  before jumping to Linux. Linux must clear it during an orderly
++	  reboot to disarm recovery; otherwise the next start enters FEL.
++
++config SUNXI_FEL_BOOT_WINDOW
++	bool "Open a timed ROM FEL window before V851S SPI NAND boot"
++	depends on MACH_SUN8I_V851S && SPL && SPL_IMAGE_TYPE_SUNXI_EGON
++	depends on SPL_SUNXI_SPI_NAND && !SPL_SUNXI_FORCE_BOOT_DEVICE
++	depends on !SPL_SUNXI_SPI_NAND_BENCH_RTC
++	help
++	  Reserve RTC GP3 for a one-shot watchdog reset into normal boot.
++	  A new SPI NAND boot enters ROM FEL with the watchdog armed unless
++	  GP3 marks a previous window. An explicit GP2 FEL request bypasses
++	  the timeout. This requires the ROM to leave the watchdog running
++	  and the watchdog reset to preserve RTC GP3.
++
++config SUNXI_FEL_BOOT_WINDOW_TIMEOUT
++	int "V851S ROM FEL watchdog timeout in seconds"
++	depends on SUNXI_FEL_BOOT_WINDOW
++	range 1 7
++	default 6
++	help
++	  Select a timeout that the V851S watchdog encodes directly. USB
++	  enumeration consumes part of this interval.
+ 
+ config MACH_SUN9I
+ 	bool "sun9i (Allwinner A80)"
+diff --git a/arch/arm/mach-sunxi/board.c b/arch/arm/mach-sunxi/board.c
+index 1a24cd4..8171c98 100644
+--- a/arch/arm/mach-sunxi/board.c
++++ b/arch/arm/mach-sunxi/board.c
+@@ -535,6 +535,8 @@ u32 spl_mmc_boot_mode(struct mmc *mmc, const u32 boot_device)
+ 
+ void board_init_f(ulong dummy)
+ {
++	struct boot_file_head *egon_head = (void *)SPL_ADDR;
++
+ 	sunxi_sram_init();
+ 
+ 	/* Enable non-secure access to some peripherals */
+@@ -547,8 +549,11 @@ void board_init_f(ulong dummy)
+ 	spl_init();
+ 	preloader_console_init();
+ 
+-	/* Consume a pending FEL request before DRAM initialization. */
+-	sunxi_fel_jump_if_requested();
++	/* A timed window applies only to a ROM-loaded SPI NAND image. */
++	if (!IS_ENABLED(CONFIG_SUNXI_FEL_BOOT_WINDOW) ||
++	    (sunxi_egon_valid(egon_head) &&
++	     readb(&egon_head->boot_media) == SUNXI_BOOTED_FROM_SPI_NAND))
++		sunxi_fel_jump_if_requested();
+ 
+ #if CONFIG_IS_ENABLED(I2C) && CONFIG_IS_ENABLED(SYS_I2C_LEGACY)
+ 	/* Needed early by sunxi_board_init if PMU is enabled */
+diff --git a/arch/arm/mach-sunxi/fel.c b/arch/arm/mach-sunxi/fel.c
+index 15e6e64..bdf95c6 100644
+--- a/arch/arm/mach-sunxi/fel.c
++++ b/arch/arm/mach-sunxi/fel.c
+@@ -11,15 +11,15 @@
+ #ifdef SUNXI_FEL_RTC_REG
+ #define FEL_WRITE_RETRIES	1000
+ 
+-static int sunxi_fel_write(unsigned int value)
++static int sunxi_fel_write(void __iomem *reg, u32 value)
+ {
+ 	unsigned int i;
+ 
+ 	for (i = 0; i < FEL_WRITE_RETRIES; i++) {
+-		writel(value, (void *)SUNXI_FEL_RTC_REG);
++		writel(value, reg);
+ 		dsb();
+ 		isb();
+-		if (readl((void *)SUNXI_FEL_RTC_REG) == value)
++		if (readl(reg) == value)
+ 			return 0;
+ 	}
+ 
+@@ -39,7 +39,7 @@ int sunxi_fel_probe(void)
+ int sunxi_fel_set(void)
+ {
+ #ifdef SUNXI_FEL_RTC_REG
+-	return sunxi_fel_write(SUNXI_FEL_RTC_MAGIC);
++	return sunxi_fel_write((void *)SUNXI_FEL_RTC_REG, SUNXI_FEL_RTC_MAGIC);
+ #else
+ 	return -EOPNOTSUPP;
+ #endif
+@@ -48,7 +48,7 @@ int sunxi_fel_set(void)
+ int sunxi_fel_clear(void)
+ {
+ #ifdef SUNXI_FEL_RTC_REG
+-	return sunxi_fel_write(0);
++	return sunxi_fel_write((void *)SUNXI_FEL_RTC_REG, 0);
+ #else
+ 	return -EOPNOTSUPP;
+ #endif
+@@ -63,8 +63,8 @@ int sunxi_fel_jump(void)
+ 	 * Vendor boot0_clear_env() calls sunxi_board_exit(),
+ 	 * sunxi_board_clock_reset(), mmu_disable() and mdelay(10) before
+ 	 * boot0_jmp(). This only cleans CPU state; caller must also quiesce
+-	 * clocks, devices and watchdog. Use first from SRAM SPL; proper
+-	 * should request FEL through the RTC flag and reset.
++	 * clocks and devices, and select the watchdog state. U-Boot proper
++	 * should request FEL through the RTC flag and reset into SRAM SPL.
+ 	 */
+ 	ret = cleanup_before_linux();
+ 	if (ret)
+@@ -81,24 +81,32 @@ int sunxi_fel_jump(void)
+ #endif
+ }
+ 
+-int sunxi_fel_recover(void)
+-{
+ #if defined(CONFIG_MACH_SUN8I_V851S)
+-	u8 *const wdt = (u8 *)0x020500a0;
+-	u32 val;
++#define V851S_WDT_CTRL		((void __iomem *)0x020500b0)
++#define V851S_WDT_CFG		((void __iomem *)0x020500b4)
++#define V851S_WDT_MODE		((void __iomem *)0x020500b8)
++#define V851S_WDT_KEY		0x16aa0000
+ 
+-	/* The RTC write is idempotent when SPL has already armed recovery. */
+-	sunxi_fel_set();
++/* sun20i watchdog layout. interval is the hardware encoding. */
++static void v851s_fel_wdt_start(u32 interval)
++{
++	u32 val;
+ 
+-	/* V851S sun20i WDT: request its shortest reset, independent of DM. */
+-	val = readl(wdt + 0x14);
+-	val = (val & ~0x3) | 0x16aa0001;
+-	writel(val, wdt + 0x14);
+-	val = readl(wdt + 0x18);
+-	val = (val & ~(0xf << 4)) | 0x16aa0001;
+-	writel(val, wdt + 0x18);
+-	writel((0x0a57 << 1) | 1, wdt + 0x10);
++	val = (readl(V851S_WDT_CFG) & ~0x3) | V851S_WDT_KEY | 1;
++	writel(val, V851S_WDT_CFG);
++	val = (readl(V851S_WDT_MODE) & ~(0xf << 4)) |
++	      V851S_WDT_KEY | (interval << 4) | BIT(0);
++	writel(val, V851S_WDT_MODE);
++	writel((0x0a57 << 1) | 1, V851S_WDT_CTRL);
+ 	dsb();
++}
++#endif
++
++int sunxi_fel_recover(void)
++{
++#if defined(CONFIG_MACH_SUN8I_V851S)
++	sunxi_fel_set();
++	v851s_fel_wdt_start(0);
+ 	for (;;)
+ 		asm volatile("wfi");
+ #else
+@@ -106,10 +114,49 @@ int sunxi_fel_recover(void)
+ #endif
+ }
+ 
++#if defined(CONFIG_XPL_BUILD) && defined(CONFIG_SUNXI_FEL_BOOT_WINDOW)
++#define V851S_FEL_WINDOW_REG	((void __iomem *)0x0709010c)
++#define V851S_FEL_WINDOW_MAGIC	0x43504635
++
++static void v851s_fel_wdt_stop(void)
++{
++	writel(V851S_WDT_KEY, V851S_WDT_MODE);
++	dsb();
++}
++#endif
++
+ void sunxi_fel_jump_if_requested(void)
+ {
+ 	int fel_requested = sunxi_fel_probe();
+ 
++#if defined(CONFIG_XPL_BUILD) && defined(CONFIG_SUNXI_FEL_BOOT_WINDOW)
++	bool timed = false;
++
++	if (fel_requested == 1) {
++		int ret = sunxi_fel_clear();
++
++		/* Clear both flags even if the GP2 write failed. */
++		if (sunxi_fel_write(V851S_FEL_WINDOW_REG, 0) || ret)
++			puts("FEL: RTC clear failed; entering untimed FEL\n");
++	} else if (readl(V851S_FEL_WINDOW_REG) == V851S_FEL_WINDOW_MAGIC) {
++		if (!sunxi_fel_write(V851S_FEL_WINDOW_REG, 0)) {
++			v851s_fel_wdt_stop();
++			return;
++		}
++		puts("FEL: GP3 clear failed; entering untimed FEL\n");
++	} else if (!sunxi_fel_write(V851S_FEL_WINDOW_REG, V851S_FEL_WINDOW_MAGIC)) {
++		timed = true;
++	} else {
++		puts("FEL: GP3 set failed; entering untimed FEL\n");
++	}
++
++	if (timed)
++		v851s_fel_wdt_start(CONFIG_SUNXI_FEL_BOOT_WINDOW_TIMEOUT);
++	else
++		v851s_fel_wdt_stop();
++	if (sunxi_fel_jump())
++		sunxi_fel_recover();
++#else
+ 	if (fel_requested == 1) {
+ 		if (sunxi_fel_clear())
+ 			puts("FEL: RTC clear failed; entering ROM anyway\n");
+@@ -118,6 +165,7 @@ void sunxi_fel_jump_if_requested(void)
+ 	}
+ 	if (fel_requested < 0 || sunxi_fel_set())
+ 		sunxi_fel_recover();
++#endif
+ }
+ 
+ #ifdef CONFIG_SUNXI_FEL_RECOVERY
+diff --git a/board/sunxi/board.c b/board/sunxi/board.c
+index cb0eec2..b0b233d 100644
+--- a/board/sunxi/board.c
++++ b/board/sunxi/board.c
+@@ -196,8 +196,8 @@ int board_init(void)
+ 	__maybe_unused int id_pfr1, ret;
+ 
+ #ifdef CONFIG_SUNXI_FEL_RECOVERY
+-	/* SPL already did this on NAND; cover standalone U-Boot proper too. */
+-	if (sunxi_fel_set())
++	/* The timed window uses GP2 only for explicit recovery requests. */
++	if (!IS_ENABLED(CONFIG_SUNXI_FEL_BOOT_WINDOW) && sunxi_fel_set())
+ 		sunxi_fel_recover();
+ #endif
+ 

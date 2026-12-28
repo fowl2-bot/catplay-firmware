@@ -1,0 +1,20 @@
+{
+  "actual_board_relocation_verified": false,
+  "actual_fel_entry_verified": false,
+  "actual_target_boot_verified": false,
+  "actual_target_bootargs_verified": false,
+  "actual_target_lmb_verified": false,
+  "board_mode_is_compile_time_selection_not_physical_fel_proof": true,
+  "bootargs_compiled": "rdinit=/init",
+  "bootcmd_compiled": "setenv bootm_low 40000000; setenv bootm_size 02000000; setenv bootm_mapsize 02000000; setenv initrd_high ffffffff; setenv fdt_high 41000000; bootm 41000000#conf-1",
+  "hardware_trial_authorized": false,
+  "initial_binary_end_exclusive": "0x42021fb8",
+  "linked_entry": "0x42000000",
+  "proper_binary_bytes": 139192,
+  "proper_binary_sha256": "22e8fb9177d9b124dfbcb33b519742dbb9ea0c2f4eba84e8f5dff1cece3afa87",
+  "proper_elf_sha256": "4998dd73e1f19642e152cdb825990f9d6f1579010780ade0eb583eb0457d3474",
+  "resolved_config_sha256": "0777e74da124714799aab41fc18b917e14489beb12859aecd3edfd3a983d6f27",
+  "rtc_recovery_and_storage_drivers_disabled_in_resolved_config": true,
+  "status": "COMPILED_PROPER_ONLY_CANDIDATE_NOT_RUNTIME_VERIFIED",
+  "strict_64m_metadata_gate_compiled": true
+}

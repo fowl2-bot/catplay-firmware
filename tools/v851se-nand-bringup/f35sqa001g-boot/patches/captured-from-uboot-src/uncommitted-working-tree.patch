@@ -1,0 +1,13 @@
+diff --git a/configs/f35sqa001g_yunlian_defconfig b/configs/f35sqa001g_yunlian_defconfig
+index 76c9f88c..829617ed 100644
+--- a/configs/f35sqa001g_yunlian_defconfig
++++ b/configs/f35sqa001g_yunlian_defconfig
+@@ -90,7 +90,7 @@ CONFIG_USE_BOOTARGS=y
+ CONFIG_USE_BOOTCOMMAND=y
+ # Properly select and stop WDT (leaving it stopped across fit_a/fit_b reads and bootm),
+ # verify FIT signatures, and fall back to GP2 FEL recovery if both slots fail.
+-CONFIG_BOOTCOMMAND="wdt dev watchdog@20500a0; wdt stop; mw.l 0x020500b8 0x16aa0000; setenv bootargs rdinit=/init; setenv bootm_low 40000000; setenv bootm_size 02000000; setenv bootm_mapsize 02000000; setenv initrd_high 41000000; setenv fdt_high 41000000; setenv verify yes; if mtd read fit_a 41000000 0 900000; then bootm 41000000#conf-1; elif mtd read fit_b 41000000 0 900000; then bootm 41000000#conf-1; else mw.l 0x07090108 0x5aa5a55a; reset; fi; mw.l 0x07090108 0x5aa5a55a; reset"
++CONFIG_BOOTCOMMAND="wdt dev watchdog@20500a0; wdt stop; mw.l 0x020500b8 0x16aa0000; setenv bootargs rdinit=/init console=ttyGS0,115200; setenv bootm_low 40000000; setenv bootm_size 02000000; setenv bootm_mapsize 02000000; setenv initrd_high 41000000; setenv fdt_high 41000000; setenv verify yes; if mtd read fit_a 41000000 0 900000; then bootm 41000000#conf-1; elif mtd read fit_b 41000000 0 900000; then bootm 41000000#conf-1; else mw.l 0x07090108 0x5aa5a55a; reset; fi; mw.l 0x07090108 0x5aa5a55a; reset"
+ CONFIG_HUSH_PARSER=y
+ # CONFIG_CONSOLE_MUX is not set
+ CONFIG_LAST_STAGE_INIT=y

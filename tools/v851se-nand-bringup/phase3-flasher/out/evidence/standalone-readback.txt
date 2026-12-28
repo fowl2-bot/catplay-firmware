@@ -1,0 +1,18 @@
+BOOTLOADER
+5c4fe04a41c22ffc5c4b2859fc99462f77a8c75ecdee25dccb94d440d8fae3de  /dev/mtd0ro
+be77331af42e2559e9bf8981280c43bb7cc5bd0f3ee66ae8b47a06c1a784a23b  -
+KERNEL
+ed168d1f6e256848aee17b28fa49058eb9b9ccc2ce4ea6bb617b851bafbe64b5  -
+FACTORY
+f5fb04aa5b882706b9309e885f19477261336ef76a150c3b4d3489dfac3953ec  /dev/mtd2ro
+PARTITION_FLAGS
+0x0
+0x0
+0x0
+USB_NCM
+2: usb0: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500 qdisc pfifo_fast state UP qlen 1000
+    link/ether 02:56:85:1e:00:02 brd ff:ff:ff:ff:ff:ff
+    inet 10.42.0.2/24 scope global usb0
+       valid_lft forever preferred_lft forever
+    inet6 fe80::56:85ff:fe1e:2/64 scope link 
+       valid_lft forever preferred_lft forever

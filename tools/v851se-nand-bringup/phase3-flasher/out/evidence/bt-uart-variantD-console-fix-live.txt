@@ -1,0 +1,44 @@
+# BT UART fix live test — variant D (console moved off UART2 + matched 115200), 2026-11-26
+
+WINNING CONFIGURATION. Bluetooth HCI transport is UP on the AIC8800D80.
+
+## Components tested (RAM-only, NAND untouched, zero_nand=1)
+1. U-Boot (RAM flow): rebuilt from the pinned issue176 "proper-ram-only" tree with
+   CONFIG_BOOTARGS="rdinit=/init console=ttyGS0,115200"
+   -> u-boot.bin SHA-256 fc34d08699a2d6edf20ede57aed50555c4187427ec96b714a0927386cb84dade
+      (was c96ff38f2542a35c3a9a16244ddd79abd25c19501e7c841f5005bdce8e4907ec)
+   Entry 0x42000000 verified; bootcmd unchanged ("bootm 41000000#conf-1").
+2. FIT: catplay-diag-l3b-bt1152.fit
+   SHA-256 e01dab5ae97a344ad09a635b59c53bafa400c71ff033433f5500002c7f9fa5e9
+   (baseline cf7f4958... + c2a,uart_baud = <0x1c200> on mmc@4021000; host
+   max-speed stays 115200).
+3. Wi-Fi/BT stage: catplay-diag-wifi-761f7d01.tar.gz (unchanged, pinned).
+
+## Root cause (now fully proven)
+- The vendor 7.2.13-c2a kernel auto-attaches the printk console to the first
+  registered 8250 port when the cmdline carries no console= argument. That
+  port is serial@2500800 = the aic,aic-bt HCI UART ("legacy console [ttyS0]
+  enabled").
+- U-Boot's compiled-in default env (CONFIG_BOOTARGS / `setenv bootargs
+  rdinit=/init` in bootcmd) forced bootargs to "rdinit=/init", so DTB-level
+  bootargs edits never reached the kernel (variant C taught us this).
+- Console printk bytes on the HCI wire + baud mismatch = corrupted/absent HCI
+  traffic (NAND: silence -110; matched bauds without console fix: -84 + -110).
+
+## Live proof (variant D, RAM system)
+    /proc/cmdline  = rdinit=/init console=ttyGS0,115200
+    /proc/consoles = ttyGS0 -W- (EC p ) 251:0        <- ttyS0 GONE
+    aicbt_patch_table_load bt uart_baud[3]:115200   <- chip patched down (DT prop)
+    hci_uart_aic serial0-0: AIC UART flow control: on
+    hci_uart_aic serial0-0: AIC UART speed: 115200
+    (NO "Frame reassembly failed", NO "Opcode 0x0c03 failed", NO "hardware error")
+    /sys/class/bluetooth/hci0 present (reset/uevent/power/device)
+    wlan0 AP-ENABLED, CATPLAY_WIFI_STARTED
+
+## Permanent NAND fix (pending, same two changes)
+1. fit_a DTB (board-nand-mtd): add c2a,uart_baud = <0x1c200> to mmc@4021000.
+2. uboot partition (f35sqa001g-boot patch 0039): change bootcmd's
+   `setenv bootargs rdinit=/init` -> `setenv bootargs rdinit=/init
+   console=ttyGS0,115200`, rebuild uboot-proper-fit.itb, reflash + readback.
+Then a cold NAND boot should show a clean hci0 like this RAM test, enabling
+the iPhone CarPlay pairing test (full catplay runtime lives in NAND persist).

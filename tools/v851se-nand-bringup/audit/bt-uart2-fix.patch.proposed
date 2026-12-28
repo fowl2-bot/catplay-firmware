@@ -1,0 +1,99 @@
+From: CatPlay Phase-1/2 audit <audit@catplay-nand-bringup>
+Subject: [PROPOSED, POST-BRINGUP ONLY] dts: v851se: align AIC8800D80 BT UART2 speed on both sides
+
+DO NOT APPLY DURING NAND BRING-UP.  This is the reviewed, minimal fix for the
+bonus Bluetooth finding in WIFI-BT-FIX-EVIDENCE.md section 2.2.  It is meant
+for the post-NAND-bring-up tree, once full Bluetooth HCI is actually wanted.
+
+Root cause (verified against source during this audit):
+
+1. The DT binds `compatible = "aic,aic-bt"` as a serdev child of
+   `serial@2500800` (UART2, status okay, uart-has-rtscts) with
+   `max-speed = <0x1c200>` = 115,200 baud
+   (board-ram-only-l3b.dts lines 320-342).
+
+2. `drivers/bluetooth/hci_aic.c` (0014-bluetooth-add-basic-HCI-driver-for-
+   AIC8800.patch, lines 198-231 of the patch) defaults its UART speed to
+   1,500,000 and then overrides it with the DT `max-speed`, registering the
+   HCI device at 115,200 baud.
+
+3. `aic8800_bsp/aic_bsp_driver.c` patches the AIC8800D80 *chip* BT UART with
+   `aicbt_info[].uart_baud` (aic_bsp_driver.c:1757) which defaults to
+   `AICBT_UART_BAUD_1_5M` = 1,500,000 (aic_bsp_driver.h:522) unless the
+   `c2a,uart_baud` property is present on the SDIO host node
+   (aic_bsp_driver.c:1737-1742).  The pinned DT's `mmc@4021000` has no such
+   property.
+
+   Result: host HCI UART at 115,200 vs chip BT UART at 1,500,000, so the HCI
+   Reset (opcode 0x0c03) sent by hci_uart gets no reply and fails with -110
+   (ETIMEDOUT), matching the live dmesg
+   `[35.764538] Bluetooth: hci0: Opcode 0x0c03 failed: -110`.
+
+Fix: run both sides at the AIC vendor default 1,500,000 (0x16e360):
+
+  - `serial@2500800/bluetooth`: max-speed 115200 -> 1500000.
+  - `mmc@4021000`: add the explicit `c2a,uart_baud = <0x16e360>;` so the
+    chip-side patch table no longer depends on the driver's compiled default.
+
+Notes verified during the audit:
+
+  * Flow control is already consistent on both sides: the parent UART and the
+    bluetooth node both carry `uart-has-rtscts`, hci_aic.c enables serdev flow
+    control from it, and the chip default is AICBT_UART_FLOWCTRL_ENABLE.
+  * The pinned DT attaches NO kernel console to UART2: `/chosen` contains only
+    `bootargs = "rdinit=/init"` (no `stdout-path`, no `console=`).  The live
+    dmesg line `[0.109779] 2500800.serial: ttyS0` is serial-core port
+    registration, not console attachment.  Keep any future `console=ttyS0`
+    OFF UART2 (the Stage-N1 diagnostics path is USB ACM /dev/ttyGS0); putting
+    a console on the same port as `aic,aic-bt` would corrupt the HCI stream.
+  * The -110 alone is fully explained by the baud mismatch; the console note
+    above is defensive, not part of this fix.
+  * Load order still matters (0014 patch header): hci_uart must come after
+    aic8800_bsp/aic8800_fdrv have patched the chip.  Keep the Stage-N1
+    sequence `aic8800_bsp, aic8800_fdrv, crc_ccitt, btrtl, hci_uart,
+    aic8800_btlpm`.
+  * `c2a,uart_baud` lives on the SDIO *host* node because SDIO functions
+    have no OF child on this platform (aic_bsp_driver.c:1707-1710).
+
+Application (post-bring-up tree only):
+
+    patch -p1 < bt-uart2-fix.patch.proposed     # or: git apply
+    dtc -I dts -O dtb -o board.dtb board-ram-only-l3b.dts
+
+Validation performed in this audit (see PHASE1-2-AUDIT-REPORT.md):
+clean `git apply --check`; dtc 1.7.2 compiles the patched DTS with no new
+diagnostics relative to the base; decompiled DTB diff shows exactly the two
+intended property changes.
+
+Upstream-Status: Pending (CatPlay experimental tree)
+---
+--- a/board-ram-only-l3b.dts
++++ b/board-ram-only-l3b.dts
+@@ -336,7 +336,13 @@
+ 
+ 			bluetooth {
+ 				compatible = "aic,aic-bt";
+-				max-speed = <0x1c200>;
++				/*
++				 * AIC8800D80 BT firmware is patched by aic8800_bsp with
++				 * AICBT_UART_BAUD_DEFAULT (1500000) unless the SDIO host node
++				 * provides c2a,uart_baud. 115200 here made hci_uart HCI reset
++				 * (opcode 0x0c03) time out with -110. 0x16e360 == 1500000.
++				 */
++				max-speed = <0x16e360>;
+ 				uart-has-rtscts;
+ 			};
+ 		};
+@@ -599,6 +605,12 @@
+ 			no-sd;
+ 			vmmc-supply = <0x0d>;
+ 			mmc-pwrseq = <0x0e>;
++			/*
++			 * Explicit chip-side BT UART baud for aic8800_bsp's
++			 * aicbt_patch_table_load(). Matches the bluetooth max-speed
++			 * above instead of relying on the AICBT_UART_BAUD_1_5M default.
++			 */
++			c2a,uart_baud = <0x16e360>;
+ 			phandle = <0x37>;
+ 		};
+ 

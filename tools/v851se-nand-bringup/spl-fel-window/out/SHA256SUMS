@@ -1,0 +1,4 @@
+5e864f503f89bffa3f7ffd9f9c2bb36ca288bdf70abf893ded84f38ffe662d8f  sunxi-spl-nand-5sfel.bin
+d2abfae297de05ded0ce39ce0e26d02e832b07ba2a85260599d5832e772e69e1  sunxi-spl-nand-5sfel.elf
+bec7abd722c6bef701857ad56f93839670ff506288b6d1cb39f3fb5c48ef697a  sunxi-spl-wdt-fel-probe.bin
+8d903b906c665dd23628ad7980005bafd722b94bece02c6ea9242578aae2822d  sunxi-spl-wdt-fel-probe-entry-0x20.bin

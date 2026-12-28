@@ -1,0 +1,45 @@
+{
+  "phase": "phase2b",
+  "conclusive": true,
+  "missing_tags": [],
+  "abort_reason": null,
+  "xfel_version_ok": true,
+  "brom_dump_ok": false,
+  "brom_dump_skipped": true,
+  "spinand_probe": {
+    "status": "0",
+    "rdid_no_dummy": "ffcd7171",
+    "rdid_dummy0": "cd7171cd",
+    "feat_a0": "0x00",
+    "feat_b0": "0x10",
+    "feat_c0": "0x00",
+    "feat_d0": "0x00"
+  },
+  "spinand_probe_ok": true,
+  "probe_default": {
+    "rc": "0",
+    "exec_rc": "0",
+    "transitions": "1",
+    "transition_times": "6.24"
+  },
+  "probe_entry_0x20": {
+    "rc": "0",
+    "exec_rc": "0",
+    "transitions": "2",
+    "transition_times": "1.73,6.76"
+  },
+  "wdt_reset_observed_default": true,
+  "wdt_reset_observed_entry_0x20": true,
+  "wdt_in_fel_proven": true,
+  "gp3_retained": true,
+  "gp3_retained_default": true,
+  "gp3_retained_entry_0x20": true,
+  "fel_disarm_proven": true,
+  "disarm_trial": {
+    "rc": "0",
+    "exec_rc": "0",
+    "mode": "0x00000000",
+    "usb_identity_match": "1"
+  },
+  "recommended_spl": "5sfel"
+}

@@ -1,0 +1,15 @@
+{
+  "start_page": 0,
+  "page_count": 65536,
+  "byte_count": 138412032,
+  "sha256": "add074a867be3a3e5ae19bcc6103fa287538673fedbf88505c4e2b97c69e2344",
+  "pass_hashes": [
+    "add074a867be3a3e5ae19bcc6103fa287538673fedbf88505c4e2b97c69e2344",
+    "add074a867be3a3e5ae19bcc6103fa287538673fedbf88505c4e2b97c69e2344"
+  ],
+  "status_pass_hashes": [
+    "de2f256064a0af797747c2b97505dc0b9f3df0de4f489eac731c23ae9ca9cc31",
+    "de2f256064a0af797747c2b97505dc0b9f3df0de4f489eac731c23ae9ca9cc31"
+  ],
+  "manifest": "manifest.jsonl"
+}

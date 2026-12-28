@@ -1,0 +1,3 @@
+{"status":"ok","mode":"write-mtd","dev":"/dev/mtd0","mtd":0,"name":"boot0","size":1048576,"input":"/tmp/boot0-5sfel-full-page.bin","input_size":1048576,"write_mode":"fixed","dry_run":false,"chunk_blocks":8,"blocks_written":8,"bad_skipped":0,"bytes_written":1048576,"verify":"ok"}
+5c4fe04a41c22ffc5c4b2859fc99462f77a8c75ecdee25dccb94d440d8fae3de  /dev/mtd0ro
+f5fb04aa5b882706b9309e885f19477261336ef76a150c3b4d3489dfac3953ec  /dev/mtd2ro

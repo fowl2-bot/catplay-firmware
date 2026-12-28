@@ -1,0 +1,30 @@
+--- a/board-ram-only-l3b.dts	2026-11-26 14:04:15.508292910 +1100
++++ b/board-ram-only-l3b.dts	2026-11-26 14:04:15.532043475 +1100
+@@ -336,7 +336,13 @@
+ 
+ 			bluetooth {
+ 				compatible = "aic,aic-bt";
+-				max-speed = <0x1c200>;
++				/*
++				 * AIC8800D80 BT firmware is patched by aic8800_bsp with
++				 * AICBT_UART_BAUD_DEFAULT (1500000) unless the SDIO host node
++				 * provides c2a,uart_baud. 115200 here made hci_uart HCI reset
++				 * (opcode 0x0c03) time out with -110. 0x16e360 == 1500000.
++				 */
++				max-speed = <0x16e360>;
+ 				uart-has-rtscts;
+ 			};
+ 		};
+@@ -599,6 +605,12 @@
+ 			no-sd;
+ 			vmmc-supply = <0x0d>;
+ 			mmc-pwrseq = <0x0e>;
++			/*
++			 * Explicit chip-side BT UART baud for aic8800_bsp's
++			 * aicbt_patch_table_load(). Matches the bluetooth max-speed
++			 * above instead of relying on the AICBT_UART_BAUD_1_5M default.
++			 */
++			c2a,uart_baud = <0x16e360>;
+ 			phandle = <0x37>;
+ 		};
+ 

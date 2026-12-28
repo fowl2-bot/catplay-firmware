@@ -21,6 +21,7 @@
 #![forbid(unsafe_code)]
 
 pub mod boot_mem;
+pub mod write_set;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;

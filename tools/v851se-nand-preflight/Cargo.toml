@@ -18,6 +18,10 @@ path = "src/main.rs"
 name = "v851se-boot-mem-check"
 path = "src/bin/boot_mem_check.rs"
 
+[[bin]]
+name = "v851se-write-set"
+path = "src/bin/write_set.rs"
+
 [lints.rust]
 unsafe_code = "forbid"
 missing_docs = "warn"

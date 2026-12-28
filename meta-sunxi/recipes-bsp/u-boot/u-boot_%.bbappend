@@ -1,5 +1,8 @@
 FILESEXTRAPATHS:prepend := "${THISDIR}/files/v851s3:${THISDIR}/files:"
 
+# mkimage creates the SPL-loadable U-Boot proper firmware FIT for Yunlian.
+DEPENDS:append:v851s = " u-boot-tools-native"
+
 # Both sunxi ports use one upstream revision and the same source patchset.
 C2A_UBOOT_GIT_URI = "git://github.com/u-boot/u-boot.git;protocol=https;branch=main"
 C2A_UBOOT_SRCREV = "3cb2cbbc75aa7fe2391f662607d6b2f46c1292a7"
@@ -79,6 +82,7 @@ C2A_UBOOT_V851_FILES = " \
     file://spl/0062-v851s-conditional-mmc-new-mode.patch \
     file://v851s_defconfig \
     file://v851s3/v851se_yunlian_defconfig \
+    file://its/uboot-proper-f35sqa001g.its \
     file://v851s_defconfig_fel \
     file://v851s_defconfig_staging \
     file://v851s_defconfig_staging_proper \
@@ -191,6 +195,25 @@ do_compile:v851s() {
     fi
     oe_runmake -C "${S}" O="${B}/v851-main" CROSS_COMPILE="${TARGET_PREFIX}" \
         KCFLAGS=-Oz NPROC=8 LTO_FINAL_LDFLAGS="-fuse-linker-plugin -flto=2 -no-pie" -j"$jobs" u-boot.bin
+    if [ "${MACHINE}" = "v851se-yunlian" ]; then
+        # Yunlian's SPL is FIT-only with mandatory non-ignored hashes, so
+        # deploy the U-Boot proper firmware FIT it actually accepts. The ITS
+        # payload is the exact freshly linked v851-main/u-boot.bin.
+        rm -rf "${B}/v851-proper-fit"
+        install -d "${B}/v851-proper-fit"
+        install -m0644 "${B}/v851-main/u-boot.bin" \
+            "${B}/v851-proper-fit/u-boot-f35sqa001g.bin"
+        install -m0644 "${UNPACKDIR}/its/uboot-proper-f35sqa001g.its" \
+            "${B}/v851-proper-fit/uboot-proper-f35sqa001g.its"
+        (cd "${B}/v851-proper-fit" && \
+            mkimage -f uboot-proper-f35sqa001g.its \
+                "${B}/${MACHINE}-u-boot-proper-fit.itb")
+        head_magic="$(od -An -tx1 -N4 "${B}/${MACHINE}-u-boot-proper-fit.itb" | tr -d ' \n')"
+        [ "${head_magic}" = "d00dfeed" ] || {
+            echo "invalid U-Boot proper FIT magic: ${head_magic}" >&2
+            exit 1
+        }
+    fi
     oe_runmake -C "${S}" O="${B}/v851-main" CROSS_COMPILE="${TARGET_PREFIX}" \
         KCFLAGS=-O3 NPROC=8 LTO_FINAL_LDFLAGS="-fuse-linker-plugin -flto=2 -no-pie" -j"$jobs" spl/sunxi-spl.bin
     install -Dm0644 "${B}/v851-main/spl/sunxi-spl.bin" "${B}/${MACHINE}-u-boot-spl.egon.bin"
@@ -266,6 +289,12 @@ do_deploy:v851s() {
     install -Dm0644 "${B}/${MACHINE}-u-boot-fel.egon.bin" "${DEPLOYDIR}/${MACHINE}-u-boot-fel.egon.bin"
     install -Dm0644 "${B}/${MACHINE}-u-boot-staging.egon.bin" "${DEPLOYDIR}/${MACHINE}-u-boot-staging.egon.bin"
     install -Dm0644 "${B}/v851-main/u-boot.bin" "${DEPLOYDIR}/${MACHINE}-u-boot-proper.bin"
+    if [ "${MACHINE}" = "v851se-yunlian" ]; then
+        install -Dm0644 "${B}/${MACHINE}-u-boot-proper-fit.itb" \
+            "${DEPLOYDIR}/${MACHINE}-u-boot-proper-fit.itb"
+        install -Dm0644 "${B}/v851-main/.config" \
+            "${DEPLOYDIR}/${MACHINE}-u-boot-main.config"
+    fi
     install -Dm0644 "${B}/${MACHINE}-u-boot-staging-proper.bin" \
         "${DEPLOYDIR}/${MACHINE}-u-boot-staging-proper.bin"
 }
@@ -279,6 +308,10 @@ do_install:v851s() {
     done
     install -m0644 "${B}/v851-main/u-boot.bin" \
         "${D}${libdir}/u-boot-v851s3/${MACHINE}-u-boot-proper.bin"
+    if [ "${MACHINE}" = "v851se-yunlian" ]; then
+        install -m0644 "${B}/${MACHINE}-u-boot-proper-fit.itb" \
+            "${D}${libdir}/u-boot-v851s3/${MACHINE}-u-boot-proper-fit.itb"
+    fi
     install -m0644 "${B}/${MACHINE}-u-boot-staging-proper.bin" \
         "${D}${libdir}/u-boot-v851s3/${MACHINE}-u-boot-staging-proper.bin"
 }

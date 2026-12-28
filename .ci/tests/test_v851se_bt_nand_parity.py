@@ -104,7 +104,7 @@ def _error_codes(result: dict) -> set[str]:
 class NandParityFixtureTests(unittest.TestCase):
     """Exercise the parity checker with explicit NAND evidence fixtures."""
 
-    def test_real_packaged_sources_report_baud_and_console_mismatches(self):
+    def test_real_packaged_sources_match_nand_baud_and_keep_safe_console_nonclaim(self):
         with tempfile.TemporaryDirectory() as tmp:
             dts_path, boot_path, init_path = _write_nand_fixture(Path(tmp))
             nand = PARITY.load_nand_sources(
@@ -114,8 +114,8 @@ class NandParityFixtureTests(unittest.TestCase):
             )
             result = PARITY.evaluate(nand, checker_module=CHECKER)
 
-        self.assertFalse(result["ok"])
-        self.assertEqual(result["status"], PARITY.STATUS_MISMATCH)
+        self.assertTrue(result["ok"], result["findings"])
+        self.assertEqual(result["status"], PARITY.STATUS_MATCH)
         self.assertFalse(result["runtime_proved"])
         self.assertIn("does not prove", result["runtime_non_claim"].lower())
 
@@ -125,8 +125,8 @@ class NandParityFixtureTests(unittest.TestCase):
         self.assertEqual(parity["host_baud"]["nand"], 115200)
         self.assertTrue(parity["host_dt_max_speed"]["match"])
         self.assertTrue(parity["host_flow_control"]["match"])
-        self.assertFalse(parity["controller_explicit_baud"]["match"])
-        self.assertIsNone(parity["controller_explicit_baud"]["packaged"])
+        self.assertTrue(parity["controller_explicit_baud"]["match"])
+        self.assertEqual(parity["controller_explicit_baud"]["packaged"], 115200)
         self.assertEqual(parity["controller_explicit_baud"]["nand"], 115200)
         self.assertFalse(parity["console_args"]["match"])
         self.assertEqual(parity["console_args"]["packaged"], ["ttyS0,115200"])
@@ -134,18 +134,13 @@ class NandParityFixtureTests(unittest.TestCase):
 
         codes = _finding_codes(result)
         self.assertNotIn("HOST_BAUD_NAND_PARITY_MISMATCH", codes)
-        self.assertIn("CONTROLLER_BAUD_NAND_PARITY_MISMATCH", codes)
-        self.assertIn("CONSOLE_NAND_PARITY_MISMATCH", codes)
+        self.assertNotIn("CONTROLLER_BAUD_NAND_PARITY_MISMATCH", codes)
+        self.assertNotIn("CONSOLE_NAND_PARITY_MISMATCH", codes)
+        self.assertIn("CONSOLE_NAND_PARITY_SAFE_NON_BT", codes)
         self.assertIn("CONTROLLER_FLOWCTRL_UNPROVED_BY_NAND_EVIDENCE", codes)
         self.assertIn("CONSOLE_USB_GADGET_TARGET_RUNTIME_UNPROVED", codes)
         self.assertIn("ON_TARGET_PACKAGED_BOOT_PROOF_REQUIRED", codes)
-        self.assertEqual(
-            _error_codes(result),
-            {
-                "CONTROLLER_BAUD_NAND_PARITY_MISMATCH",
-                "CONSOLE_NAND_PARITY_MISMATCH",
-            },
-        )
+        self.assertEqual(_error_codes(result), set())
 
         # The clean-evidence "(NO ...)" line must not be mistaken for a failure.
         self.assertTrue(result["nand_reference"]["boot_evidence"]["clean_hci_no_failure_lines"])
@@ -288,12 +283,12 @@ class CommittedNandReferenceTests(unittest.TestCase):
         self.assertTrue(nand.init and nand.init["mentions_acm_usb0_function"])
         self.assertIn("git:", nand.inputs["nand_dts"])
 
-        self.assertFalse(result["ok"])
+        self.assertTrue(result["ok"])
         self.assertTrue(result["parity"]["host_baud"]["match"])
-        self.assertFalse(result["parity"]["controller_explicit_baud"]["match"])
+        self.assertTrue(result["parity"]["controller_explicit_baud"]["match"])
         self.assertFalse(result["parity"]["console_args"]["match"])
-        self.assertIn("CONTROLLER_BAUD_NAND_PARITY_MISMATCH", _error_codes(result))
-        self.assertIn("CONSOLE_NAND_PARITY_MISMATCH", _error_codes(result))
+        self.assertEqual(_error_codes(result), set())
+        self.assertIn("CONSOLE_NAND_PARITY_SAFE_NON_BT", _finding_codes(result))
 
 
 if __name__ == "__main__":

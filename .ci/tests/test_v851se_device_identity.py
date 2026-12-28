@@ -59,6 +59,12 @@ fi''', 'dbus-uuidgen': "tr -d '-' < /proc/sys/kernel/random/uuid"}.items():
     def mount(self, fs, source, opts='rw'):
         self.mountinfo.write_text(f'42 12 0:9 / {self.p} {opts} - {fs} {source} {opts}\n')
 
+    def fresh_marker(self, content=b'Hello from Yocto!!!\n', mode=0o644):
+        marker = self.p/'hello.txt'
+        marker.write_bytes(content)
+        marker.chmod(mode)
+        return marker
+
     def run_identity(self, action, success=True):
         r = subprocess.run(['sh',str(self.script),action],capture_output=True,timeout=30)
         self.assertEqual(r.returncode==0,success,r.stderr.decode(errors='replace'))
@@ -161,6 +167,75 @@ fi''', 'dbus-uuidgen': "tr -d '-' < /proc/sys/kernel/random/uuid"}.items():
                 self.assertNotEqual(self.mid.read_bytes(),other.mid.read_bytes())
             finally:
                 other.doCleanups()
+
+    def test_first_boot_enrolls_only_exact_fresh_volume_and_is_idempotent(self):
+        # Missing marker refuses and never mutates persist.
+        self.run_identity('first-boot', False)
+        self.assertFalse(self.store.exists())
+        # Exact factory marker (plus optional fresh dirs) enrolls unique identity.
+        self.fresh_marker()
+        (self.p/'etc').mkdir(mode=0o755)
+        (self.p/'run').mkdir(mode=0o755)
+        (self.p/'var').mkdir(mode=0o755)
+        self.run_identity('first-boot')
+        self.run_identity('check-ssh')
+        self.run_identity('check-dbus')
+        before = self.key.read_bytes(), self.mid.read_bytes()
+        # Subsequent boots report already enrolled and never rewrite identity.
+        self.run_identity('first-boot')
+        self.run_identity('first-boot')
+        self.assertEqual(before, (self.key.read_bytes(), self.mid.read_bytes()))
+        # Identity stays valid even if the factory marker disappears later.
+        self.fresh_marker().unlink()
+        self.run_identity('first-boot')
+        self.assertEqual(before, (self.key.read_bytes(), self.mid.read_bytes()))
+
+    def test_first_boot_refuses_nonfresh_or_partial_or_unsafe_state(self):
+        for bad_content, bad_mode in [
+            (b'Not the factory marker\n', 0o644),
+            (b'Hello from Yocto!!!', 0o644),
+            (b'Hello from Yocto!!!\n', 0o600),
+        ]:
+            marker = self.fresh_marker(bad_content, bad_mode)
+            self.run_identity('first-boot', False)
+            self.assertFalse(self.store.exists())
+            marker.unlink()
+        # Boot-created state alongside the marker is not factory-fresh.
+        for extra in ('c2a_bluetooth', 'c2a_config', 'homekit_rx_db.bin', 'other.dat'):
+            marker = self.fresh_marker()
+            path = self.p/extra
+            if extra in ('c2a_bluetooth', 'c2a_config'):
+                path.mkdir(mode=0o700)
+            else:
+                path.write_text('state')
+            self.run_identity('first-boot', False)
+            self.assertFalse(self.store.exists())
+            path.rmdir() if path.is_dir() else path.unlink()
+            marker.unlink()
+        # Existing partial store blocks first-boot, never overwritten.
+        self.fresh_marker()
+        self.store.mkdir(mode=0o755)
+        (self.store/'marker').write_text('partial')
+        self.run_identity('first-boot', False)
+        self.assertEqual((self.store/'marker').read_text(), 'partial')
+        self.assertFalse(self.key.exists())
+        (self.store/'marker').unlink(); self.store.rmdir()
+        # Recovery/tmpfs/unverified mounts never enroll.
+        for fs, dev, opts in [
+            ('tmpfs', 'tmpfs', 'rw'),
+            ('ubifs', '/dev/ubi2_0', 'ro'),
+            ('ubifs', '/dev/ubi3_0', 'rw'),
+        ]:
+            self.mount(fs, dev, opts)
+            self.run_identity('first-boot', False)
+            self.assertFalse(self.store.exists())
+        self.mount('ubifs', '/dev/ubi2_0')
+        (self.root/'proc/cmdline').write_text('quiet c2a_boot=recovery')
+        self.run_identity('first-boot', False)
+        self.assertFalse(self.store.exists())
+        (self.root/'proc/cmdline').write_text('quiet c2a_no_ovl')
+        self.run_identity('first-boot', False)
+        self.assertFalse(self.store.exists())
 
     def test_recipe_and_all_init_start_paths(self):
         drop=(BASE/'dropbear/v851se-init').read_text()

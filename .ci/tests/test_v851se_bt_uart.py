@@ -121,7 +121,7 @@ def _make_matched_synthetic_inputs(
 class RealPackagedYunlianTests(unittest.TestCase):
     """Exercise the real packaged Yunlian files in the repository."""
 
-    def test_real_packaged_yunlian_cannot_establish_consistent_uart_settings(self):
+    def test_real_packaged_yunlian_has_consistent_uart_but_provenance_unresolved(self):
         result = MOD.evaluate(MOD.load_repo_inputs())
         codes = _finding_codes(result)
 
@@ -137,13 +137,15 @@ class RealPackagedYunlianTests(unittest.TestCase):
         self.assertEqual(result["host"]["baud_source"], "explicit_dt:max-speed")
         self.assertTrue(result["host"]["flow_control"])
 
-        # Controller omits c2a,uart_baud on &mmc1; pinned SRCREV is unresolved offline
+        # Controller explicitly matches host baud and flow control; only the
+        # offline pinned driver-source provenance remains unresolved.
         self.assertIn("&mmc1", result["controller"]["sdio_host_node"])
-        self.assertIsNone(result["controller"]["dt_c2a_uart_baud"])
-        self.assertIsNone(result["controller"]["dt_c2a_uart_flowctrl"])
-        self.assertFalse(result["comparison"]["flowctrl_match"])
-        self.assertIsNone(result["controller"]["effective_baud"])
-        self.assertEqual(result["controller"]["baud_source"], "unresolved_fallback")
+        self.assertEqual(result["controller"]["dt_c2a_uart_baud"], 115200)
+        self.assertEqual(result["controller"]["dt_c2a_uart_flowctrl"], 1)
+        self.assertTrue(result["comparison"]["baud_match"])
+        self.assertTrue(result["comparison"]["flowctrl_match"])
+        self.assertEqual(result["controller"]["effective_baud"], 115200)
+        self.assertEqual(result["controller"]["baud_source"], "explicit_dt:c2a,uart_baud")
         self.assertTrue(result["controller"]["ax1800_patch"]["reads_c2a_uart_baud"])
         self.assertEqual(result["driver_provenance"]["recipe_srcrev"], PINNED_SRCREV)
         self.assertEqual(result["driver_provenance"]["provenance"], MOD.PROVENANCE_UNRESOLVED)
@@ -161,16 +163,18 @@ class RealPackagedYunlianTests(unittest.TestCase):
         self.assertEqual(result["console"]["source_model_bt_tty_candidate"], "ttyS1")
         self.assertEqual(result["console"]["console_mode"], "explicit_non_bt")
 
-        # Expected source-level findings (the console collision is fixed)
-        self.assertIn("CONTROLLER_BAUD_MISSING_ON_SDIO_HOST", codes)
-        self.assertIn("CONTROLLER_BAUD_UNRESOLVED", codes)
-        self.assertIn("CONTROLLER_FLOWCTRL_MISSING_ON_SDIO_HOST", codes)
+        # Only offline driver provenance remains an error.
         self.assertIn("DRIVER_PROVENANCE_UNRESOLVED", codes)
+        self.assertNotIn("CONTROLLER_BAUD_MISSING_ON_SDIO_HOST", codes)
+        self.assertNotIn("CONTROLLER_BAUD_UNRESOLVED", codes)
+        self.assertNotIn("CONTROLLER_FLOWCTRL_MISSING_ON_SDIO_HOST", codes)
+        self.assertNotIn("BAUD_MISMATCH", codes)
+        self.assertNotIn("FLOWCTRL_MISMATCH", codes)
         self.assertNotIn("CONSOLE_DEFAULT_BT_UART_CONFLICT_RISK", codes)
 
-    def test_real_packaged_yunlian_with_audit_fallback_hint_detects_baud_mismatch(self):
-        # Supplying the audit-copy 1500000 fallback hint exposes the 115200 vs 1500000
-        # source mismatch while still keeping provenance flagged as unverified.
+    def test_real_packaged_yunlian_with_audit_fallback_hint_keeps_explicit_baud(self):
+        # The explicit c2a,uart_baud overrides the unverified 1500000 fallback
+        # hint; provenance is still flagged as unverified.
         ev = MOD.VendorDriverEvidence(
             provenance=MOD.PROVENANCE_AUDIT_HINT,
             fallback_baud=1500000,
@@ -182,11 +186,11 @@ class RealPackagedYunlianTests(unittest.TestCase):
         self.assertFalse(result["ok"])
         self.assertFalse(result["runtime_proved"])
         self.assertEqual(result["host"]["effective_baud"], 115200)
-        self.assertEqual(result["controller"]["effective_baud"], 1500000)
-        self.assertEqual(result["controller"]["baud_source"], "unverified_audit_fallback")
-        self.assertFalse(result["comparison"]["baud_match"])
-        self.assertIn("BAUD_MISMATCH", codes)
-        self.assertIn("CONTROLLER_BAUD_MISSING_ON_SDIO_HOST", codes)
+        self.assertEqual(result["controller"]["effective_baud"], 115200)
+        self.assertEqual(result["controller"]["baud_source"], "explicit_dt:c2a,uart_baud")
+        self.assertTrue(result["comparison"]["baud_match"])
+        self.assertNotIn("BAUD_MISMATCH", codes)
+        self.assertNotIn("CONTROLLER_BAUD_MISSING_ON_SDIO_HOST", codes)
         self.assertIn("DRIVER_PROVENANCE_UNVERIFIED_AUDIT_HINT", codes)
         self.assertNotIn("CONSOLE_DEFAULT_BT_UART_CONFLICT_RISK", codes)
 
@@ -745,8 +749,9 @@ class CliContractTests(unittest.TestCase):
         self.assertEqual(payload["status"], MOD.STATUS_FAIL)
         self.assertFalse(payload["runtime_proved"])
         codes = _finding_codes(payload)
-        self.assertIn("CONTROLLER_BAUD_MISSING_ON_SDIO_HOST", codes)
         self.assertIn("DRIVER_PROVENANCE_UNRESOLVED", codes)
+        self.assertNotIn("CONTROLLER_BAUD_MISSING_ON_SDIO_HOST", codes)
+        self.assertNotIn("CONTROLLER_FLOWCTRL_MISSING_ON_SDIO_HOST", codes)
         self.assertNotIn("CONSOLE_DEFAULT_BT_UART_CONFLICT_RISK", codes)
 
         proc_text = subprocess.run(

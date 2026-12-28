@@ -48,6 +48,7 @@ const CATPLAY_PIDFILE_PATH: &str = "/var/run/catplay.pid";
 const DROPBEAR_START_ATTEMPTS: usize = 2;
 const DROPBEAR_START_TIMEOUT: Duration = Duration::from_secs(12);
 const DROPBEAR_STOP_WAIT_STEPS: usize = 20;
+const FIRST_BOOT_IDENTITY_TIMEOUT: Duration = Duration::from_secs(30);
 const DROPBEAR_STOP_WAIT_MS: u64 = 25;
 const DROPBEAR_LISTEN_POLLS: usize = 20;
 const DROPBEAR_LISTEN_POLL_MS: u64 = 50;
@@ -105,6 +106,21 @@ impl BootUltra {
 
     fn path_exists(path: &str) -> bool {
         SystemUtil::path_exists(path).unwrap_or(false)
+    }
+
+    /// V851SE first boot on the exact fresh persist image provisions the
+    /// per-device identity once, after the verified flash mount and before
+    /// early radio/D-Bus starts. No-op on recovery/tmpfs/other boards; service
+    /// checks remain validator-only and never create identities.
+    fn ensure_first_boot_identity(
+        platform: &BootPlatform,
+        backing: PersistBacking,
+        run_shell: impl FnOnce(&str) -> Result<(), &'static str>,
+    ) -> Option<Result<(), &'static str>> {
+        if *platform != BootPlatform::V851SeYunlian || !backing.is_verified_flash() {
+            return None;
+        }
+        Some(run_shell("/usr/sbin/c2a-device-identity first-boot"))
     }
 
     fn udc_state_present(udc: &str) -> bool {
@@ -331,6 +347,18 @@ impl BootUltra {
                         dmesg!(
                             "[boot] /persist backing is {backing:?}, not verified flash; continuing diagnostically, remembered pairing will not persist"
                         );
+                    }
+                    if let Some(result) = Self::ensure_first_boot_identity(
+                        &boot.platform,
+                        backing,
+                        |cmd| SystemUtil::run_shell_timeout(cmd, FIRST_BOOT_IDENTITY_TIMEOUT),
+                    ) {
+                        match result {
+                            Ok(()) => dmesg!("[boot] Device identity first-boot ensure: OK"),
+                            Err(err) => {
+                                dmesg!("[boot] Device identity first-boot ensure failed: {err}")
+                            }
+                        }
                     }
                     let (loaded, state) = PersistConfig::load_with_status();
                     persist_config = loaded;
@@ -1755,5 +1783,64 @@ mod tests {
         assert!(BootUltra::ssh_enabled_from_value(Some("garbage")));
     }
 
+    #[test]
+    fn first_boot_identity_runs_only_for_yunlian_verified_flash() {
+        let mut calls = 0;
+        let result = BootUltra::ensure_first_boot_identity(
+            &BootPlatform::V851SeYunlian,
+            PersistBacking::Flash,
+            |cmd| {
+                calls += 1;
+                assert_eq!(cmd, "/usr/sbin/c2a-device-identity first-boot");
+                Ok(())
+            },
+        );
+        assert_eq!(result, Some(Ok(())));
+        assert_eq!(calls, 1);
 
+        let mut calls = 0;
+        assert_eq!(
+            BootUltra::ensure_first_boot_identity(
+                &BootPlatform::V851SeYunlian,
+                PersistBacking::TemporaryTmpfs,
+                |_| {
+                    calls += 1;
+                    Ok(())
+                },
+            ),
+            None
+        );
+        assert_eq!(
+            BootUltra::ensure_first_boot_identity(
+                &BootPlatform::V851SeYunlian,
+                PersistBacking::Unverified,
+                |_| {
+                    calls += 1;
+                    Ok(())
+                },
+            ),
+            None
+        );
+        assert_eq!(
+            BootUltra::ensure_first_boot_identity(
+                &BootPlatform::Imx,
+                PersistBacking::Flash,
+                |_| {
+                    calls += 1;
+                    Ok(())
+                },
+            ),
+            None
+        );
+        assert_eq!(calls, 0);
+
+        assert_eq!(
+            BootUltra::ensure_first_boot_identity(
+                &BootPlatform::V851SeYunlian,
+                PersistBacking::Flash,
+                |_| Err("init failed"),
+            ),
+            Some(Err("init failed"))
+        );
+    }
 }

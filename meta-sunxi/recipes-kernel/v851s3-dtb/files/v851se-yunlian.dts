@@ -265,5 +265,10 @@
     no-sd;
     vmmc-supply = <&reg_vcc_wifi>;
     mmc-pwrseq = <&wifi_pwrseq>;
+    /* AIC8800 combo chip BT UART: match the host serdev 115200 baud and
+     * enable flow control (vendor default is 1.5 Mbaud, which leaves the
+     * chip and host at different speeds and makes HCI Reset time out). */
+    c2a,uart_baud = <115200>;
+    c2a,uart_flowctrl = <1>;
     status = "okay";
 };

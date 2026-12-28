@@ -548,7 +548,8 @@ def compare_packaged_to_nand(
                 message=(
                     "NAND board DTS omits c2a,uart_flowctrl, so successful NAND "
                     "evidence does not prove controller-side flow-control parity; "
-                    "the packaged source checker still fails closed on its absence."
+                    "the packaged DTS now sets an explicit value, which the "
+                    "packaged source checker validates against host flow control."
                 ),
             )
         )
@@ -565,17 +566,41 @@ def compare_packaged_to_nand(
             )
         )
     if not console_args["match"]:
-        findings.append(
-            Finding(
-                code="CONSOLE_NAND_PARITY_MISMATCH",
-                severity="error",
-                category="console",
-                message=(
-                    f"Packaged console arguments {p_console.get('explicit_console_args')} "
-                    f"!= NAND /proc/cmdline console arguments {boot['console_args']}."
-                ),
-            )
+        # The packaged kernel console is UART0 (serial0, ttyS0), not the BT
+        # UART2; NAND needed ttyGS0 only because its diagnostic DTB lacked the
+        # non-BT UART0 console. Accept a source-checked explicit non-BT UART
+        # console as parity-safe while keeping literal differences visible.
+        packaged_console_non_bt = p_console.get("console_mode") in (
+            "explicit_non_bt",
+            "explicit_stdout_path_non_bt",
         )
+        if packaged_console_non_bt:
+            findings.append(
+                Finding(
+                    code="CONSOLE_NAND_PARITY_SAFE_NON_BT",
+                    severity="note",
+                    category="console",
+                    message=(
+                        f"Packaged console arguments {p_console.get('explicit_console_args')} "
+                        f"differ from NAND {boot['console_args']}, but the packaged "
+                        f"console_mode={p_console.get('console_mode')} targets a "
+                        "non-BT UART (serial0/uart0), so it does not collide with "
+                        "the BT UART2."
+                    ),
+                )
+            )
+        else:
+            findings.append(
+                Finding(
+                    code="CONSOLE_NAND_PARITY_MISMATCH",
+                    severity="error",
+                    category="console",
+                    message=(
+                        f"Packaged console arguments {p_console.get('explicit_console_args')} "
+                        f"!= NAND /proc/cmdline console arguments {boot['console_args']}."
+                    ),
+                )
+            )
 
     nand_created_acm = bool(
         nand.init

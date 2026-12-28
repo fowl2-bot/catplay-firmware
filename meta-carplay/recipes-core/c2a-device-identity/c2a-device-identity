@@ -1,6 +1,8 @@
 #!/bin/sh
-# V851SE identity enrollment and service admission. Ordinary boot never creates
-# identity files, even if the entire persistent store has disappeared.
+# V851SE identity enrollment and service admission. Service checks never create
+# identity files. First boot may enroll exactly once, only on a verified
+# factory-fresh persist volume (exact hello.txt marker and no boot/user state),
+# before D-Bus starts; an erased/replaced established store still fails closed.
 set -efu
 PATH=/usr/sbin:/usr/bin:/sbin:/bin
 umask 077
@@ -12,7 +14,9 @@ KEYDIR=$STORE/ssh
 KEY=$KEYDIR/dropbear_rsa_host_key
 MID=$STORE/machine-id
 READY=$STORE/enrolled
+MARKER=$PERSIST/hello.txt
 fail() { echo 'c2a-device-identity: identity unavailable or invalid' >&2; exit 1; }
+kmsg() { { echo "$*" > /dev/kmsg; } 2>/dev/null || true; }
 
 real_persist() {
     # The normal boot path selects the exact named flash partition. Neither
@@ -60,27 +64,62 @@ valid_links() {
     [ "$(readlink /etc/machine-id)" = "$MID" ];
 }
 
+# Only the exact factory-fresh persist image carries this marker and contains
+# no post-boot state. An erased partition has no marker; a booted/enrolled
+# volume has identity/overlay state; a partial store is always rejected.
+fresh_volume() {
+    file_is "$MARKER" 644 || return 1
+    [ "$(wc -c < "$MARKER")" -eq 20 ] || return 1
+    printf 'Hello from Yocto!!!\n' | cmp -s - "$MARKER" || return 1
+    # set -f disables globbing in this script; inspect the directory names.
+    for entry in $(ls -A "$PERSIST"); do
+        case "$entry" in
+            hello.txt|etc|run|var) ;;
+            *) return 1;;
+        esac
+    done
+    return 0
+}
+
+do_enroll() {
+    [ "$(id -u)" = 0 ] || fail
+    # mkdir is the exclusive, non-replacing enrollment claim. A partial store
+    # survives power loss and must be recovered explicitly, not overwritten.
+    mkdir -m 0755 "$STORE" || fail
+    mkdir -m 0700 "$KEYDIR" || fail
+    dropbearkey -t rsa -f "$KEY" >/dev/null 2>&1 || fail
+    chmod 0600 "$KEY" || fail
+    dbus-uuidgen > "$MID" || fail
+    chmod 0644 "$MID" || fail
+    valid_key && valid_mid || fail
+    sync || fail
+    printf 'v1\n' > "$READY" || fail
+    chmod 0600 "$READY" || fail
+    sync || fail
+}
+
 real_persist || fail
 case "${1:-}" in
     enroll)
-        # Explicit operator/factory action only, never invoked by init. mkdir
-        # is the exclusive, non-replacing enrollment claim. A partial store
-        # survives power loss and must be recovered explicitly, not overwritten.
-        [ "$(id -u)" = 0 ] || fail
-        mkdir -m 0755 "$STORE" || fail
-        mkdir -m 0700 "$KEYDIR" || fail
-        dropbearkey -t rsa -f "$KEY" >/dev/null 2>&1 || fail
-        chmod 0600 "$KEY" || fail
-        dbus-uuidgen > "$MID" || fail
-        chmod 0644 "$MID" || fail
-        valid_key && valid_mid || fail
-        sync || fail
-        printf 'v1\n' > "$READY" || fail
-        chmod 0600 "$READY" || fail
-        sync || fail
+        do_enroll
         echo 'c2a-device-identity: enrolled; start services or reboot'
+        ;;
+    first-boot)
+        if valid_store && valid_key && valid_mid && valid_links; then
+            kmsg 'c2a-device-identity: already enrolled'
+            exit 0
+        fi
+        # Existing/partial stores are never repaired or overwritten here.
+        if [ -e "$STORE" ] || [ -L "$STORE" ]; then
+            fail
+        fi
+        fresh_volume || fail
+        do_enroll
+        valid_store && valid_key && valid_mid && valid_links || fail
+        kmsg 'c2a-device-identity: first-boot enrolled'
+        exit 0
         ;;
     check-ssh) valid_store && valid_key || fail;;
     check-dbus) valid_store && valid_mid && valid_links || fail;;
-    *) echo 'Usage: c2a-device-identity {enroll|check-ssh|check-dbus}' >&2; exit 2;;
+    *) echo 'Usage: c2a-device-identity {enroll|first-boot|check-ssh|check-dbus}' >&2; exit 2;;
 esac

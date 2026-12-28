@@ -1,0 +1,24 @@
+[package]
+name = "v851se-nand-preflight"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+description = "Read-only offline NAND geometry and fixed-partition preflight for V851SE F35SQA001G builds (#991)."
+publish = false
+
+[lib]
+name = "v851se_nand_preflight"
+path = "src/lib.rs"
+
+[[bin]]
+name = "v851se-nand-preflight"
+path = "src/main.rs"
+
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"

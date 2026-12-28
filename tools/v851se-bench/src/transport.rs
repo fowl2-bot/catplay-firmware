@@ -10,6 +10,7 @@ use std::io::{self, Read, Write};
 use std::net::{IpAddr, SocketAddr, TcpStream};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::io::AsRawFd;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::str::FromStr;
@@ -21,8 +22,8 @@ use crate::pins::{
     DeviceCommand, FEL_ADDR_FIT, FEL_ADDR_HANDOFF, FEL_ADDR_PROPER, FEL_ADDR_SPL,
     FEL_ADDR_SRAM_HEADER, FEL_HEADER_LEN, HOST_CMD_TIMEOUT_SECS, LSUSB_TIMEOUT_SECS,
     NCM_DEVICE_IP, NCM_STAGE_PORT, RTCWAKE_SLEEP_SECS, RECOVERY_RTCWAKE_TIMEOUT_SECS,
-    STAGE_CONNECT_TIMEOUT_SECS, STAGE_CONNECT_WAIT_SECS, STAGE_SEND_TIMEOUT_SECS,
-    USB_COMPOSITE_VID_PID, USB_FEL_VID_PID,
+    STAGE_CONNECT_TIMEOUT_SECS, STAGE_CONNECT_WAIT_SECS, STAGE_EOF_WAIT_SECS,
+    STAGE_SEND_TIMEOUT_SECS, SUBPROC_TERM_GRACE_MS, USB_COMPOSITE_VID_PID, USB_FEL_VID_PID,
 };
 use crate::protocol::{
     has_complete_sh_frame, has_complete_status_line, has_reboot_fel_ack, to_hex,
@@ -239,7 +240,41 @@ fn set_nonblocking(fd: libc::c_int) -> io::Result<()> {
     Ok(())
 }
 
-/// Read available bytes from a non-blocking fd up to `max_total`.
+/// Read available bytes from a non-blocking fd, storing up to `max_total` and
+/// discarding any excess so a noisy child can never block on a full pipe.
+fn drain_nonblocking_discard(
+    fd: libc::c_int,
+    dst: &mut Vec<u8>,
+    max_total: usize,
+) -> Result<bool, io::Error> {
+    let mut buf = [0u8; 8192];
+    let mut eof = false;
+    loop {
+        // SAFETY: valid fd and writable buffer.
+        let n = unsafe { libc::read(fd, buf.as_mut_ptr().cast(), buf.len()) };
+        if n > 0 {
+            let count = n as usize;
+            if dst.len() < max_total {
+                let take = (max_total - dst.len()).min(count);
+                if let Some(slice) = buf.get(..take) {
+                    dst.extend_from_slice(slice);
+                }
+            }
+        } else if n == 0 {
+            eof = true;
+            break;
+        } else {
+            let err = io::Error::last_os_error();
+            match err.raw_os_error() {
+                Some(libc::EAGAIN) | Some(libc::EINTR) => break,
+                _ => return Err(err),
+            }
+        }
+    }
+    Ok(eof)
+}
+
+/// Read available bytes from a non-blocking fd up to `max_total` (stops at cap).
 fn drain_nonblocking(
     fd: libc::c_int,
     dst: &mut Vec<u8>,
@@ -272,26 +307,83 @@ fn drain_nonblocking(
     Ok(eof)
 }
 
+fn terminate_process_group(
+    child: &mut Child,
+    pgid: libc::pid_t,
+    stdout_pipe: &Option<std::process::ChildStdout>,
+    stderr_pipe: &Option<std::process::ChildStderr>,
+    stdout_buf: &mut Vec<u8>,
+    stderr_buf: &mut Vec<u8>,
+) {
+    // SAFETY: `pgid` was created exclusively for this child via `setpgid(0, 0)`.
+    unsafe {
+        let _ = libc::kill(-pgid, libc::SIGTERM);
+    }
+    let grace_deadline = Instant::now() + Duration::from_millis(SUBPROC_TERM_GRACE_MS);
+    let mut reaped = false;
+    while Instant::now() < grace_deadline {
+        if let Some(ref p) = stdout_pipe {
+            let _ = drain_nonblocking_discard(p.as_raw_fd(), stdout_buf, SUBPROC_CAPTURE_CAP);
+        }
+        if let Some(ref p) = stderr_pipe {
+            let _ = drain_nonblocking_discard(p.as_raw_fd(), stderr_buf, SUBPROC_CAPTURE_CAP);
+        }
+        if let Ok(Some(_)) = child.try_wait() {
+            reaped = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    // Always SIGKILL the entire process group to reap any grandchildren that
+    // ignored SIGTERM or outlived the leader.
+    unsafe {
+        let _ = libc::kill(-pgid, libc::SIGKILL);
+    }
+    if !reaped {
+        let _ = child.wait();
+    }
+    if let Some(ref p) = stdout_pipe {
+        let _ = drain_nonblocking_discard(p.as_raw_fd(), stdout_buf, SUBPROC_CAPTURE_CAP);
+    }
+    if let Some(ref p) = stderr_pipe {
+        let _ = drain_nonblocking_discard(p.as_raw_fd(), stderr_buf, SUBPROC_CAPTURE_CAP);
+    }
+}
+
 const SUBPROC_CAPTURE_CAP: usize = 256 * 1024;
 
-/// Run a subprocess with bounded wall-clock timeout, non-blocking bounded pipe
-/// capture, and SIGKILL+reap on timeout or interrupt.
+/// Run a subprocess in its own process group with bounded wall-clock timeout,
+/// non-blocking bounded pipe capture (draining and discarding excess), and
+/// `SIGTERM` grace + `SIGKILL` process-group termination on timeout/interrupt.
 pub fn run_command_bounded(
     program: &Path,
     args: &[OsString],
     timeout: Duration,
     ignore_stop: bool,
 ) -> Result<FelOutput, TransportError> {
-    let mut child: Child = Command::new(program)
-        .args(args)
+    let mut cmd = Command::new(program);
+    cmd.args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
+        .stderr(Stdio::piped());
+    // SAFETY: `setpgid(0, 0)` is async-signal-safe and isolates the child and
+    // any descendants into a dedicated process group so timeout/interrupt kills
+    // never orphan grandchildren.
+    unsafe {
+        cmd.pre_exec(|| {
+            if libc::setpgid(0, 0) != 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    let mut child: Child = cmd
         .spawn()
         .map_err(|e| TransportError::Io(format!("spawn {}: {e}", program.display())))?;
+    let pgid = child.id() as libc::pid_t;
 
-    let mut stdout_pipe = child.stdout.take();
-    let mut stderr_pipe = child.stderr.take();
+    let stdout_pipe = child.stdout.take();
+    let stderr_pipe = child.stderr.take();
     if let Some(ref p) = stdout_pipe {
         set_nonblocking(p.as_raw_fd())
             .map_err(|e| TransportError::Io(format!("set nonblock stdout: {e}")))?;
@@ -307,34 +399,46 @@ pub fn run_command_bounded(
 
     let status = loop {
         if let Some(ref p) = stdout_pipe {
-            let _ = drain_nonblocking(p.as_raw_fd(), &mut stdout_buf, SUBPROC_CAPTURE_CAP);
+            let _ = drain_nonblocking_discard(p.as_raw_fd(), &mut stdout_buf, SUBPROC_CAPTURE_CAP);
         }
         if let Some(ref p) = stderr_pipe {
-            let _ = drain_nonblocking(p.as_raw_fd(), &mut stderr_buf, SUBPROC_CAPTURE_CAP);
+            let _ = drain_nonblocking_discard(p.as_raw_fd(), &mut stderr_buf, SUBPROC_CAPTURE_CAP);
         }
         match child.try_wait() {
             Ok(Some(status)) => break status,
             Ok(None) => {}
             Err(e) => {
-                let _ = child.kill();
-                let _ = child.wait();
+                terminate_process_group(
+                    &mut child,
+                    pgid,
+                    &stdout_pipe,
+                    &stderr_pipe,
+                    &mut stdout_buf,
+                    &mut stderr_buf,
+                );
                 return Err(TransportError::Io(format!("wait {}: {e}", program.display())));
             }
         }
         if !ignore_stop && stop_requested() {
-            let _ = child.kill();
-            let _ = child.wait();
+            terminate_process_group(
+                &mut child,
+                pgid,
+                &stdout_pipe,
+                &stderr_pipe,
+                &mut stdout_buf,
+                &mut stderr_buf,
+            );
             return Err(TransportError::Interrupted);
         }
         if Instant::now() >= deadline {
-            let _ = child.kill();
-            let _ = child.wait();
-            if let Some(ref p) = stdout_pipe {
-                let _ = drain_nonblocking(p.as_raw_fd(), &mut stdout_buf, SUBPROC_CAPTURE_CAP);
-            }
-            if let Some(ref p) = stderr_pipe {
-                let _ = drain_nonblocking(p.as_raw_fd(), &mut stderr_buf, SUBPROC_CAPTURE_CAP);
-            }
+            terminate_process_group(
+                &mut child,
+                pgid,
+                &stdout_pipe,
+                &stderr_pipe,
+                &mut stdout_buf,
+                &mut stderr_buf,
+            );
             return Ok(FelOutput {
                 stdout: stdout_buf,
                 stderr: stderr_buf,
@@ -344,11 +448,11 @@ pub fn run_command_bounded(
         std::thread::sleep(Duration::from_millis(25));
     };
 
-    if let Some(ref mut p) = stdout_pipe {
-        let _ = drain_nonblocking(p.as_raw_fd(), &mut stdout_buf, SUBPROC_CAPTURE_CAP);
+    if let Some(ref p) = stdout_pipe {
+        let _ = drain_nonblocking_discard(p.as_raw_fd(), &mut stdout_buf, SUBPROC_CAPTURE_CAP);
     }
-    if let Some(ref mut p) = stderr_pipe {
-        let _ = drain_nonblocking(p.as_raw_fd(), &mut stderr_buf, SUBPROC_CAPTURE_CAP);
+    if let Some(ref p) = stderr_pipe {
+        let _ = drain_nonblocking_discard(p.as_raw_fd(), &mut stderr_buf, SUBPROC_CAPTURE_CAP);
     }
 
     if !status.success() {
@@ -548,11 +652,9 @@ impl SerialTransport for RealSerialTransport {
     }
 }
 
-/// Real `xfel` transport invoking `sudo -n <xfel_path> <closed args>` after
-/// verifying exact FEL USB enumeration (`1f3a:efe8` x1, `1d6b:0104` x0).
-pub struct RealFelTransport {
-    pub use_sudo: bool,
-}
+/// Real `xfel` transport invoking `<xfel_path> <closed args>` directly as root
+/// after verifying exact FEL USB enumeration (`1f3a:efe8` x1, `1d6b:0104` x0).
+pub struct RealFelTransport;
 
 impl FelTransport for RealFelTransport {
     fn run_fel(
@@ -561,7 +663,7 @@ impl FelTransport for RealFelTransport {
         cmd: XfelCommand<'_>,
         timeout: Duration,
     ) -> Result<FelOutput, TransportError> {
-        let host = RealHostOps { use_sudo: self.use_sudo };
+        let host = RealHostOps;
         let fel_count = host.lsusb_count(USB_FEL_VID_PID)?;
         let comp_count = host.lsusb_count(USB_COMPOSITE_VID_PID)?;
         if fel_count != 1 || comp_count != 0 {
@@ -570,21 +672,138 @@ impl FelTransport for RealFelTransport {
             )));
         }
 
-        let (program, args) = if self.use_sudo {
-            let mut a = vec![OsString::from("-n"), xfel_path.as_os_str().to_owned()];
-            a.extend(cmd.to_args());
-            (PathBuf::from("sudo"), a)
-        } else {
-            (xfel_path.to_path_buf(), cmd.to_args())
-        };
-
-        run_command_bounded(&program, &args, timeout, false)
+        let args = cmd.to_args();
+        run_command_bounded(xfel_path, &args, timeout, false)
     }
 }
 
 /// Real TCP sender for step 2 (`10.42.0.2:9002`), checking interface presence
-/// and signal flag on every connect retry and write chunk.
+/// and signal flag on every connect retry, write chunk, and peer EOF wait.
 pub struct RealStageSender;
+
+/// Stream `archive_path` to `addr`, shut down the write half, and wait (bounded
+/// by `eof_wait`) for clean peer EOF so `nc -l` has finished receiving.
+pub fn send_stage_archive_to(
+    addr: SocketAddr,
+    archive_path: &Path,
+    iface_name: &str,
+    host: &dyn HostOps,
+    connect_wait: Duration,
+    send_timeout: Duration,
+    eof_wait: Duration,
+) -> Result<u64, TransportError> {
+    let connect_deadline = Instant::now() + connect_wait;
+
+    let mut stream = loop {
+        if stop_requested() {
+            return Err(TransportError::Interrupted);
+        }
+        if !host.inspect_iface(iface_name)?.exists {
+            return Err(TransportError::Precondition(format!(
+                "NCM interface {iface_name} vanished before stage connect"
+            )));
+        }
+        match TcpStream::connect_timeout(&addr, Duration::from_secs(STAGE_CONNECT_TIMEOUT_SECS)) {
+            Ok(s) => break s,
+            Err(e) => {
+                if Instant::now() >= connect_deadline {
+                    return Err(TransportError::Timeout(format!(
+                        "connect {addr} timed out: {e}"
+                    )));
+                }
+                host.sleep(Duration::from_millis(250), false)?;
+            }
+        }
+    };
+
+    stream
+        .set_write_timeout(Some(Duration::from_secs(5)))
+        .map_err(|e| TransportError::Io(format!("set_write_timeout: {e}")))?;
+    stream
+        .set_read_timeout(Some(Duration::from_millis(250)))
+        .map_err(|e| TransportError::Io(format!("set_read_timeout: {e}")))?;
+
+    let mut file = File::open(archive_path)
+        .map_err(|e| TransportError::Io(format!("open {}: {e}", archive_path.display())))?;
+    let send_deadline = Instant::now() + send_timeout;
+    let mut buf = [0u8; 16_384];
+    let mut total = 0u64;
+
+    loop {
+        if stop_requested() {
+            return Err(TransportError::Interrupted);
+        }
+        if Instant::now() >= send_deadline {
+            return Err(TransportError::Timeout("stage archive send timed out".to_owned()));
+        }
+        let n = file
+            .read(&mut buf)
+            .map_err(|e| TransportError::Io(format!("read stage archive: {e}")))?;
+        if n == 0 {
+            break;
+        }
+        let slice = buf
+            .get(..n)
+            .ok_or_else(|| TransportError::Io("slice bounds error".to_owned()))?;
+        stream
+            .write_all(slice)
+            .map_err(|e| TransportError::Io(format!("TCP write to {addr}: {e}")))?;
+        total = total.saturating_add(n as u64);
+    }
+
+    stream
+        .flush()
+        .map_err(|e| TransportError::Io(format!("TCP flush: {e}")))?;
+    stream
+        .shutdown(std::net::Shutdown::Write)
+        .map_err(|e| TransportError::Io(format!("TCP shutdown: {e}")))?;
+
+    // Wait (bounded) for peer EOF so we know `nc -l` received the stream and closed.
+    let eof_deadline = Instant::now() + eof_wait;
+    let mut sink = [0u8; 512];
+    let mut peer_bytes = 0usize;
+    loop {
+        if stop_requested() {
+            return Err(TransportError::Interrupted);
+        }
+        if !host.inspect_iface(iface_name)?.exists {
+            return Err(TransportError::Precondition(format!(
+                "NCM interface {iface_name} vanished waiting for peer EOF"
+            )));
+        }
+        match stream.read(&mut sink) {
+            Ok(0) => break,
+            Ok(n) => {
+                peer_bytes = peer_bytes.saturating_add(n);
+                if peer_bytes > 4096 {
+                    return Err(TransportError::Io(
+                        "stage receiver sent unexpected data (>4 KiB) before EOF".to_owned(),
+                    ));
+                }
+            }
+            Err(ref e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut | io::ErrorKind::Interrupted
+                ) =>
+            {
+                if Instant::now() >= eof_deadline {
+                    return Err(TransportError::Timeout(format!(
+                        "stage receiver on {addr} did not send EOF within {}s",
+                        eof_wait.as_secs()
+                    )));
+                }
+            }
+            Err(e) => {
+                return Err(TransportError::Io(format!(
+                    "TCP read waiting for EOF from {addr}: {e}"
+                )));
+            }
+        }
+    }
+
+    Ok(total)
+}
 
 impl StageSender for RealStageSender {
     fn send_stage_archive(
@@ -596,89 +815,25 @@ impl StageSender for RealStageSender {
         let ip = IpAddr::from_str(NCM_DEVICE_IP)
             .map_err(|e| TransportError::Io(format!("invalid device ip: {e}")))?;
         let addr = SocketAddr::new(ip, NCM_STAGE_PORT);
-        let connect_deadline = Instant::now() + Duration::from_secs(STAGE_CONNECT_WAIT_SECS);
-
-        let mut stream = loop {
-            if stop_requested() {
-                return Err(TransportError::Interrupted);
-            }
-            if !host.inspect_iface(iface_name)?.exists {
-                return Err(TransportError::Precondition(format!(
-                    "NCM interface {iface_name} vanished before stage connect"
-                )));
-            }
-            match TcpStream::connect_timeout(&addr, Duration::from_secs(STAGE_CONNECT_TIMEOUT_SECS)) {
-                Ok(s) => break s,
-                Err(e) => {
-                    if Instant::now() >= connect_deadline {
-                        return Err(TransportError::Timeout(format!(
-                            "connect {addr} timed out: {e}"
-                        )));
-                    }
-                    host.sleep(Duration::from_millis(250), false)?;
-                }
-            }
-        };
-
-        stream
-            .set_write_timeout(Some(Duration::from_secs(5)))
-            .map_err(|e| TransportError::Io(format!("set_write_timeout: {e}")))?;
-
-        let mut file = File::open(archive_path)
-            .map_err(|e| TransportError::Io(format!("open {}: {e}", archive_path.display())))?;
-        let send_deadline = Instant::now() + Duration::from_secs(STAGE_SEND_TIMEOUT_SECS);
-        let mut buf = [0u8; 16_384];
-        let mut total = 0u64;
-
-        loop {
-            if stop_requested() {
-                return Err(TransportError::Interrupted);
-            }
-            if Instant::now() >= send_deadline {
-                return Err(TransportError::Timeout("stage archive send timed out".to_owned()));
-            }
-            let n = file
-                .read(&mut buf)
-                .map_err(|e| TransportError::Io(format!("read stage archive: {e}")))?;
-            if n == 0 {
-                break;
-            }
-            let slice = buf
-                .get(..n)
-                .ok_or_else(|| TransportError::Io("slice bounds error".to_owned()))?;
-            stream
-                .write_all(slice)
-                .map_err(|e| TransportError::Io(format!("TCP write to {addr}: {e}")))?;
-            total = total.saturating_add(n as u64);
-        }
-
-        stream
-            .flush()
-            .map_err(|e| TransportError::Io(format!("TCP flush: {e}")))?;
-        stream
-            .shutdown(std::net::Shutdown::Write)
-            .map_err(|e| TransportError::Io(format!("TCP shutdown: {e}")))?;
-        Ok(total)
+        send_stage_archive_to(
+            addr,
+            archive_path,
+            iface_name,
+            host,
+            Duration::from_secs(STAGE_CONNECT_WAIT_SECS),
+            Duration::from_secs(STAGE_SEND_TIMEOUT_SECS),
+            Duration::from_secs(STAGE_EOF_WAIT_SECS),
+        )
     }
 }
 
-/// Real Linux host operations implementation.
-pub struct RealHostOps {
-    pub use_sudo: bool,
-}
+/// Real Linux host operations implementation (expects root directly; no sudo wrapper).
+pub struct RealHostOps;
 
 impl RealHostOps {
-    fn maybe_sudo(&self, program: &str, rest: &[&str]) -> (PathBuf, Vec<OsString>) {
-        if self.use_sudo {
-            let mut args = vec![OsString::from("-n"), OsString::from(program)];
-            args.extend(rest.iter().map(OsString::from));
-            (PathBuf::from("sudo"), args)
-        } else {
-            (
-                PathBuf::from(program),
-                rest.iter().map(OsString::from).collect(),
-            )
-        }
+    fn run_direct(&self, program: &str, rest: &[&str], timeout: Duration) -> Result<FelOutput, TransportError> {
+        let args: Vec<OsString> = rest.iter().map(OsString::from).collect();
+        run_command_bounded(Path::new(program), &args, timeout, true)
     }
 }
 
@@ -783,7 +938,20 @@ impl HostOps for RealHostOps {
             ],
             Duration::from_secs(HOST_CMD_TIMEOUT_SECS),
             true,
-        )?;
+        );
+        let out = match out {
+            Ok(o) => o,
+            Err(TransportError::ExitStatus { stderr, .. })
+                if stderr.contains("does not exist") || !sys_dir.exists() =>
+            {
+                return Ok(IfaceSnapshot {
+                    exists: false,
+                    is_up: false,
+                    ipv4_output: String::new(),
+                });
+            }
+            Err(e) => return Err(e),
+        };
         if out.timed_out {
             return Err(TransportError::Timeout(format!("ip -4 addr show dev {iface}")));
         }
@@ -795,8 +963,11 @@ impl HostOps for RealHostOps {
     }
 
     fn iface_set_link_up(&mut self, iface: &str) -> Result<(), TransportError> {
-        let (prog, args) = self.maybe_sudo("ip", &["link", "set", iface, "up"]);
-        let out = run_command_bounded(&prog, &args, Duration::from_secs(HOST_CMD_TIMEOUT_SECS), true)?;
+        let out = self.run_direct(
+            "ip",
+            &["link", "set", iface, "up"],
+            Duration::from_secs(HOST_CMD_TIMEOUT_SECS),
+        )?;
         if out.timed_out {
             return Err(TransportError::Timeout(format!("ip link set {iface} up")));
         }
@@ -804,8 +975,11 @@ impl HostOps for RealHostOps {
     }
 
     fn iface_set_link_down(&mut self, iface: &str) -> Result<(), TransportError> {
-        let (prog, args) = self.maybe_sudo("ip", &["link", "set", iface, "down"]);
-        let out = run_command_bounded(&prog, &args, Duration::from_secs(HOST_CMD_TIMEOUT_SECS), true)?;
+        let out = self.run_direct(
+            "ip",
+            &["link", "set", iface, "down"],
+            Duration::from_secs(HOST_CMD_TIMEOUT_SECS),
+        )?;
         if out.timed_out {
             return Err(TransportError::Timeout(format!("ip link set {iface} down")));
         }
@@ -813,8 +987,11 @@ impl HostOps for RealHostOps {
     }
 
     fn iface_add_ipv4(&mut self, iface: &str, cidr: &str) -> Result<(), TransportError> {
-        let (prog, args) = self.maybe_sudo("ip", &["addr", "add", cidr, "dev", iface]);
-        let out = run_command_bounded(&prog, &args, Duration::from_secs(HOST_CMD_TIMEOUT_SECS), true)?;
+        let out = self.run_direct(
+            "ip",
+            &["addr", "add", cidr, "dev", iface],
+            Duration::from_secs(HOST_CMD_TIMEOUT_SECS),
+        )?;
         if out.timed_out {
             return Err(TransportError::Timeout(format!("ip addr add {cidr} dev {iface}")));
         }
@@ -822,8 +999,11 @@ impl HostOps for RealHostOps {
     }
 
     fn iface_del_ipv4(&mut self, iface: &str, cidr: &str) -> Result<(), TransportError> {
-        let (prog, args) = self.maybe_sudo("ip", &["addr", "del", cidr, "dev", iface]);
-        let out = run_command_bounded(&prog, &args, Duration::from_secs(HOST_CMD_TIMEOUT_SECS), true)?;
+        let out = self.run_direct(
+            "ip",
+            &["addr", "del", cidr, "dev", iface],
+            Duration::from_secs(HOST_CMD_TIMEOUT_SECS),
+        )?;
         if out.timed_out {
             return Err(TransportError::Timeout(format!("ip addr del {cidr} dev {iface}")));
         }
@@ -845,13 +1025,16 @@ impl HostOps for RealHostOps {
 
     fn rtcwake_s3(&mut self, rtc_dev: &str, secs: u64) -> Result<String, TransportError> {
         let secs_s = secs.to_string();
-        let (prog, args) = self.maybe_sudo("rtcwake", &["-m", "mem", "-s", &secs_s, "-d", rtc_dev]);
         let timeout_secs = if secs == RTCWAKE_SLEEP_SECS {
             RECOVERY_RTCWAKE_TIMEOUT_SECS
         } else {
             secs.saturating_add(60)
         };
-        let out = run_command_bounded(&prog, &args, Duration::from_secs(timeout_secs), true)?;
+        let out = self.run_direct(
+            "rtcwake",
+            &["-m", "mem", "-s", &secs_s, "-d", rtc_dev],
+            Duration::from_secs(timeout_secs),
+        )?;
         if out.timed_out {
             return Err(TransportError::Timeout(format!("rtcwake -m mem -s {secs} -d {rtc_dev}")));
         }

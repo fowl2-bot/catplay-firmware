@@ -23,7 +23,7 @@ use crate::pins::{
 };
 use crate::protocol::{
     evaluate_clean, evaluate_gate, evaluate_phase_a, parse_sh_response, parse_status_line,
-    validate_handoff_record, validate_sram_header, GateReport, PhaseAReport, ShResponse,
+    utf8_tail, validate_handoff_record, validate_sram_header, GateReport, PhaseAReport, ShResponse,
     StatusInfo,
 };
 use crate::transport::{
@@ -241,6 +241,7 @@ fn json_escape(s: &str) -> String {
 pub struct RecoveryState {
     pub left_stage_n1: bool,
     pub stage_copied_to_tmp: bool,
+    pub serial_desynced: bool,
     pub ncm_addr_added: bool,
     pub ncm_brought_up: bool,
     pub diag_serial: Option<PathBuf>,
@@ -288,10 +289,22 @@ impl<'a, 't> RecoveryGuard<'a, 't> {
         }
         self.finished = true;
 
-        // Step 6: best-effort clean on diag #7 ONLY if step 3 copied /tmp/smoke-run.sh.
+        // Step 6: best-effort clean on diag #7 ONLY if step 3 copied /tmp/smoke-run.sh
+        // AND the serial stream is still synchronized. If an earlier SH step was
+        // interrupted, timed out, or returned a malformed frame, skip straight to
+        // NCM cleanup + RTC S3 recovery so we cannot consume a stale SH_BEGIN..SH_END.
         if self.state.left_stage_n1 && self.state.stage_copied_to_tmp && !self.state.step6_done {
             self.state.step6_done = true;
-            self.run_step6_clean();
+            if self.state.serial_desynced {
+                self.state.step6_ok = None;
+                self.transcripts.log_event(
+                    self.transports.host.unix_ms(),
+                    "step-6-clean",
+                    "skipped: serial stream desynced by prior interrupt/timeout/malformed SH; proceeding directly to NCM cleanup and RTC S3 recovery",
+                );
+            } else {
+                self.run_step6_clean();
+            }
         }
 
         // Always remove any IPv4 address / link state we added to enx0256851e0001
@@ -621,12 +634,9 @@ impl<'a, 't> RecoveryGuard<'a, 't> {
         }
 
         let tail = String::from_utf8_lossy(&last_raw);
-        let tail_start = tail.len().saturating_sub(1000);
-        if let Some(slice) = tail.get(tail_start..) {
-            log.push_str(slice);
-            if !log.ends_with('\n') {
-                log.push('\n');
-            }
+        log.push_str(utf8_tail(&tail, 1000));
+        if !log.ends_with('\n') {
+            log.push('\n');
         }
 
         if !verified {
@@ -1434,7 +1444,7 @@ pub fn format_dry_run(cfg: &RunConfig) -> String {
         (
             "2",
             DeviceCommand::Step2StartReceiver,
-            "add 10.42.0.1/24 to enx0256851e0001 (route verified), start nc receiver, stream archive over TCP 10.42.0.2:9002, wait bounded settle",
+            "add 10.42.0.1/24 to enx0256851e0001 (route verified), start nc receiver, stream archive over TCP 10.42.0.2:9002, wait bounded peer EOF + settle",
         ),
         (
             "3",
@@ -1453,10 +1463,10 @@ pub fn format_dry_run(cfg: &RunConfig) -> String {
     }
 
     out.push_str(&format!(
-        "6b. Host NCM cleanup (ALWAYS before recovery if modified): sudo -n ip addr del {NCM_HOST_ADDR_CIDR} dev {NCM_IFACE} (+ link down if we brought it up); verify no IPv4 remains (save iface-after.txt).\n\
-7. Host recovery (ALWAYS on success, error, panic, or signal after REBOOT_FEL):\n\
+        "6b. Host NCM cleanup (ALWAYS before recovery if modified): ip addr del {NCM_HOST_ADDR_CIDR} dev {NCM_IFACE} (+ link down if we brought it up); verify no IPv4 remains (save iface-after.txt).\n\
+7. Host recovery (ALWAYS on success, error, panic, or signal after REBOOT_FEL; runs directly as root):\n\
    - Verify {SYSFS_MEM_SLEEP}=={EXPECTED_MEM_SLEEP:?}, {SYSFS_AC_ONLINE}=={EXPECTED_AC_ONLINE:?}, {SYSFS_WAKEALARM} empty, {NCM_IFACE} has no IPv4.\n\
-   - Save {PROC_BOOT_ID} -> sudo -n rtcwake -m mem -s {RTCWAKE_SLEEP_SECS} -d {RTC_DEV} -> verify {PROC_BOOT_ID} unchanged, wakealarm empty, {NCM_IFACE} has no IPv4.\n\
+   - Save {PROC_BOOT_ID} -> rtcwake -m mem -s {RTCWAKE_SLEEP_SECS} -d {RTC_DEV} -> verify {PROC_BOOT_ID} unchanged, wakealarm empty, {NCM_IFACE} has no IPv4.\n\
    - Wait <= {RECOVERY_ENUM_WAIT_SECS}s for {USB_COMPOSITE_VID_PID}==1, {USB_FEL_VID_PID}==0, {STAGE_N1_SERIAL_PATH}.\n\
    - Serial STATUS (up to 3 attempts): require Linux version 7.2.13-c2a, STATUS udc=, zero_nand=0 -> STAGE_N1_RECOVERY_VERIFIED.\n\
    - On recovery failure: exit {EXIT_RECOVERY_FAILED} and retain recovery-required marker.\n"
@@ -1659,19 +1669,30 @@ fn run_sh_step(
     guard
         .transcripts
         .log_event(guard.transports.host.unix_ms(), step, cmd.wire_line());
-    let ex = guard
-        .transports
-        .serial
-        .send_command(SerialRequest {
-            path: serial_path,
-            cmd,
-            drain: Duration::from_millis(500),
-            timeout: Duration::from_secs(SERIAL_SH_HOST_TIMEOUT_SECS),
-            max_bytes: SERIAL_MAX_RESPONSE_BYTES,
-            status_version_needle: None,
-            ignore_stop: false,
-        })
-        .map_err(|e| map_transport_err(step, e))?;
+    let ex = match guard.transports.serial.send_command(SerialRequest {
+        path: serial_path,
+        cmd,
+        drain: Duration::from_millis(500),
+        timeout: Duration::from_secs(SERIAL_SH_HOST_TIMEOUT_SECS),
+        max_bytes: SERIAL_MAX_RESPONSE_BYTES,
+        status_version_needle: None,
+        ignore_stop: false,
+    }) {
+        Ok(ex) => ex,
+        Err(e) => {
+            if matches!(
+                e,
+                crate::transport::TransportError::Interrupted
+                    | crate::transport::TransportError::Timeout(_)
+            ) {
+                guard.state.serial_desynced = true;
+            }
+            return Err(map_transport_err(step, e));
+        }
+    };
     guard.transcripts.write_bytes(transcript_name, &ex.raw)?;
-    parse_sh_response(&ex.raw).map_err(|e| RunError::new(step, e.to_string()))
+    parse_sh_response(&ex.raw).map_err(|e| {
+        guard.state.serial_desynced = true;
+        RunError::new(step, e.to_string())
+    })
 }

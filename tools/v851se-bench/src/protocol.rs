@@ -397,6 +397,64 @@ fn section_lines<'a>(body: &'a str, header: &str) -> Vec<&'a str> {
     out
 }
 
+/// Extract lines strictly inside `--- maps(5s)` within a `--- proof-5s` section.
+fn proof_maps_lines<'a>(proof_lines: &[&'a str]) -> Vec<&'a str> {
+    let mut in_maps = false;
+    let mut out = Vec::new();
+    for &line in proof_lines {
+        if line == "--- maps(5s)" {
+            in_maps = true;
+            continue;
+        }
+        if in_maps {
+            if line.starts_with("--- ") || line.starts_with("i2c_fds=") {
+                break;
+            }
+            out.push(line);
+        }
+    }
+    out
+}
+
+/// Strip ANSI CSI color sequences (`ESC [ ... m`) and trim surrounding whitespace.
+fn strip_ansi_and_trim(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\x1b' && chars.peek() == Some(&'[') {
+            let _ = chars.next();
+            for next in chars.by_ref() {
+                if next.is_ascii_alphabetic() {
+                    break;
+                }
+            }
+        } else {
+            out.push(ch);
+        }
+    }
+    out.trim().to_owned()
+}
+
+/// Slice a UTF-8 string to the last `max_bytes` bytes without splitting a code point.
+pub fn utf8_tail(s: &str, max_bytes: usize) -> &str {
+    let mut start = s.len().saturating_sub(max_bytes);
+    while start < s.len() && !s.is_char_boundary(start) {
+        start += 1;
+    }
+    s.get(start..).unwrap_or("")
+}
+
+fn app_log_has_booting(lines: &[String]) -> bool {
+    lines.iter().any(|l| l == "Booting!!")
+}
+
+fn app_log_has_exact_msg(lines: &[String], msg: &str) -> bool {
+    let suffix = format!("] {msg}");
+    lines
+        .iter()
+        .any(|l| l.contains("catplay_c2a") && l.ends_with(&suffix))
+}
+
 /// Evaluate all RUNBOOK Phase A pass criteria against step 5 output.
 pub fn evaluate_phase_a(sh: &ShResponse) -> PhaseAReport {
     let mut failures = Vec::new();
@@ -450,6 +508,12 @@ pub fn evaluate_phase_a(sh: &ShResponse) -> PhaseAReport {
         failures.push("missing 'RUN nets_unchanged=ok'".to_owned());
     }
 
+    let mem_start_kb = sh
+        .body
+        .lines()
+        .find(|l| l.starts_with("RUN mem_start_kb="))
+        .and_then(|l| extract_kv(l, "mem_start_kb"))
+        .and_then(|v| v.parse::<u64>().ok());
     let mem_end_kb = sh
         .body
         .lines()
@@ -484,6 +548,9 @@ pub fn evaluate_phase_a(sh: &ShResponse) -> PhaseAReport {
             max_threads = Some(max_threads.map_or(v, |cur| cur.max(v)));
         }
     }
+    if let Some(start_kb) = mem_start_kb {
+        min_mem_kb = Some(min_mem_kb.map_or(start_kb, |cur| cur.min(start_kb)));
+    }
     if let Some(end_kb) = mem_end_kb {
         min_mem_kb = Some(min_mem_kb.map_or(end_kb, |cur| cur.min(end_kb)));
     }
@@ -499,7 +566,8 @@ pub fn evaluate_phase_a(sh: &ShResponse) -> PhaseAReport {
     }
 
     let proof_lines = section_lines(&sh.body, "--- proof-5s");
-    let proof_text = proof_lines.join("\n");
+    let maps_lines = proof_maps_lines(&proof_lines);
+    let maps_text = maps_lines.join("\n");
     for lib in [
         "catplay_c2a",
         "libc.so",
@@ -507,23 +575,28 @@ pub fn evaluate_phase_a(sh: &ShResponse) -> PhaseAReport {
         "libopus.so.0",
         "libunwind.so.1",
     ] {
-        if !proof_text.contains(lib) {
-            failures.push(format!("proof-5s maps missing '{lib}'"));
+        if !maps_text.contains(lib) {
+            failures.push(format!("proof-5s maps(5s) missing '{lib}'"));
         }
     }
     if !proof_lines.iter().any(|l| l.trim() == "i2c_fds=0") {
         failures.push("proof-5s missing 'i2c_fds=0'".to_owned());
     }
 
-    let app_log_lines = section_lines(&sh.body, "--- app.log head");
-    let app_log_text = app_log_lines.join("\n");
-    for expected in [
-        "Booting!!",
-        "Calling start()",
-        "Gadget manager is disabled",
-        "Started",
-    ] {
-        if !app_log_text.contains(expected) {
+    let mut app_log_lines: Vec<String> = section_lines(&sh.body, "--- app.log head")
+        .into_iter()
+        .map(strip_ansi_and_trim)
+        .collect();
+    app_log_lines.extend(
+        section_lines(&sh.body, "--- app.log tail")
+            .into_iter()
+            .map(strip_ansi_and_trim),
+    );
+    if !app_log_has_booting(&app_log_lines) {
+        failures.push("app.log missing 'Booting!!'".to_owned());
+    }
+    for expected in ["Calling start()", "Gadget manager is disabled", "Started"] {
+        if !app_log_has_exact_msg(&app_log_lines, expected) {
             failures.push(format!("app.log missing '{expected}'"));
         }
     }

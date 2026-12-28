@@ -2,6 +2,9 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::ffi::OsString;
+use std::io::Read;
+use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -13,15 +16,15 @@ use v851se_bench::pins::{
     STAGE_N1_SERIAL_PATH, SYSFS_AC_ONLINE, SYSFS_MEM_SLEEP, SYSFS_WAKEALARM,
 };
 use v851se_bench::protocol::{
-    evaluate_phase_a, parse_sh_response, parse_status_line, sha256_hex, validate_handoff_record,
-    validate_sram_header,
+    evaluate_phase_a, parse_sh_response, parse_status_line, sha256_hex, utf8_tail,
+    validate_handoff_record, validate_sram_header,
 };
 use v851se_bench::runner::{
     execute_smoke, format_dry_run, BenchTransports, RunConfig, EXIT_RECOVERY_FAILED,
 };
 use v851se_bench::transport::{
-    FelOutput, FelTransport, HostOps, IfaceSnapshot, SerialExchange, SerialRequest,
-    SerialTransport, StageSender, TransportError, XfelCommand,
+    run_command_bounded, send_stage_archive_to, FelOutput, FelTransport, HostOps, IfaceSnapshot,
+    SerialExchange, SerialRequest, SerialTransport, StageSender, TransportError, XfelCommand,
 };
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -119,6 +122,8 @@ struct SharedLog {
     gate_fail: bool,
     phase_a_override: Option<String>,
     gate_interrupted: bool,
+    phase_a_interrupted: bool,
+    phase_a_truncated_frame: bool,
     recovery_bad_zero_nand: bool,
     proper_exec_timeout: bool,
     stage_send_fail: bool,
@@ -189,6 +194,14 @@ impl SerialTransport for FakeSerial {
 
         if cmd == DeviceCommand::Step4Gate && s.gate_interrupted {
             return Err(TransportError::Interrupted);
+        }
+        if cmd == DeviceCommand::Step5PhaseA && s.phase_a_interrupted {
+            return Err(TransportError::Interrupted);
+        }
+        if cmd == DeviceCommand::Step5PhaseA && s.phase_a_truncated_frame {
+            return Ok(SerialExchange {
+                raw: b"SH_BEGIN\npartial output without SH_END\n".to_vec(),
+            });
         }
 
         let body = match cmd {
@@ -626,6 +639,64 @@ fn phase_a_criteria_evaluator() {
 
     let bad_lib = SAMPLE_PHASE_A_OK.replace("libopus.so.0", "libother.so");
     assert!(!evaluate_phase_a(&parse_sh_response(bad_lib.as_bytes()).unwrap()).passed);
+
+    // Library present only under `--- fds` (outside `--- maps(5s)`) must FAIL.
+    let lib_in_fds_only = SAMPLE_PHASE_A_OK.replace(
+        "4103f000-41062000 r--p 00000000 00:3f 4 /mnt/c2a/lib/libopus.so.0\n",
+        "",
+    ).replace(
+        "i2c_fds=0\n",
+        "--- fds\nlrwx 1 0 3 -> /mnt/c2a/lib/libopus.so.0\ni2c_fds=0\n",
+    );
+    assert!(!evaluate_phase_a(&parse_sh_response(lib_in_fds_only.as_bytes()).unwrap()).passed);
+
+    // "Not Started" must NOT satisfy "Started".
+    let not_started = SAMPLE_PHASE_A_OK.replace("] Started", "] Not Started");
+    assert!(!evaluate_phase_a(&parse_sh_response(not_started.as_bytes()).unwrap()).passed);
+
+    // "Started" present only in `--- app.log tail` (truncated head) must PASS.
+    let started_in_tail = SAMPLE_PHASE_A_OK.replace("[0.060s INFO catplay_c2a] Started\n", "")
+        .replace(
+            "--- app.log tail\nStarted\n",
+            "--- app.log tail\n[0.060s INFO catplay_c2a] Started\n",
+        );
+    let r_tail = evaluate_phase_a(&parse_sh_response(started_in_tail.as_bytes()).unwrap());
+    assert!(r_tail.passed, "expected tail Started to pass, got {:?}", r_tail.failures);
+
+    // Real ANSI-colored log lines from qemu-rev2.log must PASS.
+    let ansi = SAMPLE_PHASE_A_OK
+        .replace(
+            "[0.027s INFO catplay_c2a] Calling start()",
+            "\x1b[0m\x1b[32m[      0.027s INFO  catplay_c2a] Calling start()\x1b[0m",
+        )
+        .replace(
+            "[0.060s INFO catplay_c2a::cp_output_manager] Gadget manager is disabled",
+            "\x1b[0m\x1b[32m[      0.060s INFO  catplay_c2a::cp_output_manager] Gadget manager is disabled\x1b[0m",
+        )
+        .replace(
+            "[0.060s INFO catplay_c2a] Started",
+            "\x1b[0m\x1b[32m[      0.060s INFO  catplay_c2a] Started\x1b[0m",
+        );
+    let r_ansi = evaluate_phase_a(&parse_sh_response(ansi.as_bytes()).unwrap());
+    assert!(r_ansi.passed, "expected ANSI log to pass, got {:?}", r_ansi.failures);
+
+    // Low mem_start_kb must FAIL.
+    let low_start = SAMPLE_PHASE_A_OK.replace("RUN mem_start_kb=40000", "RUN mem_start_kb=10000");
+    assert!(!evaluate_phase_a(&parse_sh_response(low_start.as_bytes()).unwrap()).passed);
+}
+
+#[test]
+fn utf8_tail_respects_char_boundaries() {
+    let s = "a".repeat(999) + "é" + &"b".repeat(5);
+    let tail = utf8_tail(&s, 1000);
+    assert!(tail.len() <= 1000);
+    assert!(tail.ends_with("bbbbb"));
+    assert!(std::str::from_utf8(tail.as_bytes()).is_ok());
+
+    let cjk = "漢".repeat(400); // 1200 bytes
+    let cjk_tail = utf8_tail(&cjk, 1000);
+    assert!(cjk_tail.len() <= 1000);
+    assert_eq!(cjk_tail.len() % 3, 0);
 }
 
 #[test]
@@ -647,6 +718,21 @@ fn happy_path_verifies_order_ncm_cleanup_and_recovery() {
 
     let s = shared.borrow();
     assert!(s.iface_ipv4.is_none());
+    let expected_xfel = vec![
+        "version".to_owned(),
+        format!("read 0x20000 0x60 {}", cfg.out_dir.join("sram-header.bin").display()),
+        "write 0x28000 /fake/boot/spl.readback".to_owned(),
+        format!("read 0x28000 0xc000 {}", cfg.out_dir.join("spl.readback").display()),
+        "exec 0x28000".to_owned(),
+        "version".to_owned(),
+        format!("read 0x40f00000 0x60 {}", cfg.out_dir.join("handoff.bin").display()),
+        "write 0x41000000 /fake/boot/fit.readback".to_owned(),
+        format!("read 0x41000000 0x79ed84 {}", cfg.out_dir.join("fit.readback").display()),
+        "write 0x42000000 /fake/boot/proper.readback".to_owned(),
+        format!("read 0x42000000 0x21fb8 {}", cfg.out_dir.join("proper.readback").display()),
+        "exec 0x42000000".to_owned(),
+    ];
+    assert_eq!(s.xfel_commands, expected_xfel, "xfel order/addr/len mismatch");
     let del_pos = s
         .events
         .iter()
@@ -818,17 +904,150 @@ fn panic_during_stage_send_still_cleans_ncm_and_recovers() {
 }
 
 #[test]
-fn interrupt_signal_during_gate_runs_step6_ncm_cleanup_and_recovery() {
+fn interrupt_signal_during_gate_skips_step6_and_recovers() {
     let shared = new_shared_ok();
     shared.borrow_mut().gate_interrupted = true;
-    let cfg = default_cfg("interrupt");
+    let cfg = default_cfg("interrupt-gate");
     let out = run_with(&shared, &cfg);
 
     assert_eq!(out.exit_code(), 1);
     assert!(out.error.unwrap().interrupted);
-    assert_eq!(out.step6_clean_ok, Some(true));
+    assert!(out.step6_clean_ok.is_none(), "must skip step 6 when serial desynced");
+    assert!(!shared.borrow().serial_commands.contains(&DeviceCommand::Step6Clean));
     assert_eq!(out.ncm_cleaned_ok, Some(true));
     assert!(out.recovery_verified);
+}
+
+#[test]
+fn interrupt_signal_during_phase_a_skips_step6_and_recovers() {
+    let shared = new_shared_ok();
+    shared.borrow_mut().phase_a_interrupted = true;
+    let cfg = default_cfg("interrupt-phase-a");
+    let out = run_with(&shared, &cfg);
+
+    assert_eq!(out.exit_code(), 1);
+    assert!(out.error.unwrap().interrupted);
+    assert!(out.step6_clean_ok.is_none(), "must not let step 6 consume step 5 frame");
+    assert!(!shared.borrow().serial_commands.contains(&DeviceCommand::Step6Clean));
+    assert_eq!(out.ncm_cleaned_ok, Some(true));
+    assert!(out.recovery_verified);
+}
+
+#[test]
+fn malformed_sh_frame_skips_step6_and_recovers() {
+    let shared = new_shared_ok();
+    shared.borrow_mut().phase_a_truncated_frame = true;
+    let cfg = default_cfg("malformed-sh");
+    let out = run_with(&shared, &cfg);
+
+    assert_eq!(out.exit_code(), 1);
+    assert!(out.step6_clean_ok.is_none());
+    assert!(!shared.borrow().serial_commands.contains(&DeviceCommand::Step6Clean));
+    assert_eq!(out.ncm_cleaned_ok, Some(true));
+    assert!(out.recovery_verified);
+}
+
+#[test]
+fn real_subprocess_timeout_kills_process_group() {
+    let start = Instant::now();
+    let out = run_command_bounded(
+        Path::new("/bin/sh"),
+        &[
+            OsString::from("-c"),
+            OsString::from("sleep 30 & pid=$!; echo $pid; wait"),
+        ],
+        Duration::from_millis(300),
+        true,
+    )
+    .unwrap();
+    assert!(out.timed_out, "expected timeout");
+    assert!(
+        start.elapsed() < Duration::from_secs(3),
+        "timeout kill took too long: {:?}",
+        start.elapsed()
+    );
+    let grandchild_str = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+    let grandchild_pid: i32 = grandchild_str.parse().unwrap();
+    // Wait briefly for kernel process teardown after SIGKILL.
+    std::thread::sleep(Duration::from_millis(100));
+    let alive = unsafe { libc::kill(grandchild_pid, 0) } == 0;
+    assert!(!alive, "grandchild pid {grandchild_pid} survived process-group kill");
+}
+
+#[test]
+fn real_subprocess_discards_output_past_capture_cap() {
+    let out = run_command_bounded(
+        Path::new("/bin/sh"),
+        &[
+            OsString::from("-c"),
+            OsString::from("head -c 350000 /dev/zero | tr '\\0' 'A'"),
+        ],
+        Duration::from_secs(5),
+        true,
+    )
+    .unwrap();
+    assert!(!out.timed_out, "child must not deadlock on full pipe");
+    assert_eq!(out.stdout.len(), 256 * 1024);
+}
+
+#[test]
+fn real_stage_sender_waits_for_peer_eof_and_times_out() {
+    let tmp_dir = unique_out_dir("tcp-stage");
+    std::fs::create_dir_all(&tmp_dir).unwrap();
+    let payload_path = tmp_dir.join("payload.bin");
+    let payload = vec![0x5au8; 40_000];
+    std::fs::write(&payload_path, &payload).unwrap();
+    let shared = new_shared_ok();
+    let host = FakeHost(shared);
+
+    // (a) Peer reads all bytes and closes cleanly -> returns exact byte count.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let handle = std::thread::spawn(move || {
+        let (mut sock, _) = listener.accept().unwrap();
+        let mut received = Vec::new();
+        sock.read_to_end(&mut received).unwrap();
+        std::thread::sleep(Duration::from_millis(80));
+        received
+    });
+    let sent = send_stage_archive_to(
+        addr,
+        &payload_path,
+        NCM_IFACE,
+        &host,
+        Duration::from_secs(2),
+        Duration::from_secs(5),
+        Duration::from_secs(2),
+    )
+    .unwrap();
+    let received = handle.join().unwrap();
+    assert_eq!(sent, payload.len() as u64);
+    assert_eq!(received, payload);
+
+    // (b) Peer reads all bytes but never closes -> returns Timeout.
+    let listener2 = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr2 = listener2.local_addr().unwrap();
+    let (done_tx, done_rx) = std::sync::mpsc::channel();
+    let handle2 = std::thread::spawn(move || {
+        let (mut sock, _) = listener2.accept().unwrap();
+        let mut sink = Vec::new();
+        let _ = sock.read_to_end(&mut sink);
+        let _ = done_rx.recv_timeout(Duration::from_secs(2));
+        drop(sock);
+    });
+    let err = send_stage_archive_to(
+        addr2,
+        &payload_path,
+        NCM_IFACE,
+        &host,
+        Duration::from_secs(2),
+        Duration::from_secs(5),
+        Duration::from_millis(300),
+    )
+    .unwrap_err();
+    let _ = done_tx.send(());
+    handle2.join().unwrap();
+    assert!(matches!(err, TransportError::Timeout(_)), "expected Timeout, got {err:?}");
 }
 
 #[test]

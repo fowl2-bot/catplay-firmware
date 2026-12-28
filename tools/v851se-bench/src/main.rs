@@ -17,7 +17,6 @@ use v851se_bench::transport::{
 
 struct CliArgs {
     dry_run: bool,
-    use_sudo: bool,
     xfel_path: PathBuf,
     boot_dir: PathBuf,
     stage_archive: PathBuf,
@@ -29,6 +28,7 @@ fn usage() -> &'static str {
     "Usage: v851se-bench --out-dir <DIR> --stage-archive <PATH> [OPTIONS]
 
 Runs the approved #991 RAM-only app-smoke rev2 (Phase A only) on jlap-build.
+Must run as root (e.g., via systemd-run) unless --dry-run is set.
 Phase B ('run B') is not supported.
 
 Options:
@@ -39,8 +39,7 @@ Options:
                                (default: /home/fowl/cedrus-835-compile/live-guard-iova-889-chatgpt-6b19417b-boot)
   --xfel-path <PATH>           Path to pinned xfel binary
                                (default: /home/fowl/cedrus-835-compile/xfel-pinned/xfel)
-  --stage-settle-secs <N>      Bounded wait after TCP send before step 3 (default: 5, max: 30)
-  --no-sudo                    Invoke xfel/ip/rtcwake directly without sudo -n
+  --stage-settle-secs <N>      Bounded wait after TCP peer EOF before step 3 (default: 5, max: 30)
   -h, --help                   Show this help text
 "
 }
@@ -48,7 +47,6 @@ Options:
 fn parse_args() -> Result<Option<CliArgs>, String> {
     let mut args = env::args_os().skip(1);
     let mut dry_run = false;
-    let mut use_sudo = true;
     let mut xfel_path = PathBuf::from(DEFAULT_XFEL_PATH);
     let mut boot_dir = PathBuf::from(DEFAULT_BOOT_DIR);
     let mut stage_archive: Option<PathBuf> = None;
@@ -64,7 +62,6 @@ fn parse_args() -> Result<Option<CliArgs>, String> {
         match arg.to_string_lossy().as_ref() {
             "-h" | "--help" => return Ok(None),
             "--dry-run" => dry_run = true,
-            "--no-sudo" => use_sudo = false,
             "--out-dir" => out_dir = Some(PathBuf::from(next_val("--out-dir", &mut args)?)),
             "--stage-archive" => {
                 stage_archive = Some(PathBuf::from(next_val("--stage-archive", &mut args)?));
@@ -83,8 +80,13 @@ fn parse_args() -> Result<Option<CliArgs>, String> {
                 settle_secs = parsed;
             }
             other => {
-                if other.eq_ignore_ascii_case("B") || other.contains("phase-b") || other.contains("run-b") {
-                    return Err("Phase B ('run B') is explicitly not implemented by this runner".to_owned());
+                if other.eq_ignore_ascii_case("B")
+                    || other.contains("phase-b")
+                    || other.contains("run-b")
+                {
+                    return Err(
+                        "Phase B ('run B') is explicitly not implemented by this runner".to_owned(),
+                    );
                 }
                 return Err(format!("unknown argument: {other}"));
             }
@@ -104,7 +106,6 @@ fn parse_args() -> Result<Option<CliArgs>, String> {
 
     Ok(Some(CliArgs {
         dry_run,
-        use_sudo,
         xfel_path,
         boot_dir,
         stage_archive,
@@ -142,18 +143,25 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
 
+    // Require root directly instead of wrapping child commands in sudo:
+    // eliminates sudo child-orphaning and root:root umask readability hazards.
+    // SAFETY: geteuid has no preconditions or side effects.
+    if unsafe { libc::geteuid() } != 0 {
+        let _ = writeln!(
+            io::stderr(),
+            "error: must run as root (e.g. via systemd-run) when not using --dry-run"
+        );
+        return ExitCode::from(1);
+    }
+
     if let Err(e) = install_signal_handlers() {
         let _ = writeln!(io::stderr(), "error: failed to install signal handlers: {e}");
         return ExitCode::from(1);
     }
 
     let mut serial = RealSerialTransport;
-    let mut fel = RealFelTransport {
-        use_sudo: parsed.use_sudo,
-    };
-    let mut host = RealHostOps {
-        use_sudo: parsed.use_sudo,
-    };
+    let mut fel = RealFelTransport;
+    let mut host = RealHostOps;
     let mut stage_sender = RealStageSender;
     let mut transports = BenchTransports {
         serial: &mut serial,

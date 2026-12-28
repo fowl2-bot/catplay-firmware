@@ -179,6 +179,7 @@ do_compile:v851s() {
         grep -qx 'CONFIG_SPL_SUNXI_SPI_NAND_ECC_MASK=0x20' "${B}/v851-main/.config"
         grep -qx 'CONFIG_SPL_SUNXI_SPI_NAND_ECC_UNCORRECTABLE=0x20' "${B}/v851-main/.config"
         grep -qx 'CONFIG_SUNXI_AB_FIT_BOOT=y' "${B}/v851-main/.config"
+        grep -qx 'CONFIG_STACK_SIZE=0x100000' "${B}/v851-main/.config"
         grep -Fq 'CONFIG_BOOTCOMMAND="catplay_ab_boot"' "${B}/v851-main/.config"
         # Guard against the rev/3 initrd/BSS overlap regression: post-relocation
         # FIT arena, initrd_high, and fdt_high must stay at 0x42000000.

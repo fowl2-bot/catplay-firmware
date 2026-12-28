@@ -53,7 +53,14 @@ fn run() -> Result<bool, String> {
             "--fdt-high" => cfg.fdt_high = parse_num(&mut iter, "--fdt-high")?,
             "--bootm-low" => cfg.bootm_low = parse_num(&mut iter, "--bootm-low")?,
             "--bootm-size" => cfg.bootm_size = parse_num(&mut iter, "--bootm-size")?,
-            "--uboot-low" => cfg.uboot_low = parse_num(&mut iter, "--uboot-low")?,
+            "--uboot-low" => cfg.uboot_low_override = Some(parse_num(&mut iter, "--uboot-low")?),
+            "--uboot-stack-size" => {
+                cfg.uboot_stack_size = parse_num(&mut iter, "--uboot-stack-size")?
+            }
+            "--uboot-malloc-len" => {
+                cfg.uboot_malloc_len = parse_num(&mut iter, "--uboot-malloc-len")?
+            }
+            "--uboot-mon-len" => cfg.uboot_mon_len = parse_num(&mut iter, "--uboot-mon-len")?,
             "--cma-size" => cfg.cma_size = parse_num(&mut iter, "--cma-size")?,
             "--json" => json = true,
             "--help" | "-h" => {
@@ -63,7 +70,8 @@ fn run() -> Result<bool, String> {
                      [--ramdisk-size N] [--fdt-size N] [--fdt-pad N] [--fdt-load ADDR] \
                      [--arena-start ADDR] [--arena-size N] [--fit-size N] \
                      [--initrd-high ADDR] [--fdt-high ADDR] [--bootm-low ADDR] \
-                     [--bootm-size N] [--uboot-low ADDR] [--cma-size N] [--json]"
+                     [--bootm-size N] [--uboot-low ADDR | --uboot-stack-size N \
+                     --uboot-malloc-len N --uboot-mon-len N] [--cma-size N] [--json]"
                         .to_string(),
                 );
             }

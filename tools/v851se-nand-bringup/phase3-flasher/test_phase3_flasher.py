@@ -78,13 +78,14 @@ class MockMtdFlasherDevice(nl.NandSimDevice):
     """
 
     def __init__(self, factory_bad_blocks=(), corrupt_pages=frozenset(),
-                 partition_overrides=None):
-        super().__init__(factory_bad_blocks)
+                 partition_overrides=None, layout: str = nl.DEFAULT_LAYOUT):
+        super().__init__(factory_bad_blocks, layout=layout)
         self.corrupt_pages = set(corrupt_pages)
         self.partition_overrides = dict(partition_overrides or {})
 
     def partitions(self):
-        return tuple(self.partition_overrides.get(p.label, p) for p in nl.FIXED_PARTITIONS)
+        return tuple(self.partition_overrides.get(p.label, p)
+                     for p in nl.partitions_for_layout(self.layout))
 
     def write_page(self, page: int, main: bytes) -> None:
         if page in self.corrupt_pages:
@@ -452,10 +453,10 @@ class TestPlanAndFlashNand(unittest.TestCase):
         bad_page = 40 * nl.PAGES_PER_BLOCK
         device = MockMtdFlasherDevice(corrupt_pages={bad_page})
         plan = self.plan([("uboot", self.uboot), ("fit_a", self.fit_a),
-                          ("persist", self.ubi)])
+                          ("ubi", self.ubi)])
         with self.assertRaises(nl.ReadBackMismatch):
             nl.NandExecutor(device).execute(plan)
-        # uboot fully written; fit_a halted at its first block; persist untouched.
+        # uboot fully written; fit_a halted at its first block; ubi untouched.
         self.assertIn(8, device.erase_log)
         self.assertIn(40, device.erase_log)
         self.assertNotIn(41, device.erase_log)
@@ -470,25 +471,40 @@ class TestPlanAndFlashNand(unittest.TestCase):
             nl.NandExecutor(device).execute(plan)
         self.assertEqual(device.erase_log, [])
 
-    def test_preflight_rejects_legacy_ubi_label_for_mtd5(self):
-        legacy_parts = tuple(
-            nl.Partition("ubi", p.index, p.start, p.size) if p.index == 5 else p
-            for p in nl.FIXED_PARTITIONS
-        )
+    def test_preflight_stage_n1_vs_yocto_mtd5_labels(self):
+        stage_n1_parts = nl.partitions_for_layout("stage-n1")
+        yocto_parts = nl.partitions_for_layout("yocto")
+        # Default (stage-n1) accepts 'ubi' and rejects 'persist'.
+        nl.preflight_partition_table(stage_n1_parts)
+        with self.assertRaisesRegex(nl.PreflightError, "ubi"):
+            nl.preflight_partition_table(yocto_parts, layout="stage-n1")
+        # Yocto layout accepts 'persist' and rejects 'ubi'.
+        nl.preflight_partition_table(yocto_parts, layout="yocto")
         with self.assertRaisesRegex(nl.PreflightError, "persist"):
-            nl.preflight_partition_table(legacy_parts)
+            nl.preflight_partition_table(stage_n1_parts, layout="yocto")
 
-    def test_cli_ubi_file_targets_persist_mtd5(self):
-        proc = subprocess.run(
+    def test_cli_ubi_file_respects_layout(self):
+        proc_n1 = subprocess.run(
             [sys.executable, str(HERE / "plan_and_flash_nand.py"),
              "--ubi-file", str(self.ubi)],
             capture_output=True, text=True)
-        self.assertEqual(proc.returncode, 0, proc.stderr)
-        payload = json.loads(proc.stdout)
-        self.assertEqual(len(payload["steps"]), 1)
-        self.assertEqual(payload["steps"][0]["label"], "persist")
-        self.assertEqual(payload["steps"][0]["mtd"], 5)
-        self.assertEqual(payload["partitions"][5]["label"], "persist")
+        self.assertEqual(proc_n1.returncode, 0, proc_n1.stderr)
+        p_n1 = json.loads(proc_n1.stdout)
+        self.assertEqual(p_n1["layout"], "stage-n1")
+        self.assertEqual(p_n1["steps"][0]["label"], "ubi")
+        self.assertEqual(p_n1["steps"][0]["mtd"], 5)
+        self.assertEqual(p_n1["partitions"][5]["label"], "ubi")
+
+        proc_y = subprocess.run(
+            [sys.executable, str(HERE / "plan_and_flash_nand.py"),
+             "--layout", "yocto", "--ubi-file", str(self.ubi)],
+            capture_output=True, text=True)
+        self.assertEqual(proc_y.returncode, 0, proc_y.stderr)
+        p_y = json.loads(proc_y.stdout)
+        self.assertEqual(p_y["layout"], "yocto")
+        self.assertEqual(p_y["steps"][0]["label"], "persist")
+        self.assertEqual(p_y["steps"][0]["mtd"], 5)
+        self.assertEqual(p_y["partitions"][5]["label"], "persist")
 
     def test_script_emission_for_valid_plan(self):
         plan = self.plan([("boot0", self.boot0), ("uboot", self.uboot)])
@@ -672,7 +688,7 @@ class TestRestoreFactoryNand(unittest.TestCase):
         plan = rfn.build_restore_plan(paths, self.bad, report)
         payload = plan.to_dict()
         self.assertEqual([s["label"] for s in payload["steps"]],
-                         ["boot0", "uboot", "fit_a", "fit_b", "persist"])
+                         ["boot0", "uboot", "fit_a", "fit_b", "ubi"])
         self.assertEqual([s["mtd"] for s in payload["steps"]], [0, 1, 3, 4, 5])
         self.assertTrue(payload["secure_storage"]["protected"])
         # No step ever enters the sacred byte range or blocks 32..39.
@@ -731,8 +747,18 @@ class TestRestoreFactoryNand(unittest.TestCase):
         with self.assertRaisesRegex(nl.BackupError, "no valid eGON.BT0"):
             rfn.validate_extracted_boot0(paths["boot0"], bad)
 
+    def test_restore_plan_yocto_layout_targets_persist(self):
+        paths = rfn.extract_main_regions(self.backup, self.tmp / "extract-yocto")
+        report = rfn.validate_extracted_boot0(paths["boot0"], self.bad)
+        plan = rfn.build_restore_plan(paths, self.bad, report, layout="yocto")
+        payload = plan.to_dict()
+        self.assertEqual(payload["layout"], "yocto")
+        self.assertEqual([s["label"] for s in payload["steps"]],
+                         ["boot0", "uboot", "fit_a", "fit_b", "persist"])
+        self.assertEqual([s["mtd"] for s in payload["steps"]], [0, 1, 3, 4, 5])
+
     def test_restore_refuses_infeasible_bad_blocks_in_exact_partition(self):
-        """A bad block inside the exactly-sized persist partition cannot hold the
+        """A bad block inside the exactly-sized mtd5 partition cannot hold the
         full 91 MiB image; the planner must refuse loudly, not silently."""
         backup_path, _, bad = build_factory_backup(self.tmp / "ubibad", bad_blocks=(300,))
         paths = rfn.extract_main_regions(backup_path, self.tmp / "extract-ubibad")

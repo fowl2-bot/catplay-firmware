@@ -593,7 +593,7 @@ static const char usage_text[] =
     "Usage: v851se_mtd_ubi_tool --list-mtd\n"
     "       v851se_mtd_ubi_tool --write-mtd --dev /dev/mtdN --expect-name NAME\n"
     "         --expect-size BYTES --input PATH [--mode stream|fixed] [--dry-run]\n"
-    "       v851se_mtd_ubi_tool --ubi-init --dev /dev/mtdN --expect-name persist\n"
+    "       v851se_mtd_ubi_tool --ubi-init --dev /dev/mtdN --expect-name ubi\n"
     "         --expect-size 95420416 --rootfs-mib R --persist-mib P [--dry-run]\n"
     "\n"
     "Ironclad guard: /dev/mtd2, any 'secure_storage' label (normalized) and any\n"
@@ -999,13 +999,14 @@ static int guard_target(const struct cli *c, int require_ubi_layout,
         return EXIT_REFUSED;
     }
 
-    /* Guard 4: UBI init requires the exact ubi layout. */
+    /* Guard 4: Stage-N1 UBI init requires the exact Stage-N1 mtd5 "ubi" layout.
+     * (Yocto images label mtd5 "persist" and use --write-mtd instead.) */
     if (require_ubi_layout) {
         char norm[32];
         normalize_label(c->expect_name, norm, sizeof norm);
-        if (!c_streq(norm, "persist") || c->expect_size != UBI_PART_BYTES) {
+        if (!c_streq(norm, "ubi") || c->expect_size != UBI_PART_BYTES) {
             ap_str(reason, 0, rcap,
-                   "--ubi-init requires --expect-name persist and "
+                   "--ubi-init requires --expect-name ubi and "
                    "--expect-size 95420416 (0x05b00000)");
             return EXIT_REFUSED;
         }

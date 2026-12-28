@@ -57,16 +57,18 @@ diff --git a/board/sunxi/board.c b/board/sunxi/board.c
 index ed6ef09d..4a5b6c7d 100644
 --- a/board/sunxi/board.c
 +++ b/board/sunxi/board.c
-@@ -12,5 +12,8 @@
+@@ -12,5 +12,10 @@
  
  #include <clock_legacy.h>
 +#if defined(CONFIG_SUNXI_AB_FIT_BOOT) && !defined(CONFIG_XPL_BUILD)
 +#include <command.h>
++#include <lmb.h>
++#include <malloc.h>
 +#endif
  #include <dm.h>
  #include <env.h>
  #include <hang.h>
-@@ -895,6 +898,196 @@ void board_boot_failure(void)
+@@ -895,6 +900,285 @@ void board_boot_failure(void)
  }
  #endif
  
@@ -82,6 +84,10 @@ index ed6ef09d..4a5b6c7d 100644
 + * Reads the first NAND page (FIT header) first and then only
 + * ALIGN(fdt_totalsize, writesize), bounded by max_size, so a bad block in
 + * the unused tail of a 16 MiB slot does not abort boot.
++ *
++ * Snapshots lmb.used_mem before attempting fit_a and restores it via public
++ * lmb_free()/lmb_alloc_mem() if bootm fails after BOOTM_STATE_LOADOS, so
++ * fit_b does not fail with -EEXIST on leaked OS/ramdisk/FDT reservations.
 + */
 +#define SUNXI_AB_FDT_MAGIC	0xd00dfeedU
 +#define SUNXI_AB_FDT_HDR_SIZE	40UL
@@ -93,6 +99,8 @@ index ed6ef09d..4a5b6c7d 100644
 +	int (*read_slot)(const char *part, ulong addr, ulong size);
 +	u32 (*read_be32)(ulong addr);
 +	int (*boot_fit)(ulong addr);
++	int (*save_lmb)(void);
++	int (*restore_lmb)(void);
 +	void (*print)(const char *msg);
 +	void (*recover)(void);
 +};
@@ -103,16 +111,18 @@ index ed6ef09d..4a5b6c7d 100644
 +			     bool rearm_wdt)
 +{
 +	size_t i;
++	bool lmb_saved = false;
 +
 +	if (ops->stop_wdt() != 0)
 +		ops->print("AB: warning: DM wdt stop failed (hw stop attempted)\n");
 +	/*
 +	 * U-Boot proper has already relocated near top of 64 MiB DRAM
-+	 * (~0x43d50000..0x44000000). Use [0x42000000, 0x43000000) as the
-+	 * FIT read arena and keep initrd/FDT relocated downward from
-+	 * 0x42000000 (e.g. ~8.3 MiB ramdisk lands at ~0x417b7000..0x42000000),
-+	 * clear of kernel Image/BSS (~0x40004000..0x40856b14), zImage
-+	 * self-relocation (~0x40bf1000), fdt load (0x43000000), and top CMA.
++	 * (~0x43c84000..0x44000000 with CONFIG_STACK_SIZE=0x100000). Use
++	 * [0x42000000, 0x43000000) as the FIT read arena and keep initrd/FDT
++	 * relocated downward from 0x42000000 (e.g. ~8.3 MiB ramdisk lands at
++	 * ~0x417b7000..0x42000000), clear of kernel Image/BSS
++	 * (~0x40004000..0x40856b14), zImage self-relocation (~0x40bf1000),
++	 * fdt load (0x43000000), and top CMA.
 +	 */
 +	ops->set_env("bootm_low", "40000000");
 +	ops->set_env("bootm_size", "02000000");
@@ -125,6 +135,13 @@ index ed6ef09d..4a5b6c7d 100644
 +		ops->print("AB: invalid NAND page size; entering FEL recovery\n");
 +		ops->recover();
 +		return -1;
++	}
++
++	if (ops->save_lmb) {
++		if (ops->save_lmb() == 0)
++			lmb_saved = true;
++		else
++			ops->print("AB: warning: LMB snapshot failed; post-LOADOS fallback may fail\n");
 +	}
 +
 +	for (i = 0; i < slot_count; i++) {
@@ -163,6 +180,9 @@ index ed6ef09d..4a5b6c7d 100644
 +			ops->print("AB: warning: wdt start 16000 failed\n");
 +		if (ops->boot_fit(load_addr) == 0)
 +			return 0;
++		if (lmb_saved && i + 1 < slot_count && ops->restore_lmb &&
++		    ops->restore_lmb() != 0)
++			ops->print("AB: warning: LMB restore failed before next slot\n");
 +		ops->print(slots[i]);
 +		ops->print(": bootm failed; trying next slot\n");
 +	}
@@ -170,6 +190,73 @@ index ed6ef09d..4a5b6c7d 100644
 +	ops->print("AB: all FIT slots failed; entering FEL recovery\n");
 +	ops->recover();
 +	return -1;
++}
++
++struct sunxi_ab_lmb_snap {
++	struct lmb_region *regions;
++	u32 count;
++	bool valid;
++};
++
++static struct sunxi_ab_lmb_snap g_ab_lmb_snap;
++
++static void sunxi_ab_free_lmb_snap(void)
++{
++	free(g_ab_lmb_snap.regions);
++	g_ab_lmb_snap.regions = NULL;
++	g_ab_lmb_snap.count = 0;
++	g_ab_lmb_snap.valid = false;
++}
++
++static int sunxi_ab_save_lmb(void)
++{
++	struct lmb *l = lmb_get();
++	size_t bytes;
++
++	sunxi_ab_free_lmb_snap();
++	if (!l)
++		return -EINVAL;
++	if (l->used_mem.count == 0) {
++		g_ab_lmb_snap.valid = true;
++		return 0;
++	}
++	bytes = (size_t)l->used_mem.count * sizeof(struct lmb_region);
++	g_ab_lmb_snap.regions = malloc(bytes);
++	if (!g_ab_lmb_snap.regions)
++		return -ENOMEM;
++	memcpy(g_ab_lmb_snap.regions, l->used_mem.data, bytes);
++	g_ab_lmb_snap.count = l->used_mem.count;
++	g_ab_lmb_snap.valid = true;
++	return 0;
++}
++
++static int sunxi_ab_restore_lmb(void)
++{
++	struct lmb *l = lmb_get();
++	u32 i;
++
++	if (!g_ab_lmb_snap.valid)
++		return -ENOENT;
++	if (!l)
++		return -EINVAL;
++	while (l->used_mem.count > 0) {
++		struct lmb_region *rgn = l->used_mem.data;
++		u32 idx = l->used_mem.count - 1;
++		long rc = lmb_free(rgn[idx].base, rgn[idx].size, rgn[idx].flags);
++
++		if (rc != 0)
++			return (int)rc;
++	}
++	for (i = 0; i < g_ab_lmb_snap.count; i++) {
++		phys_addr_t base = g_ab_lmb_snap.regions[i].base;
++		phys_size_t size = g_ab_lmb_snap.regions[i].size;
++		u32 flags = g_ab_lmb_snap.regions[i].flags;
++		int rc = lmb_alloc_mem(LMB_MEM_ALLOC_ADDR, 0, &base, size, flags);
++
++		if (rc != 0)
++			return rc;
++	}
++	return 0;
 +}
 +
 +static int sunxi_ab_stop_wdt(void)
@@ -239,18 +326,22 @@ index ed6ef09d..4a5b6c7d 100644
 +		.read_slot = sunxi_ab_read_slot,
 +		.read_be32 = sunxi_ab_read_be32,
 +		.boot_fit = sunxi_ab_boot_fit,
++		.save_lmb = sunxi_ab_save_lmb,
++		.restore_lmb = sunxi_ab_restore_lmb,
 +		.print = sunxi_ab_print,
 +		.recover = sunxi_ab_recover,
 +	};
++	int rc;
 +
 +	if (!env_get("bootargs"))
 +		env_set("bootargs", "console=ttyS0,115200 root=/dev/initrd rootfstype=erofs ro");
 +
-+	return sunxi_ab_boot_run(&ops, slots, ARRAY_SIZE(slots), 0x42000000UL,
-+				 CONFIG_SPL_SUNXI_SPI_NAND_PAGE_SIZE,
-+				 CONFIG_SUNXI_AB_BOOT_SLOT_MAX_SIZE,
-+				 IS_ENABLED(CONFIG_SUNXI_AB_BOOT_REARM_WDT))
-+		? CMD_RET_FAILURE : CMD_RET_SUCCESS;
++	rc = sunxi_ab_boot_run(&ops, slots, ARRAY_SIZE(slots), 0x42000000UL,
++			       CONFIG_SPL_SUNXI_SPI_NAND_PAGE_SIZE,
++			       CONFIG_SUNXI_AB_BOOT_SLOT_MAX_SIZE,
++			       IS_ENABLED(CONFIG_SUNXI_AB_BOOT_REARM_WDT));
++	sunxi_ab_free_lmb_snap();
++	return rc ? CMD_RET_FAILURE : CMD_RET_SUCCESS;
 +}
 +
 +U_BOOT_CMD(

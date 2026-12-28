@@ -3,6 +3,7 @@
  * meta-sunxi/recipes-bsp/u-boot/files/v851s3/board/0065-sunxi-ab-fit-slot-fallback.patch.
  */
 #include <assert.h>
+#include <errno.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -29,6 +30,14 @@ struct slot_cfg {
 	int boot_rc;
 };
 
+#define MAX_LMB_REGIONS 8
+
+struct lmb_rgn_stub {
+	ulong base;
+	ulong size;
+	u32 flags;
+};
+
 struct stub_state {
 	int stop_calls;
 	int stop_rc;
@@ -38,6 +47,14 @@ struct stub_state {
 	int boot_calls;
 	int env_calls;
 	int warn_calls;
+	int lmb_save_calls;
+	int lmb_restore_calls;
+	int last_boot_rc[2];
+	bool simulate_lmb;
+	struct lmb_rgn_stub lmb_used[MAX_LMB_REGIONS];
+	int lmb_used_count;
+	struct lmb_rgn_stub lmb_snap[MAX_LMB_REGIONS];
+	int lmb_snap_count;
 	char slot_order[4][16];
 	int slot_order_len;
 	ulong last_read_size[2];
@@ -135,14 +152,69 @@ static u32 stub_read_be32(ulong addr)
 	return g_state.cfg[idx].totalsize;
 }
 
+static int stub_lmb_reserve(ulong base, ulong size, u32 flags)
+{
+	ulong end = base + size;
+
+	for (int i = 0; i < g_state.lmb_used_count; i++) {
+		ulong r_start = g_state.lmb_used[i].base;
+		ulong r_end = r_start + g_state.lmb_used[i].size;
+		if (base < r_end && end > r_start)
+			return -EEXIST;
+	}
+	assert(g_state.lmb_used_count < MAX_LMB_REGIONS);
+	g_state.lmb_used[g_state.lmb_used_count].base = base;
+	g_state.lmb_used[g_state.lmb_used_count].size = size;
+	g_state.lmb_used[g_state.lmb_used_count].flags = flags;
+	g_state.lmb_used_count++;
+	return 0;
+}
+
+static int stub_save_lmb(void)
+{
+	g_state.lmb_save_calls++;
+	memcpy(g_state.lmb_snap, g_state.lmb_used, sizeof(g_state.lmb_used));
+	g_state.lmb_snap_count = g_state.lmb_used_count;
+	return 0;
+}
+
+static int stub_restore_lmb(void)
+{
+	g_state.lmb_restore_calls++;
+	memcpy(g_state.lmb_used, g_state.lmb_snap, sizeof(g_state.lmb_used));
+	g_state.lmb_used_count = g_state.lmb_snap_count;
+	return 0;
+}
+
 static int stub_boot_fit(ulong addr)
 {
 	int idx = slot_index(g_state.cur_slot);
+	int rc;
 
 	assert(addr == LOAD_ADDR);
 	if (!g_state.wdt_stopped)
 		g_state.saw_rearm_before_boot = true;
 	g_state.boot_calls++;
+	if (g_state.simulate_lmb) {
+		/* Model bootm_load_os + boot_ramdisk_high + boot_relocate_fdt
+		 * reserving OS/ramdisk/FDT in global lmb.used_mem. */
+		rc = stub_lmb_reserve(0x40008000UL, 0x003889f8UL, 0);
+		if (rc != 0) {
+			g_state.last_boot_rc[idx] = rc;
+			return rc;
+		}
+		rc = stub_lmb_reserve(0x417c3000UL, 0x0083d000UL, 0);
+		if (rc != 0) {
+			g_state.last_boot_rc[idx] = rc;
+			return rc;
+		}
+		rc = stub_lmb_reserve(0x417b7000UL, 0x0000b120UL, 0);
+		if (rc != 0) {
+			g_state.last_boot_rc[idx] = rc;
+			return rc;
+		}
+	}
+	g_state.last_boot_rc[idx] = g_state.cfg[idx].boot_rc;
 	return g_state.cfg[idx].boot_rc;
 }
 
@@ -157,16 +229,19 @@ static void stub_recover(void)
 	g_state.recover_calls++;
 }
 
-static int run_case(struct slot_cfg a, struct slot_cfg b, bool rearm_wdt, int stop_rc)
+static int run_case_lmb(struct slot_cfg a, struct slot_cfg b, bool rearm_wdt,
+			int stop_rc, bool wire_lmb_ops)
 {
 	static const char *const slots[] = { "fit_a", "fit_b" };
-	static const struct sunxi_ab_boot_ops ops = {
+	struct sunxi_ab_boot_ops ops = {
 		.stop_wdt = stub_stop_wdt,
 		.rearm_wdt = stub_rearm_wdt,
 		.set_env = stub_set_env,
 		.read_slot = stub_read_slot,
 		.read_be32 = stub_read_be32,
 		.boot_fit = stub_boot_fit,
+		.save_lmb = wire_lmb_ops ? stub_save_lmb : NULL,
+		.restore_lmb = wire_lmb_ops ? stub_restore_lmb : NULL,
 		.print = stub_print,
 		.recover = stub_recover,
 	};
@@ -175,7 +250,15 @@ static int run_case(struct slot_cfg a, struct slot_cfg b, bool rearm_wdt, int st
 	g_state.cfg[0] = a;
 	g_state.cfg[1] = b;
 	g_state.stop_rc = stop_rc;
+	g_state.simulate_lmb = true;
+	/* Pre-reserve U-Boot proper + stack region (LMB_NOOVERWRITE). */
+	assert(stub_lmb_reserve(0x43c84400UL, 0x0037bc00UL, 4U) == 0);
 	return sunxi_ab_boot_run(&ops, slots, 2, LOAD_ADDR, PAGE_SIZE, SLOT_MAX, rearm_wdt);
+}
+
+static int run_case(struct slot_cfg a, struct slot_cfg b, bool rearm_wdt, int stop_rc)
+{
+	return run_case_lmb(a, b, rearm_wdt, stop_rc, true);
 }
 
 static struct slot_cfg good_slot(u32 totalsize, int boot_rc)
@@ -271,6 +354,25 @@ int main(void)
 	assert(run_case(good_slot(1024U, 0), good_slot(1024U, 0), false, 0) == 0);
 	assert(g_state.read_calls == 1 && g_state.last_read_size[0] == PAGE_SIZE);
 
-	puts("v851se-ab-boot-test: 12/12 cases PASS");
+	/* 13: reproduce review 1512 LMB leak without save/restore: fit_a fails
+	 * after BOOTM_STATE_LOADOS -> fit_b fails with -EEXIST -> FEL recovery. */
+	assert(run_case_lmb(good_slot(3000000U, -1), good_slot(3000000U, 0),
+			    false, 0, false) == -1);
+	assert(g_state.boot_calls == 2 && g_state.last_boot_rc[1] == -EEXIST);
+	assert(g_state.recover_calls == 1);
+
+	/* 14: with save_lmb/restore_lmb wired in: fit_a post-LOADOS failure
+	 * restores LMB (keeping U-Boot's LMB_NOOVERWRITE region intact), so
+	 * fit_b allocates OS/ramdisk/FDT cleanly and boots. */
+	assert(run_case_lmb(good_slot(3000000U, -1), good_slot(3000000U, 0),
+			    false, 0, true) == 0);
+	assert(g_state.lmb_save_calls == 1 && g_state.lmb_restore_calls == 1);
+	assert(g_state.last_boot_rc[0] == -1 && g_state.last_boot_rc[1] == 0);
+	assert(g_state.lmb_used[0].base == 0x43c84400UL &&
+	       g_state.lmb_used[0].size == 0x0037bc00UL &&
+	       g_state.lmb_used[0].flags == 4U);
+	assert(g_state.recover_calls == 0);
+
+	puts("v851se-ab-boot-test: 14/14 cases PASS");
 	return 0;
 }

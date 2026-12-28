@@ -3,8 +3,10 @@
 Freestanding **static ARMv7** (Linux 7.2.13-c2a, EABI) tool that writes raw
 images to the V851SE's FORESEE F35SQA001G SPI-NAND partitions
 (`writesize=2048`, `erasesize=131072`, `oobsize=64`), verifies them
-byte-for-byte, and initializes the `persist` MTD partition as a UBI device with the
-`rootfs` and `persist` dynamic volumes. No libc: raw `svc #0` syscalls,
+byte-for-byte, and initializes the Stage-N1 `ubi` MTD partition as a UBI device with the
+`rootfs` and `persist` dynamic volumes. (Note: Yocto images label mtd5 `persist`
+and use `--write-mtd --expect-name persist` rather than Stage-N1 `--ubi-init`.)
+No libc: raw `svc #0` syscalls,
 `_start` entry, `-nostdlib -nostartfiles -static`.
 
 ```
@@ -13,7 +15,7 @@ mtd1 uboot           0x00100000 .. 0x00400000   3 MiB   (--mode stream)
 mtd2 secure_storage  0x00400000 .. 0x00500000   SACRED — NEVER TOUCHED
 mtd3 fit_a           0x00500000 .. 0x01500000  16 MiB   (--mode stream)
 mtd4 fit_b           0x01500000 .. 0x02500000  16 MiB   (--mode stream)
-mtd5 persist         0x02500000 .. 0x08000000  95420416 B = 728 PEBs
+mtd5 ubi             0x02500000 .. 0x08000000  95420416 B = 728 PEBs
                                                        LEB 126976, 713 usable
 ```
 
@@ -46,7 +48,7 @@ v851se_mtd_ubi_tool --list-mtd
 v851se_mtd_ubi_tool --write-mtd --dev /dev/mtdN --expect-name NAME \
     --expect-size BYTES --input PATH [--mode stream|fixed] [--dry-run]
 
-v851se_mtd_ubi_tool --ubi-init --dev /dev/mtdN --expect-name persist \
+v851se_mtd_ubi_tool --ubi-init --dev /dev/mtdN --expect-name ubi \
     --expect-size 95420416 --rootfs-mib R --persist-mib P [--dry-run]
 ```
 
@@ -61,7 +63,7 @@ v851se_mtd_ubi_tool --ubi-init --dev /dev/mtdN --expect-name persist \
 * `--write-mtd --mode fixed` (1 MiB packed boot0) — input block *i* goes to
   physical block *i*; a bad slot is skipped **without shifting** later
   copies (what the BROM expects), then verified byte-for-byte.
-* `--ubi-init` — checks `name=="persist"`, `size==95420416` and that R+P fits
+* `--ubi-init` — checks `name=="ubi"` (Stage-N1 live NAND layout), `size==95420416` and that R+P fits
   within 713 usable 126,976-byte LEBs (≤ 86 MiB); erases all good PEBs;
   attaches via `/dev/ubi_ctrl` `UBI_IOCATT` (`mtd_num=N`,
   `vid_hdr_offset=2048`, `disable_fm=1`); creates dynamic volume 0

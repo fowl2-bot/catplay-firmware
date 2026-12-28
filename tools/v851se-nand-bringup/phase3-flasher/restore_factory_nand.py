@@ -44,7 +44,8 @@ import nand_lib as nl  # noqa: E402
 
 # Extraction regions: (device byte offset, length). secure_storage is
 # deliberately absent -- it is skipped ALWAYS and never emitted.
-# post_secure spans fit_a + fit_b + persist: 0x00500000..0x08000000 (123 MiB).
+# post_secure spans fit_a + fit_b + mtd5 ('ubi' in stage-n1, 'persist' in yocto):
+# 0x00500000..0x08000000 (123 MiB).
 EXTRACT_REGIONS: Tuple[Tuple[str, int, int], ...] = (
     ("boot0", 0x00000000, 0x00100000),
     ("uboot", 0x00100000, 0x00300000),
@@ -118,14 +119,18 @@ def validate_extracted_boot0(boot0_main: Path, bad_blocks: Iterable[int]) -> dic
 
 def build_restore_plan(paths: Dict[str, Path], bad_blocks: Iterable[int],
                        boot0_report: Optional[dict] = None,
-                       metadata: Optional[Dict[str, object]] = None) -> nl.NandPlan:
+                       metadata: Optional[Dict[str, object]] = None,
+                       layout: str = nl.DEFAULT_LAYOUT) -> nl.NandPlan:
     """Build the guarded restore plan (dry-run executable, read-back verified)."""
+    fixed_parts = nl.partitions_for_layout(layout)
+    fixed_by_label = {p.label: p for p in fixed_parts}
+    mtd5_label = nl.mtd5_label_for_layout(layout)
     bad = frozenset(bad_blocks)
-    boot0_part = nl.FIXED_BY_LABEL["boot0"]
-    uboot_part = nl.FIXED_BY_LABEL["uboot"]
-    fit_a_part = nl.FIXED_BY_LABEL["fit_a"]
-    fit_b_part = nl.FIXED_BY_LABEL["fit_b"]
-    persist_part = nl.FIXED_BY_LABEL["persist"]
+    boot0_part = fixed_by_label["boot0"]
+    uboot_part = fixed_by_label["uboot"]
+    fit_a_part = fixed_by_label["fit_a"]
+    fit_b_part = fixed_by_label["fit_b"]
+    mtd5_part = fixed_by_label[mtd5_label]
 
     # All step builds re-assert the IRONCLAD sacred guards internally
     # (label check + assigned-block span check inside nand_lib.build_step).
@@ -142,8 +147,8 @@ def build_restore_plan(paths: Dict[str, Path], bad_blocks: Iterable[int],
         nl.build_step("fit_b", fit_b_part.start, fit_b_part.size, paths["post_secure"],
                       "stream", bad, partition=fit_b_part, source_offset=0x1000000,
                       note="post-secure_storage region slice 2/3"),
-        nl.build_step("persist", persist_part.start, persist_part.size, paths["post_secure"],
-                      "stream", bad, partition=persist_part, source_offset=0x2000000,
+        nl.build_step(mtd5_label, mtd5_part.start, mtd5_part.size, paths["post_secure"],
+                      "stream", bad, partition=mtd5_part, source_offset=0x2000000,
                       note="post-secure_storage region slice 3/3"),
     ]
     nl.assert_steps_disjoint(steps)
@@ -151,8 +156,9 @@ def build_restore_plan(paths: Dict[str, Path], bad_blocks: Iterable[int],
     meta = {
         "tool": "restore_factory_nand.py",
         "device": "FORESEE F35SQA001G (2048+64 B pages, 64 pages/block, 1024 blocks)",
+        "layout": layout,
         "secure_storage_policy": _SECURE_SKIPPED_NOTE,
-        "partitions": [p.to_dict() for p in nl.FIXED_PARTITIONS],
+        "partitions": [p.to_dict() for p in fixed_parts],
         "boot0_valid_copies": (boot0_report or {}).get("valid_copies"),
     }
     if metadata:
@@ -198,6 +204,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                         help="128 MiB file-backed rehearsal device for --apply")
     parser.add_argument("--out-script-dir", type=Path,
                         help="emit a target shell/PowerShell restore script (valid plans only)")
+    parser.add_argument("--layout", choices=tuple(sorted(nl.LAYOUT_PARTITIONS)),
+                        default=nl.DEFAULT_LAYOUT,
+                        help="MTD5 partition layout: stage-n1 ('ubi', default, matches live dongle) "
+                             "or yocto ('persist', matches v851se-yunlian.dts)")
     parser.add_argument("--script", choices=("sh", "ps1", "both"), default="both")
     args = parser.parse_args(argv)
 
@@ -210,7 +220,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         boot0_report = validate_extracted_boot0(paths["boot0"], bad_blocks)
         plan = build_restore_plan(paths, bad_blocks, boot0_report,
                                  metadata={"apply_requested": args.apply,
-                                           "out_dir": str(out_dir)})
+                                           "out_dir": str(out_dir)},
+                                 layout=args.layout)
     except (nl.BackupError, nl.SecureStorageViolation, nl.PlanError,
             nl.Boot0Error, OSError) as exc:
         print(f"restore_factory_nand: REFUSED: {exc}", file=sys.stderr)
@@ -255,10 +266,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             file=sys.stderr)
         return 2
 
-    device = nl.FileBackedNandDevice(args.simulate_device)
+    device = nl.FileBackedNandDevice(args.simulate_device, layout=args.layout)
     try:
         before = sacred_main_snapshot(device)
-        executor = nl.NandExecutor(device)
+        executor = nl.NandExecutor(device, layout=args.layout)
         report = executor.execute(plan)
         after = sacred_main_snapshot(device)
         if before != after:

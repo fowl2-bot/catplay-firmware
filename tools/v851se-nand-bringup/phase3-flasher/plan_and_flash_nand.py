@@ -8,7 +8,8 @@ Fixed partition layout (128 KiB erase blocks):
     mtd2 secure_storage  0x00400000..0x00500000   blocks 32..39   SACRED, NEVER TOUCHED
     mtd3 fit_a           0x00500000..0x01500000   blocks  40..167
     mtd4 fit_b           0x01500000..0x02500000   blocks 168..295
-    mtd5 persist         0x02500000..0x08000000   blocks 296..1023
+    mtd5 ubi|persist     0x02500000..0x08000000   blocks 296..1023
+                         (--layout stage-n1 -> 'ubi' [default], --layout yocto -> 'persist')
 
 IRONCLAD secure_storage guard: nothing built or executed by this tool may
 write, erase or overlap 0x00400000..0x00500000 (blocks 32..39), the
@@ -122,7 +123,8 @@ def build_flash_plan(writes: Sequence[Tuple[str, Path]],
                      bad_blocks: Iterable[int] = (),
                      boot0_stride: str = "full_page",
                      spl_mode: Optional[str] = None,
-                     metadata: Optional[Dict[str, object]] = None) -> nl.NandPlan:
+                     metadata: Optional[Dict[str, object]] = None,
+                     layout: str = nl.DEFAULT_LAYOUT) -> nl.NandPlan:
     """Build a fully guarded, bad-block-aware write plan.
 
     ``writes`` are (partition-label, file) pairs for the fixed (or custom)
@@ -130,6 +132,8 @@ def build_flash_plan(writes: Sequence[Tuple[str, Path]],
     one with a sacred name or a sacred overlap fails loudly.  ``raw_writes``
     are (block-aligned start, file) writes outside any named partition.
     """
+    fixed_parts = nl.partitions_for_layout(layout)
+    fixed_by_label = {p.label: p for p in fixed_parts}
     bad = frozenset(bad_blocks)
     customs: Dict[str, nl.Partition] = {}
     for label, start, size in custom_partitions:
@@ -143,17 +147,17 @@ def build_flash_plan(writes: Sequence[Tuple[str, Path]],
     steps: List[nl.WriteStep] = []
     for label, path in writes:
         path = Path(path)
-        partition = customs.get(label) or nl.FIXED_BY_LABEL.get(label)
+        partition = customs.get(label) or fixed_by_label.get(label)
         if partition is None:
             raise nl.PlanError(
-                f"unknown partition {label!r}; use one of {sorted(nl.FIXED_BY_LABEL)} "
-                f"or define it with --custom-partition")
+                f"unknown partition {label!r} for layout {layout!r}; use one of "
+                f"{sorted(fixed_by_label)} or define it with --custom-partition")
         if partition.sacred or not partition.writable:
             raise nl.SecureStorageViolation(
                 f"REFUSED: write target {label!r} is the sacred read-only "
                 f"secure_storage region 0x{nl.SACRED_START:08x}..0x{nl.SACRED_END:08x} "
                 f"(blocks {nl.SACRED_FIRST_BLOCK}..{nl.SACRED_LAST_BLOCK})")
-        if label == "boot0" and partition is nl.FIXED_BY_LABEL["boot0"]:
+        if label == "boot0" and partition is fixed_by_label["boot0"]:
             steps.append(build_boot0_step(path, partition, bad, boot0_stride))
         else:
             size = path.stat().st_size
@@ -173,7 +177,7 @@ def build_flash_plan(writes: Sequence[Tuple[str, Path]],
                 f"raw write at 0x{start:x}: size must be a multiple of {nl.BLOCK_MAIN}")
         label = f"raw@0x{start:08x}"
         containing = None
-        for fixed in nl.FIXED_PARTITIONS:
+        for fixed in fixed_parts:
             if fixed.start <= start and start + size <= fixed.end:
                 containing = fixed
                 break
@@ -193,9 +197,10 @@ def build_flash_plan(writes: Sequence[Tuple[str, Path]],
     meta = {
         "tool": "plan_and_flash_nand.py",
         "device": "FORESEE F35SQA001G (2048+64 B pages, 64 pages/block, 1024 blocks)",
+        "layout": layout,
         "boot0_stride": boot0_stride,
         "spl_mode": spl_mode,
-        "partitions": [p.to_dict() for p in nl.FIXED_PARTITIONS],
+        "partitions": [p.to_dict() for p in fixed_parts],
     }
     if metadata:
         meta.update(metadata)
@@ -245,8 +250,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     parser.add_argument("--uboot-file", type=Path)
     parser.add_argument("--fit-a-file", type=Path)
     parser.add_argument("--fit-b-file", type=Path)
+    parser.add_argument("--layout", choices=tuple(sorted(nl.LAYOUT_PARTITIONS)),
+                        default=nl.DEFAULT_LAYOUT,
+                        help="MTD5 partition layout: stage-n1 ('ubi', default, matches live dongle) "
+                             "or yocto ('persist', matches v851se-yunlian.dts)")
     parser.add_argument("--ubi-file", type=Path,
-                        help="UBI image written to the mtd5 'persist' partition")
+                        help="UBI image written to mtd5 ('ubi' for stage-n1, 'persist' for yocto)")
     parser.add_argument("--custom-partition", action="append", default=[],
                         metavar="LABEL,START,SIZE",
                         help="define an extra (or relocated) partition; sacred names/ranges are refused")
@@ -283,7 +292,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     if args.fit_b_file:
         writes.append(("fit_b", args.fit_b_file))
     if args.ubi_file:
-        writes.append(("persist", args.ubi_file))
+        writes.append((nl.mtd5_label_for_layout(args.layout), args.ubi_file))
     for custom in args.custom_write:
         label, _, path = custom.partition("=")
         if not path:
@@ -301,7 +310,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             boot0_stride=args.boot0_stride or "full_page",
             spl_mode=args.spl_mode,
             metadata={"apply_requested": args.apply,
-                      "backup_sha256": (args.backup_sha256 or "").lower() or None})
+                      "backup_sha256": (args.backup_sha256 or "").lower() or None},
+            layout=args.layout)
     except (nl.SecureStorageViolation, nl.PlanError, nl.Boot0Error, OSError) as exc:
         print(f"plan_and_flash_nand: REFUSED: {exc}", file=sys.stderr)
         return 2
@@ -336,9 +346,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             file=sys.stderr)
         return 2
 
-    device = nl.FileBackedNandDevice(args.simulate_device)
+    device = nl.FileBackedNandDevice(args.simulate_device, layout=args.layout)
     try:
-        executor = nl.NandExecutor(device)
+        executor = nl.NandExecutor(device, layout=args.layout)
         report = executor.execute(plan)
     except (nl.PreflightError, nl.ReadBackMismatch, nl.SecureStorageViolation,
             RuntimeError) as exc:

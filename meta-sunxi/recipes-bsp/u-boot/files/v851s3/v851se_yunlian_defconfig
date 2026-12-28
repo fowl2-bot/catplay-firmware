@@ -69,6 +69,12 @@ CONFIG_FIT=y
 # CONFIG_ZSTD is not set
 # CONFIG_OF_LIBFDT_OVERLAY is not set
 CONFIG_SYS_BOOTM_LEN=0x01000000
+# Default U-Boot CONFIG_STACK_SIZE is 0x1000000 (16 MiB), which makes
+# lib/lmb.c:lmb_reserve_uboot_region() reserve ~[0x42d84400, 0x44000000)
+# on 64 MiB DRAM — overlapping fit_arena [0x42000000, 0x43000000) and
+# fdt_load_staging [0x43000000, 0x43008120). Max static frame in U-Boot
+# LTO is 4,128 B (print_pre_console_buffer); 1 MiB leaves >250x headroom.
+CONFIG_STACK_SIZE=0x100000
 # CONFIG_SYS_MALLOC_CLEAR_ON_INIT is not set
 # CONFIG_EFI_LOADER is not set
 CONFIG_SPL_FIT=y

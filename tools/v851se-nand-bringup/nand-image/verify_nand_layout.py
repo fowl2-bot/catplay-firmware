@@ -35,7 +35,7 @@ NAND = SPI + "/spi-nand@0"
 PARTITIONS = [
     ("boot0", 0, M, True), ("uboot", M, 4 * M, True),
     ("secure_storage", 4 * M, 5 * M, True), ("fit_a", 5 * M, 21 * M, False),
-    ("fit_b", 21 * M, 37 * M, False), ("persist", 37 * M, 128 * M, False),
+    ("fit_b", 21 * M, 37 * M, False), ("ubi", 37 * M, 128 * M, False),
 ]
 FLASHER_VARIANT = "ram-flasher"
 FLASHER_PARTITIONS = [

@@ -240,7 +240,15 @@ class Partition:
                 "size": f"0x{self.size:x}", "writable": self.writable, "sacred": self.sacred}
 
 
-FIXED_PARTITIONS: Tuple[Partition, ...] = (
+STAGE_N1_PARTITIONS: Tuple[Partition, ...] = (
+    Partition("boot0", 0, 0x00000000, 0x00100000),
+    Partition("uboot", 1, 0x00100000, 0x00300000),
+    Partition("secure_storage", 2, 0x00400000, 0x00100000, writable=False, sacred=True),
+    Partition("fit_a", 3, 0x00500000, 0x01000000),
+    Partition("fit_b", 4, 0x01500000, 0x01000000),
+    Partition("ubi", 5, 0x02500000, 0x05B00000),
+)
+YOCTO_PARTITIONS: Tuple[Partition, ...] = (
     Partition("boot0", 0, 0x00000000, 0x00100000),
     Partition("uboot", 1, 0x00100000, 0x00300000),
     Partition("secure_storage", 2, 0x00400000, 0x00100000, writable=False, sacred=True),
@@ -248,16 +256,44 @@ FIXED_PARTITIONS: Tuple[Partition, ...] = (
     Partition("fit_b", 4, 0x01500000, 0x01000000),
     Partition("persist", 5, 0x02500000, 0x05B00000),
 )
+LAYOUT_PARTITIONS: Dict[str, Tuple[Partition, ...]] = {
+    "stage-n1": STAGE_N1_PARTITIONS,
+    "yocto": YOCTO_PARTITIONS,
+}
+LAYOUT_MTD5_LABEL: Dict[str, str] = {
+    "stage-n1": "ubi",
+    "yocto": "persist",
+}
+DEFAULT_LAYOUT = "stage-n1"
+# Default FIXED_PARTITIONS matches the live Stage-N1 NAND layout (mtd5 "ubi").
+FIXED_PARTITIONS: Tuple[Partition, ...] = STAGE_N1_PARTITIONS
 FIXED_BY_LABEL: Dict[str, Partition] = {p.label: p for p in FIXED_PARTITIONS}
 
 
-def preflight_partition_table(parts: Sequence[Partition]) -> None:
-    """Pre-check of MTD partition labels/sizes/offsets against the fixed table."""
+def partitions_for_layout(layout: str = DEFAULT_LAYOUT) -> Tuple[Partition, ...]:
+    """Return the fixed partition table for ``stage-n1`` ('ubi') or ``yocto`` ('persist')."""
+    if layout not in LAYOUT_PARTITIONS:
+        raise ValueError(f"unknown layout {layout!r}; expected one of {sorted(LAYOUT_PARTITIONS)}")
+    return LAYOUT_PARTITIONS[layout]
+
+
+def mtd5_label_for_layout(layout: str = DEFAULT_LAYOUT) -> str:
+    """Return the expected mtd5 label for ``layout`` ('ubi' for stage-n1, 'persist' for yocto)."""
+    if layout not in LAYOUT_MTD5_LABEL:
+        raise ValueError(f"unknown layout {layout!r}; expected one of {sorted(LAYOUT_MTD5_LABEL)}")
+    return LAYOUT_MTD5_LABEL[layout]
+
+
+def preflight_partition_table(parts: Sequence[Partition], layout: str = DEFAULT_LAYOUT) -> None:
+    """Pre-check of MTD partition labels/sizes/offsets against the selected layout."""
+    expected_table = partitions_for_layout(layout)
     actual = {p.label: p for p in parts}
-    for expected in FIXED_PARTITIONS:
+    for expected in expected_table:
         found = actual.get(expected.label)
         if found is None:
-            raise PreflightError(f"device partition table lacks required partition {expected.label!r}")
+            raise PreflightError(
+                f"device partition table lacks required {layout!r} partition {expected.label!r}"
+            )
         if (found.index, found.start, found.size) != (expected.index, expected.start, expected.size):
             raise PreflightError(
                 f"partition {expected.label!r} mismatch: device reports "
@@ -455,16 +491,19 @@ class NandSimDevice:
     pages_per_block = PAGES_PER_BLOCK
     total_blocks = TOTAL_BLOCKS
 
-    def __init__(self, factory_bad_blocks: Iterable[int] = ()) -> None:
+    def __init__(self, factory_bad_blocks: Iterable[int] = (),
+                 layout: str = DEFAULT_LAYOUT) -> None:
         self._blocks: Dict[int, bytearray] = {}
         self.factory_bad = set(factory_bad_blocks)
+        self.layout = layout
+        partitions_for_layout(layout)
         self.erase_log: List[int] = []
         self.write_log: List[int] = []
         self.write_hook: Optional[Callable[[int, bytes], bytes]] = None
 
     # -- MTD view ----------------------------------------------------------
     def partitions(self) -> Tuple[Partition, ...]:
-        return FIXED_PARTITIONS
+        return partitions_for_layout(self.layout)
 
     def is_bad(self, block: int) -> bool:
         return block in self.factory_bad
@@ -543,18 +582,21 @@ class FileBackedNandDevice:
     pages_per_block = PAGES_PER_BLOCK
     total_blocks = TOTAL_BLOCKS
 
-    def __init__(self, path: Path, factory_bad_blocks: Iterable[int] = ()) -> None:
+    def __init__(self, path: Path, factory_bad_blocks: Iterable[int] = (),
+                 layout: str = DEFAULT_LAYOUT) -> None:
         self.path = Path(path)
         existed = self.path.exists()
         self.handle = open(self.path, "r+b" if existed else "w+b")
         self.handle.truncate(DEVICE_MAIN)
         self.factory_bad = set(factory_bad_blocks)
+        self.layout = layout
+        partitions_for_layout(layout)
         self.erased: set = set()
         self.erase_log: List[int] = []
         self.write_log: List[int] = []
 
     def partitions(self) -> Tuple[Partition, ...]:
-        return FIXED_PARTITIONS
+        return partitions_for_layout(self.layout)
 
     def is_bad(self, block: int) -> bool:
         return block in self.factory_bad
@@ -609,8 +651,10 @@ class FileBackedNandDevice:
 # Executor (guard layers 3 + read-back verification)
 # ---------------------------------------------------------------------------
 class NandExecutor:
-    def __init__(self, device) -> None:
+    def __init__(self, device, layout: str = DEFAULT_LAYOUT) -> None:
         self.device = device
+        self.layout = layout
+        partitions_for_layout(layout)
 
     def preflight(self) -> None:
         d = self.device
@@ -619,7 +663,7 @@ class NandExecutor:
             raise PreflightError(
                 "device geometry does not match the F35SQA001G profile "
                 f"(2048+64 B pages, 64 pages/block, 1024 blocks)")
-        preflight_partition_table(d.partitions())
+        preflight_partition_table(d.partitions(), layout=self.layout)
 
     def execute(self, plan: NandPlan) -> dict:
         """Erase, write and verify every step in order; halt on first mismatch."""
@@ -791,12 +835,14 @@ def emit_target_scripts(plan: NandPlan, out_dir: Path,
     """
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
+    layout = str(plan.metadata.get("layout") or DEFAULT_LAYOUT)
+    valid_parts = partitions_for_layout(layout)
     for step in plan.steps:
         if step.partition is None or step.partition.index is None or \
-                step.partition not in FIXED_PARTITIONS:
+                step.partition not in valid_parts:
             raise PlanError(
-                f"step {step.label!r} does not map onto a fixed /dev/mtdN partition; "
-                f"refusing to emit a target script for it")
+                f"step {step.label!r} does not map onto a fixed /dev/mtdN partition "
+                f"for layout {layout!r}; refusing to emit a target script for it")
         lo, hi = step.span()
         assert_region_writable(step.label, lo, hi - lo)
     rendered: Dict[str, str] = {}

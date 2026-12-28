@@ -907,7 +907,7 @@ static int find_ubi_mtd(void)
     append_int(offset, 0, sizeof(offset), UBI_OFFSET);
     for (int i = 0; i < 32; i++) {
         if (!read_attr("/sys/class/mtd/mtd", i, "/name", val, sizeof(val)) ||
-            !c_streq(val, "persist"))
+            !c_streq(val, "ubi"))
             continue;
         if (found >= 0 ||
             !read_attr("/sys/class/mtd/mtd", i, "/offset", val, sizeof(val)) ||

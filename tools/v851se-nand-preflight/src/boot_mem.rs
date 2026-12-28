@@ -5,8 +5,10 @@
 //! allocation orders), FIT read arena, initial FDT load staging, relocated
 //! U-Boot + malloc/stack, and top-of-RAM Linux CMA do not overlap.
 //!
-//! Also parses `System.map` and patch `0065` directly so the check can fail
-//! a build when real artifacts or patch addresses collide.
+//! Also parses Linux `System.map` directly so the check can fail a build when
+//! real kernel symbols collide with relocated payloads. (Patch `0065` load
+//! addresses are asserted separately by `u-boot_%.bbappend` and
+//! `tools/v851se-ab-boot-test`; this module does not parse patch `0065`.)
 
 use std::fmt;
 
@@ -20,6 +22,24 @@ pub const ZIMAGE_RELOC_ALIGN: u64 = 0x100;
 pub const DEFAULT_ZIMAGE_RELOC_PAD: u64 = 0x11000;
 /// Default U-Boot `CONFIG_SYS_FDT_PAD`.
 pub const DEFAULT_FDT_PAD: u64 = 0x3000;
+/// ARMv7 LPAE `PGTABLE_SIZE` (`5 * 4096 = 0x5000`) rounded down to 64 KiB
+/// in `arch/arm/lib/cache.c:arm_reserve_mmu()`.
+pub const DEFAULT_UBOOT_TLB_RESERVE: u64 = 0x1_0000;
+/// Conservative U-Boot `mon_len` (`_end - __image_copy_start = 0x49960`
+/// rounded up to 4 KiB).
+pub const DEFAULT_UBOOT_MON_LEN: u64 = 0x4_a000;
+/// V851SE U-Boot `CONFIG_SYS_MALLOC_LEN` (`0x220000`).
+pub const DEFAULT_UBOOT_MALLOC_LEN: u64 = 0x22_0000;
+/// Conservative allowance for `bd_info` + `gd_t` + `CONFIG_OF_SEPARATE` FDT
+/// (`ALIGN(6768, 32) = 0x1a80`, plus struct headers and 16-byte alignment).
+pub const DEFAULT_UBOOT_MISC_BYTES: u64 = 0x2000;
+/// V851SE `v851se_yunlian_defconfig` `CONFIG_STACK_SIZE` (1 MiB, lowered from
+/// U-Boot's 16 MiB default `0x1000000` so `lmb_reserve_uboot_region()` clears
+/// `fit_arena` and `fdt_load_staging`).
+pub const V851SE_UBOOT_STACK_SIZE: u64 = 0x10_0000;
+/// U-Boot's upstream default `CONFIG_STACK_SIZE` (16 MiB), retained only for
+/// negative regression checks.
+pub const UBOOT_DEFAULT_STACK_SIZE: u64 = 0x100_0000;
 
 /// Half-open physical DRAM range `[start, start + size)`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -126,8 +146,22 @@ pub struct BootMemoryInput {
     pub bootm_low: u64,
     /// U-Boot `bootm_size` (`0x0200_0000`).
     pub bootm_size: u64,
-    /// Lowest physical address reserved by relocated U-Boot + malloc + stack.
-    pub uboot_low: u64,
+    /// Optional explicit override for the lowest physical address reserved by
+    /// relocated U-Boot + malloc + bookkeeping + `CONFIG_STACK_SIZE`. When
+    /// `None`, computed from `uboot_*` fields mirroring `common/board_f.c` and
+    /// `lib/lmb.c:lmb_reserve_uboot_region()`.
+    pub uboot_low_override: Option<u64>,
+    /// ARMv7 MMU/TLB top-of-RAM reservation (including 64 KiB rounding).
+    pub uboot_tlb_reserve: u64,
+    /// Relocated U-Boot monitor length (`mon_len`, rounded up to 4 KiB).
+    pub uboot_mon_len: u64,
+    /// U-Boot `CONFIG_SYS_MALLOC_LEN`.
+    pub uboot_malloc_len: u64,
+    /// U-Boot `bd_info` + `gd_t` + separated FDT reservation allowance.
+    pub uboot_misc_bytes: u64,
+    /// U-Boot `CONFIG_STACK_SIZE` subtracted from `gd->start_addr_sp` by
+    /// `lib/lmb.c:lmb_reserve_uboot_region()`.
+    pub uboot_stack_size: u64,
     /// Linux top-of-RAM CMA reservation (`0x0100_0000` = 16 MiB).
     pub cma_size: u64,
 }
@@ -163,6 +197,8 @@ pub struct BootMemoryHeadroom {
 pub struct BootMemoryReport {
     /// `true` iff zero violations were found.
     pub ok: bool,
+    /// Effective lowest address of U-Boot's LMB-reserved region.
+    pub uboot_low: Option<u64>,
     /// All violations detected across every phase and relocation order.
     pub violations: Vec<BootMemoryViolation>,
     /// Key ranges for the FDT-first downward allocation order (FDT above ramdisk).
@@ -221,7 +257,35 @@ const fn gap_bytes(lower_end: Option<u64>, upper_start: u64) -> Option<u64> {
     }
 }
 
-/// Canonical V851SE Yunlian rev/4 parameters (matching the `jlap-build` rev/2/3 kernel/initrd sizes).
+/// Compute the real U-Boot LMB reservation floor matching `common/board_f.c`
+/// and `lib/lmb.c:lmb_reserve_uboot_region()` (`gd->start_addr_sp - CONFIG_STACK_SIZE`).
+pub const fn compute_uboot_lmb_floor(i: BootMemoryInput) -> Option<u64> {
+    if let Some(explicit) = i.uboot_low_override {
+        return Some(explicit);
+    }
+    let Some(dram_end) = i.dram_base.checked_add(i.dram_size) else {
+        return None;
+    };
+    let Some(mon_aligned) = align_up(i.uboot_mon_len, LMB_PAGE_ALIGN) else {
+        return None;
+    };
+    let Some(after_tlb) = dram_end.checked_sub(i.uboot_tlb_reserve) else {
+        return None;
+    };
+    let Some(after_mon) = after_tlb.checked_sub(mon_aligned) else {
+        return None;
+    };
+    let Some(after_malloc) = after_mon.checked_sub(i.uboot_malloc_len) else {
+        return None;
+    };
+    let Some(start_addr_sp) = after_malloc.checked_sub(i.uboot_misc_bytes) else {
+        return None;
+    };
+    start_addr_sp.checked_sub(i.uboot_stack_size)
+}
+
+/// Canonical V851SE Yunlian parameters (matching `jlap-build` rev/2–rev/5 kernel/initrd
+/// sizes and `v851se_yunlian_defconfig` `CONFIG_STACK_SIZE=0x100000`).
 pub const V851SE_REV4_CANONICAL: BootMemoryInput = BootMemoryInput {
     dram_base: 0x4000_0000,
     dram_size: 0x0400_0000,
@@ -241,7 +305,12 @@ pub const V851SE_REV4_CANONICAL: BootMemoryInput = BootMemoryInput {
     fdt_high: 0x4200_0000,
     bootm_low: 0x4000_0000,
     bootm_size: 0x0200_0000,
-    uboot_low: 0x43d5_0000,
+    uboot_low_override: None,
+    uboot_tlb_reserve: DEFAULT_UBOOT_TLB_RESERVE,
+    uboot_mon_len: DEFAULT_UBOOT_MON_LEN,
+    uboot_malloc_len: DEFAULT_UBOOT_MALLOC_LEN,
+    uboot_misc_bytes: DEFAULT_UBOOT_MISC_BYTES,
+    uboot_stack_size: V851SE_UBOOT_STACK_SIZE,
     cma_size: 0x0100_0000,
 };
 
@@ -282,7 +351,10 @@ pub const fn layout_is_disjoint_const(i: BootMemoryInput) -> bool {
     let Some(cma_start) = dram_end.checked_sub(i.cma_size) else {
         return false;
     };
-    let Some(uboot_size) = dram_end.checked_sub(i.uboot_low) else {
+    let Some(uboot_low) = compute_uboot_lmb_floor(i) else {
+        return false;
+    };
+    let Some(uboot_size) = dram_end.checked_sub(uboot_low) else {
         return false;
     };
     if i.fit_size == 0 || i.fit_size > i.arena_size {
@@ -318,7 +390,7 @@ pub const fn layout_is_disjoint_const(i: BootMemoryInput) -> bool {
     let fdt = DramRange::new("relocated_fdt", fdt1_start, fdt_alloc_size);
     let arena = DramRange::new("fit_arena", i.arena_start, i.arena_size);
     let fdt_stage = DramRange::new("fdt_load_staging", i.fdt_load, i.fdt_size);
-    let uboot = DramRange::new("uboot_relocated", i.uboot_low, uboot_size);
+    let uboot = DramRange::new("uboot_relocated", uboot_low, uboot_size);
     let cma = DramRange::new("linux_cma_top", cma_start, i.cma_size);
 
     pgdir.within(i.dram_base, i.dram_size)
@@ -343,10 +415,20 @@ pub const fn layout_is_disjoint_const(i: BootMemoryInput) -> bool {
         && !fdt.overlaps(cma)
 }
 
-// Compile-time assertion: rev/4 canonical layout MUST be disjoint.
+// Compile-time assertion: canonical layout (0x4200_0000 + CONFIG_STACK_SIZE=0x10_0000) MUST be disjoint.
 const _: () = assert!(
     layout_is_disjoint_const(V851SE_REV4_CANONICAL),
-    "V851SE rev/4 canonical boot memory layout has an overlap or bounds violation"
+    "V851SE canonical boot memory layout has an overlap or bounds violation"
+);
+
+// Compile-time regression assertion: upstream default CONFIG_STACK_SIZE=0x100_0000 (16 MiB)
+// makes lmb_reserve_uboot_region() overlap fit_arena and fdt_load_staging and MUST be rejected.
+const _: () = assert!(
+    !layout_is_disjoint_const(BootMemoryInput {
+        uboot_stack_size: UBOOT_DEFAULT_STACK_SIZE,
+        ..V851SE_REV4_CANONICAL
+    }),
+    "16 MiB CONFIG_STACK_SIZE must be rejected due to LMB overlap with fit_arena/fdt_load_staging"
 );
 
 // Compile-time regression assertion: rev/3's 0x4100_0000 MUST be rejected.
@@ -389,6 +471,7 @@ pub fn check_boot_memory(i: &BootMemoryInput) -> BootMemoryReport {
         });
         return BootMemoryReport {
             ok: false,
+            uboot_low: None,
             violations,
             fdt_first_ranges: Vec::new(),
             headroom: BootMemoryHeadroom {
@@ -412,6 +495,27 @@ pub fn check_boot_memory(i: &BootMemoryInput) -> BootMemoryReport {
         });
     }
 
+    let Some(uboot_low) = compute_uboot_lmb_floor(*i) else {
+        violations.push(BootMemoryViolation {
+            phase: "bounds",
+            code: "OVERFLOW",
+            message: "U-Boot LMB reservation floor underflows/overflows u64".to_string(),
+        });
+        return BootMemoryReport {
+            ok: false,
+            uboot_low: None,
+            violations,
+            fdt_first_ranges: Vec::new(),
+            headroom: BootMemoryHeadroom {
+                fit_arena_bytes: i.arena_size.checked_sub(i.fit_size),
+                zimage_to_initrd_bytes: None,
+                arena_to_fdt_load_bytes: None,
+                fdt_load_to_uboot_bytes: None,
+                initrd_to_cma_bytes: None,
+            },
+        };
+    };
+
     let Some(bootm_end) = i.bootm_low.checked_add(i.bootm_size) else {
         violations.push(BootMemoryViolation {
             phase: "bounds",
@@ -420,6 +524,7 @@ pub fn check_boot_memory(i: &BootMemoryInput) -> BootMemoryReport {
         });
         return BootMemoryReport {
             ok: false,
+            uboot_low: Some(uboot_low),
             violations,
             fdt_first_ranges: Vec::new(),
             headroom: BootMemoryHeadroom {
@@ -440,6 +545,7 @@ pub fn check_boot_memory(i: &BootMemoryInput) -> BootMemoryReport {
         });
         return BootMemoryReport {
             ok: false,
+            uboot_low: Some(uboot_low),
             violations,
             fdt_first_ranges: Vec::new(),
             headroom: BootMemoryHeadroom {
@@ -475,8 +581,8 @@ pub fn check_boot_memory(i: &BootMemoryInput) -> BootMemoryReport {
     let fdt_stage = DramRange::new("fdt_load_staging", i.fdt_load, i.fdt_size);
     let uboot = DramRange::new(
         "uboot_relocated",
-        i.uboot_low,
-        dram_end.saturating_sub(i.uboot_low),
+        uboot_low,
+        dram_end.saturating_sub(uboot_low),
     );
     let cma = DramRange::new(
         "linux_cma_top",
@@ -591,12 +697,13 @@ pub fn check_boot_memory(i: &BootMemoryInput) -> BootMemoryReport {
         fit_arena_bytes: i.arena_size.checked_sub(i.fit_size),
         zimage_to_initrd_bytes: min_reloc_start.and_then(|s| gap_bytes(zreloc.end(), s)),
         arena_to_fdt_load_bytes: gap_bytes(arena.end(), i.fdt_load),
-        fdt_load_to_uboot_bytes: gap_bytes(fdt_stage.end(), i.uboot_low),
+        fdt_load_to_uboot_bytes: gap_bytes(fdt_stage.end(), uboot_low),
         initrd_to_cma_bytes: gap_bytes(max_reloc_end, cma.start),
     };
 
     BootMemoryReport {
         ok: violations.is_empty(),
+        uboot_low: Some(uboot_low),
         violations,
         fdt_first_ranges,
         headroom,
@@ -666,6 +773,11 @@ pub fn boot_memory_report_to_json(report: &BootMemoryReport) -> String {
     out.push('{');
     out.push_str("\"ok\":");
     out.push_str(if report.ok { "true" } else { "false" });
+    out.push_str(",\"uboot_low\":");
+    match report.uboot_low {
+        Some(addr) => out.push_str(&format!("\"0x{addr:08x}\"")),
+        None => out.push_str("null"),
+    }
     out.push_str(",\"violations\":[");
     for (idx, v) in report.violations.iter().enumerate() {
         if idx > 0 {
@@ -721,11 +833,31 @@ mod tests {
     fn rev4_canonical_layout_passes_both_orders() {
         let report = check_boot_memory(&V851SE_REV4_CANONICAL);
         assert!(report.ok, "unexpected violations: {:?}", report.violations);
+        assert_eq!(report.uboot_low, Some(0x43c8_4000));
         assert_eq!(report.headroom.fit_arena_bytes, Some(4_398_661));
         assert_eq!(report.headroom.arena_to_fdt_load_bytes, Some(0));
         assert!(report.headroom.zimage_to_initrd_bytes.is_some_and(|g| g > 11 * 1024 * 1024));
-        assert!(report.headroom.fdt_load_to_uboot_bytes.is_some_and(|g| g > 13 * 1024 * 1024));
+        assert_eq!(report.headroom.fdt_load_to_uboot_bytes, Some(0x43c8_4000 - 0x4300_8120));
         assert_eq!(report.headroom.initrd_to_cma_bytes, Some(16 * 1024 * 1024));
+    }
+
+    #[test]
+    fn default_16m_uboot_stack_fails_lmb_overlap() {
+        let bad = BootMemoryInput {
+            uboot_stack_size: UBOOT_DEFAULT_STACK_SIZE,
+            ..V851SE_REV4_CANONICAL
+        };
+        let report = check_boot_memory(&bad);
+        assert!(!report.ok);
+        assert_eq!(report.uboot_low, Some(0x42d8_4000));
+        assert!(report
+            .violations
+            .iter()
+            .any(|v| v.code == "OVERLAP" && v.message.contains("fit_arena") && v.message.contains("uboot_relocated")));
+        assert!(report
+            .violations
+            .iter()
+            .any(|v| v.code == "OVERLAP" && v.message.contains("fdt_load_staging") && v.message.contains("uboot_relocated")));
     }
 
     #[test]
@@ -773,7 +905,7 @@ mod tests {
     #[test]
     fn rejects_uboot_overlap_and_cma_collision() {
         let uboot_too_low = BootMemoryInput {
-            uboot_low: 0x4300_4000,
+            uboot_low_override: Some(0x4300_4000),
             ..V851SE_REV4_CANONICAL
         };
         let r1 = check_boot_memory(&uboot_too_low);

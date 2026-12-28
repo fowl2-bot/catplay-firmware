@@ -6,13 +6,45 @@ flash, erase, NAND/UBI write command or release was performed by the test
 tooling. This is not a flash approval.**
 
 Base: `catplay-firmware` `port/v851se-i2c` @
-`390f50411a970283d9ccc3e60db2462590a54ce4` (includes PR #947 NEON), plus the
-#991 recipe/tooling, recovery-guard, restore and documentation changes in
-this PR. Artifact
-receipts are kept outside Git on `jlap-build` under
-`/home/fowl/v851se-991-build/artifacts/`; only source/tooling/docs are in Git.
-Final exact-head build receipts for this PR are recorded in the artifact
-manifest at `/home/fowl/v851se-991-build/artifacts/991-<final-head>/MANIFEST.txt`.
+`f7dbb40fdab3f06998d1a56705a6d3e257d0116e` (includes PR #947 NEON and merged
+PR #948 #991 bring-up work), plus the flash-audit 5899 closure changes in this
+PR (direct MTD bad-block read fix, slice/streaming mtd5 restore, rebuilt RAM
+flasher with watchdog keeper, pinned launch procedure, fresh flasher backup,
+plan regeneration and documentation). Artifact receipts are kept outside Git
+on `jlap-build` under `/home/fowl/v851se-991-build/artifacts/`; only
+source/tooling/docs are in Git. Exact code-build artifacts/receipts are under
+`/home/fowl/v851se-991-build/artifacts/991-0b6e7cdd/`; the final docs/tool
+head cached BitBake receipt is recorded in the artifact manifest at
+`/home/fowl/v851se-991-build/artifacts/991-<final-head>/MANIFEST.txt`.
+
+## 0. Flash-audit 5899 closure summary (2026-12-29 UTC)
+
+- **Factory-stock backup is absent on `jlap-build`:** the 2026-11-26 factory
+  raw backup `138,412,032` B SHA-256
+  `add074a867be3a3e5ae19bcc6103fa287538673fedbf88505c4e2b97c69e2344` is **not
+  present on `jlap-build`**, and `devLaptop` remains unreachable. Approval
+  must not claim factory-level restore is available; currently available
+  rollback is the fresh read-only Stage-N1 backup plus the earlier Stage-N1
+  backup (raw+OOB) under `/archive/991-jlap/`.
+- **What has never run on hardware (as of this PR):** cold NAND boot of the
+  rebuilt `uboot-proper-fit.itb`; `catplay_ab_boot` chunked NAND read +
+  `bootm` from `fit_a`/`fit_b`; Linux `spi-nand` probe on the real DTB with
+  SPI0 enabled, `UBI_IOCATT` on `mtd5`, `autoresize=1` across good PEBs with
+  bad block local 676/global 972, and read-write UBIFS mount; normal-mode
+  `fitImage` boot (without `c2a_no_ovl`, `g_iphone` + `catplay_c2a` +
+  `hostapd` + `iap2_char` + MFi `i2c0` + BT persistence + `fel_guard` clear)
+  and web UI/SSH; `v851se_mtd_ubi_tool` real write/erase paths; and item 6
+  normal CarPlay boot with a RAM-backed `persist` MTD. Item 2 hardware DID
+  boot the rebuilt RAM flasher with the exact rebuilt U-Boot proper
+  (`fec9914a…9cbd`) and ran read-only `--list-mtd`, `--preflight`, `--dry-run`
+  against the live inventory plus a fresh dual-pass raw backup; see §7.
+- **Item 6 outcome: FAIL/blocked, not attempted by weakening NAND guards:**
+  the exact `fitImage` kernel has `CONFIG_MTD_MTDRAM`,
+  `CONFIG_MTD_PHRAM`, `CONFIG_MTD_SLRAM` and `CONFIG_MTD_BLOCK2MTD` unset
+  and its modules archive contains no RAM-backed MTD module, so a RAM-backed
+  MTD named `persist` cannot be created with the exact image without a kernel
+  config/module/fitImage change. It was not implemented by touching NAND or
+  changing the exact image; see §7.
 
 ## 1. Complete hash-verified write set and why the build lacked the U-Boot FIT
 
@@ -102,8 +134,11 @@ What it proves by parsing, not by trusting filenames:
   has a `description`, default config resolves to `firmware = "uboot"`; that
   image has `type=firmware`, `os=u-boot`, `arch=arm`, `compression=none`,
   `load=entry=0x42000000`, inline `data` (no external data), payload
-  **byte-identical to the built raw U-Boot proper** (`93b0b6d974fcd3c9cb870a62cf6666522538b9ea7b9a3ad07b129d32377e58ce`,
-  221,472 B), and non-ignored `hash-1` crc32 verified.
+  **byte-identical to the built raw U-Boot proper** (`fec9914aa7ff9cdb9614fa6f51540932f3662bbe5a31b432766293822f629cbd`,
+  221,432 B), and non-ignored `hash-1` crc32 verified. (This is the
+  flash-audit 5899 exact-head rebuild with the direct MTD bad-block read fix;
+  earlier §4/§6 review-1536 receipts retain their historical 221,472 B
+  `93b0b6d9…58ce`/`f8f96c74…d8ab` hashes.)
 - **Linux FIT (`fitImage`):** valid FDT, default
   `conf-v851se-yunlian.dtb`, config has `description`,
   `compatible = "catplay,v851se-yunlian", "allwinner,v851se", "allwinner,sun8i-v853"`
@@ -131,7 +166,7 @@ What it proves by parsing, not by trusting filenames:
 | MTD | Device label | Offset | Length / slot | File written | File bytes | SHA-256 |
 |---:|---|---:|---:|---|---:|---|
 | 0 | `boot0` (ro) | `0x00000000` | 1,048,576 | **not written** — installed Stage-N1 gp2only Boot0 (1 MiB `full_page` packed window, 8 identical `daab83f9…` SPL slots); staged identical recovery copy `recovery/boot0-gp2only.window.bin` | 1,048,576 | `2042dd93ae5e0be37d05902d010cf2f0cb51b50ea5632e914cbe27bdb2381819` |
-| 1 | `uboot` (ro) | `0x00100000` | 3,145,728 | `v851se-yunlian-u-boot-proper-fit.itb` (wraps raw U-Boot proper `93b0b6d974fcd3c9cb870a62cf6666522538b9ea7b9a3ad07b129d32377e58ce`, 221,472 B) | 222,230 | `f8f96c749b6653ea7ed47a6001a6436be0608e92d115a1fa0c05cb73fb05d8ab` |
+| 1 | `uboot` (ro) | `0x00100000` | 3,145,728 | `v851se-yunlian-u-boot-proper-fit.itb` (wraps raw U-Boot proper `fec9914aa7ff9cdb9614fa6f51540932f3662bbe5a31b432766293822f629cbd`, 221,432 B) | 222,190 | `3ba0c63177d6558a912ec5104fab3ec17d21d20702473d00822c0a7166262a77` |
 | 2 | `secure_storage` (ro) | `0x00400000` | 1,048,576 | **never written, erased, overlapped or dumped**; live hash `f5fb04aa5b882706b9309e885f19477261336ef76a150c3b4d3489dfac3953ec` | 1,048,576 | unchanged |
 | 3 | `fit_a` | `0x00500000` | 16,777,216 | `fitImage` (kernel + DTB + EROFS ramdisk) | 12,403,115 | `e0ed1bd661e7414b649f001a48eb40d6599a3ef84ffd57072624c670f949fe03` |
 | 4 | `fit_b` | `0x01500000` | 16,777,216 | mirror `fitImage` | 12,403,115 | `e0ed1bd661e7414b649f001a48eb40d6599a3ef84ffd57072624c670f949fe03` |
@@ -172,8 +207,9 @@ PR head cached BitBake re-run is recorded in the artifact manifest):
   SHA-256 `80da1d8cc1111481d8ef8686eacf2525889148852ac285362d689474a96224b0`;
   AppArmor userns `1->0` at 18:14:19Z, restored `1` at 18:20:05Z verified;
   exact new U-Boot proper FIT: 222,230 B SHA-256
-  `f8f96c749b6653ea7ed47a6001a6436be0608e92d115a1fa0c05cb73fb05d8ab`; deployed
-  `v851se-yunlian-u-boot-main.config` SHA-256
+  `3ba0c63177d6558a912ec5104fab3ec17d21d20702473d00822c0a7166262a77` (flash-audit 5899
+  closure exact code commit `0b6e7cdd`; earlier review-1536 receipt was
+  `f8f96c74…d8ab`); deployed `v851se-yunlian-u-boot-main.config` SHA-256
   `79568ac0ae808d53c5dd0e33d8ca4e717eabd6cc39b0f2b0f5c34e6fa8df2e09`;
 - final docs-only PR head cached BitBake receipt (exact same 667-file meta
   tree, zero compile tasks) is recorded in the artifact manifest; userns
@@ -183,8 +219,8 @@ PR head cached BitBake re-run is recorded in the artifact manifest):
   `db89445a…dab7` (not written); installed Boot0 window 1,048,576 B
   `2042dd93…1819` (8 slots SPL `daab83f9…23ebda`); live mtd1 FIT 302,150 B
   `0a20eacf…112d`; raw proper 221,472 B
-  `93b0b6d974fcd3c9cb870a62cf6666522538b9ea7b9a3ad07b129d32377e58ce`; U-Boot FIT 222,230 B
-  `f8f96c749b6653ea7ed47a6001a6436be0608e92d115a1fa0c05cb73fb05d8ab`; `fitImage` 12,403,115 B `e0ed1bd661e7414b649f001a48eb40d6599a3ef84ffd57072624c670f949fe03`
+  `fec9914aa7ff9cdb9614fa6f51540932f3662bbe5a31b432766293822f629cbd`; U-Boot FIT 222,190 B
+  `3ba0c63177d6558a912ec5104fab3ec17d21d20702473d00822c0a7166262a77`; `fitImage` 12,403,115 B `e0ed1bd661e7414b649f001a48eb40d6599a3ef84ffd57072624c670f949fe03`
   (arena headroom 4,374,101 B); UBI 2,097,152 B
   `19cda7aa894b7ed3e7e62b506010b7d91cd0a3cf8e315890e56c5427f2d9ae95` (16 PEBs, persist vol 0, 14 reserved, autoresize=1,
   image_seq=1135200584);
@@ -237,7 +273,7 @@ three-part source-implemented guard:
    `sunxi_fel_boot_watchdog()` (sun20i WDT 16 s maximum hardware encoding).
    With the guard enabled `catplay_ab_boot` does **not** stop the WDT for fit
    slot reads; it re-arms the 16 s WDT before each slot attempt, before each
-   bounded 128 KiB (`0x20000`) `mtd read` chunk, and before `bootm`, so neither
+   bounded 128 KiB (`0x20000`) MTD read chunk, and before `bootm`, so neither
    the ~12.4 MiB FIT read nor a hang anywhere in U-Boot proper after
    `board_init()` can silently starve the 16 s window. If the GP2 write fails
    in `board_init()`, the guard fails closed through `sunxi_fel_recover()`
@@ -255,6 +291,19 @@ three-part source-implemented guard:
    `catplay_ab_boot` also treats an empty `bootargs` env entry as unset and
    populates `console=ttyS0,115200 root=/dev/initrd rootfstype=erofs ro`
    (`u-boot-main.config` has `CONFIG_BOOTARGS=""`).
+   **cmd/mtd.c verification (audit 5899 item 5):** U-Boot `cmd/mtd.c` skips
+   bad blocks by advancing physical `off` by `erasesize` and compacts later
+   good data into the same destination buffer, but `mtd read` reports only
+   success and not the physical offset consumed. A shell chunked loop
+   advancing its requested offset by chunk size therefore duplicates or
+   shifts data whenever a bad block lies inside a chunk (and re-reads a bad
+   block at a chunk boundary). Patch `0067` now reads directly through
+   `mtd_probe_devices`/`get_mtd_device_nm`/`mtd_block_isbad`/`mtd_read_oob`
+   with true physical offsets, compacted destination addresses, and WDT
+   re-arm per bounded chunk. Host tests `tools/v851se-ab-boot-test` cover
+   both the A/B helper (14/14) and the new bad-block/compaction read loop
+   (8/8, including bad block inside a chunk, leading bad blocks, insufficient
+   good blocks, WDT counts and cleanup).
 2. **Linux** (`v851s_defconfig`): `# CONFIG_WATCHDOG_HANDLE_BOOT_ENABLED is
    not set`. The sunxi WDT driver sees the running U-Boot watchdog at probe
    (`WDOG_HW_RUNNING`), pings once, and the watchdog core no longer
@@ -315,10 +364,10 @@ Target writer `tools/v851se-nand-bringup/target-mtd-tool/v851se_mtd_ubi_tool.c`
 (static ARMv7 rebuilt from Git-tracked source; no new shell scripts):
 
 - **Validate every target before the first write:** new
-  `--preflight --target DEV NAME SIZE MODE INPUT ...` mode runs all guard,
-  geometry, input-size, mode, bad-block and capacity checks with read-only
-  opens only and returns JSON for every target; any mismatch aborts before
-  any erase/write. The Rust plan embeds one `preflight_command` for all
+  `--preflight --target DEV NAME SIZE MODE INPUT [OFFSET SIZE] ...` mode runs
+  all guard, geometry, input-size, mode, slice-offset/streaming-size,
+  bad-block and capacity checks with read-only opens only and returns JSON
+  for every target; any mismatch aborts before any erase/write. The Rust plan embeds one `preflight_command` for all
   steps and docs require running it before any `write_command`.
 - **mtd5 label fix:** RAM flasher DTB (`out-flasher/board-ram-flasher.dts`)
   now labels mtd5 `persist` (not `ubi`), matching the Yocto install target;
@@ -331,15 +380,25 @@ Target writer `tools/v851se-nand-bringup/target-mtd-tool/v851se_mtd_ubi_tool.c`
   16..727 except bad block 676/global 972), removing stale Stage-N1 `UBI#`
   EC/VID PEBs that would otherwise conflict with the new `image_seq`; bad
   blocks are never erased and the report lists `trailing_erased`.
-- **Bad-block-safe preserve restore:** new `--mode preserve` requires input
-  size == partition size, maps chunk `i` to physical block `i`, and skips a
-  factory bad block without shifting later blocks. This restores the 91 MiB
-  mtd5 raw backup (728 blocks = 95,420,416 B) onto the 727 good blocks by
-  skipping local block 676 (chip-global block 972) instead of failing
-  “needs 728, only 727 available”. `--mode fixed` remains 1 MiB packed Boot0
-  only (and the planner now enforces the exact 1,048,576 B Boot0 size,
-  duplicate `--write` label rejection, basename-collision checking, shell-safe
-  quoting).
+- **Bad-block-safe slice/streaming preserve restore:** `--mode preserve`
+  maps chunk `k` to physical block `k` (or `input_offset/erasesize + k` for a
+  slice), skips a factory bad block without shifting later blocks, and
+  consumes/discards the input bytes belonging to a bad block. The legacy
+  full-partition form still requires input size == partition size; new
+  `--input-offset BYTES --input-size BYTES` accepts a block-aligned slice and
+  `--input - --input-size BYTES` streams a slice from stdin without any local
+  copy. Input is consumed sequentially, each written block is read back and
+  verified immediately, and no seek on the input is required. This makes the
+  95,420,416 B mtd5 raw backup (728 blocks) restorable on the 64 MiB dongle
+  whose live flasher `/tmp` tmpfs was only 19,844 KiB total (5,140 KiB free
+  even with the 14.6 MiB write-set inputs staged), in slices or streamed
+  slices, skipping local block 676 (chip-global 972). Offline host tests now
+  pass 1,021 checks including a full 95,420,416 B mtd5 identity restore with
+  bad block 676 skipped and all 727 good blocks byte-identical, plus slice
+  offset, stdin streaming, preflight-slice and refusal cases.
+  `--mode fixed` remains 1 MiB packed Boot0 only (and the planner enforces
+  the exact 1,048,576 B Boot0 size, duplicate `--write` label rejection,
+  basename-collision checking, shell-safe quoting).
 - **Robust inventory parsing:** the Rust planner parses `--list-mtd` JSON
   properly (object/array JSON parser), requires all six partitions and their
   `bad_blocks` arrays, handles reordered keys, validates names/sizes/indices,
@@ -351,13 +410,30 @@ Target writer `tools/v851se-nand-bringup/target-mtd-tool/v851se_mtd_ubi_tool.c`
 Built from Git-tracked source on the clean PR tree and staged in
 `/home/fowl/v851se-991-build/artifacts/991-<final-head>/` with hashes:
 
-- `tools/v851se_mtd_ubi_tool` — static ARMv7, 18,572 B SHA-256
-  `172489e423829cec91da8f3dabd1e83281e182fbb16ddd4ee1e916375e99bbff` (host unit tests 240 checks passed; ELF32 ARM ET_EXEC, no
-  PT_INTERP/.dynamic, svc #0, MTD/UBI ioctl constants verified).
+- `tools/v851se_mtd_ubi_tool` — static ARMv7, 19,480 B SHA-256
+  `a9fb1f4ba83032eab1a86540f694eedb63123d8d391ee029914494365f35854c` (host unit
+  tests 1,021 checks passed; ELF32 ARM ET_EXEC, no PT_INTERP/.dynamic,
+  svc #0, MTD/UBI ioctl constants verified).
 - `flasher/stage-n1-ram-flasher.fit` — rebuilt Stage-N1 RAM flasher FIT
-  (mtd5 label `persist`), 8,606,884 B SHA-256 `e513227d37f5025887d65432004e14968c414c61c701a5bba29a8ace61063f1f`;
+  (mtd5 label `persist`; flasher PID1 feeds `/dev/watchdog0` while healthy
+  and leaves GP2 armed), 8,607,156 B SHA-256
+  `4b28ee9d5f7f6262cb5c1a26e2f0ee8a494b2cf47d9a64ecf641bec916e0d7c6`;
   `flasher/board-ram-flasher.dtb` 20,542 B SHA-256
-  `a08ac1c7270f8baa63c548bd4e31367def7e97485ce313a35644dbabd30014b5`; `flasher/SHA256SUMS`.
+  `a08ac1c7270f8baa63c548bd4e31367def7e97485ce313a35644dbabd30014b5`;
+  `flasher/helper-spl.bin` 49,152 B SHA-256
+  `7555b3b7a1204218d4146ae15a4ee400ebf4adabfc488360e0e431110f7cae0d`;
+  `flasher/SHA256SUMS`.
+- `tools/v851se-usb-ram-test` — pinned Rust RAM-flasher launcher
+  (`flasher-boot`) 708,352 B SHA-256
+  `b766f9293ac90f4fccfdfa7ce71bb4fa2729343631de5de884f4252ffecbd1dd`; it verifies
+  xfel `bfd0b9ba…bd12`, helper `7555b3b7…ae0d`, proper `fec9914a…9cbd` and
+  flasher FIT `4b28ee9d…d7c6`, generates hash-checked volatile uEnv/header
+  (`uEnv` sha256 `4aa2dc93…f807`, header `fac565a3…458d`), uploads and
+  verifies readbacks, checks CPRAMv01, then boots proper once.
+- `proof/u-boot-proper.bin` 221,432 B SHA-256
+  `fec9914aa7ff9cdb9614fa6f51540932f3662bbe5a31b432766293822f629cbd`;
+  `write-set/uboot-proper-fit.itb` 222,190 B SHA-256
+  `3ba0c63177d6558a912ec5104fab3ec17d21d20702473d00822c0a7166262a77`.
 - `recovery/boot0-gp2only.window.bin` — exact verified 1 MiB installed Boot0
   packed window copied from the read-only backup, SHA-256
   `2042dd93ae5e0be37d05902d010cf2f0cb51b50ea5632e914cbe27bdb2381819`
@@ -375,42 +451,43 @@ used for the authorized RAM-only hardware validation in section 6.
 
 ### Fresh backup and write plan
 
-The fresh read-only backup is now complete at
-`/archive/991-jlap/nand-backup-20261229/` (section 5). It established the
-live bad-block map: mtd0..mtd4 have no bad blocks; mtd5 has one bad block at
-**mtd5-local 676 = chip-global 972** (byte offset 0x5480000 within mtd5 /
-0x7980000 chip-global), identified by both `MEMGETBADBLOCK` and OOB marker
-`00 00` at page 0 of the block.
+The earlier read-only raw+OOB backup remains at
+`/archive/991-jlap/nand-backup-20261229/` (section 5). The fresh
+flasher-captured read-only raw backup is
+`/archive/991-jlap/nand-backup-20261228T1925Z-flasher/` (0700; dual-pass
+pass1==pass2 for all six partitions; raw main area only, no OOB; validated
+`SHA256SUMS`; §7). Both establish the live bad-block map: mtd0..mtd4 have no
+bad blocks; mtd5 has one bad block at **mtd5-local 676 = chip-global 972**
+(byte offset 0x5480000 within mtd5 / 0x7980000 chip-global); live `--list-mtd`
+in the flasher reports `"bad_blocks":[676]` and mtd5 label `persist`.
 
-Offline plan generated with the verified backup facts:
+`flash-plan.json` is regenerated with the live flasher inventory JSON and
+valid staged source paths under
+`/home/fowl/v851se-991-build/artifacts/991-0b6e7cdd/write-set/`:
 
 ```text
-v851se-write-set plan --layout yocto --bad-blocks 972 --json \
-  --write uboot=<deploy>/v851se-yunlian-u-boot-proper-fit.itb \
-  --write fit_a=<deploy>/fitImage \
-  --write fit_b=<deploy>/fitImage \
-  --write persist=<deploy>/c2a-system-image-v851se-yunlian.rootfs-*.ubi \
+v851se-write-set plan --layout yocto --inventory 04-live-list-mtd.json --json \
+  --write uboot=/home/fowl/v851se-991-build/artifacts/991-0b6e7cdd/write-set/uboot-proper-fit.itb \
+  --write fit_a=/home/fowl/v851se-991-build/artifacts/991-0b6e7cdd/write-set/fitImage \
+  --write fit_b=/home/fowl/v851se-991-build/artifacts/991-0b6e7cdd/write-set/fitImage \
+  --write persist=/home/fowl/v851se-991-build/artifacts/991-0b6e7cdd/write-set/persist.ubi \
   > flash-plan.json
 ```
 
-`flash-plan.json` (/home/fowl/v851se-991-build/artifacts/991-<final-head>/flash-plan.json, SHA-256 `364977513659fab4f8f3371dea738998e521d3fd76f68e21d3ba47c9e610ae69`)
-records `bad_blocks: [972]` (no longer a placeholder), the 4 step plan
-(mtd1 `uboot` stream 2 blocks @0x100000; mtd3/mtd4 `fit_a`/`fit_b` stream 95
-blocks each @0x500000/@0x1500000; mtd5 `persist` stream 16 blocks @0x2500000,
-trailing good blocks erased; mtd0 not written; mtd2 secure_storage excluded
-and guarded), exact device names (`--expect-name persist`), staged input
-paths, expected readback SHA-256, one read-only `preflight_command`, and
-per-step dry-run/write commands. Before any write: run the single preflight
-command (all targets must pass `status: ok`), then each dry-run, then each
-write only under separate explicit flash approval after the fresh backup is
-verified.
-
-Also re-run `--list-mtd` in the exact execution environment (the RAM flasher
-DTB with mtd5 label `persist`) and regenerate `flash-plan.json` with
-`--inventory <read-only list-mtd.json>`; the parser now rejects malformed /
-missing entries and uses the inventory's actual mtd5 label. Never run writes
-while an unexpected inventory/label appears; the preflight catches it before
-step 1.
+`flash-plan.json` (`/home/fowl/v851se-991-build/artifacts/991-0b6e7cdd/flash-plan.json`, SHA-256
+`b819c4a098cf22b31250e04281d9f26e99e5cb90e7334c9e916c72f49d7c2fbc`)
+records `bad_blocks: [972]`, the 4 step plan (mtd1 `uboot` stream 2 blocks
+@0x100000; mtd3/mtd4 `fit_a`/`fit_b` stream 95 blocks each
+@0x500000/@0x1500000; mtd5 `persist` stream 16 blocks @0x2500000, trailing
+good blocks erased; mtd0 not written; mtd2 secure_storage excluded and
+guarded), exact device names (`--expect-name persist`), valid source paths,
+source/readback SHA-256, one read-only `preflight_command`, and per-step
+dry-run/write commands. Before any write: run the single preflight command
+(all targets must pass `status: ok`), then each dry-run, then each write only
+under separate explicit flash approval after the fresh backup is verified.
+The earlier broken `991-50373220/write-set/...` plan paths are gone.
+Never run writes while an unexpected inventory/label appears; preflight
+catches it before step 1.
 
 ### Restore plan (bad-block-safe and runnable from verified backup)
 
@@ -418,32 +495,48 @@ All restore actions remain **specified, not run**; the fresh backup is
 available offline on `jlap-build` (private, not committed).
 
 1. **Restore current Stage-N1 pre-flash state** (mtd1/mtd3/mtd4/mtd5, never
-   mtd0/mtd2) from `/archive/991-jlap/nand-backup-20261229/raw/` using the
-   RAM flasher (mtd5 device label `persist`) and the Rust planner with
-   preserve mode:
+   mtd0/mtd2) from the fresh backup
+   `/archive/991-jlap/nand-backup-20261228T1925Z-flasher/raw/` using the RAM
+   flasher (mtd5 device label `persist`) and `v851se_mtd_ubi_tool --mode
+   preserve`. mtd1 (3 MiB), mtd3/mtd4 (16 MiB each) can be restored directly
+   or in slices. **mtd5 is 95,420,416 B = 728 blocks of 131,072 B; the flasher
+   `/tmp` tmpfs is only 19,844 KiB total (5,140 KiB free with write-set
+   inputs staged), so the full 91 MiB file cannot be placed in `/tmp`.** Use
+   block-aligned slices (e.g. 16 MiB = 128 blocks; last 88 blocks) uploaded
+   one at a time and deleted, or stream a slice from host stdin with
+   `--input -` (no local copy). For example, for a slice at byte offset
+   `OFF` and length `LEN` (both multiples of 131,072, sum <= 95,420,416):
 
    ```text
-   v851se-write-set plan --layout stage-n1 --device-mtd5-name persist --json \
-     --inventory <flasher-list-mtd.json> \
-     --write-mode uboot=preserve --write-mode fit_a=preserve \
-     --write-mode fit_b=preserve --write-mode ubi=preserve \
-     --write uboot=<raw/mtd1.uboot.pass1.bin> \
-     --write fit_a=<raw/mtd3.fit_a.pass1.bin> \
-     --write fit_b=<raw/mtd4.fit_b.pass1.bin> \
-     --write ubi=<raw/mtd5.ubi.pass1.bin> > restore-plan.json
+   # read-only preflight of one slice (repeat/collect for every slice)
+   v851se_mtd_ubi_tool --preflight \
+     --target /dev/mtd5 persist 95420416 preserve /tmp/mtd5.slice.bin OFF LEN
+   # dry-run, then (only under separate flash approval) write this slice:
+   v851se_mtd_ubi_tool --write-mtd --dev /dev/mtd5 --expect-name persist \
+     --expect-size 95420416 --mode preserve \
+     --input /tmp/mtd5.slice.bin --input-offset OFF --input-size LEN --dry-run
+   v851se_mtd_ubi_tool --write-mtd --dev /dev/mtd5 --expect-name persist \
+     --expect-size 95420416 --mode preserve \
+     --input /tmp/mtd5.slice.bin --input-offset OFF --input-size LEN
+   # or stream the same slice without storing it on the dongle:
+   v851se_mtd_ubi_tool --write-mtd --dev /dev/mtd5 --expect-name persist \
+     --expect-size 95420416 --mode preserve \
+     --input - --input-offset OFF --input-size LEN
    ```
 
-   Then run its `preflight_command`, dry-runs, and `--mode preserve` writes.
-   For mtd5 the preserve assignment writes 727 good blocks at their exact
-   physical indices and skips local block 676 (global 972), matching the
-   backup and keeping later block positions unshifted. Note `restore-plan.json`
-   itself is an offline plan using the backup files; the live target paths on
-   device are `/tmp/` as emitted. `restore_factory_nand.py` was also fixed to
-   use preserve for its full-partition uboot/post_secure steps, so its
-   offline simulator no longer refuses the 728-vs-727 mtd5 restore; its
+   For the slice containing local block 676 (global 972), the tool consumes
+   and discards that block's 131,072 input bytes, never erases/writes the
+   bad block, and writes subsequent blocks at their exact physical indices
+   (no shift). Offline host tests prove this both on a 3-block slice around
+   676 and on the complete 95,420,416 B image (all 727 good blocks match
+   byte-for-byte; block 676 untouched). Preflight/dry-run only read metadata;
+   writes do not run until explicit separate user approval. The Rust planner
+   still supports full-partition `preserve` files for host-side planning;
+   the target writer's slice/streaming options are the runnable 64 MiB
+   on-device path. `restore_factory_nand.py` also uses preserve for its
+   full-partition uboot/post_secure steps in the offline simulator; its
    generated generic shell scripts refuse preserve steps (use the target
-   `v851se_mtd_ubi_tool --mode preserve` commands instead; no new shell
-   scripts were added).
+   tool commands above; no new shell scripts were added).
 2. **mtd0 corruption recovery:** the exact installed 1 MiB Boot0 window is
    staged as `/home/fowl/v851se-991-build/artifacts/991-<final-head>/recovery/boot0-gp2only.window.bin` (hash
    `2042dd93…1819`). Restore it only via `v851se_mtd_ubi_tool --write-mtd
@@ -460,8 +553,12 @@ available offline on `jlap-build` (private, not committed).
 4. Verify restored Stage-N1: mtd0/mtd2 hashes unchanged, mtd1/mtd3/mtd4/mtd5
    match the backup partition hashes, cold boot Stage-N1 and confirm
    COM4/NCM `ncm=1 zero_nand=0`, `/proc/mtd` mtd5 label `ubi`, rootfs/persist
-   mount. `mtd5` raw backup is 95,420,416 B (`799522cd…0387`) and OOB is
-   captured separately (`f68a45f2…73cd`).
+   mount. Fresh mtd5 raw backup is 95,420,416 B
+   (`96fd60a8eabff1583041c3032d04f46567790d1be796cf260cb83e5e2d13abfa`);
+   the earlier 20261229 backup was `799522cd…0387` with OOB
+   `f68a45f2…73cd`. Because Stage-N1 mounts UBI/UBIFS rw on boot, take the
+   fresh backup in the RAM flasher (no UBI mount) immediately before any
+   approved write; do not rely on the earlier rw-captured mtd5.
 
 ## 4. RAM-only xfel chain-load test (executed 2026-12-29; PASS)
 
@@ -721,11 +818,169 @@ came back: USB `1d6b:0104`, serial PING/STATUS `ncm=1 zero_nand=0`,
 `10.42.0.2/24`, wlan0 `192.168.50.1/24`, `/tmp` empty, no test processes.
 Read-only hashes after tests: mtd0 `2042dd93…1819`, mtd1 `32bf5d3b…83c8`,
 mtd2 `f5fb04aa…53ec`, mtd3 `e0cf9ab7…ee6`, mtd4 `1e5810ab…d339` all exactly
-match `/archive/991-jlap/nand-backup-20261229/`. Current raw mtd5 differs
-from that earlier backup starting at local PEB 128 (offset 16 MiB; earlier
-bytes/chunks matched); no mtd5/UBI write command or flash/erase operation was
-issued by this task's tests or tools. Stage-N1 itself mounts UBI/UBIFS rw
-(`/mnt/persist`) on every boot, and PR #947 booted Stage-N1 after the backup
-was captured, so this drift may predate this task; however no pre-test mtd5
-raw hash was captured, so it is reported honestly rather than claimed
-byte-identical. Per the no-write constraint, no restore write was attempted.
+match `/archive/991-jlap/nand-backup-20261229/`. Current raw mtd5 differed
+from that earlier backup: the saved chunk hashes in
+`out-review1536/mtd5_device_chunks.txt` vs `mtd5_expected_chunks.txt` show
+all three chunks (`0..240`, `240..480`, `480..728`) differ. The earlier
+unsupported bisect wording (a claimed start PEB plus matching earlier
+bytes/chunks) had no saved receipt and is withdrawn. No mtd5/UBI write command or
+flash/erase operation was issued by this task's tests or tools. Stage-N1
+itself mounts UBI/UBIFS rw (`/mnt/persist`) on every boot, and PR #947
+booted Stage-N1 after the backup was captured, so this drift may predate
+this task; no pre-test mtd5 raw hash was captured. The fresh flasher-captured
+dual-pass backup in §7 is now the authoritative pre-flash mtd5 reference.
+Per the no-write constraint, no restore write was attempted.
+
+## 7. Flash-audit 5899 closure implementation and exact-head receipts (2026-12-29 UTC)
+
+This section closes the blocking findings in issue #991 comment 5899 on the
+new branch/PR from `f7dbb40f` (code commit `0b6e7cdd`, final docs/tool head
+recorded in the artifact manifest). No flash/erase/NAND/UBI write command,
+release, upstream post, GitHub Actions or self-merge was performed. No keys
+or private firmware were printed/committed; `mtd2` raw data stays only in the
+0700 archive on `jlap-build`.
+
+### Exact-head build and artifacts
+
+- Source layer: 665 tracked `meta-*` files from code commit `0b6e7cdd`
+  (base `f7dbb40f` plus the `0067` U-Boot patch change) + the two reviewed
+  gitignored app bundles = 667 layer files (plus 4 pycache). The later
+  `a479c3ed`/docs commits touch only `tools/`/docs, not `meta-*`.
+- Real BitBake command (same as §1; `BB_NO_NETWORK=1`,
+  `BB_FETCH_PREMIRRORONLY=1`, `C2A_CARGO_OFFLINE=1`, `C2A_CARGO_JOBS=2`):
+  `bitbake c2a-system-bundle virtual/bootloader virtual/dtb` in
+  `/home/fowl/v851se-991-build/build-940`.
+- Code commit `0b6e7cdd` full build: log
+  `/home/fowl/v851se-991-build/logs/build-0b6e7cdd-full-20261228T191521Z.log`,
+  SHA-256 `034a74f81f85424ea8bb82ce9b5a9f27e94f8637e07c13818f211cf0ed1277e3`,
+  rc=0, 3,670 attempted / 3,632 not rerun, all succeeded, 2 warnings, 0
+  errors. AppArmor userns `1 -> 0` at 2026-12-28T19:15:21Z, restored and
+  verified `1` at 19:19:51Z (entries in `logs/userns-restore.log`; live
+  readback `1`). Final docs/tool head cached BitBake receipt is recorded in
+  `/home/fowl/v851se-991-build/artifacts/991-<final-head>/MANIFEST.txt`.
+- Exact code build artifact dir:
+  `/home/fowl/v851se-991-build/artifacts/991-0b6e7cdd/`.
+  - `write-set/uboot-proper-fit.itb` 222,190 B
+    `3ba0c63177d6558a912ec5104fab3ec17d21d20702473d00822c0a7166262a77`
+    (wraps `proof/u-boot-proper.bin` 221,432 B
+    `fec9914aa7ff9cdb9614fa6f51540932f3662bbe5a31b432766293822f629cbd`).
+  - `write-set/fitImage` 12,403,115 B
+    `e0ed1bd6…fe03`; `write-set/persist.ubi` 2,097,152 B `19cda7aa…ae95`;
+    built SPL `db89445a…dab7` still not written; installed Boot0 recovery
+    copy `2042dd93…1819`.
+  - `proof/write-set-verify.json` regenerated by `v851se-write-set verify`
+    with the new proper/FIT, `ok=true`.
+  - `flasher/stage-n1-ram-flasher.fit` 8,607,156 B
+    `4b28ee9d5f7f6262cb5c1a26e2f0ee8a494b2cf47d9a64ecf641bec916e0d7c6`,
+    `flasher/board-ram-flasher.dtb` 20,542 B `a08ac1c7…14b5`,
+    `flasher/helper-spl.bin` 49,152 B `7555b3b7…ae0d`.
+  - `tools/v851se_mtd_ubi_tool` 19,480 B
+    `a9fb1f4ba83032eab1a86540f694eedb63123d8d391ee029914494365f35854c`;
+    `tools/v851se-usb-ram-test` `b766f929…bd1dd` (pinned launcher);
+    `tools/v851se-write-set` `85345b3d…89ac1c`.
+
+### Item 1 — runnable mtd5 restore on 64 MiB dongle: PASS (offline)
+
+- `v851se_mtd_ubi_tool` adds `--input-offset`, `--input-size`, stdin `--input -`
+  and `--preflight ... [OFFSET SIZE]`; preserve mode processes sequential
+  chunks, skips bad blocks at exact physical indices, discards bad-block input
+  bytes, and verifies each written block immediately.
+- Offline host unit tests (`target-mtd-tool/build.sh`): **1,021 checks
+  pass**, including `test_write_preserve_slice_mtd5_bad676`,
+  `test_write_preserve_slice_stdin`, `test_write_preserve_slice_preflight`,
+  refusal vector tests, and `test_write_preserve_mtd5_full_bad676` (full
+  95,420,416 B synthetic raw mtd5 restore: 727 good blocks written/verified
+  byte-identical to input, local 676 / global 972 untouched, 727 erases, 0
+  shifts). Host simulator enforces kernel-like MEMGOOD/BAD and readback.
+- Live flasher evidence for the 64 MiB constraint: `/tmp` rootfs tmpfs is
+  19,844 KiB (`03-flasher-live-env.txt`), 5,140 KiB free with the staged
+  write-set inputs, proving the 91 MiB full file cannot be placed there; the
+  slice/streaming writer path resolves this. Restore remains specified, not
+  executed on hardware (no NAND writes authorized in this task).
+
+### Item 2 — pinned jlap-build RAM-flasher launch + read-only live tests + fresh backup: PASS
+
+- Pinned launch procedure: Rust `v851se-usb-ram-test flasher-boot` in
+  `tools/v851se-usb-ram-test/src/main.rs` (verified xfel
+  `bfd0b9ba…bd12`, helper `7555b3b7…ae0d`, proper `fec9914a…9cbd`, flasher
+  FIT `4b28ee9d…d7c6`; generates uEnv `4aa2dc93…f807` 234 B and FEL header
+  `fac565a3…458d` 96 B; verifies every upload readback and CPRAMv01).
+  Existing WSL/PS1 scripts updated to the actual proper `u-boot-proper.bin`
+  hash `fec9914a…9cbd` and flasher FIT `4b28ee9d…d7c6` (no stale
+  `c96ff38f`/`61e52760` pin remains in the ram-flasher runners).
+- Executed on the sealed dongle, RAM-only, under leases `L-4337-xz7r2g`
+  (device) and `L-4338-x93290` (host), both released after verified stopped:
+  flasher boot log `/home/fowl/v851se-991-bench/out-flashaudit-a479c3ed/01-flasher-boot.log`
+  (sha256 `8439210e…b9e9`), `FLASHER_ARTIFACTS_OK`, all readbacks OK,
+  `FLASHER_BOOT_DISPATCHED`. Flasher PID1 kept `/dev/watchdog0` fed while
+  healthy (uptime 127–250 s observed across the session; WDT active), and
+  `/proc/mounts` had no UBI/UBIFS or `/mnt/persist` mount (`mtd5` label
+  `persist`), with `/dev/ubi_ctrl` unused.
+- Live read-only commands run against the inventory (exact outputs in
+  `out-flashaudit-a479c3ed/04-live-list-mtd.json`,
+  `05-preflight-sh.txt`, `05-dryrun-mtd{1,3,4,5}.txt`):
+  - `--list-mtd`: all six partitions, mtd5 `persist` size 95,420,416,
+    `bad_blocks:[676]` (global 972), RC=0.
+  - `--preflight` for all four write-plan targets: `status:"ok"`, RC=0;
+    mtd5 `bad_skipped:1`, `trailing_erase_blocks:711`.
+  - `--dry-run` for mtd1, mtd3, mtd4, mtd5: each `status:"ok"`,
+    `dry_run:true`, RC=0, zero writes/erases/opens for write (tool read-only
+    preflight/dry-run design).
+- Fresh read-only backup: `/archive/991-jlap/nand-backup-20261228T1925Z-flasher/`
+  (0700, dual-pass pass1==pass2, raw main area only, no OOB; `MANIFEST.txt`
+  `SHA256SUMS` verified 25/25 OK; metadata includes status/WDT/env/mounts/
+  mtd/list-mtd/preflight/dry-runs). Hashes: mtd0 `2042dd93…1819`, mtd1
+  `32bf5d3b…83c8`, mtd2 `f5fb04aa…53ec`, mtd3 `e0cf9ab7…ee6`, mtd4
+  `1e5810ab…d339`, mtd5 `96fd60a8eabff1583041c3032d04f46567790d1be796cf260cb83e5e2d13abfa`
+  (95,420,416 B; earlier 20261229 backup was `799522cd…0387` captured with
+  UBI rw; both are preserved). No NAND write/erase/flash occurred.
+- Cleanup: `REBOOT_FEL` -> `1f3a:efe8`, xfel reset rc=0, installed Stage-N1
+  restored: PING `PONG ... ncm=1`, STATUS `ncm=1 zero_nand=0`, UDC configured,
+  usb0 `10.42.0.2/24`, wlan0 `192.168.50.1/24`, `/tmp` empty, processes
+  clean, mtd0..mtd4 read-only hashes match backup; host temporary `10.42.0.1/24`
+  removed, default route via eno1, ModemManager restarted, AppArmor userns 1.
+
+### Item 3 — regenerated flash-plan with valid paths/live inventory: PASS
+
+See §3: `flash-plan.json` SHA-256 `b819c4a0…7c2fbc` (991-0b6e7cdd), source
+paths all exist under `artifacts/991-0b6e7cdd/write-set/`, bad blocks `[972]`
+from live inventory (mtd5 local 676), mtd5 device name `persist`, preflight
+and dry-runs passed live. The unsupported PEB-128 statement in §6(c) is
+withdrawn (all three saved chunk hashes show drift; no bisect receipt).
+
+### Item 4 — docs state factory-stock backup absent and list never-run hardware: PASS
+
+See §0 and §3 item 3: factory-stock backup `add074a8…2344` is explicitly
+absent on `jlap-build` (`devLaptop` unreachable); §0 lists what has never run
+on hardware. This does not claim factory-level restore is available.
+
+### Item 5 — U-Boot `cmd/mtd.c` bad-block offset verification/fix: PASS
+
+`cmd/mtd.c:do_mtd_io` advances `off` past bad blocks and compacts good data
+into the destination buffer but returns no physical offset. The previous
+`0067` shell chunk loop (`off += chunk`) was therefore wrong for bad blocks
+inside/boundary chunks. Fixed to direct MTD API (`mtd_probe_devices`,
+`get_mtd_device_nm`, `mtd_block_isbad`, `mtd_read_oob`, `map_sysmem`) with
+true physical offsets, compacted destination, chunked WDT re-arm, bounds and
+cleanup. Host `tools/v851se-ab-boot-test/run_test.py` passes 14/14 A/B
+helper cases and 8/8 new read-loop cases. Exact-head U-Boot proper/FIT built
+and host-verified (`fec9914a…9cbd`/`3ba0c631…2a77`); cold NAND boot still
+not hardware-run.
+
+### Item 6 — normal CarPlay path with RAM-backed MTD `persist`: FAIL (blocked by exact kernel config)
+
+Not run by design because the exact `fitImage` kernel cannot provide a
+RAM-backed MTD without a kernel config/module/fitImage change. Evidence from
+the exact kernel build `.config`:
+`# CONFIG_MTD_MTDRAM is not set`, `# CONFIG_MTD_PHRAM is not set`,
+`# CONFIG_MTD_SLRAM is not set`, `# CONFIG_MTD_BLOCK2MTD is not set`
+(`CONFIG_MTD=y`, `CONFIG_MTD_UBI=y`, `CONFIG_MTD_SPI_NAND=y`,
+`CONFIG_MODULES=y`); the built modules archive lists only `btrtl.ko`,
+`hci_uart.ko`, `crc-ccitt.ko` — no RAM-backed MTD module. With SPI0 disabled
+there is no MTD, so `boot_persist` finds no `persist` partition and normal
+admission cannot exercise UBI attach/autoresize, `g_iphone`, `catplay_c2a`,
+hostapd/AP, MFi, `fel_guard` clear or web UI/SSH. Closing this requires a
+separate test-only kernel config/fitImage build (e.g. `CONFIG_MTD_MTDRAM=y`
+or PHRAM) or loading a matching module injected via a test initramfs; NAND
+guards were not weakened and no NAND write was attempted. Recorded as FAIL /
+blocked; normal hardware boot remains untested until that separate change.

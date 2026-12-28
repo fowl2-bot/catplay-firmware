@@ -1,6 +1,7 @@
 pub mod catplay;
 pub mod hostapd;
 
+mod boot_flow;
 mod boot_params;
 pub mod boot_persist;
 pub mod boot_platform;

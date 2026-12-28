@@ -47,8 +47,7 @@ class BootHealthContractTests(unittest.TestCase):
         self.assertFalse(report["hardware_action_authorized"])
         self.assertGreaterEqual(len(report["blocking_facts"]), 6)
         self.assertTrue(
-            any("RecoveryEvidence::Unproven" in fact and "BoardNotAdmitted" in fact
-                for fact in report["blocking_facts"]),
+            any("live g_iphone/recovery" in fact for fact in report["blocking_facts"]),
             report["blocking_facts"],
         )
         self.assertFalse(
@@ -197,12 +196,14 @@ class BootHealthContractTests(unittest.TestCase):
                 ("linux","CONFIG_WATCHDOG_OPEN_TIMEOUT=0"),
                 ("watchdog","SystemUtil::sleep(Duration::from_secs(1))"),
                 ("boot","Watchdog::start_best_effort();"),
-                ("boot","let recovery_evidence = Self::runtime_recovery_evidence();"),
-                ("boot","RecoveryEvidence::Unproven"),
-                ("platform","ReceiverAdmission::Denied(ReceiverDenial::BoardNotAdmitted)"),
-                ("platform","RecoveryAdmission::Denied(RecoveryDenial::BoardNotAdmitted)"),
-                ("platform","ReceiverAdmission::Denied(ReceiverDenial::RecoveryNotProven)"),
-                ("platform","RecoveryAdmission::Denied(RecoveryDenial::PersistNotVerified)"),
+                ("boot","let outcome = Self::run_yunlian_boot_flow("),
+                ("boot","udc_state_present(udc)"),
+                ("platform","conditions.board_identity_verified"),
+                ("platform","if !conditions.recovery.is_proven() {"),
+                ("platform","if !persist_backing.is_verified_flash() {"),
+                ("platform","boot.recovery_io()"),
+                ("flow","pub const DIAGNOSTIC_WINDOW: Duration = Duration::from_secs(3);"),
+                ("flow","bring_up_recovery(actions"),
                 ("fel_api","SUNXI_FEL_RTC_MAGIC\t\t0x5aa5a55a"),
                 ("fel_flow","sunxi_fel_recover()"),
             )
@@ -210,29 +211,40 @@ class BootHealthContractTests(unittest.TestCase):
                 target=root/health.TRACKED_SOURCES[key]
                 original=target.read_text()
                 self.assertIn(anchor,original)
-                # For Rust modules with #[cfg(test)], mutate only the first
-                # occurrence so production drift is not masked by test lines.
-                count = 1 if key in ("boot", "platform") else -1
+                count = 1 if key in ("boot", "platform", "flow") else -1
                 target.write_text(original.replace(anchor,"UNREVIEWED",count))
                 with self.subTest(key=key,anchor=anchor),self.assertRaises(health.ContractError):
                     health.inspect_current_sources(root)
                 target.write_text(original)
-            # Flipping runtime_recovery_evidence() to Proven must fail closed.
+            # A constant-only recovery evidence probe must fail closed.
             boot_target=root/health.TRACKED_SOURCES["boot"]
             boot_orig=boot_target.read_text()
             boot_target.write_text(
-                boot_orig.replace("RecoveryEvidence::Unproven","RecoveryEvidence::Proven",1)
+                boot_orig.replace("Self::udc_state_present(udc)", "true", 1)
+                .replace("Self::role_switch_present(role_switch)", "true", 1)
+                .replace('Self::path_exists("/sys/kernel/config/usb_gadget")', "true", 1)
             )
-            with self.subTest(key="boot",anchor="runtime_recovery_evidence=Proven"),self.assertRaises(health.ContractError):
+            with self.subTest(key="boot",anchor="runtime_recovery_evidence=constant"),self.assertRaises(health.ContractError):
                 health.inspect_current_sources(root)
             boot_target.write_text(boot_orig)
-            # Introducing Allowed into the Yunlian match arm must fail closed.
+            # Recovery admission gaining a proof/persist denial must fail closed.
             plat_target=root/health.TRACKED_SOURCES["platform"]
             plat_orig=plat_target.read_text()
             plat_target.write_text(
                 plat_orig.replace(
-                    "ReceiverAdmission::Denied(ReceiverDenial::BoardNotAdmitted)",
+                    "RecoveryAdmission::Allowed { udc, role_switch }",
+                    "if !persist_backing.is_verified_flash() { return RecoveryAdmission::Denied(RecoveryDenial::PersistNotVerified); }\n    RecoveryAdmission::Allowed { udc, role_switch }",
+                    1,
+                )
+            )
+            with self.subTest(key="platform",anchor="recovery_admission_persist_gate"),self.assertRaises(health.ContractError):
+                health.inspect_current_sources(root)
+            plat_target.write_text(plat_orig)
+            # Removing the receiver allowed path must fail closed.
+            plat_target.write_text(
+                plat_orig.replace(
                     "ReceiverAdmission::Allowed { udc, mfi_bus, mfi_dev_addr }",
+                    "ReceiverAdmission::Denied(ReceiverDenial::BoardNotAdmitted)",
                     1,
                 )
             )

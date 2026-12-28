@@ -252,7 +252,7 @@ def inspect_recovery_contract(sources: dict[str, str]) -> dict[str, object]:
             "stock_detector": "SquashFS4 rootfs BusyBox reboot efex targets absent RTC sysfs paths + absent 'misc' UBI vol",
             "catplay_detector": "Currently rootless source preflight (C2A_APPEND='quiet', INITRAMFS_IMAGE=''); ota_nand_flasher ignores v851se-yunlian",
             "persistent_attempt_state": "No A/B active root slot or boot-health latch; /persist UBI config only",
-            "recovery_branch": "BootUltra starts forked /dev/watchdog0 feeder at top of boot_early(); RecoveryGadget denied (RecoveryEvidence::Unproven, BoardNotAdmitted)",
+            "recovery_branch": "BootUltra starts forked /dev/watchdog0 feeder at top of boot_early(); Yunlian boot_flow brings up RecoveryGadget diagnostic window first and falls back to recovery USB on every non-CarPlay path",
             "verified_live_on_dongle": False,
         },
         "application": {
@@ -276,7 +276,7 @@ def inspect_recovery_contract(sources: dict[str, str]) -> dict[str, object]:
         "logical_mtd_backup_is_raw_nand_restore": False,
         "bootrom_usb_fel_1f3a_efe8_observed": False,
         "nand_jedec_id_verified": False,
-        "recovery_gadget_enabled_for_v851se": False,
+        "recovery_gadget_enabled_for_v851se": True,
         "ota_boot0_flasher_enabled_for_v851se": False,
         "watchdog_open_timeout_seconds": 0,
         "flash_trial_authorized": False,

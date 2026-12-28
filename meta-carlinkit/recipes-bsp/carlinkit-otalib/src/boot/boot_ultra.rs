@@ -2,19 +2,24 @@ use core::time::Duration;
 
 use crate::{
     Flash, SystemUtil,
+    modprobe_util::ModprobeUtil,
     boot::{
+        boot_flow::{
+            BootFlowActions, BootFlowInput, BootFlowOutcome, RecoveryStartKind,
+            host_talk_observed, run_boot_flow,
+        },
         boot_params::BootParams,
         boot_persist::{
             PersistBacking, PersistOutcome, mount_persist_overlays, mount_persist_with_fallback,
         },
         boot_platform::{
-            Boot, BootPlatform, BootTarget, RecoveryEvidence, decide_receiver_admission,
-            decide_recovery_admission,
+            Boot, BootPlatform, BootTarget, RecoveryEvidence, RuntimeConditions,
+            decide_receiver_admission, decide_recovery_admission,
         },
         boot_radio::BootRadio,
         catplay::{CatPlay, CatplayConfig},
         hostapd::{Hostapd, HostapdConfigParams, P2P_ULTRA, match_hostapd_template},
-        persist_config::PersistConfig,
+        persist_config::{ConfigState, PersistConfig},
         recovery_gadget::{
             RecoveryGadget, RecoveryStartOutcome, RecoveryUsbActions, SystemRecoveryUsbActions,
         },
@@ -22,11 +27,11 @@ use crate::{
     },
     dmesg,
     imx::boot::ImxBootUtil,
-    modprobe_util::ModprobeUtil,
+    nostd::SmallFd,
     telnet::TelnetServer,
     watchdog::Watchdog,
 };
-use heapless::format;
+use heapless::{String, format};
 
 pub struct BootUltra(());
 
@@ -34,47 +39,173 @@ impl BootUltra {
     pub(crate) fn format_g_iphone_params(
         udc: &str,
         rs_name: Option<&str>,
-    ) -> Result<heapless::String<256>, core::fmt::Error> {
-        match rs_name {
-            Some(rs_name) => {
-                format!(256; "udc_name={} device_name=default rs_name={}", udc, rs_name)
-            }
-            None => format!(256; "udc_name={} device_name=default", udc),
+    ) -> Result<String<256>, core::fmt::Error> {
+        crate::boot::boot_flow::format_g_iphone_params(udc, rs_name)
+    }
+
+    fn path_exists(path: &str) -> bool {
+        SystemUtil::path_exists(path).unwrap_or(false)
+    }
+
+    fn udc_state_present(udc: &str) -> bool {
+        format!(128; "/sys/class/udc/{udc}/state")
+            .map(|path| Self::path_exists(path.as_str()))
+            .unwrap_or(false)
+    }
+
+    fn role_switch_present(role_switch: &str) -> bool {
+        RecoveryGadget::usb_role_path(role_switch)
+            .map(|path| Self::path_exists(path.as_str()))
+            .unwrap_or(false)
+    }
+
+    /// Runtime recovery evidence probed from actual sysfs/configfs nodes on
+    /// this boot. No static Proven constant: missing UDC, role-switch or
+    /// configfs nodes keep admission closed and therefore cause a visible
+    /// recovery fallback instead of pretending recovery works.
+    pub(crate) fn runtime_recovery_evidence(boot: &Boot<'_>) -> RecoveryEvidence {
+        let Some((udc, role_switch)) = boot.recovery_io() else {
+            return RecoveryEvidence::Unproven;
+        };
+        if Self::udc_state_present(udc)
+            && Self::role_switch_present(role_switch)
+            && Self::path_exists("/sys/kernel/config/usb_gadget")
+        {
+            RecoveryEvidence::Proven
+        } else {
+            RecoveryEvidence::Unproven
         }
     }
 
-    /// Returns the recovery evidence available to `boot_early()` in this build.
-    /// No independent recovery-proof mechanism exists yet, so Yunlian cannot be
-    /// handed off by a copied complete reference tuple.
-    pub(crate) fn runtime_recovery_evidence() -> RecoveryEvidence {
-        RecoveryEvidence::Unproven
+    pub(crate) fn runtime_conditions(boot: &Boot<'_>) -> RuntimeConditions {
+        let udc_present = boot.main_udc.is_some_and(Self::udc_state_present);
+        let role_present = boot
+            .main_role_switch
+            .is_some_and(Self::role_switch_present);
+        let mfi_present = boot
+            .mfi_bus
+            .and_then(|bus| format!(64; "/dev/i2c-{bus}").ok())
+            .is_some_and(|path| Self::path_exists(path.as_str()));
+        let receiver_endpoints_present =
+            boot.carplay_io().is_some() && udc_present && role_present && mfi_present;
+        let board_identity_verified = match boot.platform {
+            BootPlatform::V851SeYunlian => BootPlatform::is_v851se_yunlian(),
+            _ => true,
+        };
+        RuntimeConditions {
+            board_identity_verified,
+            receiver_endpoints_present,
+            recovery: Self::runtime_recovery_evidence(boot),
+        }
+    }
+
+    fn log_recovery_outcome(outcome: RecoveryStartOutcome) {
+        match outcome {
+            RecoveryStartOutcome::Verified => {
+                dmesg!("[boot] USB recovery/diagnostic gadget started");
+            }
+            RecoveryStartOutcome::Failed(err) => {
+                dmesg!("[boot] ERROR: USB recovery/diagnostic gadget failed: {err}");
+            }
+            RecoveryStartOutcome::Skipped(reason) => {
+                dmesg!("[boot] ERROR: USB recovery/diagnostic gadget skipped: {reason:?}");
+            }
+        }
     }
 
     fn start_recovery_with_actions<A: RecoveryUsbActions>(
         boot: &Boot<'_>,
-        persist_backing: PersistBacking,
-        recovery_evidence: RecoveryEvidence,
         actions: &A,
     ) -> RecoveryStartOutcome {
-        let admission = decide_recovery_admission(boot, persist_backing, recovery_evidence);
+        let admission = decide_recovery_admission(boot);
         let outcome = RecoveryGadget::start_with_admission(admission, actions);
-        if matches!(outcome, RecoveryStartOutcome::Skipped(_)) {
-            dmesg!("[boot] USB recovery not started; diagnostic USB retained");
-        }
+        Self::log_recovery_outcome(outcome);
         outcome
     }
 
-    fn start_recovery_if_admitted(
+    fn start_recovery_if_admitted(boot: &Boot<'_>) -> RecoveryStartOutcome {
+        Self::start_recovery_with_actions(boot, &SystemRecoveryUsbActions)
+    }
+
+    fn start_diagnostic_window_with_actions<A: RecoveryUsbActions>(
+        boot: &Boot<'_>,
+        actions: &A,
+    ) -> RecoveryStartOutcome {
+        let admission = decide_recovery_admission(boot);
+        let outcome = RecoveryGadget::start_diagnostic_window_with_admission(admission, actions);
+        Self::log_recovery_outcome(outcome);
+        outcome
+    }
+
+    fn start_diagnostic_window_if_admitted(boot: &Boot<'_>) -> RecoveryStartOutcome {
+        Self::start_diagnostic_window_with_actions(boot, &SystemRecoveryUsbActions)
+    }
+
+    fn read_prefix(path: &str, buf: &mut [u8]) -> Option<usize> {
+        let fd = SmallFd::open_readonly(path).ok()?;
+        let mut len = 0usize;
+        while len < buf.len() {
+            match fd.read(&mut buf[len..]) {
+                Ok(0) => break,
+                Ok(n) => len += n,
+                Err(_) => return None,
+            }
+        }
+        Some(len)
+    }
+
+    fn catplay_process_alive() -> bool {
+        let Ok(text) = SystemUtil::read_file::<32>("/var/run/catplay.pid") else {
+            return false;
+        };
+        let Ok(pid) = text.trim().parse::<i32>() else {
+            return false;
+        };
+        pid > 0 && unsafe { libc::kill(pid, 0) } == 0
+    }
+
+    fn run_yunlian_boot_flow(
         boot: &Boot<'_>,
         persist_backing: PersistBacking,
-        recovery_evidence: RecoveryEvidence,
-    ) -> RecoveryStartOutcome {
-        Self::start_recovery_with_actions(
+        persist_config: &PersistConfig,
+        config_state: ConfigState,
+        ssid: &str,
+        wpa_passphrase: &str,
+        bluetooth_name: &str,
+        channel: &str,
+        g_iphone_start_delay: u64,
+    ) -> BootFlowOutcome {
+        let (udc, mfi_bus, mfi_dev_addr) = boot.carplay_io().unwrap_or(("", "", ""));
+        let cfg = CatplayConfig {
+            ssid,
+            wpa_passphrase,
+            wlan_dev: "wlan0",
+            hci_dev: "hci0",
+            name: bluetooth_name,
+            udc,
+            udc_extra: boot.extra_udc,
+            mfi_bus,
+            mfi_dev_addr,
+            mfi_selftest: boot.platform == BootPlatform::V851SeYunlian,
+            mfi_server_bind: "127.0.0.1:9000",
+            disable_gadget: false,
+            channel: Some(channel),
+        };
+        let actions = SystemBootFlowActions {
+            boot,
+            cfg,
+            rust_log_level: persist_config.rust_log_level.as_deref(),
+            catplay_tracing: persist_config.catplay_tracing,
+        };
+        let input = BootFlowInput {
             boot,
             persist_backing,
-            recovery_evidence,
-            &SystemRecoveryUsbActions,
-        )
+            config_state,
+            persist_config,
+            runtime_conditions: Self::runtime_conditions(boot),
+            g_iphone_start_delay,
+        };
+        run_boot_flow(&input, &actions)
     }
 
     pub fn boot_early() {
@@ -123,6 +254,7 @@ impl BootUltra {
 
         let mut persist_config = PersistConfig::default();
         let mut persist_backing = PersistBacking::Unverified;
+        let mut config_state = ConfigState::Missing;
         if target != BootTarget::Recovery {
             match mount_persist_with_fallback() {
                 Ok(backing) => {
@@ -141,7 +273,12 @@ impl BootUltra {
                     );
                 }
             }
-            persist_config = PersistConfig::load();
+            let (loaded, state) = PersistConfig::load_with_status();
+            persist_config = loaded;
+            config_state = state;
+            if config_state == ConfigState::Corrupt {
+                dmesg!("[boot] /persist/config.txt corrupt; CarPlay will not start");
+            }
         }
 
         let boot_params = BootParams::load();
@@ -265,11 +402,56 @@ impl BootUltra {
             return;
         }
 
-        // No independent recovery-proof mechanism exists in this build.
-        // The pure admission decision uses this explicit evidence value so
-        // Yunlian cannot be handed off by a copied complete reference tuple.
-        let recovery_evidence = Self::runtime_recovery_evidence();
-        let receiver_admission = decide_receiver_admission(&boot, persist_backing, recovery_evidence);
+        if boot.platform == BootPlatform::V851SeYunlian && target == BootTarget::CatPlay {
+            let persist_outcome = PersistOutcome {
+                backing: persist_backing,
+                bluetooth_bind_verified: mount_persist_overlays(),
+            };
+            if persist_outcome.verified_for_remembered_pairing() {
+                dmesg!(
+                    "[boot] Bluetooth storage verified persistent (flash backing + bind); remembered pairing usable"
+                );
+            } else {
+                dmesg!(
+                    "[boot] Bluetooth storage not verified persistent (backing {:?}, bind_verified {}); pairing diagnostic/ephemeral only",
+                    persist_outcome.backing,
+                    persist_outcome.bluetooth_bind_verified
+                );
+            }
+            let outcome = Self::run_yunlian_boot_flow(
+                &boot,
+                persist_backing,
+                &persist_config,
+                config_state,
+                ssid.as_str(),
+                pass,
+                name,
+                channel,
+                g_iphone_start_delay,
+            );
+            if outcome.is_carplay_running() {
+                // Preserve bounded post-start health check: if hostapd or
+                // CatPlay disappears shortly after startup, transition to
+                // recovery USB instead of leaving the device unreachable.
+                if let Some(_fork_guard) = SystemUtil::fork_guard() {
+                    SystemUtil::sleep(Duration::from_millis(10000));
+                    let test = SystemUtil::run_shell("ps | grep hostapd | grep -v grep");
+                    if test.is_err() || !Self::catplay_process_alive() {
+                        dmesg!("[boot] Hostapd or CatPlay exited post-start; starting USB recovery");
+                        let _ = Self::start_recovery_if_admitted(&boot);
+                    } else {
+                        dmesg!("[boot] Hostapd and CatPlay stable, no need for recovery");
+                    }
+                }
+            } else {
+                dmesg!("[boot] Boot flow ended in USB recovery/diagnostics: {outcome:?}");
+            }
+            return;
+        }
+
+        let runtime_conditions = Self::runtime_conditions(&boot);
+        let receiver_admission =
+            decide_receiver_admission(&boot, persist_backing, runtime_conditions);
 
         let mut recovery_attempted = false;
         let g_iphone_params = if target == BootTarget::CatPlay {
@@ -307,7 +489,7 @@ impl BootUltra {
             }
         } else if target == BootTarget::Recovery {
             dmesg!("[boot] Starting USB recovery gadget");
-            let _ = Self::start_recovery_if_admitted(&boot, persist_backing, recovery_evidence);
+            let _ = Self::start_recovery_if_admitted(&boot);
             recovery_attempted = true;
         }
 
@@ -474,7 +656,7 @@ impl BootUltra {
                 dmesg!("[boot] Failed radio start; starting USB recovery gadget");
                 if !recovery_attempted {
                     let _ =
-                        Self::start_recovery_if_admitted(&boot, persist_backing, recovery_evidence);
+                        Self::start_recovery_if_admitted(&boot);
                     recovery_attempted = true;
                 }
             }
@@ -492,7 +674,7 @@ impl BootUltra {
             });
             if test.is_err() {
                 dmesg!("[boot] Hostapd has crashed post-start! Starting recovery...");
-                let _ = Self::start_recovery_if_admitted(&boot, persist_backing, recovery_evidence);
+                let _ = Self::start_recovery_if_admitted(&boot);
                 recovery_attempted = true;
             } else {
                 dmesg!("[boot] Hostapd seems stable, no need to start recovery")
@@ -509,6 +691,122 @@ impl BootUltra {
                 SystemUtil::sleep(Duration::from_millis(50));
             }
         }
+    }
+}
+
+struct SystemBootFlowActions<'a> {
+    boot: &'a Boot<'a>,
+    cfg: CatplayConfig<'a>,
+    rust_log_level: Option<&'a str>,
+    catplay_tracing: bool,
+}
+
+impl<'a> BootFlowActions for SystemBootFlowActions<'a> {
+    fn start_recovery(&self, kind: RecoveryStartKind) -> RecoveryStartOutcome {
+        match kind {
+            RecoveryStartKind::DiagnosticWindow => {
+                BootUltra::start_diagnostic_window_if_admitted(self.boot)
+            }
+            RecoveryStartKind::Fallback => BootUltra::start_recovery_if_admitted(self.boot),
+        }
+    }
+
+    fn stop_recovery_gadget(&self) -> Result<(), &'static str> {
+        RecoveryGadget::stop_diagnostic_gadget(self.boot, &SystemRecoveryUsbActions)
+    }
+
+    fn host_talked(&self) -> bool {
+        let Ok(iface) = SystemUtil::read_file::<64>(RecoveryGadget::GADGET_IFNAME_PATH) else {
+            return false;
+        };
+        let iface = iface.trim();
+        if iface.is_empty() {
+            return false;
+        }
+
+        let mut lease_buf = [0u8; 1024];
+        let lease_text = BootUltra::read_prefix(RecoveryGadget::RECOVERY_LEASE_PATH, &mut lease_buf)
+            .and_then(|len| core::str::from_utf8(&lease_buf[..len]).ok());
+        let rx_path = match format!(128; "/sys/class/net/{iface}/statistics/rx_packets") {
+            Ok(path) => path,
+            Err(_) => return false,
+        };
+        let rx_text = SystemUtil::read_file::<32>(rx_path.as_str()).ok();
+        host_talk_observed(lease_text, rx_text.as_deref())
+    }
+
+    fn wait(&self, duration: Duration) {
+        SystemUtil::sleep(duration);
+    }
+
+    fn load_g_iphone(&self, params: &str) -> Result<(), &'static str> {
+        if let Err(err) = SystemUtil::modprobe_with_params("g_iphone", params) {
+            dmesg!("[boot] ERROR: g_iphone module load failed: {err:?}");
+            return Err("g_iphone module load failed");
+        }
+        if !SystemUtil::path_exists("/sys/class/iphone/default").unwrap_or(false) {
+            dmesg!("[boot] ERROR: g_iphone did not create /sys/class/iphone/default");
+            return Err("g_iphone default device missing");
+        }
+        Ok(())
+    }
+
+    fn start_catplay(&self) -> Result<(), &'static str> {
+        CatPlay::start(&self.cfg, self.rust_log_level, self.catplay_tracing)
+    }
+
+    fn catplay_running(&self) -> bool {
+        BootUltra::catplay_process_alive()
+    }
+
+    fn start_radio(&self) -> Result<(), &'static str> {
+        let radio = match BootRadio::boot_radio() {
+            Ok(radio) => radio,
+            Err(err) => {
+                dmesg!("[boot] Failed to setup radio: {err:?}");
+                return Err("radio setup failed");
+            }
+        };
+        let mut p2p_started = false;
+        if self.boot.p2p_allow && self.boot.p2p_whitelist.contains(&radio) {
+            if let Err(err) = BootRadio::boot_radio_p2p() {
+                dmesg!("[boot] Failed to setup p2p radio: {err:?}");
+                return Err("p2p radio setup failed");
+            }
+            if let Err(err) = Hostapd::start_p2p(
+                P2P_ULTRA,
+                &HostapdConfigParams {
+                    ssid: self.cfg.ssid,
+                    wpa_passphrase: self.cfg.wpa_passphrase,
+                    channel_override: self.cfg.channel,
+                    regulatory_country: Some(crate::boot::hostapd::DEFAULT_REGULATORY_COUNTRY),
+                },
+            ) {
+                dmesg!("[boot] Failed to start p2p hostapd: {err}");
+                return Err("p2p hostapd failed");
+            }
+            p2p_started = true;
+        }
+        if !(p2p_started && self.boot.p2p_without_hostapd)
+            && let Err(err) = Hostapd::start(
+                match_hostapd_template(radio),
+                &HostapdConfigParams {
+                    ssid: self.cfg.ssid,
+                    wpa_passphrase: self.cfg.wpa_passphrase,
+                    channel_override: self.cfg.channel,
+                    regulatory_country: match radio {
+                        crate::radio::Radio::AIC8800D80 => {
+                            Some(crate::boot::hostapd::DEFAULT_REGULATORY_COUNTRY)
+                        }
+                        _ => None,
+                    },
+                },
+            )
+        {
+            dmesg!("[boot] Failed to start hostapd: {err}");
+            return Err("hostapd failed");
+        }
+        Ok(())
     }
 }
 
@@ -601,25 +899,31 @@ mod tests {
     }
 
     #[test]
-    fn yunlian_runtime_recovery_evidence_keeps_receiver_and_recovery_denied() {
-        use crate::boot::boot_platform::{ReceiverAdmission, ReceiverDenial, RecoveryDenial};
+    fn yunlian_runtime_evidence_probe_is_not_a_static_constant() {
+        // Host runs without the target sysfs nodes, so the real probe reports
+        // Unproven here; source tests separately assert it checks actual paths.
+        let profile = BootPlatform::boot_params_v851se_yunlian();
+        assert_eq!(
+            BootUltra::runtime_recovery_evidence(&profile),
+            RecoveryEvidence::Unproven
+        );
+    }
+
+    #[test]
+    fn yunlian_recovery_admission_has_no_proof_or_persist_gate() {
+        use crate::boot::boot_platform::RecoveryAdmission;
 
         let profile = BootPlatform::boot_params_v851se_yunlian();
-        let evidence = BootUltra::runtime_recovery_evidence();
-        assert_eq!(evidence, RecoveryEvidence::Unproven);
-        for backing in [PersistBacking::Unverified, PersistBacking::Flash] {
-            assert_eq!(
-                decide_receiver_admission(&profile, backing, evidence),
-                ReceiverAdmission::Denied(ReceiverDenial::RecoveryNotProven)
-            );
-            let actions = CountingActions::new();
-            let outcome =
-                BootUltra::start_recovery_with_actions(&profile, backing, evidence, &actions);
-            assert_eq!(
-                outcome,
-                RecoveryStartOutcome::Skipped(RecoveryDenial::RecoveryNotProven)
-            );
-            assert_eq!(actions.calls(), 0);
-        }
+        let actions = CountingActions::new();
+        let outcome = BootUltra::start_recovery_with_actions(&profile, &actions);
+        assert_eq!(outcome, RecoveryStartOutcome::Verified);
+        assert!(actions.calls() > 0);
+        assert_eq!(
+            decide_recovery_admission(&profile),
+            RecoveryAdmission::Allowed {
+                udc: "musb-hdrc.2.auto",
+                role_switch: "4100000.usb",
+            }
+        );
     }
 }

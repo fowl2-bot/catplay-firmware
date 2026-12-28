@@ -113,19 +113,19 @@ class StartupColdReconnectContract(unittest.TestCase):
         # saved-phone cold restart load the same /persist/config.txt and run
         # the single BootRadio::boot_radio() path.
         self.assertEqual(self.ultra.count("mount_persist_with_fallback()"), 1)
-        self.assertEqual(self.ultra.count("PersistConfig::load()"), 1)
-        self.assertEqual(self.ultra.count("mount_persist_overlays()"), 1)
-        self.assertEqual(self.ultra.count("BootRadio::boot_radio()"), 1)
+        self.assertEqual(self.ultra.count("PersistConfig::load_with_status()"), 1)
+        self.assertEqual(self.ultra.count("mount_persist_overlays()"), 2)
+        self.assertEqual(self.ultra.count("BootRadio::boot_radio()"), 2)
         self.assertLess(
             self.ultra.index("mount_persist_with_fallback()"),
-            self.ultra.index("PersistConfig::load()"),
+            self.ultra.index("PersistConfig::load_with_status()"),
         )
         self.assertLess(
-            self.ultra.index("PersistConfig::load()"),
+            self.ultra.index("PersistConfig::load_with_status()"),
             self.ultra.index("BootRadio::boot_radio()"),
         )
         self.assertLess(
-            self.ultra.index("PersistConfig::load()"),
+            self.ultra.index("PersistConfig::load_with_status()"),
             self.ultra.index("CatPlay::start("),
         )
         self.assertIn('const CONFIG_PATH: &str = "/persist/config.txt";', self.persist_config)
@@ -162,34 +162,36 @@ class StartupColdReconnectContract(unittest.TestCase):
         self.assertIn("mount -t tmpfs tmpfs /run", self.overlay_init)
         self.assertIn("upperdir=/run/upper", self.overlay_init)
 
-    def test_failed_radio_or_hostapd_keeps_recovery_admission_gated(self):
-        # Hostapd only starts while radio_started; failed radio/hostapd sets
-        # radio_started=false and recovery runs once through the admission gate.
+    def test_failed_radio_or_hostapd_falls_back_to_recovery_usb(self):
+        # Non-Yunlian: hostapd only starts while radio_started; failed
+        # radio/hostapd sets radio_started=false and recovery runs once through
+        # the admission gate. Yunlian: boot_flow brings recovery USB up on
+        # every non-CarPlay path, including radio failure and post-start exit.
         self.assertIn("if radio_started", self.ultra)
         self.assertIn("radio_started = false", self.ultra)
         self.assertIn("if !recovery_attempted {", self.ultra)
-        self.assertIn(
-            "Self::start_recovery_if_admitted(&boot, persist_backing, recovery_evidence);",
-            self.ultra,
-        )
-        self.assertIn(
-            "RecoveryGadget::start_with_admission(admission, &SystemRecoveryUsbActions);",
-            self.ultra,
-        )
+        self.assertIn("Self::start_recovery_if_admitted(&boot);", self.ultra)
+        self.assertIn("RecoveryGadget::start_with_admission(admission, actions);", self.ultra)
+        self.assertIn("SystemRecoveryUsbActions", self.ultra)
         self.assertIn("recovery_attempted = true;", self.ultra)
+        self.assertIn("Hostapd or CatPlay exited post-start; starting USB recovery", self.ultra)
+        flow = (BOOT / "boot_flow.rs").read_text()
+        self.assertIn("RadioFailed", flow)
+        self.assertIn("CatplayExited", flow)
+        self.assertIn("return BootFlowOutcome::Diagnostics {", flow)
         # Post-start liveness probe is bounded at 10 s and probes only
         # hostapd/wpa_supplicant, never udhcpd: a daemon that dies after the
         # 250 ms startup settle is not caught by this watchdog.
         self.assertIn("Duration::from_millis(10000)", self.ultra)
         watchdog = self.ultra.split("Duration::from_millis(10000)", 1)[1].split(
-            "let _ = (recovery_outcome, recovery_attempted);", 1
+            "let _ = recovery_attempted;", 1
         )[0]
         self.assertIn('"ps | grep wpa_supplicant | grep -v grep"', watchdog)
         self.assertIn('"ps | grep hostapd | grep -v grep"', watchdog)
         self.assertNotIn("udhcpd", watchdog)
         # catplay.sh does not check start-stop-daemon status and always exits
         # 0, so CatPlay start failure is masked for both cold setup and
-        # saved-phone reconnect (documented product gap, not fixed here).
+        # saved-phone reconnect (documented gap; boot_flow now checks liveness).
         self.assertIn("start-stop-daemon --start --quiet", self.catplay_sh)
         self.assertIn("exit 0", self.catplay_sh.split("esac", 1)[1])
 

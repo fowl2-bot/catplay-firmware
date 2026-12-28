@@ -158,6 +158,7 @@ TRACKED_SOURCES = {
     "watchdog": "meta-carlinkit/recipes-bsp/carlinkit-otalib/src/watchdog.rs",
     "boot": "meta-carlinkit/recipes-bsp/carlinkit-otalib/src/boot/boot_ultra.rs",
     "platform": "meta-carlinkit/recipes-bsp/carlinkit-otalib/src/boot/boot_platform.rs",
+    "flow": "meta-carlinkit/recipes-bsp/carlinkit-otalib/src/boot/boot_flow.rs",
     "linux": "meta-sunxi/recipes-kernel/linux-sunxi/files/v851s_defconfig",
     "fel_api": "meta-sunxi/recipes-bsp/u-boot/files/v851s3/fel/0035-sunxi-arm-fel-api-poc.patch",
     "fel_flow": "meta-sunxi/recipes-bsp/u-boot/files/v851s3/fel/0036-v851s-fel-recovery-flow.patch",
@@ -171,6 +172,29 @@ def _production_source(text: str) -> str:
     return text if idx == -1 else text[:idx]
 
 
+def _extract_braced(prod_src: str, start_idx: int, context: str) -> str:
+    brace_start = prod_src.find("{", start_idx)
+    if brace_start == -1:
+        raise ContractError(f"{context}: missing opening brace")
+    depth = 0
+    for pos in range(brace_start, len(prod_src)):
+        ch = prod_src[pos]
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return prod_src[start_idx:pos + 1]
+    raise ContractError(f"{context}: unterminated braced item")
+
+
+def _extract_fn_body(prod_src: str, fn_name: str) -> str:
+    fn_idx = prod_src.find(f"pub fn {fn_name}")
+    if fn_idx == -1:
+        raise ContractError(f"tracked platform changed: missing function {fn_name!r}")
+    return _extract_braced(prod_src, fn_idx, fn_name)
+
+
 def _extract_yunlian_match_arm(prod_src: str, fn_name: str) -> str:
     """Return the BootPlatform::V851SeYunlian match arm inside `fn_name`."""
     fn_idx = prod_src.find(f"pub fn {fn_name}")
@@ -182,19 +206,7 @@ def _extract_yunlian_match_arm(prod_src: str, fn_name: str) -> str:
         raise ContractError(
             f"tracked platform changed: missing V851SeYunlian arm in {fn_name!r}"
         )
-    brace_start = prod_src.index("{", arm_idx)
-    depth = 0
-    for pos in range(brace_start, len(prod_src)):
-        ch = prod_src[pos]
-        if ch == "{":
-            depth += 1
-        elif ch == "}":
-            depth -= 1
-            if depth == 0:
-                return prod_src[arm_idx:pos + 1]
-    raise ContractError(
-        f"tracked platform changed: unterminated V851SeYunlian arm in {fn_name!r}"
-    )
+    return _extract_braced(prod_src, arm_idx, f"{fn_name} V851SeYunlian arm")
 
 
 def inspect_current_sources(root: Path) -> dict[str, object]:
@@ -202,7 +214,7 @@ def inspect_current_sources(root: Path) -> dict[str, object]:
     src = {key: (root / rel).read_text(encoding="utf-8")
            for key, rel in TRACKED_SOURCES.items()}
     prod = {
-        key: _production_source(text) if key in ("boot", "platform") else text
+        key: _production_source(text) if key in ("boot", "platform", "flow") else text
         for key, text in src.items()
     }
     exact_invariants = {
@@ -210,13 +222,25 @@ def inspect_current_sources(root: Path) -> dict[str, object]:
         "boot": (
             "Watchdog::start_best_effort();",
             "pub fn boot_early()",
-            "let recovery_evidence = Self::runtime_recovery_evidence();",
-            "RecoveryEvidence::Unproven",
+            "if boot.platform == BootPlatform::V851SeYunlian && target == BootTarget::CatPlay {",
+            "let outcome = Self::run_yunlian_boot_flow(",
+            "runtime_recovery_evidence(boot: &Boot<'_>)",
+            "Self::start_recovery_if_admitted(&boot);",
         ),
         "platform": (
             "V851SeYunlian",
-            "ReceiverAdmission::Denied(ReceiverDenial::BoardNotAdmitted)",
-            "RecoveryAdmission::Denied(RecoveryDenial::BoardNotAdmitted)",
+            "pub struct RuntimeConditions",
+            "decide_receiver_admission",
+            "decide_recovery_admission",
+        ),
+        "flow": (
+            "pub const DIAGNOSTIC_WINDOW: Duration = Duration::from_secs(3);",
+            "pub fn run_boot_flow<A: BootFlowActions>(",
+            "BootFlowOutcome::Diagnostics",
+            "bring_up_recovery(actions",
+            "host_talk_observed(",
+            "RecoveryStartKind::DiagnosticWindow",
+            "RecoveryStartKind::Fallback",
         ),
         "linux": ("CONFIG_WATCHDOG_OPEN_TIMEOUT=0", "CONFIG_WATCHDOG_NOWAYOUT=y"),
         "fel_api": ("SUNXI_FEL_RTC_REG\t\t0x07090108", "SUNXI_FEL_RTC_MAGIC\t\t0x5aa5a55a"),
@@ -227,40 +251,62 @@ def inspect_current_sources(root: Path) -> dict[str, object]:
             if token not in prod[name]:
                 raise ContractError(f"tracked {name} changed: must re-review {token!r}")
 
-    # Verify boot_ultra.rs runtime recovery evidence cannot silently flip to Proven.
-    ev_sig = "pub(crate) fn runtime_recovery_evidence() -> RecoveryEvidence {"
-    ev_idx = prod["boot"].find(ev_sig)
+    # Runtime recovery evidence must be probed from actual sysfs/configfs
+    # conditions, never a single jemmied constant.
+    ev_idx = prod["boot"].find("pub(crate) fn runtime_recovery_evidence")
     if ev_idx == -1:
-        raise ContractError(
-            "tracked boot changed: missing runtime_recovery_evidence() helper"
-        )
-    ev_end = prod["boot"].find("}", ev_idx)
-    if ev_end == -1:
-        raise ContractError(
-            "tracked boot changed: unterminated runtime_recovery_evidence() helper"
-        )
-    ev_body = prod["boot"][ev_idx:ev_end + 1]
-    if "RecoveryEvidence::Unproven" not in ev_body or "Proven" in ev_body:
-        raise ContractError(
-            "tracked boot changed: runtime_recovery_evidence() must return RecoveryEvidence::Unproven"
-        )
-
-    # Verify both production Yunlian admission match arms deny unconditionally.
-    for fn_name, denied_prefix, denial_enum in (
-        ("decide_receiver_admission", "ReceiverAdmission::Denied", "ReceiverDenial"),
-        ("decide_recovery_admission", "RecoveryAdmission::Denied", "RecoveryDenial"),
-    ):
-        arm = _extract_yunlian_match_arm(prod["platform"], fn_name)
-        if "Allowed" in arm:
+        raise ContractError("tracked boot changed: missing runtime_recovery_evidence() helper")
+    ev_body = _extract_braced(prod["boot"], ev_idx, "runtime_recovery_evidence")
+    for token in ("udc_state_present(udc)", "role_switch_present(role_switch)",
+                  "/sys/kernel/config/usb_gadget", "RecoveryEvidence::Unproven",
+                  "RecoveryEvidence::Proven"):
+        if token not in ev_body:
             raise ContractError(
-                f"tracked platform changed: {fn_name} V851SeYunlian arm contains Allowed"
+                f"tracked boot changed: runtime_recovery_evidence() must probe {token!r}"
             )
-        for reason in ("RecoveryNotProven", "PersistNotVerified", "BoardNotAdmitted"):
-            token = f"{denied_prefix}({denial_enum}::{reason})"
-            if token not in arm:
-                raise ContractError(
-                    f"tracked platform changed: must re-review {token!r} in {fn_name}"
-                )
+
+    # Recovery admission must only require recovery endpoints; persist and
+    # proof flags must never gate recovery USB access.
+    recovery_admission = _extract_fn_body(prod["platform"], "decide_recovery_admission")
+    if "boot.recovery_io()" not in recovery_admission or "RecoveryAdmission::Allowed" not in recovery_admission:
+        raise ContractError("tracked platform changed: recovery admission must allow complete endpoints")
+    for forbidden in ("RecoveryEvidence", "PersistBacking", "RecoveryNotProven",
+                      "PersistNotVerified", "BoardNotAdmitted"):
+        if forbidden in recovery_admission:
+            raise ContractError(
+                f"tracked platform changed: recovery admission must not depend on {forbidden}"
+            )
+
+    # Receiver admission on Yunlian must evaluate real conditions and produce
+    # all four denial reasons, plus the allowed path.
+    arm = _extract_yunlian_match_arm(prod["platform"], "decide_receiver_admission")
+    for token in (
+        "ReceiverAdmission::Denied(ReceiverDenial::CarplayIoIncomplete)",
+        "ReceiverAdmission::Denied(ReceiverDenial::BoardNotAdmitted)",
+        "ReceiverAdmission::Denied(ReceiverDenial::RecoveryNotProven)",
+        "ReceiverAdmission::Denied(ReceiverDenial::PersistNotVerified)",
+        "ReceiverAdmission::Allowed",
+        "conditions.board_identity_verified",
+        "conditions.receiver_endpoints_present",
+        "conditions.recovery.is_proven()",
+        "persist_backing.is_verified_flash()",
+    ):
+        if token not in arm:
+            raise ContractError(
+                f"tracked platform changed: receiver admission missing {token!r}"
+            )
+
+    # Every non-CarPlay flow branch must attempt recovery USB; lock the reason
+    # list to the host-tested state machine.
+    flow_prod = prod["flow"]
+    for reason in ("ExplicitRecoveryTarget", "HostContact",
+                   "RecoveryWindowTeardownFailed", "ConfigDisabled", "ConfigCorrupt",
+                   "AdmissionDenied(", "GphoneLoadFailed", "CatplayStartFailed",
+                   "CatplayExited", "RadioFailed"):
+        if reason not in flow_prod:
+            raise ContractError(f"tracked boot flow changed: missing diagnostics reason {reason!r}")
+    if flow_prod.count("bring_up_recovery(actions") < 6:
+        raise ContractError("tracked boot flow changed: fallback recovery calls missing")
 
     return {
         "status": "OFFLINE_BLOCKED_NOT_LIVE_READY",
@@ -274,7 +320,7 @@ def inspect_current_sources(root: Path) -> dict[str, object]:
             "SPL RTC FEL flag remains armed after Linux jump; no verified Linux healthy-boot disarm",
             "existing watchdog.run_forked feeds indefinitely without critical-service heartbeat",
             "Linux CONFIG_WATCHDOG_OPEN_TIMEOUT=0 masks early userland hangs",
-            "V851SE admission stays closed (RecoveryEvidence::Unproven, BoardNotAdmitted); g_iphone/recovery UDC unproven live",
+            "V851SE receiver admission now depends on probed UDC/role-switch/MFi/configfs conditions; live g_iphone/recovery UDC behavior still pending hardware proof",
             "Mini SE external immutable-ROM USB FEL 1f3a:efe8 never physically observed",
             "actual cold-boot health timings not measured; cannot select production timeout",
         ),

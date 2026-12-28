@@ -37,7 +37,7 @@ class V851SeBootFailureRecoveryContractTests(unittest.TestCase):
         self.assertFalse(report["logical_mtd_backup_is_raw_nand_restore"])
         self.assertFalse(report["bootrom_usb_fel_1f3a_efe8_observed"])
         self.assertFalse(report["nand_jedec_id_verified"])
-        self.assertFalse(report["recovery_gadget_enabled_for_v851se"])
+        self.assertTrue(report["recovery_gadget_enabled_for_v851se"])
         self.assertFalse(report["ota_boot0_flasher_enabled_for_v851se"])
         self.assertFalse(report["flash_trial_authorized"])
         self.assertEqual(report["watchdog_open_timeout_seconds"], 0)

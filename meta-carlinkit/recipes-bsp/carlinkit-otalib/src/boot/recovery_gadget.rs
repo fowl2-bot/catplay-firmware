@@ -127,12 +127,36 @@ impl RecoveryGadget {
         "/sys/kernel/config/usb_gadget/ncm_gadget/functions/acm.usb0",
         "/sys/kernel/config/usb_gadget/ncm_gadget",
     ];
+    pub(crate) const GADGET_IFNAME_PATH: &str =
+        "/sys/kernel/config/usb_gadget/ncm_gadget/functions/ncm.usb0/ifname";
+    /// Matches `format_udhcpd_config`'s recovery instance lease path.
+    pub(crate) const RECOVERY_LEASE_PATH: &str = "/var/lib/udhcpd.recov.leases";
 
     /// Pure decision + side-effectful start. The decision is evaluated
     /// before any USB mutation. Skipped decisions perform zero actions.
+    /// This is the full transition-to-recovery path: it stops/moves CatPlay
+    /// and removes g_iphone before creating the NCM gadget.
     pub fn start_with_admission<A: RecoveryUsbActions>(
         admission: RecoveryAdmission<'_>,
         actions: &A,
+    ) -> RecoveryStartOutcome {
+        Self::start_with_mode(admission, actions, true)
+    }
+
+    /// Boot-window start: bring up the recovery/diagnostic gadget without
+    /// stopping or moving catplay_c2a, removing g_iphone, or otherwise
+    /// destroying the CarPlay path that runs after a silent window tears down.
+    pub fn start_diagnostic_window_with_admission<A: RecoveryUsbActions>(
+        admission: RecoveryAdmission<'_>,
+        actions: &A,
+    ) -> RecoveryStartOutcome {
+        Self::start_with_mode(admission, actions, false)
+    }
+
+    fn start_with_mode<A: RecoveryUsbActions>(
+        admission: RecoveryAdmission<'_>,
+        actions: &A,
+        full_carplay_cleanup: bool,
     ) -> RecoveryStartOutcome {
         let (udc, role_switch) = match admission {
             RecoveryAdmission::Allowed { udc, role_switch } => (udc, role_switch),
@@ -141,7 +165,7 @@ impl RecoveryGadget {
                 return RecoveryStartOutcome::Skipped(reason);
             }
         };
-        match Self::start_allowed(udc, role_switch, actions) {
+        match Self::start_allowed(udc, role_switch, actions, full_carplay_cleanup) {
             Ok(()) => RecoveryStartOutcome::Verified,
             Err(err) => {
                 dmesg!("[recovery-gadget] Failed to start: {err}");
@@ -152,15 +176,72 @@ impl RecoveryGadget {
 
     /// Convenience for callers that already performed pure admission.
     /// Kept for the manual `gadget` command path; packaged startup should
-    /// prefer [`start_with_admission`].
+    /// prefer [`start_with_admission`] / [`start_diagnostic_window_with_admission`].
     pub fn start_best_effort_with_admission(admission: RecoveryAdmission<'_>) -> RecoveryStartOutcome {
         Self::start_with_admission(admission, &SystemRecoveryUsbActions)
+    }
+
+    /// Tear down only the diagnostic/recovery gadget after its boot window.
+    /// Unlike `prepare_cleanup` (used before starting recovery over an active
+    /// CarPlay session), this must never stop or move catplay_c2a or remove
+    /// the g_iphone device; those are still needed when CarPlay starts next.
+    pub fn stop_diagnostic_gadget<A: RecoveryUsbActions>(
+        boot: &crate::boot::boot_platform::Boot<'_>,
+        actions: &A,
+    ) -> Result<(), &'static str> {
+        let Some((_, role_switch)) = boot.recovery_io() else {
+            return Err("recovery endpoints unavailable");
+        };
+        if !actions.path_exists(Self::GADGET_DIR)? {
+            return Ok(());
+        }
+
+        // Stop only the recovery NCM instance and unconfigure its interface.
+        let iface = Self::gadget_interface(actions).ok();
+        let _ = actions.run_shell("killall udhcpd");
+        if let Some(iface) = iface {
+            let down = heapless::format!(128; "ip link set {} down", iface)
+                .map_err(|_| "gadget interface name too long")?;
+            let _ = actions.run_shell(down.as_str());
+            let flush = heapless::format!(128; "ip addr flush dev {}", iface)
+                .map_err(|_| "gadget interface name too long")?;
+            let _ = actions.run_shell(flush.as_str());
+        }
+        if let Ok(role_path) = Self::usb_role_path(role_switch) {
+            let _ = actions.write_file(role_path.as_str(), "device\n");
+        }
+        Self::teardown_configfs(actions)
+    }
+
+    fn teardown_configfs<A: RecoveryUsbActions>(actions: &A) -> Result<(), &'static str> {
+        if !actions.path_exists(Self::GADGET_DIR)? {
+            return Ok(());
+        }
+        // Unbind before removing links or directories; configfs rejects
+        // unlinking attribute files, so use unlink/rmdir in reverse order
+        // instead of `rm -rf` (which also fails on BusyBox without rmdir).
+        // Continue best-effort teardown after a failure, then return the
+        // first real error (ENOENT/not-mounted are tolerated at the syscall
+        // boundary) so callers never build over a partial teardown.
+        let mut first_error = None;
+        let udc_path = concat!("/sys/kernel/config/usb_gadget/ncm_gadget", "/UDC");
+        let umount_path = concat!("/sys/kernel/config/usb_gadget/ncm_gadget", "/configs/c.1/strings/0x409");
+        Self::record_cleanup_error(&mut first_error, actions.unbind_udc(udc_path));
+        Self::record_cleanup_error(&mut first_error, actions.path_umount(umount_path));
+        for link in Self::CLEANUP_UNLINKS {
+            Self::record_cleanup_error(&mut first_error, actions.path_unlink(link));
+        }
+        for dir in Self::CLEANUP_RMDIRS {
+            Self::record_cleanup_error(&mut first_error, actions.path_rmdir(dir));
+        }
+        if let Some(err) = first_error { Err(err) } else { Ok(()) }
     }
 
     fn start_allowed<A: RecoveryUsbActions>(
         udc: &str,
         role_switch: &str,
         actions: &A,
+        full_carplay_cleanup: bool,
     ) -> Result<(), &'static str> {
         dmesg!("[recovery-gadget] Starting recovery USB gadget");
 
@@ -172,7 +253,11 @@ impl RecoveryGadget {
         }
 
         Self::prepare_modules(actions).map_err(|_| "modprobe failed")?;
-        Self::prepare_cleanup(udc, role_switch, actions)?;
+        if full_carplay_cleanup {
+            Self::prepare_cleanup(udc, role_switch, actions)?;
+        } else {
+            Self::prepare_diagnostic_cleanup(role_switch, actions)?;
+        }
         Self::create_ncm_gadget(udc, actions)?;
         let iface = Self::gadget_interface(actions)?;
         Self::configure_network(iface.as_str(), actions)?;
@@ -180,6 +265,19 @@ impl RecoveryGadget {
 
         dmesg!("[recovery-gadget] Recovery USB gadget started");
         Ok(())
+    }
+
+    /// Non-destructive cleanup for the per-boot diagnostic window before
+    /// CarPlay/g_iphone are started. Leaves catplay_c2a and g_iphone untouched.
+    fn prepare_diagnostic_cleanup<A: RecoveryUsbActions>(
+        role_switch: &str,
+        actions: &A,
+    ) -> Result<(), &'static str> {
+        let _ = actions.run_shell("killall udhcpd");
+        if let Ok(role_path) = Self::usb_role_path(role_switch) {
+            let _ = actions.write_file(role_path.as_str(), "device\n");
+        }
+        Self::teardown_configfs(actions)
     }
 
     fn prepare_modules<A: RecoveryUsbActions>(actions: &A) -> Result<(), ModprobeError> {
@@ -214,11 +312,19 @@ impl RecoveryGadget {
 
         for _ in 0..10 {
             let _ = actions.write_file("/sys/class/iphone/remove", "default");
-            if !actions.path_exists("/sys/module/g_iphone")? {
+            // CONFIG_MODULE_UNLOAD is unset on V851SE, so `/sys/module/g_iphone`
+            // stays present even after the default device is removed. Break on
+            // the class device disappearance rather than spinning on rmmod.
+            if !actions.path_exists("/sys/class/iphone/default")? {
                 break;
             }
             let _ = actions.run_shell("rmmod g_iphone");
             actions.sleep(Duration::from_millis(100));
+        }
+        if actions.path_exists("/sys/module/g_iphone")? {
+            // Reference boards with unload enabled unload it here; on Yunlian
+            // this is expected to fail harmlessly after default removal.
+            let _ = actions.run_shell("rmmod g_iphone");
         }
         actions.sleep(Duration::from_millis(200));
 
@@ -226,30 +332,7 @@ impl RecoveryGadget {
             let _ = actions.write_file(path.as_str(), "device\n");
         }
 
-        if actions.path_exists(Self::GADGET_DIR)? {
-            let udc_path = concat!("/sys/kernel/config/usb_gadget/ncm_gadget", "/UDC");
-            let umount_path = concat!("/sys/kernel/config/usb_gadget/ncm_gadget", "/configs/c.1/strings/0x409");
-
-            // Unbind before removing links or directories; configfs rejects
-            // unlinking attribute files, so use unlink/rmdir in reverse order
-            // instead of `rm -rf` (which also fails on BusyBox without rmdir).
-            // Continue best-effort teardown after a failure, then return the
-            // first real error (ENOENT/not-mounted are tolerated at the
-            // syscall boundary) so start_allowed never creates a gadget over
-            // a partial teardown.
-            let mut first_error = None;
-            Self::record_cleanup_error(&mut first_error, actions.unbind_udc(udc_path));
-            Self::record_cleanup_error(&mut first_error, actions.path_umount(umount_path));
-            for link in Self::CLEANUP_UNLINKS {
-                Self::record_cleanup_error(&mut first_error, actions.path_unlink(link));
-            }
-            for dir in Self::CLEANUP_RMDIRS {
-                Self::record_cleanup_error(&mut first_error, actions.path_rmdir(dir));
-            }
-            if let Some(err) = first_error {
-                return Err(err);
-            }
-        }
+        Self::teardown_configfs(actions)?;
         Ok(())
     }
 
@@ -339,9 +422,8 @@ impl RecoveryGadget {
 mod tests {
     use super::*;
     use crate::boot::boot_platform::{
-        Boot, BootPlatform, BootTarget, RecoveryEvidence, decide_recovery_admission,
+        Boot, BootPlatform, BootTarget, decide_recovery_admission,
     };
-    use crate::boot::boot_persist::PersistBacking;
     use core::cell::Cell;
     use std::cell::RefCell;
     use std::string::String as StdString;
@@ -577,19 +659,12 @@ mod tests {
     #[test]
     fn skipped_decision_performs_zero_usb_side_effects() {
         let cases = [
-            // Inherited complete tuple but Yunlian board => denied.
-            (boot(BootPlatform::V851SeYunlian, Some("musb-hdrc.2.auto"), Some("4100000.usb")), PersistBacking::Flash, RecoveryEvidence::Proven),
-            // Partial tuple.
-            (boot(BootPlatform::V851SeYunlian, Some("musb-hdrc.2.auto"), None), PersistBacking::Flash, RecoveryEvidence::Proven),
-            (boot(BootPlatform::V851SeYunlian, None, Some("4100000.usb")), PersistBacking::Flash, RecoveryEvidence::Proven),
-            // Fallback / unverified storage.
-            (boot(BootPlatform::V851SeYunlian, Some("musb-hdrc.2.auto"), Some("4100000.usb")), PersistBacking::TemporaryTmpfs, RecoveryEvidence::Proven),
-            (boot(BootPlatform::V851SeYunlian, Some("musb-hdrc.2.auto"), Some("4100000.usb")), PersistBacking::Unverified, RecoveryEvidence::Proven),
-            // Unavailable recovery evidence.
-            (boot(BootPlatform::V851SeYunlian, Some("musb-hdrc.2.auto"), Some("4100000.usb")), PersistBacking::Flash, RecoveryEvidence::Unproven),
+            boot(BootPlatform::V851SeYunlian, Some("musb-hdrc.2.auto"), None),
+            boot(BootPlatform::V851SeYunlian, None, Some("4100000.usb")),
+            boot(BootPlatform::V851SeYunlian, None, None),
         ];
-        for (boot, backing, evidence) in cases {
-            let admission = decide_recovery_admission(&boot, backing, evidence);
+        for boot in cases {
+            let admission = decide_recovery_admission(&boot);
             assert!(!admission.is_allowed(), "case must be denied: {admission:?}");
             let actions = RecordingActions::clean();
             let outcome = RecoveryGadget::start_with_admission(admission, &actions);
@@ -600,9 +675,101 @@ mod tests {
     }
 
     #[test]
+    fn yunlian_recovery_is_allowed_independent_of_persist_or_proof_state() {
+        // Recovery access must not depend on persist/proof flags that can be
+        // unknown or unattainable at runtime, especially on Yunlian where
+        // CONFIG_MODULE_UNLOAD is unset and every non-CarPlay path falls back here.
+        let profile = BootPlatform::boot_params_v851se_yunlian();
+        let admission = decide_recovery_admission(&profile);
+        assert_eq!(
+            admission,
+            crate::boot::boot_platform::RecoveryAdmission::Allowed {
+                udc: "musb-hdrc.2.auto",
+                role_switch: "4100000.usb",
+            }
+        );
+        let actions = RecordingActions::clean();
+        let outcome = RecoveryGadget::start_with_admission(admission, &actions);
+        assert_eq!(outcome, RecoveryStartOutcome::Verified);
+        assert_eq!(actions.udhcpd_starts.get(), 1);
+    }
+
+    #[test]
+    fn diagnostic_window_start_does_not_remove_or_move_carplay_state() {
+        let profile = BootPlatform::boot_params_v851se_yunlian();
+        let admission = decide_recovery_admission(&profile);
+        let actions = RecordingActions::with_existing_gadget();
+        let outcome = RecoveryGadget::start_diagnostic_window_with_admission(admission, &actions);
+        assert_eq!(outcome, RecoveryStartOutcome::Verified);
+        let cmds = actions.shell_cmds.borrow();
+        assert!(
+            !cmds.iter().any(|cmd| cmd.contains("catplay")),
+            "boot diagnostic window must not stop/move catplay: {cmds:?}"
+        );
+        assert!(
+            !cmds.iter().any(|cmd| cmd.contains("rmmod")),
+            "boot diagnostic window must not rmmod g_iphone: {cmds:?}"
+        );
+        let events = actions.events.borrow();
+        assert!(
+            !events.iter().any(|event| event.contains("/sys/class/iphone/remove")),
+            "boot diagnostic window must not remove g_iphone: {events:?}"
+        );
+        assert_eq!(actions.udhcpd_starts.get(), 1);
+        assert_eq!(actions.unlinks.borrow().len(), RecoveryGadget::CLEANUP_UNLINKS.len());
+        assert_eq!(actions.rmdirs.borrow().len(), RecoveryGadget::CLEANUP_RMDIRS.len());
+    }
+
+    #[test]
+    fn stop_diagnostic_gadget_tears_down_usb_without_killing_carplay_state() {
+        let profile = BootPlatform::boot_params_v851se_yunlian();
+        let actions = RecordingActions::with_existing_gadget();
+        assert_eq!(
+            RecoveryGadget::stop_diagnostic_gadget(&profile, &actions),
+            Ok(())
+        );
+        let cmds = actions.shell_cmds.borrow();
+        assert!(cmds.iter().any(|cmd| cmd == "killall udhcpd"), "{cmds:?}");
+        assert!(cmds.iter().any(|cmd| cmd == "ip link set usb0 down"), "{cmds:?}");
+        assert!(cmds.iter().any(|cmd| cmd == "ip addr flush dev usb0"), "{cmds:?}");
+        assert!(
+            !cmds.iter().any(|cmd| cmd.contains("catplay")),
+            "diagnostic window teardown must not stop/move catplay: {cmds:?}"
+        );
+        let events = actions.events.borrow();
+        assert!(
+            events.iter().any(|e| e.starts_with("write:/sys/kernel/config/usb_gadget/ncm_gadget/UDC=")),
+            "must unbind UDC: {events:?}"
+        );
+        assert_eq!(actions.unlinks.borrow().len(), RecoveryGadget::CLEANUP_UNLINKS.len());
+        assert_eq!(actions.rmdirs.borrow().len(), RecoveryGadget::CLEANUP_RMDIRS.len());
+        assert!(
+            !events.iter().any(|e| e.contains("/sys/class/iphone/remove")),
+            "window teardown must not remove g_iphone before CarPlay starts: {events:?}"
+        );
+        assert!(
+            !cmds.iter().any(|cmd| cmd.starts_with("rmmod")),
+            "window teardown must not try rmmod: {cmds:?}"
+        );
+        // Role switch remains in device mode for the following gadget.
+        assert!(events.iter().any(|e| e == "write:/sys/class/usb_role/4100000.usb-role-switch/role=\"device\\n\""));
+    }
+
+    #[test]
+    fn stop_diagnostic_gadget_is_noop_when_no_gadget_exists() {
+        let profile = BootPlatform::boot_params_v851se_yunlian();
+        let actions = RecordingActions::clean();
+        assert_eq!(
+            RecoveryGadget::stop_diagnostic_gadget(&profile, &actions),
+            Ok(())
+        );
+        assert_eq!(actions.total_side_effects(), 0);
+    }
+
+    #[test]
     fn failed_start_is_not_reported_as_verified() {
         let boot = BootPlatform::boot_params_v851();
-        let admission = decide_recovery_admission(&boot, PersistBacking::Unverified, RecoveryEvidence::Unproven);
+        let admission = decide_recovery_admission(&boot);
         assert!(admission.is_allowed());
         let actions = RecordingActions::fail_on_write("/sys/kernel/config/usb_gadget/ncm_gadget/UDC");
         let outcome = RecoveryGadget::start_with_admission(admission, &actions);
@@ -616,7 +783,7 @@ mod tests {
     #[test]
     fn reference_board_positive_path_starts_and_reports_verified() {
         let boot = BootPlatform::boot_params_v851();
-        let admission = decide_recovery_admission(&boot, PersistBacking::Unverified, RecoveryEvidence::Unproven);
+        let admission = decide_recovery_admission(&boot);
         let actions = RecordingActions::clean();
         let outcome = RecoveryGadget::start_with_admission(admission, &actions);
         assert_eq!(outcome, RecoveryStartOutcome::Verified);
@@ -735,7 +902,7 @@ mod tests {
         );
         actions.gadget_exists = true;
         let boot = BootPlatform::boot_params_v851();
-        let admission = decide_recovery_admission(&boot, PersistBacking::Unverified, RecoveryEvidence::Unproven);
+        let admission = decide_recovery_admission(&boot);
         let outcome = RecoveryGadget::start_with_admission(admission, &actions);
         assert_eq!(outcome, RecoveryStartOutcome::Failed("injected write failure"));
         assert_eq!(
@@ -818,7 +985,7 @@ mod tests {
     #[test]
     fn missing_udhcpd_fails_before_any_usb_mutation() {
         let boot = BootPlatform::boot_params_v851();
-        let admission = decide_recovery_admission(&boot, PersistBacking::Unverified, RecoveryEvidence::Unproven);
+        let admission = decide_recovery_admission(&boot);
         let actions = RecordingActions::without_udhcpd();
         let outcome = RecoveryGadget::start_with_admission(admission, &actions);
         assert_eq!(outcome, RecoveryStartOutcome::Failed("udhcpd missing"));
@@ -833,7 +1000,7 @@ mod tests {
     #[test]
     fn recovery_gadget_uses_actual_ncm_ifname_for_ip_and_udhcpd() {
         let boot = BootPlatform::boot_params_v851();
-        let admission = decide_recovery_admission(&boot, PersistBacking::Unverified, RecoveryEvidence::Unproven);
+        let admission = decide_recovery_admission(&boot);
         let actions = RecordingActions::with_ifname("usb1\n");
         let outcome = RecoveryGadget::start_with_admission(admission, &actions);
         assert_eq!(outcome, RecoveryStartOutcome::Verified);
@@ -882,7 +1049,7 @@ mod tests {
     #[test]
     fn ifname_is_read_after_udc_bind_and_prebind_placeholder_is_not_used() {
         let boot = BootPlatform::boot_params_v851();
-        let admission = decide_recovery_admission(&boot, PersistBacking::Unverified, RecoveryEvidence::Unproven);
+        let admission = decide_recovery_admission(&boot);
         // Before the UDC bind this fixture reports an invalid placeholder;
         // only the bound gadget exposes the real usb1 value.
         let actions = RecordingActions::with_bind_gated_ifname("usb1\n");
@@ -922,7 +1089,7 @@ mod tests {
     fn invalid_gadget_ifname_fails_before_network_and_udhcpd() {
         for bad in ["", "\n", "usb0; reboot\n", "usb 0\n", "usb0/1\n", "0123456789abcdef\n"] {
             let boot = BootPlatform::boot_params_v851();
-            let admission = decide_recovery_admission(&boot, PersistBacking::Unverified, RecoveryEvidence::Unproven);
+            let admission = decide_recovery_admission(&boot);
             let actions = RecordingActions::with_ifname(bad);
             let outcome = RecoveryGadget::start_with_admission(admission, &actions);
             assert!(matches!(outcome, RecoveryStartOutcome::Failed(_)), "{bad:?} => {outcome:?}");
@@ -951,20 +1118,12 @@ mod tests {
     }
 
     #[test]
-    fn yunlian_profile_recovery_is_skipped_with_zero_side_effects() {
+    fn yunlian_profile_recovery_is_not_gated_by_persist_or_proof() {
         let profile = BootPlatform::boot_params_v851se_yunlian();
-        for (backing, evidence) in [
-            (PersistBacking::Unverified, RecoveryEvidence::Unproven),
-            (PersistBacking::Flash, RecoveryEvidence::Unproven),
-            (PersistBacking::TemporaryTmpfs, RecoveryEvidence::Proven),
-            (PersistBacking::Flash, RecoveryEvidence::Proven),
-        ] {
-            let admission = decide_recovery_admission(&profile, backing, evidence);
-            assert!(!admission.is_allowed(), "must stay denied for {backing:?}/{evidence:?}");
-            let actions = RecordingActions::clean();
-            let outcome = RecoveryGadget::start_with_admission(admission, &actions);
-            assert!(matches!(outcome, RecoveryStartOutcome::Skipped(_)));
-            assert_eq!(actions.total_side_effects(), 0);
-        }
+        let admission = decide_recovery_admission(&profile);
+        assert!(admission.is_allowed());
+        let actions = RecordingActions::clean();
+        let outcome = RecoveryGadget::start_with_admission(admission, &actions);
+        assert_eq!(outcome, RecoveryStartOutcome::Verified);
     }
 }

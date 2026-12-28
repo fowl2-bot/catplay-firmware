@@ -297,10 +297,12 @@ impl BootPlatform {
     /// `g_iphone`'s `iphone_rs_sysfs_name()` only maps `2184200.usb` and
     /// `musb-hdrc.1.auto`, not `musb-hdrc.2.auto`.
     ///
-    /// Admission gates (`RecoveryEvidence::Unproven`, `PersistBacking::Flash`,
-    /// and `BoardNotAdmitted`) intentionally stay closed: `g_iphone.ko`
-    /// loading/role-switching and `RecoveryGadget` unbind/rebind have NOT
-    /// been tested on this device.
+    /// Runtime admission for Yunlian is evaluated by `decide_receiver_admission`
+    /// from the probed runtime conditions (board identity, USB/MFi endpoints,
+    /// recovery prerequisites and verified `/persist`), while recovery/diagnostic
+    /// gadget admission never depends on proof or persist flags. The first
+    /// recovery gadget window and all non-CarPlay fallbacks are orchestrated by
+    /// `boot_flow::run_boot_flow`.
     pub fn boot_params_v851se_yunlian() -> Boot<'static> {
         let mut boot = Self::boot_params_v851();
         boot.platform = Self::V851SeYunlian;
@@ -405,9 +407,9 @@ fn dt_has_compatible(data: &[u8], compatible: &[u8]) -> bool {
     data.split(|byte| *byte == 0).any(|entry| entry == compatible)
 }
 
-/// Independent evidence that the recovery path has been proven on this
-/// board/build. A copied UDC tuple or a successful-looking local command
-/// is not evidence. Yunlian has no proven recovery path in this build.
+/// Independent runtime evidence that the recovery prerequisites are present
+/// on this board/build. A copied UDC tuple or a static constant is not
+/// evidence; production probes actual UDC, role-switch and configfs nodes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RecoveryEvidence {
     Unproven,
@@ -418,6 +420,17 @@ impl RecoveryEvidence {
     pub fn is_proven(self) -> bool {
         matches!(self, Self::Proven)
     }
+}
+
+/// Runtime conditions probed by production and injected in host tests.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RuntimeConditions {
+    /// The running DT actually identifies the expected board.
+    pub board_identity_verified: bool,
+    /// Required receiver endpoints are present (UDC, role switch, MFi I2C node).
+    pub receiver_endpoints_present: bool,
+    /// Actual recovery gadget prerequisites are present at runtime.
+    pub recovery: RecoveryEvidence,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -447,9 +460,6 @@ impl<'a> ReceiverAdmission<'a> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RecoveryDenial {
     RecoveryIoIncomplete,
-    BoardNotAdmitted,
-    RecoveryNotProven,
-    PersistNotVerified,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -467,65 +477,55 @@ impl<'a> RecoveryAdmission<'a> {
     }
 }
 
-/// Pure board-scoped receiver admission. The packaged startup path must
-/// consult this before loading g_iphone or starting CatPlay.
+/// Pure board-scoped receiver admission. The packaged startup path consults
+/// this before loading g_iphone or starting CatPlay. Yunlian admission depends
+/// on real probed conditions, not a hard-coded board proof:
+/// - complete configured receiver endpoints and runtime endpoint presence,
+/// - runtime board identity,
+/// - probed recovery prerequisites,
+/// - verified persistent flash backing.
 ///
-/// Reference boards preserve existing behavior: a complete UDC/MFi tuple
-/// authorizes receiver startup. Yunlian is disabled by default; a copied
-/// reference tuple cannot authorize handoff and no handoff is allowed
-/// without independently proven recovery and verified persistent storage.
+/// Every denial is handled by boot_flow by bringing the recovery/diagnostic
+/// gadget back up, so no denial can leave the device without USB access.
 pub fn decide_receiver_admission<'a>(
     boot: &'a Boot<'a>,
     persist_backing: crate::boot::boot_persist::PersistBacking,
-    recovery: RecoveryEvidence,
+    conditions: RuntimeConditions,
 ) -> ReceiverAdmission<'a> {
     let Some((udc, mfi_bus, mfi_dev_addr)) = boot.carplay_io() else {
         return ReceiverAdmission::Denied(ReceiverDenial::CarplayIoIncomplete);
     };
     match boot.platform {
         BootPlatform::V851SeYunlian => {
-            // Board-scoped: keep Yunlian disabled by default. Even a
-            // complete copied reference tuple cannot authorize handoff.
-            if !recovery.is_proven() {
+            if !conditions.board_identity_verified {
+                return ReceiverAdmission::Denied(ReceiverDenial::BoardNotAdmitted);
+            }
+            if !conditions.receiver_endpoints_present {
+                return ReceiverAdmission::Denied(ReceiverDenial::CarplayIoIncomplete);
+            }
+            if !conditions.recovery.is_proven() {
                 return ReceiverAdmission::Denied(ReceiverDenial::RecoveryNotProven);
             }
             if !persist_backing.is_verified_flash() {
                 return ReceiverAdmission::Denied(ReceiverDenial::PersistNotVerified);
             }
-            ReceiverAdmission::Denied(ReceiverDenial::BoardNotAdmitted)
+            ReceiverAdmission::Allowed { udc, mfi_bus, mfi_dev_addr }
         }
         _ => ReceiverAdmission::Allowed { udc, mfi_bus, mfi_dev_addr },
     }
 }
 
 /// Pure board-scoped recovery-gadget admission. The packaged startup path
-/// must consult this before any USB side effect (unbind, role-switch,
-/// configfs/gadget writes, UDC bind).
-///
-/// Reference boards preserve existing behavior: complete UDC/role-switch
-/// endpoints authorize the recovery gadget. Yunlian is disabled by
-/// default and must keep diagnostic USB when board or recovery evidence
-/// is incomplete.
-pub fn decide_recovery_admission<'a>(
-    boot: &'a Boot<'a>,
-    persist_backing: crate::boot::boot_persist::PersistBacking,
-    recovery: RecoveryEvidence,
-) -> RecoveryAdmission<'a> {
+/// consults this before any USB side effect (unbind, role-switch, configfs
+/// writes, UDC bind). Recovery/diagnostic access must never depend on persist
+/// backing or proof flags that can be unavailable/unknown at runtime; only
+/// the recovery endpoints themselves are required. Gadget start failures
+/// (for example missing udhcpd) are reported as a visible Failed outcome.
+pub fn decide_recovery_admission<'a>(boot: &'a Boot<'a>) -> RecoveryAdmission<'a> {
     let Some((udc, role_switch)) = boot.recovery_io() else {
         return RecoveryAdmission::Denied(RecoveryDenial::RecoveryIoIncomplete);
     };
-    match boot.platform {
-        BootPlatform::V851SeYunlian => {
-            if !recovery.is_proven() {
-                return RecoveryAdmission::Denied(RecoveryDenial::RecoveryNotProven);
-            }
-            if !persist_backing.is_verified_flash() {
-                return RecoveryAdmission::Denied(RecoveryDenial::PersistNotVerified);
-            }
-            RecoveryAdmission::Denied(RecoveryDenial::BoardNotAdmitted)
-        }
-        _ => RecoveryAdmission::Allowed { udc, role_switch },
-    }
+    RecoveryAdmission::Allowed { udc, role_switch }
 }
 
 #[cfg(test)]
@@ -575,8 +575,16 @@ mod yunlian_startup_admission_tests {
         }
     }
 
+    fn ready() -> RuntimeConditions {
+        RuntimeConditions {
+            board_identity_verified: true,
+            receiver_endpoints_present: true,
+            recovery: RecoveryEvidence::Proven,
+        }
+    }
+
     #[test]
-    fn yunlian_profile_sets_captured_usb_hardware_and_keeps_admission_closed() {
+    fn yunlian_profile_sets_captured_usb_hardware_and_admits_with_runtime_conditions() {
         // Real dongle Stage-N1 RAM sysfs capture (kernel 7.2.13-c2a) confirms
         // UDC musb-hdrc.2.auto and role-switch 4100000.usb-role-switch.
         // Consumers append "-role-switch/role", so rs_name and role_switch must
@@ -608,8 +616,13 @@ mod yunlian_startup_admission_tests {
         assert_eq!(profile.carplay_io(), Some(("musb-hdrc.2.auto", "0", "0x10")));
         assert_eq!(profile.recovery_io(), Some(("musb-hdrc.2.auto", "4100000.usb")));
         assert!(!profile.spawn_legacy_debug_telnet());
-        assert!(!decide_receiver_admission(&profile, crate::boot::boot_persist::PersistBacking::Unverified, RecoveryEvidence::Unproven).is_allowed());
-        assert!(!decide_recovery_admission(&profile, crate::boot::boot_persist::PersistBacking::Unverified, RecoveryEvidence::Unproven).is_allowed());
+        assert!(decide_recovery_admission(&profile).is_allowed());
+        assert!(decide_receiver_admission(
+            &profile,
+            crate::boot::boot_persist::PersistBacking::Flash,
+            ready()
+        )
+        .is_allowed());
     }
 
     #[test]
@@ -650,6 +663,10 @@ mod yunlian_startup_admission_tests {
                 None,
                 "recovery must not be ready without both endpoints: {udc:?} {role:?}"
             );
+            assert_eq!(
+                decide_recovery_admission(&incomplete),
+                RecoveryAdmission::Denied(RecoveryDenial::RecoveryIoIncomplete)
+            );
         }
 
         let complete = boot(
@@ -660,6 +677,10 @@ mod yunlian_startup_admission_tests {
             None,
         );
         assert_eq!(complete.recovery_io(), Some(("musb-hdrc.2.auto", "4100000.usb")));
+        assert_eq!(
+            decide_recovery_admission(&complete),
+            RecoveryAdmission::Allowed { udc: "musb-hdrc.2.auto", role_switch: "4100000.usb" }
+        );
         assert!(complete.carplay_io().is_none(), "recovery endpoints are not receiver endpoints");
     }
 
@@ -668,6 +689,14 @@ mod yunlian_startup_admission_tests {
         let signer_only = boot(BootPlatform::V851SeYunlian, None, None, Some("0"), Some("0x10"));
         assert_eq!(signer_only.carplay_io(), None);
         assert_eq!(signer_only.recovery_io(), None);
+        assert_eq!(
+            decide_receiver_admission(
+                &signer_only,
+                crate::boot::boot_persist::PersistBacking::Flash,
+                ready()
+            ),
+            ReceiverAdmission::Denied(ReceiverDenial::CarplayIoIncomplete)
+        );
     }
 }
 
@@ -676,7 +705,7 @@ mod v851se_profile_tests {
     use super::*;
 
     #[test]
-    fn yunlian_profile_sets_verified_usb_and_mfi_and_keeps_gates_closed() {
+    fn yunlian_profile_sets_verified_usb_and_mfi() {
         let profile = BootPlatform::boot_params_v851se_yunlian();
         assert_eq!(profile.platform, BootPlatform::V851SeYunlian);
         assert_eq!(profile.carplay_io(), Some(("musb-hdrc.2.auto", "0", "0x10")));
@@ -736,56 +765,91 @@ mod yunlian_admission_decision_tests {
         }
     }
 
-    #[test]
-    fn copied_complete_reference_tuple_does_not_authorize_yunlian_receiver() {
-        // This is the #689/#997 gap 1: a Yunlian Boot carrying the complete
-        // reference UDC/MFi tuple must still be denied by board-scoped admission.
-        let copied = boot(
-            BootPlatform::V851SeYunlian,
-            Some("musb-hdrc.2.auto"),
-            Some("4100000.usb"),
-            Some("3"),
-            Some("0x10"),
-        );
-        assert_eq!(
-            decide_receiver_admission(&copied, PersistBacking::Flash, RecoveryEvidence::Proven),
-            ReceiverAdmission::Denied(ReceiverDenial::BoardNotAdmitted)
-        );
-    }
-
-    #[test]
-    fn yunlian_receiver_denied_for_missing_or_ambiguous_evidence() {
-        let complete = boot(
+    fn complete_yunlian() -> Boot<'static> {
+        boot(
             BootPlatform::V851SeYunlian,
             Some("musb-hdrc.2.auto"),
             Some("4100000.usb"),
             Some("0"),
             Some("0x10"),
-        );
-        // Incomplete/ambiguous tuple.
-        let partial = boot(BootPlatform::V851SeYunlian, Some("musb-hdrc.2.auto"), Some("4100000.usb"), Some("0"), None);
+        )
+    }
+
+    fn ready() -> RuntimeConditions {
+        RuntimeConditions {
+            board_identity_verified: true,
+            receiver_endpoints_present: true,
+            recovery: RecoveryEvidence::Proven,
+        }
+    }
+
+    #[test]
+    fn yunlian_receiver_is_allowed_only_with_real_runtime_conditions() {
+        let profile = BootPlatform::boot_params_v851se_yunlian();
         assert_eq!(
-            decide_receiver_admission(&partial, PersistBacking::Flash, RecoveryEvidence::Proven),
-            ReceiverAdmission::Denied(ReceiverDenial::CarplayIoIncomplete)
-        );
-        // Unproven recovery.
-        assert_eq!(
-            decide_receiver_admission(&complete, PersistBacking::Flash, RecoveryEvidence::Unproven),
-            ReceiverAdmission::Denied(ReceiverDenial::RecoveryNotProven)
-        );
-        // Fallback / unverified storage.
-        assert_eq!(
-            decide_receiver_admission(&complete, PersistBacking::TemporaryTmpfs, RecoveryEvidence::Proven),
-            ReceiverAdmission::Denied(ReceiverDenial::PersistNotVerified)
-        );
-        assert_eq!(
-            decide_receiver_admission(&complete, PersistBacking::Unverified, RecoveryEvidence::Proven),
-            ReceiverAdmission::Denied(ReceiverDenial::PersistNotVerified)
+            decide_receiver_admission(&profile, PersistBacking::Flash, ready()),
+            ReceiverAdmission::Allowed {
+                udc: "musb-hdrc.2.auto",
+                mfi_bus: "0",
+                mfi_dev_addr: "0x10",
+            }
         );
     }
 
     #[test]
-    fn yunlian_recovery_denied_when_board_or_recovery_evidence_incomplete() {
+    fn every_yunlian_denial_reason_is_distinct_and_reported() {
+        let complete = complete_yunlian();
+
+        let partial = boot(
+            BootPlatform::V851SeYunlian,
+            Some("musb-hdrc.2.auto"),
+            Some("4100000.usb"),
+            Some("0"),
+            None,
+        );
+        assert_eq!(
+            decide_receiver_admission(&partial, PersistBacking::Flash, ready()),
+            ReceiverAdmission::Denied(ReceiverDenial::CarplayIoIncomplete)
+        );
+
+        let missing_endpoint = RuntimeConditions {
+            receiver_endpoints_present: false,
+            ..ready()
+        };
+        assert_eq!(
+            decide_receiver_admission(&complete, PersistBacking::Flash, missing_endpoint),
+            ReceiverAdmission::Denied(ReceiverDenial::CarplayIoIncomplete)
+        );
+
+        let wrong_board = RuntimeConditions {
+            board_identity_verified: false,
+            ..ready()
+        };
+        assert_eq!(
+            decide_receiver_admission(&complete, PersistBacking::Flash, wrong_board),
+            ReceiverAdmission::Denied(ReceiverDenial::BoardNotAdmitted)
+        );
+
+        let unproven_recovery = RuntimeConditions {
+            recovery: RecoveryEvidence::Unproven,
+            ..ready()
+        };
+        assert_eq!(
+            decide_receiver_admission(&complete, PersistBacking::Flash, unproven_recovery),
+            ReceiverAdmission::Denied(ReceiverDenial::RecoveryNotProven)
+        );
+
+        for backing in [PersistBacking::Unverified, PersistBacking::TemporaryTmpfs] {
+            assert_eq!(
+                decide_receiver_admission(&complete, backing, ready()),
+                ReceiverAdmission::Denied(ReceiverDenial::PersistNotVerified),
+                "backing={backing:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn recovery_admission_ignores_persist_and_proof_and_only_requires_endpoints() {
         let complete = boot(
             BootPlatform::V851SeYunlian,
             Some("musb-hdrc.2.auto"),
@@ -793,77 +857,43 @@ mod yunlian_admission_decision_tests {
             None,
             None,
         );
-        // Incomplete IO.
+        assert_eq!(
+            decide_recovery_admission(&complete),
+            RecoveryAdmission::Allowed { udc: "musb-hdrc.2.auto", role_switch: "4100000.usb" }
+        );
+
         let missing_role = boot(BootPlatform::V851SeYunlian, Some("musb-hdrc.2.auto"), None, None, None);
         assert_eq!(
-            decide_recovery_admission(&missing_role, PersistBacking::Flash, RecoveryEvidence::Proven),
+            decide_recovery_admission(&missing_role),
             RecoveryAdmission::Denied(RecoveryDenial::RecoveryIoIncomplete)
-        );
-        // Unproven recovery / unavailable evidence.
-        assert_eq!(
-            decide_recovery_admission(&complete, PersistBacking::Flash, RecoveryEvidence::Unproven),
-            RecoveryAdmission::Denied(RecoveryDenial::RecoveryNotProven)
-        );
-        // Fallback/unverified storage is not handoff-safe.
-        assert_eq!(
-            decide_recovery_admission(&complete, PersistBacking::TemporaryTmpfs, RecoveryEvidence::Proven),
-            RecoveryAdmission::Denied(RecoveryDenial::PersistNotVerified)
-        );
-        // Even complete tuple + proven recovery + verified flash stays
-        // disabled by default for Yunlian (no board enablement yet).
-        assert_eq!(
-            decide_recovery_admission(&complete, PersistBacking::Flash, RecoveryEvidence::Proven),
-            RecoveryAdmission::Denied(RecoveryDenial::BoardNotAdmitted)
-        );
-    }
-
-    #[test]
-    fn yunlian_default_profile_remains_denied_at_every_gate() {
-        // Now that main_udc/main_rs_name/main_role_switch are populated from
-        // live sysfs capture, admission must advance past *IoIncomplete and
-        // still stop at RecoveryNotProven, PersistNotVerified, and
-        // BoardNotAdmitted until g_iphone.ko and recovery binding are tested.
-        let profile = BootPlatform::boot_params_v851se_yunlian();
-        assert_eq!(
-            decide_receiver_admission(&profile, PersistBacking::Unverified, RecoveryEvidence::Unproven),
-            ReceiverAdmission::Denied(ReceiverDenial::RecoveryNotProven)
-        );
-        assert_eq!(
-            decide_receiver_admission(&profile, PersistBacking::TemporaryTmpfs, RecoveryEvidence::Proven),
-            ReceiverAdmission::Denied(ReceiverDenial::PersistNotVerified)
-        );
-        assert_eq!(
-            decide_receiver_admission(&profile, PersistBacking::Flash, RecoveryEvidence::Proven),
-            ReceiverAdmission::Denied(ReceiverDenial::BoardNotAdmitted)
-        );
-        assert_eq!(
-            decide_recovery_admission(&profile, PersistBacking::Unverified, RecoveryEvidence::Unproven),
-            RecoveryAdmission::Denied(RecoveryDenial::RecoveryNotProven)
-        );
-        assert_eq!(
-            decide_recovery_admission(&profile, PersistBacking::TemporaryTmpfs, RecoveryEvidence::Proven),
-            RecoveryAdmission::Denied(RecoveryDenial::PersistNotVerified)
-        );
-        assert_eq!(
-            decide_recovery_admission(&profile, PersistBacking::Flash, RecoveryEvidence::Proven),
-            RecoveryAdmission::Denied(RecoveryDenial::BoardNotAdmitted)
         );
     }
 
     #[test]
     fn reference_board_positive_path_preserved() {
         let reference = BootPlatform::boot_params_v851();
+        let unproven = RuntimeConditions {
+            board_identity_verified: true,
+            receiver_endpoints_present: false,
+            recovery: RecoveryEvidence::Unproven,
+        };
         assert_eq!(
-            decide_receiver_admission(&reference, PersistBacking::Unverified, RecoveryEvidence::Unproven),
+            decide_receiver_admission(&reference, PersistBacking::Unverified, unproven),
             ReceiverAdmission::Allowed { udc: "musb-hdrc.2.auto", mfi_bus: "3", mfi_dev_addr: "0x10" }
         );
         assert_eq!(
-            decide_recovery_admission(&reference, PersistBacking::Unverified, RecoveryEvidence::Unproven),
+            decide_recovery_admission(&reference),
             RecoveryAdmission::Allowed { udc: "musb-hdrc.2.auto", role_switch: "4100000.usb" }
         );
         // IMX also preserved.
         let imx = BootPlatform::boot_params_imx();
-        assert!(matches!(decide_receiver_admission(&imx, PersistBacking::TemporaryTmpfs, RecoveryEvidence::Unproven), ReceiverAdmission::Allowed { .. }));
-        assert!(matches!(decide_recovery_admission(&imx, PersistBacking::TemporaryTmpfs, RecoveryEvidence::Unproven), RecoveryAdmission::Allowed { .. }));
+        assert!(matches!(
+            decide_receiver_admission(&imx, PersistBacking::TemporaryTmpfs, unproven),
+            ReceiverAdmission::Allowed { .. }
+        ));
+        assert!(matches!(
+            decide_recovery_admission(&imx),
+            RecoveryAdmission::Allowed { .. }
+        ));
     }
 }

@@ -8,6 +8,15 @@
 #define CATPLAY_RAM_FLASHER 0
 #endif
 
+#if CATPLAY_RAM_FLASHER
+/* Flashing/erase commands run synchronously under SH and can take minutes. */
+#define SH_TIMEOUT_MS 300000u
+#define SH_TIMEOUT_LABEL "[TIMEOUT 300s]\n"
+#else
+#define SH_TIMEOUT_MS 30000u
+#define SH_TIMEOUT_LABEL "[TIMEOUT 30s]\n"
+#endif
+
 #ifdef HOST_TEST
 #define _POSIX_C_SOURCE 200809L
 #include <dirent.h>
@@ -1337,7 +1346,7 @@ static void handle_sh_command(int out_fd, char *cmd)
     int last_nl = 1;
     int truncated = 0;
 
-    while (elapsed_ms < 30000u) {
+    while (elapsed_ms < SH_TIMEOUT_MS) {
         if (++wd_tick >= 20u) {
             wd_tick = 0;
             flasher_watchdog_feed();
@@ -1373,7 +1382,7 @@ static void handle_sh_command(int out_fd, char *cmd)
         elapsed_ms += 20u;
     }
 
-    int timed_out = (elapsed_ms >= 30000u);
+    int timed_out = (elapsed_ms >= SH_TIMEOUT_MS);
     if (timed_out) {
 #ifdef HOST_TEST
         kill(pid, SIGKILL);
@@ -1417,7 +1426,7 @@ static void handle_sh_command(int out_fd, char *cmd)
     if (truncated)
         write_text(out_fd, "[TRUNCATED 256KiB]\n");
     if (timed_out)
-        write_text(out_fd, "[TIMEOUT 30s]\n");
+        write_text(out_fd, SH_TIMEOUT_LABEL);
 
     char end_line[64];
     size_t ep = append_str(end_line, 0, sizeof(end_line), "SH_END rc=");

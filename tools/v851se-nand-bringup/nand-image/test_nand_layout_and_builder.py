@@ -241,6 +241,15 @@ class SerialProtocolTests(unittest.TestCase):
         self.command(b"REBOOT_FEL", b"OK rebooting to fel\n")
         self.assertEqual(proc.wait(timeout=5), 0)
 
+    def test_ram_flasher_sh_timeout_is_300s(self):
+        exe = self.root / "nand_init_flasher_host"
+        v.run(v.BOOT / "bin/cc", "-DHOST_TEST", "-DCATPLAY_RAM_FLASHER=1",
+              "-O2", "-Wall", "-Wextra", "-Werror", v.ROOT / "nand_init.c",
+              "-o", exe, cwd=self.root)
+        self.assertIn(b"[TIMEOUT 300s]", exe.read_bytes())
+        self.assertNotIn(b"[TIMEOUT 30s]", exe.read_bytes())
+        self.assertIn(b"[TIMEOUT 30s]", self.exe.read_bytes())
+
     def test_acm_survives_ncm_failure(self):
         self.start(CATPLAY_TEST_FAIL_NCM="1")
         self.assertIn(b"ncm=0", self.receive(b'version="Linux mock"'))

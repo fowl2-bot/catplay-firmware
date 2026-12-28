@@ -60,8 +60,8 @@ cargo run --offline --manifest-path tools/v851se-nand-preflight/Cargo.toml \
 # Generate a guarded write plan (chip-global bad block 972 = mtd5-local 676).
 cargo run --offline --manifest-path tools/v851se-nand-preflight/Cargo.toml \
   --bin v851se-write-set -- plan --layout yocto --bad-blocks 972 --json \
-  --write uboot=<uboot-proper-fit.itb> --write fit_a=<fitImage> \
-  --write fit_b=<fitImage> --write persist=<persist.ubi>
+  --write fit_a=<fitImage> --write fit_b=<fitImage> \
+  --write persist=<persist.ubi> --write uboot=<uboot-proper-fit.itb>
 
 # Restore Stage-N1 full-partition raw backups in the persist-labelled RAM
 # flasher environment using preserve (identity) block mapping.
@@ -84,4 +84,7 @@ VID/VTBL CRCs, layout copies, persist volume name/autoresize/flags/image_seq.
 overlapping spans and bad Boot0 sizes; maps local inventory bad blocks
 robustly; supports stream/fixed/preserve modes; emits one read-only
 `v851se_mtd_ubi_tool --preflight` command for all targets plus per-step
-dry-run/write commands. Neither command touches a device.
+dry-run/write commands. Plan steps and preflight targets are ordered payloads
+first (`mtd3 fit_a -> mtd4 fit_b -> mtd5 persist -> mtd1 uboot`, with any
+explicit `mtd0 boot0` after), keeping the live bootloader intact until payload
+writes succeed. Neither command touches a device.

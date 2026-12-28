@@ -413,9 +413,10 @@ const PINNED_XFEL_SHA256: &str =
 const PINNED_FLASHER_HELPER_SHA256: &str =
     "7555b3b7a1204218d4146ae15a4ee400ebf4adabfc488360e0e431110f7cae0d";
 const PINNED_FLASHER_UBOOT_SHA256: &str =
-    "fec9914aa7ff9cdb9614fa6f51540932f3662bbe5a31b432766293822f629cbd";
+    "8a28ebf8670f8288ad9d755a7bb26f0a9c26567ee49067603b9b4d8651144bd8";
+const PINNED_FLASHER_UBOOT_BYTES: u64 = 221_432;
 const PINNED_FLASHER_FIT_SHA256: &str =
-    "4b28ee9d5f7f6262cb5c1a26e2f0ee8a494b2cf47d9a64ecf641bec916e0d7c6";
+    "944b31efe954a2490fd6115d14210ca33d40a95c1fb0bcbec178bb46fe92def4";
 
 fn sha256_of(path: &Path) -> Result<String, String> {
     let path_str = path
@@ -724,6 +725,7 @@ fn phram_boot(
     let persist_sha = sha256_of(Path::new(persist_ubi))?;
     let dtb_sha = sha256_of(Path::new(test_dtb))?;
 
+    verify_sha256(Path::new(proper), PINNED_FLASHER_UBOOT_SHA256)?;
     let helper_size = fs::metadata(helper)
         .map_err(|e| format!("cannot stat {helper}: {e}"))?
         .len();
@@ -739,8 +741,10 @@ fn phram_boot(
     if helper_size != 0xc000 {
         return Err(format!("helper SPL must be 0xc000 bytes, got {helper_size}"));
     }
-    if proper_size != 221432 {
-        return Err(format!("proper U-Boot must be 221432 bytes, got {proper_size}"));
+    if proper_size != PINNED_FLASHER_UBOOT_BYTES {
+        return Err(format!(
+            "proper U-Boot must be {PINNED_FLASHER_UBOOT_BYTES} bytes, got {proper_size}"
+        ));
     }
     if fit_size == 0 || fit_size > PHRAM_FIT_MAX {
         return Err(format!("FIT size {fit_size} outside 1..={PHRAM_FIT_MAX}"));

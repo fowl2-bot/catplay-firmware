@@ -2218,6 +2218,20 @@ pub fn build_write_plan_with(
             write_command,
         });
     }
+    // Keep the live bootloader (mtd1) intact until payload writes succeed.
+    // Payload slots and persist (mtd3 -> mtd4 -> mtd5) come first; mtd1 is
+    // last, and a fixed Boot0 image (mtd0, if explicitly requested) after it.
+    fn write_order_rank(label: &str) -> u8 {
+        match label {
+            "fit_a" => 0,
+            "fit_b" => 1,
+            "persist" | "ubi" => 2,
+            "uboot" => 3,
+            "boot0" => 4,
+            _ => 5,
+        }
+    }
+    steps.sort_by_key(|step| write_order_rank(&step.label));
     let mut preflight_command = format!("{} --preflight", shell_quote(target_tool));
     for step in &steps {
         let dev = format!("/dev/mtd{}", step.mtd);
@@ -2943,6 +2957,46 @@ mod tests {
         fs::write(&short, vec![0x44; 131_072])?;
         let writes = vec![("uboot".to_string(), short.to_string_lossy().to_string())];
         assert!(build_write_plan_with("yocto", &writes, &bad, "tool", None, &modes).is_err());
+        let _ = fs::remove_dir_all(&tmp);
+        Ok(())
+    }
+
+    #[test]
+    fn plan_orders_payloads_before_live_uboot() -> Result<(), Box<dyn std::error::Error>> {
+        let tmp = std::env::temp_dir().join(format!("v851se-write-set-order-{}", std::process::id()));
+        let _ = fs::create_dir_all(&tmp);
+        let uboot = tmp.join("uboot.itb");
+        let fit_a = tmp.join("fit-a.bin");
+        let fit_b = tmp.join("fit-b.bin");
+        let persist = tmp.join("persist.ubi");
+        fs::write(&uboot, vec![0x55; 131_072])?;
+        fs::write(&fit_a, vec![0x66; 131_072])?;
+        fs::write(&fit_b, vec![0x77; 131_072])?;
+        fs::write(&persist, vec![0x5a; 131_072])?;
+        let writes = vec![
+            ("uboot".to_string(), uboot.to_string_lossy().to_string()),
+            ("fit_a".to_string(), fit_a.to_string_lossy().to_string()),
+            ("fit_b".to_string(), fit_b.to_string_lossy().to_string()),
+            ("persist".to_string(), persist.to_string_lossy().to_string()),
+        ];
+        let plan = build_write_plan_with(
+            "yocto",
+            &writes,
+            &BTreeSet::new(),
+            "v851se_mtd_ubi_tool",
+            Some("persist"),
+            &BTreeMap::new(),
+        )?;
+        let labels: Vec<&str> = plan.steps.iter().map(|s| s.label.as_str()).collect();
+        assert_eq!(labels, vec!["fit_a", "fit_b", "persist", "uboot"]);
+        let mtds: Vec<u32> = plan.steps.iter().map(|s| s.mtd).collect();
+        assert_eq!(mtds, vec![3, 4, 5, 1]);
+        let preflight = plan.preflight_command;
+        let pos_fit_a = preflight.find("/dev/mtd3").unwrap();
+        let pos_fit_b = preflight.find("/dev/mtd4").unwrap();
+        let pos_persist = preflight.find("/dev/mtd5").unwrap();
+        let pos_uboot = preflight.find("/dev/mtd1").unwrap();
+        assert!(pos_fit_a < pos_fit_b && pos_fit_b < pos_persist && pos_persist < pos_uboot);
         let _ = fs::remove_dir_all(&tmp);
         Ok(())
     }

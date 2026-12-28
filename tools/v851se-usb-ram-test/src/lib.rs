@@ -92,7 +92,7 @@ pub struct CommandOutcome {
     pub error: Option<String>,
     /// Whether PID 1 emitted `[TRUNCATED 256KiB]`.
     pub truncated: bool,
-    /// Whether PID 1 emitted `[TIMEOUT 30s]`.
+    /// Whether PID 1 emitted `[TIMEOUT 30s]` or the RAM flasher `[TIMEOUT 300s]`.
     pub timed_out: bool,
 }
 
@@ -181,7 +181,7 @@ impl ReplyAccumulator {
                     self.done = true;
                 } else if line == "[TRUNCATED 256KiB]" {
                     self.truncated = true;
-                } else if line == "[TIMEOUT 30s]" {
+                } else if line == "[TIMEOUT 30s]" || line == "[TIMEOUT 300s]" {
                     self.timed_out = true;
                 } else {
                     self.lines.push(line.to_string());
@@ -303,6 +303,19 @@ mod tests {
         assert_eq!(out.exit_code, Some(0));
         assert!(out.truncated);
         assert!(!out.timed_out);
+    }
+
+    #[test]
+    fn parses_ram_flasher_long_sh_timeout_marker() {
+        for marker in ["[TIMEOUT 30s]", "[TIMEOUT 300s]"] {
+            let mut acc = ReplyAccumulator::new(CommandKind::Sh);
+            assert!(!acc.push_line("SH_BEGIN"));
+            assert!(!acc.push_line(marker));
+            assert!(acc.push_line("SH_END rc=137"));
+            let out = acc.finish();
+            assert!(out.timed_out, "{marker}");
+            assert_eq!(out.exit_code, Some(137));
+        }
     }
 
     #[test]

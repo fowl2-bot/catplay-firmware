@@ -205,7 +205,7 @@ pub fn parse_sh_response(raw: &[u8]) -> Result<ShResponse, ProtocolError> {
         }
         if line == "[TRUNCATED 256KiB]" {
             truncated = true;
-        } else if line == "[TIMEOUT 30s]" {
+        } else if line == "[TIMEOUT 30s]" || line == "[TIMEOUT 300s]" {
             timed_out = true;
         } else {
             body_lines.push(line);

@@ -103,7 +103,7 @@ class StartupColdReconnectContract(unittest.TestCase):
         self.assertIn("--background", self.catplay_sh)
         self.assertIn('--make-pidfile --pidfile "$pidfile"', self.catplay_sh)
         self.assertIn(
-            "--startas /bin/sh -- -c \"$catplay_bin >>'$logfile' 2>&1\"",
+            "--startas /bin/sh -- -c \"exec $catplay_bin >>'$logfile' 2>&1\"",
             self.catplay_sh,
         )
         self.assertIn("start-stop-daemon -S -x $DAEMON -- $ARGS", self.hostapd_init)
@@ -170,7 +170,7 @@ class StartupColdReconnectContract(unittest.TestCase):
         self.assertIn("if radio_started", self.ultra)
         self.assertIn("radio_started = false", self.ultra)
         self.assertIn("if !recovery_attempted {", self.ultra)
-        self.assertIn("Self::start_recovery_if_admitted(&boot);", self.ultra)
+        self.assertIn("Self::start_recovery_serialized(&boot);", self.ultra)
         self.assertIn("RecoveryGadget::start_with_admission(admission, actions);", self.ultra)
         self.assertIn("SystemRecoveryUsbActions", self.ultra)
         self.assertIn("recovery_attempted = true;", self.ultra)
@@ -188,12 +188,13 @@ class StartupColdReconnectContract(unittest.TestCase):
             "let _ = recovery_attempted;", 1
         )[0]
         self.assertIn('"ps | grep wpa_supplicant | grep -v grep"', watchdog)
-        self.assertIn('"ps | grep hostapd | grep -v grep"', watchdog)
+        self.assertIn("Self::hostapd_process_alive()", watchdog)
         self.assertNotIn("udhcpd", watchdog)
         # catplay.sh does not check start-stop-daemon status and always exits
         # 0, so CatPlay start failure is masked for both cold setup and
         # saved-phone reconnect (documented gap; boot_flow now checks liveness).
         self.assertIn("start-stop-daemon --start --quiet", self.catplay_sh)
+        self.assertIn('exec $catplay_bin', self.catplay_sh)
         self.assertIn("exit 0", self.catplay_sh.split("esac", 1)[1])
 
     def test_hostapd_country_preflight_passes_with_operator_au(self):

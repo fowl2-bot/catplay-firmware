@@ -208,6 +208,15 @@ impl WebServer {
             let _ = write_response(cfd, "403 Forbidden", "application/json; charset=utf-8", b"{\"error\":\"forbidden\"}");
             return;
         }
+        if crate::boot::BootUltra::ssh_config_write_rejected(req.method, req.path) {
+            let _ = write_response(
+                cfd,
+                "409 Conflict",
+                "application/json; charset=utf-8",
+                b"{\"error\":\"not_persisted_in_recovery\"}",
+            );
+            return;
+        }
         let response = self.route_client(cfd, &req);
         if response.code == "200 OK" && req.method == "PUT" && req.path == "/prop/ssh_enabled" {
             let enabled = crate::boot::BootUltra::ssh_enabled_from_value(self.props.get("ssh_enabled"));

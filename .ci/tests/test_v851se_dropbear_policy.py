@@ -40,12 +40,26 @@ class DropbearInitBehaviourTests(unittest.TestCase):
         self.stub_key = self.bin / "dropbearkey"
         self.stub_key.write_text(
             "#!/bin/sh\n"
+            'mode=""\n'
             'out=""\n'
             'while [ $# -gt 0 ]; do\n'
-            '  if [ "$1" = "-f" ]; then shift; out="$1"; fi\n'
-            "  shift\n"
+            '  case "$1" in\n'
+            '    -t) mode="gen"; shift;;\n'
+            '    -y) mode="verify"; shift;;\n'
+            '    -f) shift; out="$1"; shift;;\n'
+            '    *) shift;;\n'
+            '  esac\n'
             "done\n"
-            '[ -n "$out" ] && printf "per-boot-key\\n" > "$out"\n'
+            '[ -n "$out" ] || exit 2\n'
+            'if [ "$mode" = "verify" ]; then\n'
+            '  grep -q "^per-boot-key$" "$out" 2>/dev/null\n'
+            '  exit $?\n'
+            "fi\n"
+            'if [ "${FAIL_KEYGEN:-0}" = "1" ]; then\n'
+            '  printf "partial" > "$out"\n'
+            "  exit 1\n"
+            "fi\n"
+            'printf "per-boot-key\\n" > "$out"\n'
             "exit 0\n"
         )
         self.stub_key.chmod(0o755)
@@ -167,6 +181,32 @@ class DropbearInitBehaviourTests(unittest.TestCase):
             )
             self.assertNotEqual(proc.returncode, 0, bad)
             self.assertEqual(calls, [], bad)
+
+    def test_corrupt_or_partial_ephemeral_key_is_regenerated_atomically(self):
+        self.fallback_key.write_bytes(b"partial-killed-keygen")
+        proc, calls = self.run_init(
+            "start",
+            {"C2A_SSH_OWNER": "carlinkit_otalib", "C2A_SSH_MODE": "wifi", "KEY_OK": "0"},
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(self.fallback_key.read_bytes(), b"per-boot-key\n")
+        self.assertFalse(list(self.fallback_key.parent.glob("dropbear_diag_host_key.tmp.*")))
+
+    def test_failed_atomic_keygen_leaves_no_partial_final_key(self):
+        proc, calls = self.run_init(
+            "start",
+            {
+                "C2A_SSH_OWNER": "carlinkit_otalib",
+                "C2A_SSH_MODE": "wifi",
+                "KEY_OK": "0",
+                "FAIL_KEYGEN": "1",
+            },
+        )
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertEqual(calls, [])
+        self.assertFalse(self.fallback_key.exists())
+        self.assertFalse(list(self.fallback_key.parent.glob("dropbear_diag_host_key.tmp.*")))
 
     def test_restart_requires_owner_and_stop_is_allowed(self):
         proc, calls = self.run_init("restart", {})

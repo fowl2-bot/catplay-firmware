@@ -271,6 +271,13 @@ impl RecoveryGadget {
         let _ = actions.run_shell(Self::STOP_RECOVERY_UDHCPD_CMD);
     }
 
+    /// Fail-closed cleanup used when a recovery attempt does not verify.
+    pub fn teardown_recovery_best_effort() {
+        let actions = SystemRecoveryUsbActions;
+        Self::stop_recovery_udhcpd(&actions);
+        let _ = Self::teardown_configfs(&actions);
+    }
+
     fn cleanup_failed_switch<A: RecoveryUsbActions>(actions: &A) {
         Self::stop_recovery_udhcpd(actions);
         let _ = Self::teardown_configfs(actions);

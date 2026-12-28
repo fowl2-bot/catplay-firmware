@@ -215,6 +215,14 @@ impl SystemUtil {
         command: &str,
         extra_env: &[(&str, &str)],
     ) -> Result<(), &'static str> {
+        Self::run_shell_with_env_timeout(command, extra_env, DEFAULT_COMMAND_TIMEOUT)
+    }
+
+    pub fn run_shell_with_env_timeout(
+        command: &str,
+        extra_env: &[(&str, &str)],
+        timeout: Duration,
+    ) -> Result<(), &'static str> {
         let mut cmd_c = CString::<256>::new();
         if cmd_c.extend_from_bytes(command.as_bytes()).is_err() {
             return Err("command too long");
@@ -290,7 +298,7 @@ impl SystemUtil {
                 libc::_exit(127);
             }
 
-            SystemUtil::wait_child_bounded(pid, DEFAULT_COMMAND_TIMEOUT)
+            SystemUtil::wait_child_bounded(pid, timeout)
         }
     }
 
@@ -416,6 +424,278 @@ impl SystemUtil {
         let mut out = heapless::String::new();
         out.push_str(text).map_err(|_| "file content too long")?;
         Ok(out)
+    }
+
+    pub fn read_file_bytes(path: &str, buf: &mut [u8]) -> Result<usize, &'static str> {
+        let fd = SmallFd::open_readonly(path)?;
+        let mut len = 0usize;
+        loop {
+            if len >= buf.len() {
+                return Err("file too long");
+            }
+            let n = fd.read(&mut buf[len..])?;
+            if n == 0 {
+                return Ok(len);
+            }
+            len += n;
+        }
+    }
+
+    /// Parse the state byte from `/proc/<pid>/stat` (`pid (comm) S ...`).
+    pub fn proc_stat_state(stat: &[u8]) -> Option<u8> {
+        let text = core::str::from_utf8(stat).ok()?;
+        let close = text.rfind(')')?;
+        text.get(close + 1..)?.trim_start().as_bytes().first().copied()
+    }
+
+    pub fn proc_stat_is_live(state: u8) -> bool {
+        !matches!(state, b'Z' | b'X' | b'x')
+    }
+
+    fn proc_file_path(proc_root: &str, pid: i32, file: &str) -> Result<heapless::String<128>, &'static str> {
+        let mut path = heapless::String::<128>::new();
+        use core::fmt::Write;
+        write!(&mut path, "{proc_root}/{pid}/{file}").map_err(|_| "proc path too long")?;
+        Ok(path)
+    }
+
+    /// `Some(live)` when `/proc/<pid>/stat` was read, `None` on read failure.
+    pub fn proc_pid_is_live(proc_root: &str, pid: i32) -> Option<bool> {
+        let path = Self::proc_file_path(proc_root, pid, "stat").ok()?;
+        let mut buf = [0u8; 512];
+        let n = Self::read_file_bytes(path.as_str(), &mut buf).ok()?;
+        let state = Self::proc_stat_state(&buf[..n])?;
+        Some(Self::proc_stat_is_live(state))
+    }
+
+    pub fn proc_pid_cmdline_matches(
+        proc_root: &str,
+        pid: i32,
+        pred: impl Fn(&[u8]) -> bool,
+    ) -> bool {
+        let Ok(path) = Self::proc_file_path(proc_root, pid, "cmdline") else {
+            return false;
+        };
+        let mut buf = [0u8; 512];
+        let Ok(n) = Self::read_file_bytes(path.as_str(), &mut buf) else {
+            return false;
+        };
+        pred(&buf[..n])
+    }
+
+    fn proc_cmdline_first(cmdline: &[u8]) -> Option<&str> {
+        let text = core::str::from_utf8(cmdline).ok()?;
+        let first = text.split('\0').next()?;
+        (!first.is_empty()).then_some(first)
+    }
+
+    pub fn proc_cmdline_first_basename_is(cmdline: &[u8], name: &str) -> bool {
+        let Some(first) = Self::proc_cmdline_first(cmdline) else {
+            return false;
+        };
+        first.rsplit('/').next() == Some(name)
+    }
+
+    pub fn proc_cmdline_has_flag_value(cmdline: &[u8], flag: &str, value: &str) -> bool {
+        let Ok(text) = core::str::from_utf8(cmdline) else {
+            return false;
+        };
+        let mut args = text.split('\0');
+        while let Some(arg) = args.next() {
+            if arg == flag {
+                return args.next() == Some(value);
+            }
+        }
+        false
+    }
+
+    pub fn proc_cmdline_is_dropbear(cmdline: &[u8], iface: &str) -> bool {
+        Self::proc_cmdline_first_basename_is(cmdline, "dropbear")
+            && Self::proc_cmdline_has_flag_value(cmdline, "-l", iface)
+            && Self::proc_cmdline_has_flag_value(cmdline, "-P", "/var/run/dropbear.pid")
+    }
+
+    pub fn proc_cmdline_is_catplay(cmdline: &[u8]) -> bool {
+        Self::proc_cmdline_first_basename_is(cmdline, "catplay_c2a")
+    }
+
+    pub fn proc_cmdline_is_hostapd(cmdline: &[u8]) -> bool {
+        Self::proc_cmdline_first_basename_is(cmdline, "hostapd")
+    }
+
+    /// Scan `/proc/<pid>/comm` and the live state; returns live matching PIDs.
+    /// Read/open failures for `/proc` fail closed rather than reporting none.
+    pub fn proc_pids_for_comm(
+        proc_root: &str,
+        comm: &str,
+        out: &mut [libc::pid_t],
+    ) -> Result<usize, &'static str> {
+        let mut c_root = CString::<256>::new();
+        c_root
+            .extend_from_bytes(proc_root.as_bytes())
+            .map_err(|_| "proc root too long")?;
+        let dir = unsafe { libc::opendir(c_root.as_ptr()) };
+        if dir.is_null() {
+            return Err("cannot open proc");
+        }
+        let mut count = 0usize;
+        loop {
+            let entry = unsafe { libc::readdir(dir) };
+            if entry.is_null() {
+                break;
+            }
+            let name = unsafe { core::ffi::CStr::from_ptr((*entry).d_name.as_ptr()) };
+            let Ok(name) = name.to_str() else { continue };
+            if name.is_empty() || !name.bytes().all(|b| b.is_ascii_digit()) {
+                continue;
+            }
+            let Ok(pid) = name.parse::<i32>() else { continue };
+            let Ok(path) = Self::proc_file_path(proc_root, pid, "comm") else {
+                unsafe { libc::closedir(dir) };
+                return Err("proc path too long");
+            };
+            let mut buf = [0u8; 32];
+            let Ok(n) = Self::read_file_bytes(path.as_str(), &mut buf) else {
+                continue;
+            };
+            let Ok(text) = core::str::from_utf8(&buf[..n]) else {
+                continue;
+            };
+            if text.trim() != comm {
+                continue;
+            }
+            match Self::proc_pid_is_live(proc_root, pid) {
+                Some(true) => {}
+                Some(false) => continue,
+                None => {
+                    // Process may exit between comm and stat reads.
+                    let Ok(stat_path) = Self::proc_file_path(proc_root, pid, "stat") else {
+                        unsafe { libc::closedir(dir) };
+                        return Err("proc path too long");
+                    };
+                    if !Self::path_exists(stat_path.as_str()).unwrap_or(false) {
+                        continue;
+                    }
+                    unsafe { libc::closedir(dir) };
+                    return Err("cannot read proc stat");
+                }
+            }
+            if count < out.len() {
+                out[count] = pid;
+            }
+            count += 1;
+        }
+        unsafe { libc::closedir(dir) };
+        if count > out.len() {
+            return Err("too many matching processes");
+        }
+        Ok(count)
+    }
+
+    /// Parse LISTEN socket inodes for one local port from `/proc/net/tcp{,6}`.
+    pub fn proc_net_listen_inodes(
+        text: &str,
+        port_hex: &str,
+        out: &mut [u64],
+    ) -> Result<usize, &'static str> {
+        let mut count = 0usize;
+        for (line_idx, line) in text.lines().enumerate() {
+            if line_idx == 0 || line.trim().is_empty() {
+                continue;
+            }
+            let mut local = "";
+            let mut state = "";
+            let mut inode = "";
+            let mut field_idx = 0usize;
+            for field in line.split_ascii_whitespace() {
+                match field_idx {
+                    1 => local = field,
+                    3 => state = field,
+                    9 => inode = field,
+                    _ => {}
+                }
+                field_idx += 1;
+            }
+            if field_idx < 10 {
+                continue;
+            }
+            let Some((_, port)) = local.rsplit_once(':') else {
+                continue;
+            };
+            if !port.eq_ignore_ascii_case(port_hex) || state != "0A" {
+                continue;
+            }
+            let inode: u64 = inode.parse().map_err(|_| "invalid socket inode")?;
+            if count < out.len() {
+                out[count] = inode;
+            }
+            count += 1;
+        }
+        if count > out.len() {
+            return Err("too many listener inodes");
+        }
+        Ok(count)
+    }
+
+    /// Does a `/proc/<pid>/fd` directory contain one of the socket inodes?
+    pub fn proc_dir_has_socket_inode(
+        dir_path: &str,
+        inodes: &[u64],
+    ) -> Result<bool, &'static str> {
+        let mut c_dir = CString::<256>::new();
+        c_dir
+            .extend_from_bytes(dir_path.as_bytes())
+            .map_err(|_| "fd dir path too long")?;
+        let dir = unsafe { libc::opendir(c_dir.as_ptr()) };
+        if dir.is_null() {
+            return Err("cannot open fd dir");
+        }
+        let mut found = false;
+        loop {
+            let entry = unsafe { libc::readdir(dir) };
+            if entry.is_null() {
+                break;
+            }
+            let name = unsafe { core::ffi::CStr::from_ptr((*entry).d_name.as_ptr()) };
+            let Ok(name) = name.to_str() else { continue };
+            if name == "." || name == ".." || name.is_empty() {
+                continue;
+            }
+            let mut path = heapless::String::<256>::new();
+            use core::fmt::Write;
+            if write!(&mut path, "{dir_path}/{name}").is_err() {
+                unsafe { libc::closedir(dir) };
+                return Err("fd path too long");
+            }
+            let mut c_path = CString::<256>::new();
+            if c_path.extend_from_bytes(path.as_bytes()).is_err() {
+                unsafe { libc::closedir(dir) };
+                return Err("fd path too long");
+            }
+            let mut target = [0u8; 64];
+            let n = unsafe {
+                libc::readlink(
+                    c_path.as_ptr(),
+                    target.as_mut_ptr().cast(),
+                    target.len(),
+                )
+            };
+            if n <= 0 {
+                continue;
+            }
+            let target = &target[..n as usize];
+            if let Some(rest) = target.strip_prefix(b"socket:[")
+                && let Some(digits) = rest.strip_suffix(b"]")
+                && let Ok(text) = core::str::from_utf8(digits)
+                && let Ok(inode) = text.parse::<u64>()
+                && inodes.contains(&inode)
+            {
+                found = true;
+                break;
+            }
+        }
+        unsafe { libc::closedir(dir) };
+        Ok(found)
     }
 
     pub fn unlink_if_exists(path: &str) -> Result<(), &'static str> {
@@ -640,6 +920,81 @@ mod runtime_startup_environment_tests {
         std::fs::write(&path, "x".repeat(300)).unwrap();
         assert!(SystemUtil::read_file::<512>(&path).is_err());
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn shell_with_env_timeout_bounds_hanging_commands() {
+        let start = std::time::Instant::now();
+        let result = SystemUtil::run_shell_with_env_timeout(
+            "sleep 30",
+            &[("C2A_TEST", "1")],
+            Duration::from_millis(120),
+        );
+        assert_eq!(result, Err("command timed out"));
+        assert!(start.elapsed() < std::time::Duration::from_secs(2));
+    }
+
+    #[test]
+    fn proc_liveness_rejects_zombies_and_identity_checks_interface() {
+        let base = format!("/tmp/carlinkit-proc-fixture-{}", std::process::id());
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir(&base).unwrap();
+        let live_dir = format!("{base}/101");
+        let zombie_dir = format!("{base}/202");
+        std::fs::create_dir(&live_dir).unwrap();
+        std::fs::create_dir(&zombie_dir).unwrap();
+        std::fs::write(format!("{live_dir}/comm"), "dropbear\n").unwrap();
+        std::fs::write(format!("{live_dir}/stat"), "101 (dropbear) S 1 1 1 0 -1\n").unwrap();
+        std::fs::write(
+            format!("{live_dir}/cmdline"),
+            b"/usr/sbin/dropbear\0-P\0/var/run/dropbear.pid\0-r\0/key\0-p\022\0-B\0-l\0usb1\0",
+        )
+        .unwrap();
+        std::fs::write(format!("{zombie_dir}/comm"), "hostapd\n").unwrap();
+        std::fs::write(format!("{zombie_dir}/stat"), "202 (hostapd) Z 1 1 1 0 -1\n").unwrap();
+        std::fs::write(format!("{zombie_dir}/cmdline"), b"/usr/sbin/hostapd\0/etc/hostapd.conf\0").unwrap();
+
+        assert_eq!(SystemUtil::proc_pid_is_live(&base, 101), Some(true));
+        assert_eq!(SystemUtil::proc_pid_is_live(&base, 202), Some(false));
+        let mut pids = [0i32; 4];
+        assert_eq!(SystemUtil::proc_pids_for_comm(&base, "dropbear", &mut pids), Ok(1));
+        assert_eq!(pids[0], 101);
+        assert_eq!(SystemUtil::proc_pids_for_comm(&base, "hostapd", &mut pids), Ok(0));
+        assert!(SystemUtil::proc_pid_cmdline_matches(&base, 101, |c| {
+            SystemUtil::proc_cmdline_is_dropbear(c, "usb1")
+        }));
+        assert!(!SystemUtil::proc_pid_cmdline_matches(&base, 101, |c| {
+            SystemUtil::proc_cmdline_is_dropbear(c, "wlan0")
+        }));
+        // Reused PID whose cmdline is a shell wrapper is not catplay_c2a.
+        assert!(!SystemUtil::proc_cmdline_is_catplay(b"/bin/sh\0-c\0/usr/bin/catplay_c2a\0"));
+        assert!(SystemUtil::proc_cmdline_is_catplay(b"/usr/bin/catplay_c2a\0--arg\0"));
+        assert!(!SystemUtil::proc_cmdline_is_hostapd(b"vi\0/etc/hostapd.conf\0"));
+        assert!(SystemUtil::proc_cmdline_is_hostapd(b"/usr/sbin/hostapd\0/etc/hostapd.conf\0"));
+        // Unreadable proc root fails closed (cannot confirm no dropbear).
+        assert!(SystemUtil::proc_pids_for_comm("/nonexistent-proc-root", "dropbear", &mut pids).is_err());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn proc_net_listener_inode_matches_only_owning_pid_fds() {
+        let tcp = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n"
+            .to_string()
+            + "   0: 00000000:0016 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 4242 1 0 100 0 0 10 0\n"
+            + "   1: 00000000:0016 00000000:0000 01 00000000:00000000 00:00000000 00000000     0        0 9999 1 0 100 0 0 10 0\n"
+            + "   2: 00000000:1234 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 5252 1 0 100 0 0 10 0\n";
+        let mut inodes = [0u64; 4];
+        assert_eq!(SystemUtil::proc_net_listen_inodes(&tcp, "0016", &mut inodes), Ok(1));
+        assert_eq!(inodes[0], 4242);
+        let base = format!("/tmp/carlinkit-fd-fixture-{}", std::process::id());
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir(&base).unwrap();
+        std::os::unix::fs::symlink("socket:[1111]", format!("{base}/3")).unwrap();
+        std::os::unix::fs::symlink("pipe:[4242]", format!("{base}/4")).unwrap();
+        assert_eq!(SystemUtil::proc_dir_has_socket_inode(&base, &[4242]), Ok(false));
+        std::os::unix::fs::symlink("socket:[4242]", format!("{base}/5")).unwrap();
+        assert_eq!(SystemUtil::proc_dir_has_socket_inode(&base, &[4242]), Ok(true));
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]

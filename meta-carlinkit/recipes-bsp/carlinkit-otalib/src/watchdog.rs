@@ -17,23 +17,15 @@ const SUPERVISION_GRACE_MS: u64 = 120_000;
 /// (SUNXI_WDT WDT_MAX_TIMEOUT) so 1 s feeds leave ample margin while healthy.
 pub const SUPERVISOR_TICK: Duration = Duration::from_secs(1);
 
-pub(crate) fn monotonic_ms() -> u64 {
+pub(crate) fn monotonic_ms() -> Option<u64> {
     let mut ts = core::mem::MaybeUninit::<libc::timespec>::uninit();
     if unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, ts.as_mut_ptr()) } != 0 {
-        return 0;
+        return None;
     }
     let ts = unsafe { ts.assume_init() };
-    let secs = match u64::try_from(ts.tv_sec) {
-        Ok(v) => v,
-        Err(_) => return 0,
-    };
-    let nanos = match u64::try_from(ts.tv_nsec) {
-        Ok(v) => v,
-        Err(_) => return 0,
-    };
-    secs.checked_mul(1000)
-        .and_then(|ms| ms.checked_add(nanos / 1_000_000))
-        .unwrap_or(u64::MAX)
+    let secs = u64::try_from(ts.tv_sec).ok()?;
+    let nanos = u64::try_from(ts.tv_nsec).ok()?;
+    Some(secs.checked_mul(1000)?.checked_add(nanos / 1_000_000)?)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -124,14 +116,15 @@ impl SupervisorState {
     }
 
     /// Called when the single recovery attempt exits without verified health.
+    /// Never disarms: an unverified attempt must stop feeding for watchdog reset.
     pub fn recovery_attempt_failed(&mut self) -> SupervisorAction {
-        if self.phase == SupervisorPhase::Healthy {
-            return SupervisorAction::Feed;
-        }
         self.phase = SupervisorPhase::Stopped;
         SupervisorAction::StopFeeding
     }
 }
+
+/// O_CLOEXEC keeps shell/exec/recovery children from inheriting the watchdog fd.
+pub const WATCHDOG_OPEN_FLAGS: libc::c_int = libc::O_WRONLY | libc::O_CLOEXEC;
 
 pub struct Watchdog {
     fd: SmallFd,
@@ -139,7 +132,7 @@ pub struct Watchdog {
 
 impl Watchdog {
     pub fn open() -> Result<Self, &'static str> {
-        SmallFd::open_writeonly("/dev/watchdog0").map(|fd| Self { fd })
+        SmallFd::open_with_flags("/dev/watchdog0", WATCHDOG_OPEN_FLAGS).map(|fd| Self { fd })
     }
 
     pub fn feed(&self) -> Result<(), &'static str> {
@@ -260,4 +253,21 @@ mod tests {
         assert_eq!(s.step(lost + G + 1_000, true), SupervisorAction::Feed);
         assert_eq!(s.phase(), SupervisorPhase::Healthy);
     }
+    #[test]
+    fn stopped_state_never_disarms_even_if_called_after_healthy() {
+        let mut s = SupervisorState::new(0);
+        assert_eq!(s.step(1_000, true), SupervisorAction::Feed);
+        assert_eq!(s.phase(), SupervisorPhase::Healthy);
+        // A failed recovery attempt must stop feeding, not return to Healthy/Feed.
+        assert_eq!(s.recovery_attempt_failed(), SupervisorAction::StopFeeding);
+        assert_eq!(s.phase(), SupervisorPhase::Stopped);
+    }
+
+    #[test]
+    fn watchdog_open_flags_include_cloexec_and_writeonly() {
+        assert_ne!(WATCHDOG_OPEN_FLAGS & libc::O_CLOEXEC, 0);
+        assert_ne!(WATCHDOG_OPEN_FLAGS & libc::O_WRONLY, 0);
+        assert_eq!(WATCHDOG_OPEN_FLAGS & libc::O_RDWR, 0);
+    }
+
 }

@@ -199,7 +199,8 @@ def inspect_recovery_contract(sources: dict[str, str]) -> dict[str, object]:
         raise RecoveryContractError("v851se-yunlian.conf imported reference flash partition config")
 
     otalib_wd = sources["otalib_watchdog"]
-    _require_regex(otalib_wd, r'SmallFd::open_writeonly\("/dev/watchdog0"\)', "watchdog.rs")
+    _require_regex(otalib_wd, r'SmallFd::open_with_flags\("/dev/watchdog0", WATCHDOG_OPEN_FLAGS\)', "watchdog.rs")
+    _require_regex(otalib_wd, r"WATCHDOG_OPEN_FLAGS: libc::c_int = libc::O_WRONLY \| libc::O_CLOEXEC", "watchdog.rs")
     _require_regex(otalib_wd, r"libc::fork\(\)", "watchdog.rs")
 
     otalib_flasher = sources["otalib_flasher"]

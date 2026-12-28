@@ -22,7 +22,7 @@ case "$1" in
         start-stop-daemon --start --quiet \
             --background \
             --make-pidfile --pidfile "$pidfile" \
-            --startas /bin/sh -- -c "$catplay_bin >>'$logfile' 2>&1"
+            --startas /bin/sh -- -c "exec $catplay_bin >>'$logfile' 2>&1"
         echo "."
         ;;
     stop)
@@ -38,7 +38,7 @@ case "$1" in
         start-stop-daemon --start --quiet \
             --background \
             --make-pidfile --pidfile "$pidfile" \
-            --startas /bin/sh -- -c "$catplay_bin >>'$logfile' 2>&1"
+            --startas /bin/sh -- -c "exec $catplay_bin >>'$logfile' 2>&1"
         echo "."
         ;;
     reload)

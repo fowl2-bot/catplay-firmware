@@ -127,12 +127,24 @@ class UsbAdmissionFeedbackContracts(unittest.TestCase):
         self.assertIn("Self::start_supervisor_best_effort(&boot)", boot)
         self.assertIn("SystemUtil::fork_guard_checked()", boot)
         self.assertIn("pub fn perform_runtime_recovery", boot)
-        rec = boot.split("fn attempt_recovery_once", 1)[1].split(
-            "pub fn perform_runtime_recovery", 1
+        rec = boot.split("fn attempt_recovery_once_locked", 1)[1].split(
+            "fn attempt_recovery_once(", 1
         )[0]
         self.assertIn("Self::set_diagnostics_active(true);", rec)
         self.assertIn("Self::start_recovery_if_admitted(boot)", rec)
-        self.assertIn("Self::restart_diagnostics_dropbear()", rec)
+        self.assertIn("Self::restart_diagnostics_dropbear_locked()", rec)
+        self.assertIn("Self::teardown_failed_recovery()", rec)
+        teardown = boot.split("fn teardown_failed_recovery()", 1)[1].split(
+            "fn attempt_recovery_once_locked", 1
+        )[0]
+        self.assertIn("Self::stop_dropbear_locked()", teardown)
+        self.assertIn("RecoveryGadget::teardown_recovery_best_effort()", teardown)
+        self.assertIn("Self::set_diagnostics_active(false)", teardown)
+        lock_wrapped = boot.split("fn attempt_recovery_once(", 1)[1].split(
+            "pub fn perform_runtime_recovery", 1
+        )[0]
+        self.assertIn("Self::acquire_transition_lock()", lock_wrapped)
+        self.assertIn("Self::attempt_recovery_once_locked(boot)", lock_wrapped)
         self.assertNotIn("monitor_carplay_health", boot)
         self.assertNotIn("spawn_recovery_retry_worker", boot)
         self.assertNotIn("request_guarded_reboot", boot)
@@ -165,21 +177,43 @@ class UsbAdmissionFeedbackContracts(unittest.TestCase):
         for token in (
             "Self::diagnostics_active()",
             "Self::recovery_gadget_ready()",
-            "Self::dropbear_listening()",
+            "Self::dropbear_ready_for_iface(iface.as_str())",
             "Self::catplay_process_alive() && Self::hostapd_process_alive()",
         ):
             self.assertIn(token, health)
-        self.assertIn("fn port_22_listening() -> bool", boot)
+        self.assertIn("fn port_22_listening_by_pid(pid: libc::pid_t) -> bool", boot)
+        self.assertIn("fn dropbear_ready_for_iface(iface: &str) -> bool", boot)
         self.assertIn("/proc/net/tcp6", boot)
+        self.assertIn("SystemUtil::proc_net_listen_inodes", boot)
+        self.assertIn("SystemUtil::proc_dir_has_socket_inode", boot)
+        self.assertIn("SystemUtil::proc_pids_for_comm(\"/proc\", \"dropbear\", &mut pids)", boot)
+        self.assertIn("SystemUtil::proc_cmdline_is_dropbear", boot)
+        self.assertIn("SystemUtil::proc_cmdline_is_catplay", boot)
+        self.assertIn("SystemUtil::proc_cmdline_is_hostapd", boot)
+        self.assertNotIn("ps | grep hostapd", boot)
+        self.assertNotIn("kill(pid, 0)", boot)
+        self.assertIn("RecoveryGadget::teardown_recovery_best_effort()", boot)
+        self.assertIn("Self::set_diagnostics_active(false)", boot)
+        # Watchdog O_CLOEXEC + fail-closed monotonic clock.
+        self.assertIn("WATCHDOG_OPEN_FLAGS: libc::c_int = libc::O_WRONLY | libc::O_CLOEXEC", watchdog)
+        self.assertIn("pub(crate) fn monotonic_ms() -> Option<u64>", watchdog)
+        self.assertIn("let Some(start) = monotonic_ms() else", boot)
+        self.assertIn("let Some(now) = monotonic_ms() else", boot)
+        self.assertIn("Self::stop_feeding_forever(recovery_child.take())", boot)
+        # Dropbear retry worst-case stays under the 120s supervision bound.
+        self.assertIn("const DROPBEAR_START_ATTEMPTS: usize = 3;", boot)
+        self.assertIn("const DROPBEAR_START_TIMEOUT: Duration = Duration::from_secs(20);", boot)
+        self.assertIn("dropbear_recovery_retry_worst_case_fits_supervision_grace", boot)
         # Dropbear start retries bounded and requires listening, not just PID.
-        start = boot.split("fn start_dropbear_mode", 1)[1].split(
-            "pub fn start_dropbear_wifi", 1
+        start = boot.split("fn start_dropbear_mode_locked", 1)[1].split(
+            "fn start_dropbear_wifi_locked", 1
         )[0]
-        self.assertIn("for _ in 0..10 {", start)
-        self.assertIn("Self::wait_dropbear_listening()", start)
-        self.assertIn("Self::stop_dropbear();", start)
-        self.assertNotIn("return Err(\"Dropbear exited after start", start)
-        self.assertIn("fn wait_dropbear_listening", boot)
+        self.assertIn("for _ in 0..DROPBEAR_START_ATTEMPTS {", start)
+        self.assertIn("Self::wait_dropbear_ready(iface)", start)
+        self.assertIn("Self::stop_dropbear_locked()?;", start)
+        self.assertIn("run_shell_with_env_timeout", start)
+        self.assertIn("DROPBEAR_START_TIMEOUT", start)
+        self.assertIn("fn wait_dropbear_ready", boot)
         # Deleted supervision machinery: no ready marker/guard/retry worker/restore.
         for forbidden in (
             "BOOT_READY_PATH",
@@ -197,6 +231,44 @@ class UsbAdmissionFeedbackContracts(unittest.TestCase):
         patch = (DROPBEAR_DIR / "0001-dropbear-fail-closed-interface-bind.patch").read_text()
         self.assertIn("Upstream-Status: Inappropriate", patch)
         self.assertIn('-P "$PIDFILE"', (DROPBEAR_DIR / "v851se-init").read_text())
+
+    def test_single_transition_lock_and_atomic_key_policy(self):
+        boot = (BOOT / "boot_ultra.rs").read_text()
+        dropbear = (DROPBEAR_DIR / "v851se-init").read_text()
+        catplay = (ROOT / "meta-catplay/recipes-apps/files/catplay.sh").read_text()
+        self.assertIn('const TRANSITION_LOCK_PATH: &str = "/tmp/carlinkit_ssh_recovery.lock";', boot)
+        lock = boot.split("fn acquire_transition_lock", 1)[1].split("fn spawn_recovery_attempt_child", 1)[0]
+        self.assertIn("libc::flock(fd.raw_fd(), libc::LOCK_EX)", lock)
+        self.assertIn("libc::O_CLOEXEC", lock)
+        # Public transitions take the same lock; Wi-Fi rechecks diagnostics inside.
+        for fn in ("start_dropbear_wifi", "restart_diagnostics_dropbear"):
+            body = boot.split(f"pub fn {fn}()", 1)[1].split("\n    }", 1)[0]
+            self.assertIn("Self::acquire_transition_lock()", body)
+        apply = boot.split("pub fn apply_ssh_setting", 1)[1].split("pub(crate) fn recovery_blocks_ssh_config_write", 1)[0]
+        self.assertIn("Self::acquire_transition_lock()", apply)
+        wifi = boot.split("fn start_dropbear_wifi_locked", 1)[1].split("pub fn start_dropbear_wifi", 1)[0]
+        self.assertGreaterEqual(wifi.count("Self::diagnostics_active()"), 2)
+        self.assertIn("Self::stop_dropbear_locked()?", wifi)
+        start_mode = boot.split("fn start_dropbear_mode_locked", 1)[1].split(
+            "fn start_dropbear_wifi_locked", 1
+        )[0]
+        self.assertGreaterEqual(start_mode.count("Self::diagnostics_active()"), 2)
+        # Atomic diagnostic host key: temp + verify + rename, no truncate-in-place.
+        self.assertIn('tmp="${key}.tmp.$$"', dropbear)
+        self.assertIn('dropbearkey -y -f "$tmp"', dropbear)
+        self.assertIn('mv -f "$tmp" "$key"', dropbear)
+        self.assertIn('rm -f "$tmp"', dropbear)
+        # Catplay pidfile belongs to the actual binary, not /bin/sh -c.
+        self.assertIn('exec $catplay_bin', catplay)
+        # Recovery boot writes are not falsely acknowledged as persisted.
+        web = (WEB / "mod.rs").read_text()
+        self.assertIn("BootUltra::ssh_config_write_rejected(req.method, req.path)", web)
+        self.assertIn("not_persisted_in_recovery", web)
+        self.assertIn('"409 Conflict"', web)
+        self.assertIn("fn recovery_blocks_ssh_config_write", boot)
+        self.assertIn("fn start_recovery_serialized", boot)
+        self.assertIn("BootUltra::start_recovery_serialized(self.boot)", boot)
+        self.assertNotIn("BootUltra::start_recovery_if_admitted(self.boot)", boot)
 
     def test_bounded_waits_and_panic_or_fork_failure_cannot_skip_recovery(self):
         system = (OTALIB / "src/system_util.rs").read_text()

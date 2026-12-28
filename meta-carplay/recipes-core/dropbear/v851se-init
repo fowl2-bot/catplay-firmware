@@ -69,14 +69,40 @@ check_key() {
     /usr/sbin/c2a-device-identity check-ssh
 }
 
+ensure_host_key() {
+    key="$DROPBEAR_RSAKEY"
+    if [ -s "$key" ] && dropbearkey -y -f "$key" >/dev/null 2>&1; then
+        return 0
+    fi
+    tmp="${key}.tmp.$$"
+    rm -f "$tmp"
+    if ! dropbearkey -t rsa -f "$tmp" >/dev/null 2>&1; then
+        rm -f "$tmp"
+        return 1
+    fi
+    if ! chmod 600 "$tmp"; then
+        rm -f "$tmp"
+        return 1
+    fi
+    if ! dropbearkey -y -f "$tmp" >/dev/null 2>&1; then
+        rm -f "$tmp"
+        return 1
+    fi
+    if ! mv -f "$tmp" "$key"; then
+        rm -f "$tmp"
+        return 1
+    fi
+    chmod 600 "$key" || return 1
+    return 0
+}
+
 if [ -n "$SSH_IFACE" ] && ! check_key; then
     # No factory key is baked in. Without explicit enrollment use a per-boot
-    # tmpfs host key; never write /persist from ordinary boot.
+    # tmpfs host key; never write /persist from ordinary boot. Generate and
+    # verify a temp file before atomic rename so a killed keygen cannot leave
+    # a partial key that later starts reuse.
     DROPBEAR_RSAKEY=/tmp/dropbear_diag_host_key
-    if [ ! -s "$DROPBEAR_RSAKEY" ]; then
-        dropbearkey -t rsa -f "$DROPBEAR_RSAKEY" >/dev/null 2>&1 || exit 1
-        chmod 600 "$DROPBEAR_RSAKEY" || exit 1
-    fi
+    ensure_host_key || exit 1
 fi
 
 start_dropbear() {

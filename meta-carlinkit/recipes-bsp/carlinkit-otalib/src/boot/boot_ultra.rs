@@ -26,6 +26,7 @@ use crate::{
     },
     dmesg,
     imx::boot::ImxBootUtil,
+    nostd::SmallFd,
     telnet::TelnetServer,
     watchdog::{
         SupervisorAction, SupervisorState, SUPERVISOR_TICK, Watchdog, monotonic_ms,
@@ -41,6 +42,17 @@ static DIAGNOSTICS_ACTIVE: AtomicBool = AtomicBool::new(false);
 pub const DIAGNOSTICS_MARKER_PATH: &str = "/tmp/carlinkit_diagnostics_active";
 pub const WEB_PORT: u16 = 8080;
 pub const WIFI_SSH_IFACE: &str = "wlan0";
+const TRANSITION_LOCK_PATH: &str = "/tmp/carlinkit_ssh_recovery.lock";
+const DROPBEAR_PIDFILE_PATH: &str = "/var/run/dropbear.pid";
+const CATPLAY_PIDFILE_PATH: &str = "/var/run/catplay.pid";
+const DROPBEAR_START_ATTEMPTS: usize = 3;
+const DROPBEAR_START_TIMEOUT: Duration = Duration::from_secs(20);
+const DROPBEAR_STOP_WAIT_STEPS: usize = 20;
+const DROPBEAR_STOP_WAIT_MS: u64 = 25;
+const DROPBEAR_LISTEN_POLLS: usize = 10;
+const DROPBEAR_LISTEN_POLL_MS: u64 = 50;
+const DROPBEAR_IFACE_POLLS: usize = 20;
+const DROPBEAR_IFACE_POLL_MS: u64 = 100;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SshMode {
@@ -175,14 +187,40 @@ impl BootUltra {
         Self::start_recovery_with_actions(boot, &SystemRecoveryUsbActions)
     }
 
+    fn start_recovery_serialized(boot: &Boot<'_>) -> RecoveryStartOutcome {
+        match Self::acquire_transition_lock() {
+            Ok(_lock) => Self::start_recovery_if_admitted(boot),
+            Err(err) => {
+                dmesg!("[boot] ERROR: cannot acquire recovery transition lock: {err}");
+                RecoveryStartOutcome::Failed("transition lock failed")
+            }
+        }
+    }
+
+    fn pidfile_pid(path: &str) -> Option<libc::pid_t> {
+        let mut buf = [0u8; 32];
+        let n = SystemUtil::read_file_bytes(path, &mut buf).ok()?;
+        let text = core::str::from_utf8(&buf[..n]).ok()?;
+        text.trim().parse::<i32>().ok().filter(|pid| *pid > 1)
+    }
+
+    fn pidfile_process_matches(
+        path: &str,
+        pred: impl Fn(&[u8]) -> bool,
+    ) -> Option<libc::pid_t> {
+        let pid = Self::pidfile_pid(path)?;
+        if SystemUtil::proc_pid_is_live("/proc", pid) != Some(true) {
+            return None;
+        }
+        if !SystemUtil::proc_pid_cmdline_matches("/proc", pid, pred) {
+            return None;
+        }
+        Some(pid)
+    }
+
     fn catplay_process_alive() -> bool {
-        let Ok(text) = SystemUtil::read_file::<32>("/var/run/catplay.pid") else {
-            return false;
-        };
-        let Ok(pid) = text.trim().parse::<i32>() else {
-            return false;
-        };
-        pid > 0 && unsafe { libc::kill(pid, 0) } == 0
+        Self::pidfile_process_matches(CATPLAY_PIDFILE_PATH, SystemUtil::proc_cmdline_is_catplay)
+            .is_some()
     }
 
     fn run_yunlian_boot_flow(
@@ -510,7 +548,7 @@ impl BootUltra {
                 Self::set_diagnostics_active(true);
             }
             dmesg!("[boot] Starting USB recovery gadget");
-            let _ = Self::start_recovery_if_admitted(&boot);
+            let _ = Self::start_recovery_serialized(&boot);
             recovery_attempted = true;
         }
 
@@ -676,8 +714,7 @@ impl BootUltra {
             false => {
                 dmesg!("[boot] Failed radio start; starting USB recovery gadget");
                 if !recovery_attempted {
-                    let _ =
-                        Self::start_recovery_if_admitted(&boot);
+                    let _ = Self::start_recovery_serialized(&boot);
                     recovery_attempted = true;
                 }
             }
@@ -688,14 +725,16 @@ impl BootUltra {
             && let Some(_fork_guard) = SystemUtil::fork_guard()
         {
             SystemUtil::sleep(Duration::from_millis(10000));
-            let test = SystemUtil::run_shell(if p2p_started {
-                "ps | grep wpa_supplicant | grep -v grep"
+            let test = if p2p_started {
+                SystemUtil::run_shell("ps | grep wpa_supplicant | grep -v grep")
+            } else if Self::hostapd_process_alive() {
+                Ok(())
             } else {
-                "ps | grep hostapd | grep -v grep"
-            });
+                Err("hostapd not alive")
+            };
             if test.is_err() {
                 dmesg!("[boot] Hostapd has crashed post-start! Starting recovery...");
-                let _ = Self::start_recovery_if_admitted(&boot);
+                let _ = Self::start_recovery_serialized(&boot);
                 recovery_attempted = true;
             } else {
                 dmesg!("[boot] Hostapd seems stable, no need to start recovery")
@@ -721,29 +760,77 @@ impl BootUltra {
     }
 
     fn hostapd_process_alive() -> bool {
-        SystemUtil::run_shell("ps | grep hostapd | grep -v grep").is_ok()
+        let mut pids = [0i32; 8];
+        let Ok(count) = SystemUtil::proc_pids_for_comm("/proc", "hostapd", &mut pids) else {
+            return false;
+        };
+        for &pid in &pids[..count] {
+            if SystemUtil::proc_pid_cmdline_matches("/proc", pid, SystemUtil::proc_cmdline_is_hostapd)
+            {
+                return true;
+            }
+        }
+        false
     }
 
-    fn port_22_listening() -> bool {
-        SystemUtil::run_shell(
-            "for f in /proc/net/tcp /proc/net/tcp6; do [ -r \"$f\" ] && \
-             awk 'FNR>1 && $2 ~ /:0016$/ && $4 == \"0A\" { found=1 } \
-                  END { exit(found?0:1) }' \"$f\" && exit 0; \
-             done; exit 1",
-        )
-        .is_ok()
+    fn port_22_listening_by_pid(pid: libc::pid_t) -> bool {
+        let mut inodes = [0u64; 16];
+        let mut count = 0usize;
+        let mut buf = [0u8; 2048];
+        for path in ["/proc/net/tcp", "/proc/net/tcp6"] {
+            let Ok(n) = SystemUtil::read_file_bytes(path, &mut buf) else {
+                continue;
+            };
+            let Ok(text) = core::str::from_utf8(&buf[..n]) else {
+                return false;
+            };
+            match SystemUtil::proc_net_listen_inodes(text, "0016", &mut inodes[count..]) {
+                Ok(found) => count += found,
+                Err(_) => return false,
+            }
+        }
+        if count == 0 {
+            return false;
+        }
+        let Ok(fd_path) = format!(64; "/proc/{pid}/fd") else {
+            return false;
+        };
+        SystemUtil::proc_dir_has_socket_inode(fd_path.as_str(), &inodes[..count]).unwrap_or(false)
     }
 
-    fn dropbear_listening() -> bool {
-        Self::dropbear_process_alive() && Self::port_22_listening()
+    fn dropbear_pid_bound_to(iface: &str) -> Option<libc::pid_t> {
+        Self::pidfile_process_matches(DROPBEAR_PIDFILE_PATH, |cmdline| {
+            SystemUtil::proc_cmdline_is_dropbear(cmdline, iface)
+        })
     }
 
-    /// Recovery counts as verified only when its gadget is bound and the
-    /// diagnostics SSH listener is actually alive on port 22.
+    /// One live Dropbear only, bound to `iface` via cmdline, owning the
+    /// :0016 LISTEN socket inode. Rejects wlan0/stale/zombie/reused PIDs.
+    fn dropbear_ready_for_iface(iface: &str) -> bool {
+        let Some(pid) = Self::dropbear_pid_bound_to(iface) else {
+            return false;
+        };
+        let mut pids = [0i32; 8];
+        let Ok(count) = SystemUtil::proc_pids_for_comm("/proc", "dropbear", &mut pids) else {
+            return false;
+        };
+        if count != 1 || pids[0] != pid {
+            return false;
+        }
+        Self::port_22_listening_by_pid(pid)
+    }
+
+    /// Recovery counts as verified only when diagnostics mode owns a bound
+    /// NCM gadget and the one live Dropbear is bound to that exact iface and
+    /// owns a real :0016 LISTEN socket.
     fn recovery_verified() -> bool {
-        Self::diagnostics_active()
-            && Self::recovery_gadget_ready()
-            && Self::dropbear_listening()
+        if !Self::diagnostics_active() || !Self::recovery_gadget_ready() {
+            return false;
+        }
+        let Some(iface) = Self::diagnostic_gadget_iface() else {
+            return false;
+        };
+        Self::dropbear_ready_for_iface(iface.as_str())
     }
 
     /// Single health definition for the watchdog supervisor.
@@ -770,6 +857,23 @@ impl BootUltra {
         }
     }
 
+    fn acquire_transition_lock() -> Result<SmallFd, &'static str> {
+        let fd = SmallFd::open_with_flags(
+            TRANSITION_LOCK_PATH,
+            libc::O_RDWR | libc::O_CREAT | libc::O_CLOEXEC | libc::O_NOFOLLOW,
+        )?;
+        loop {
+            let rc = unsafe { libc::flock(fd.raw_fd(), libc::LOCK_EX) };
+            if rc == 0 {
+                return Ok(fd);
+            }
+            if unsafe { *libc::__errno_location() } == libc::EINTR {
+                continue;
+            }
+            return Err("transition lock failed");
+        }
+    }
+
     fn spawn_recovery_attempt_child(boot: &Boot<'_>) -> Result<libc::pid_t, &'static str> {
         let pid = unsafe { libc::fork() };
         if pid < 0 {
@@ -783,37 +887,85 @@ impl BootUltra {
         Ok(pid)
     }
 
-    /// Attempt recovery USB once (bounded): start the gadget if not already
-    /// bound, then start/retry diagnostics SSH until it is actually listening.
-    fn attempt_recovery_once(boot: &Boot<'_>) -> bool {
+    fn teardown_failed_recovery() {
+        let _ = Self::stop_dropbear_locked();
+        RecoveryGadget::teardown_recovery_best_effort();
+        Self::set_diagnostics_active(false);
+    }
+
+    fn attempt_recovery_once_locked(boot: &Boot<'_>) -> bool {
+        if Self::recovery_verified() {
+            return true;
+        }
         Self::set_diagnostics_active(true);
         if !Self::recovery_gadget_ready() {
             let outcome = Self::start_recovery_if_admitted(boot);
             if !outcome.is_verified() {
+                RecoveryGadget::teardown_recovery_best_effort();
                 Self::set_diagnostics_active(false);
                 return false;
             }
         }
-        match Self::restart_diagnostics_dropbear() {
-            Ok(()) => true,
+        match Self::restart_diagnostics_dropbear_locked() {
+            Ok(()) if Self::recovery_verified() => true,
+            Ok(()) => {
+                dmesg!("[boot] ERROR: recovery gadget up but diagnostics SSH not verified");
+                Self::teardown_failed_recovery();
+                false
+            }
             Err(err) => {
-                dmesg!("[boot] ERROR: recovery USB up but diagnostics SSH not listening: {err}");
+                dmesg!("[boot] ERROR: recovery USB up but diagnostics SSH failed: {err}");
+                Self::teardown_failed_recovery();
                 false
             }
         }
     }
 
-    /// Runtime 0x99 entrypoint: one bounded recovery attempt, no restore path,
-    /// no persistent guard and no watchdog ready marker.
+    /// One bounded recovery transition; serialized with all Dropbear/gadget changes.
+    fn attempt_recovery_once(boot: &Boot<'_>) -> bool {
+        match Self::acquire_transition_lock() {
+            Ok(_lock) => Self::attempt_recovery_once_locked(boot),
+            Err(err) => {
+                dmesg!("[boot] ERROR: cannot acquire recovery transition lock: {err}");
+                false
+            }
+        }
+    }
+
+    /// Runtime 0x99 entrypoint: one bounded recovery attempt under the single lock.
     pub fn perform_runtime_recovery(boot: &Boot<'_>) -> bool {
         Self::attempt_recovery_once(boot)
     }
 
+    fn stop_feeding_forever(recovery_child: Option<libc::pid_t>) -> ! {
+        if let Some(pid) = recovery_child {
+            unsafe {
+                libc::kill(pid, libc::SIGKILL);
+                libc::waitpid(pid, core::ptr::null_mut(), 0);
+            }
+        }
+        dmesg!(
+            "[supervisor] ERROR: unhealthy and recovery not verified; stopping watchdog feeds (fd kept open, no magic close)"
+        );
+        // Never write the magic close byte; CONFIG_WATCHDOG_NOWAYOUT=y leaves
+        // the hardware watchdog armed to reset the SoC.
+        loop {
+            SystemUtil::sleep(Duration::from_secs(3600));
+        }
+    }
+
     fn run_supervisor(watchdog: &Watchdog, boot: &Boot<'_>) -> ! {
-        let mut state = SupervisorState::new(monotonic_ms());
+        let Some(start) = monotonic_ms() else {
+            dmesg!("[supervisor] ERROR: monotonic clock unavailable at start; stopping feeds");
+            Self::stop_feeding_forever(None);
+        };
+        let mut state = SupervisorState::new(start);
         let mut recovery_child: Option<libc::pid_t> = None;
         loop {
-            let now = monotonic_ms();
+            let Some(now) = monotonic_ms() else {
+                dmesg!("[supervisor] ERROR: monotonic clock unavailable; stopping feeds");
+                Self::stop_feeding_forever(recovery_child.take());
+            };
             let healthy = Self::supervisor_healthy();
             match state.step(now, healthy) {
                 SupervisorAction::Feed => {
@@ -837,26 +989,15 @@ impl BootUltra {
                     }
                 }
                 SupervisorAction::StopFeeding => {
-                    if let Some(pid) = recovery_child.take() {
-                        unsafe {
-                            libc::kill(pid, libc::SIGKILL);
-                            libc::waitpid(pid, core::ptr::null_mut(), 0);
-                        }
-                    }
-                    dmesg!(
-                        "[supervisor] ERROR: unhealthy and recovery not verified; stopping watchdog feeds (fd kept open, no magic close)"
-                    );
-                    // Never write the magic close byte; CONFIG_WATCHDOG_NOWAYOUT=y
-                    // leaves the hardware watchdog armed to reset the SoC.
-                    loop {
-                        SystemUtil::sleep(Duration::from_secs(3600));
-                    }
+                    Self::stop_feeding_forever(recovery_child.take());
                 }
             }
             if let Some(pid) = recovery_child {
                 let mut status: libc::c_int = 0;
                 let ret = unsafe { libc::waitpid(pid, &mut status, libc::WNOHANG) };
-                if ret == pid || ret < 0 {
+                let exited = ret == pid
+                    || (ret < 0 && unsafe { *libc::__errno_location() } != libc::EINTR);
+                if exited {
                     recovery_child = None;
                     if !Self::supervisor_healthy() {
                         dmesg!(
@@ -892,125 +1033,168 @@ impl BootUltra {
             .unwrap_or(false)
     }
 
-    fn dropbear_process_alive() -> bool {
-        let Ok(text) = SystemUtil::read_file::<32>("/var/run/dropbear.pid") else {
-            return false;
-        };
-        let Ok(pid) = text.trim().parse::<i32>() else {
-            return false;
-        };
-        pid > 0 && unsafe { libc::kill(pid, 0) } == 0
+    fn stop_dropbear_locked() -> Result<(), &'static str> {
+        let mut pids = [0i32; 8];
+        let first = SystemUtil::proc_pids_for_comm("/proc", "dropbear", &mut pids)?;
+        if first == 0 {
+            let _ = SystemUtil::unlink_if_exists(DROPBEAR_PIDFILE_PATH);
+            return Ok(());
+        }
+        for &pid in &pids[..first] {
+            unsafe {
+                libc::kill(pid, libc::SIGTERM);
+            }
+        }
+        for _ in 0..DROPBEAR_STOP_WAIT_STEPS {
+            let count = SystemUtil::proc_pids_for_comm("/proc", "dropbear", &mut pids)?;
+            if count == 0 {
+                let _ = SystemUtil::unlink_if_exists(DROPBEAR_PIDFILE_PATH);
+                return Ok(());
+            }
+            SystemUtil::sleep(Duration::from_millis(DROPBEAR_STOP_WAIT_MS));
+        }
+        let count = SystemUtil::proc_pids_for_comm("/proc", "dropbear", &mut pids)?;
+        for &pid in &pids[..count] {
+            unsafe {
+                libc::kill(pid, libc::SIGKILL);
+            }
+        }
+        for _ in 0..DROPBEAR_STOP_WAIT_STEPS {
+            let count = SystemUtil::proc_pids_for_comm("/proc", "dropbear", &mut pids)?;
+            if count == 0 {
+                let _ = SystemUtil::unlink_if_exists(DROPBEAR_PIDFILE_PATH);
+                return Ok(());
+            }
+            SystemUtil::sleep(Duration::from_millis(DROPBEAR_STOP_WAIT_MS));
+        }
+        Err("cannot confirm all dropbear processes stopped")
     }
 
-    fn stop_dropbear() {
-        let _ = SystemUtil::run_shell("/etc/init.d/dropbear stop");
-        for _ in 0..20 {
-            if !Self::dropbear_process_alive() && !Self::port_22_listening() {
-                return;
-            }
-            SystemUtil::sleep(Duration::from_millis(50));
-        }
-        let _ = SystemUtil::run_shell("killall dropbear");
-        for _ in 0..20 {
-            if !Self::dropbear_process_alive() && !Self::port_22_listening() {
-                return;
-            }
-            SystemUtil::sleep(Duration::from_millis(50));
-        }
-    }
-
-    fn wait_dropbear_listening() -> bool {
-        for _ in 0..10 {
-            if Self::dropbear_listening() {
+    fn wait_dropbear_ready(iface: &str) -> bool {
+        for _ in 0..DROPBEAR_LISTEN_POLLS {
+            if Self::dropbear_ready_for_iface(iface) {
                 return true;
             }
-            SystemUtil::sleep(Duration::from_millis(50));
+            SystemUtil::sleep(Duration::from_millis(DROPBEAR_LISTEN_POLL_MS));
         }
-        Self::dropbear_listening()
+        Self::dropbear_ready_for_iface(iface)
     }
 
-    fn start_dropbear_mode(mode: SshMode, iface: &str) -> Result<(), &'static str> {
+    fn start_dropbear_mode_locked(mode: SshMode, iface: &str) -> Result<(), &'static str> {
         if mode == SshMode::Off {
             return Ok(());
         }
-        for _ in 0..10 {
+        for _ in 0..DROPBEAR_START_ATTEMPTS {
+            if mode == SshMode::Wifi && Self::diagnostics_active() {
+                return Ok(());
+            }
             if !Self::interface_exists(iface) {
                 SystemUtil::sleep(Duration::from_millis(100));
                 continue;
             }
             let result = match mode {
-                SshMode::Diagnostics => SystemUtil::run_shell_with_env(
+                SshMode::Diagnostics => SystemUtil::run_shell_with_env_timeout(
                     "/etc/init.d/dropbear start",
                     &[
                         ("C2A_SSH_OWNER", "carlinkit_otalib"),
                         ("C2A_SSH_MODE", "diagnostics"),
                         ("C2A_DIAGNOSTICS_IFACE", iface),
                     ],
+                    DROPBEAR_START_TIMEOUT,
                 ),
-                SshMode::Wifi => SystemUtil::run_shell_with_env(
+                SshMode::Wifi => SystemUtil::run_shell_with_env_timeout(
                     "/etc/init.d/dropbear start",
                     &[
                         ("C2A_SSH_OWNER", "carlinkit_otalib"),
                         ("C2A_SSH_MODE", "wifi"),
                     ],
+                    DROPBEAR_START_TIMEOUT,
                 ),
                 SshMode::Off => return Ok(()),
             };
-            if result.is_ok() && Self::wait_dropbear_listening() {
+            if result.is_ok() && Self::wait_dropbear_ready(iface) {
+                if mode == SshMode::Wifi && Self::diagnostics_active() {
+                    let _ = Self::stop_dropbear_locked();
+                    return Ok(());
+                }
                 return Ok(());
             }
-            // Start may report success while Dropbear exits (e.g. interface
-            // not ready/bind failure); stop leftovers and retry bounded.
-            if result.is_ok() {
-                Self::stop_dropbear();
+            Self::stop_dropbear_locked()?;
+            if mode == SshMode::Wifi && Self::diagnostics_active() {
+                return Ok(());
             }
             SystemUtil::sleep(Duration::from_millis(100));
         }
-        Err("Dropbear failed to become listening after bounded retries")
+        Err("Dropbear failed to become ready after bounded retries")
+    }
+
+    fn start_dropbear_wifi_locked() -> Result<(), &'static str> {
+        if Self::diagnostics_active() {
+            return Ok(());
+        }
+        Self::stop_dropbear_locked()?;
+        if Self::diagnostics_active() {
+            return Ok(());
+        }
+        Self::start_dropbear_mode_locked(SshMode::Wifi, WIFI_SSH_IFACE)
     }
 
     pub fn start_dropbear_wifi() -> Result<(), &'static str> {
-        if Self::diagnostics_active() {
-            return Ok(());
-        }
-        Self::stop_dropbear();
-        if Self::diagnostics_active() {
-            return Ok(());
-        }
-        Self::start_dropbear_mode(SshMode::Wifi, WIFI_SSH_IFACE)
+        let _lock = Self::acquire_transition_lock()?;
+        Self::start_dropbear_wifi_locked()
     }
 
-    pub fn restart_diagnostics_dropbear() -> Result<(), &'static str> {
+    fn restart_diagnostics_dropbear_locked() -> Result<(), &'static str> {
         let mut iface = None;
-        for _ in 0..20 {
+        for _ in 0..DROPBEAR_IFACE_POLLS {
             if let Some(found) = Self::diagnostic_gadget_iface() {
                 iface = Some(found);
                 break;
             }
-            SystemUtil::sleep(Duration::from_millis(100));
+            SystemUtil::sleep(Duration::from_millis(DROPBEAR_IFACE_POLL_MS));
         }
         let Some(iface) = iface else {
             dmesg!("[boot] ERROR: diagnostics gadget interface unavailable; refusing unbound Dropbear");
             return Err("diagnostics gadget interface unavailable");
         };
-        Self::stop_dropbear();
-        Self::start_dropbear_mode(SshMode::Diagnostics, iface.as_str())
+        Self::stop_dropbear_locked()?;
+        Self::start_dropbear_mode_locked(SshMode::Diagnostics, iface.as_str())
+    }
+
+    pub fn restart_diagnostics_dropbear() -> Result<(), &'static str> {
+        let _lock = Self::acquire_transition_lock()?;
+        Self::restart_diagnostics_dropbear_locked()
     }
 
     /// Persisted WebUI SSH toggle runtime hook. Normal CarPlay honors the
     /// setting on wlan0 only; an active recovery USB session keeps its root
     /// login on the gadget interface and never opens Wi-Fi.
     pub fn apply_ssh_setting(enabled: bool) -> Result<(), &'static str> {
+        let _lock = Self::acquire_transition_lock()?;
         if Self::diagnostics_active() {
             dmesg!("[web] SSH setting persisted; recovery USB Dropbear remains bound to gadget interface");
             return Ok(());
         }
         if enabled {
-            Self::start_dropbear_wifi()
+            Self::start_dropbear_wifi_locked()
         } else {
-            Self::stop_dropbear();
-            Ok(())
+            Self::stop_dropbear_locked()
         }
+    }
+
+    pub(crate) fn recovery_blocks_ssh_config_write(
+        recovery_boot: bool,
+        method: &str,
+        path: &str,
+    ) -> bool {
+        recovery_boot && method == "PUT" && path == "/prop/ssh_enabled"
+    }
+
+    /// In c2a_boot=recovery /persist is not mounted, so reject a config write
+    /// that would only land in tmpfs and pretend to persist.
+    pub fn ssh_config_write_rejected(method: &str, path: &str) -> bool {
+        let target = BootPlatform::detect().params().target;
+        Self::recovery_blocks_ssh_config_write(target == BootTarget::Recovery, method, path)
     }
 
     /// Missing/unreadable/malformed persisted config follows the compiled
@@ -1081,7 +1265,7 @@ struct SystemBootFlowActions<'a> {
 
 impl<'a> BootFlowActions for SystemBootFlowActions<'a> {
     fn start_recovery(&self) -> RecoveryStartOutcome {
-        BootUltra::start_recovery_if_admitted(self.boot)
+        BootUltra::start_recovery_serialized(self.boot)
     }
 
     fn wait(&self, duration: Duration) {
@@ -1302,6 +1486,62 @@ mod tests {
         set_marker_at(&path, false);
         assert!(!marker_exists_at(&path));
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn transition_lock_serializes_concurrent_owners() {
+        let lock = BootUltra::acquire_transition_lock().expect("first lock");
+        let (tx, rx) = std::sync::mpsc::channel();
+        let handle = std::thread::spawn(move || {
+            let _second = BootUltra::acquire_transition_lock().expect("second lock");
+            tx.send(()).unwrap();
+        });
+        assert!(
+            rx.recv_timeout(std::time::Duration::from_millis(120)).is_err(),
+            "second transition owner must block while first holds the lock"
+        );
+        drop(lock);
+        rx.recv_timeout(std::time::Duration::from_secs(2))
+            .expect("second lock acquired after release");
+        handle.join().unwrap();
+    }
+
+    #[test]
+    fn recovery_boot_rejects_tmpfs_ssh_setting_write() {
+        assert!(BootUltra::recovery_blocks_ssh_config_write(
+            true,
+            "PUT",
+            "/prop/ssh_enabled"
+        ));
+        assert!(!BootUltra::recovery_blocks_ssh_config_write(
+            false,
+            "PUT",
+            "/prop/ssh_enabled"
+        ));
+        assert!(!BootUltra::recovery_blocks_ssh_config_write(
+            true,
+            "GET",
+            "/prop/ssh_enabled"
+        ));
+        assert!(!BootUltra::recovery_blocks_ssh_config_write(
+            true,
+            "PUT",
+            "/prop/volume"
+        ));
+    }
+
+    #[test]
+    fn dropbear_recovery_retry_worst_case_fits_supervision_grace() {
+        let iface = Duration::from_millis(DROPBEAR_IFACE_POLL_MS as u64) * DROPBEAR_IFACE_POLLS as u32;
+        let stop = Duration::from_millis(DROPBEAR_STOP_WAIT_MS) * DROPBEAR_STOP_WAIT_STEPS as u32 * 2;
+        let listen = Duration::from_millis(DROPBEAR_LISTEN_POLL_MS) * DROPBEAR_LISTEN_POLLS as u32;
+        let attempt = DROPBEAR_START_TIMEOUT + listen + stop + Duration::from_millis(100);
+        let worst = iface + stop + attempt * DROPBEAR_START_ATTEMPTS as u32;
+        assert!(
+            worst < crate::watchdog::SUPERVISION_GRACE,
+            "worst={worst:?} grace={:?}",
+            crate::watchdog::SUPERVISION_GRACE
+        );
     }
 
     #[test]

@@ -64,7 +64,7 @@ index ed6ef09d..4a5b6c7d 100644
  #include <dm.h>
  #include <env.h>
  #include <hang.h>
-@@ -895,6 +898,130 @@ void board_boot_failure(void)
+@@ -895,6 +898,188 @@ void board_boot_failure(void)
  }
  #endif
  
@@ -76,12 +76,20 @@ index ed6ef09d..4a5b6c7d 100644
 + * common/cli_hush.c does not update next_if_code after RES_THEN, causing a
 + * failed bootm on fit_a to skip fit_b. Both read failures and bootm failures
 + * advance cleanly to the next slot, then call recover() (GP2 FEL reset).
++ *
++ * Reads the first NAND page (FIT header) first and then only
++ * ALIGN(fdt_totalsize, writesize), bounded by max_size, so a bad block in
++ * the unused tail of a 16 MiB slot does not abort boot.
 + */
++#define SUNXI_AB_FDT_MAGIC	0xd00dfeedU
++#define SUNXI_AB_FDT_HDR_SIZE	40UL
++
 +struct sunxi_ab_boot_ops {
 +	int (*stop_wdt)(void);
 +	int (*rearm_wdt)(void);
 +	int (*set_env)(const char *name, const char *value);
 +	int (*read_slot)(const char *part, ulong addr, ulong size);
++	u32 (*read_be32)(ulong addr);
 +	int (*boot_fit)(ulong addr);
 +	void (*print)(const char *msg);
 +	void (*recover)(void);
@@ -89,11 +97,13 @@ index ed6ef09d..4a5b6c7d 100644
 +
 +static int sunxi_ab_boot_run(const struct sunxi_ab_boot_ops *ops,
 +			     const char *const *slots, size_t slot_count,
-+			     ulong load_addr, ulong max_size, bool rearm_wdt)
++			     ulong load_addr, ulong page_size, ulong max_size,
++			     bool rearm_wdt)
 +{
 +	size_t i;
 +
-+	ops->stop_wdt();
++	if (ops->stop_wdt() != 0)
++		ops->print("AB: warning: DM wdt stop failed (hw stop attempted)\n");
 +	ops->set_env("bootm_low", "40000000");
 +	ops->set_env("bootm_size", "02000000");
 +	ops->set_env("bootm_mapsize", "02000000");
@@ -101,16 +111,46 @@ index ed6ef09d..4a5b6c7d 100644
 +	ops->set_env("fdt_high", "41000000");
 +	ops->set_env("verify", "yes");
 +
++	if (!page_size || page_size > max_size) {
++		ops->print("AB: invalid NAND page size; entering FEL recovery\n");
++		ops->recover();
++		return -1;
++	}
++
 +	for (i = 0; i < slot_count; i++) {
-+		if (rearm_wdt && i > 0)
-+			ops->stop_wdt();
-+		if (ops->read_slot(slots[i], load_addr, max_size) != 0) {
++		u32 magic, totalsize;
++		ulong read_size;
++
++		if (rearm_wdt && i > 0 && ops->stop_wdt() != 0)
++			ops->print("AB: warning: DM wdt stop failed before next slot\n");
++		if (ops->read_slot(slots[i], load_addr, page_size) != 0) {
++			ops->print(slots[i]);
++			ops->print(": FIT header mtd read failed; trying next slot\n");
++			continue;
++		}
++		magic = ops->read_be32(load_addr);
++		totalsize = ops->read_be32(load_addr + 4);
++		if (magic != SUNXI_AB_FDT_MAGIC ||
++		    totalsize < SUNXI_AB_FDT_HDR_SIZE ||
++		    (ulong)totalsize > max_size) {
++			ops->print(slots[i]);
++			ops->print(": invalid FIT header; trying next slot\n");
++			continue;
++		}
++		read_size = ((ulong)totalsize + page_size - 1UL) & ~(page_size - 1UL);
++		if (read_size < (ulong)totalsize || read_size > max_size) {
++			ops->print(slots[i]);
++			ops->print(": FIT aligned size exceeds slot; trying next slot\n");
++			continue;
++		}
++		if (read_size > page_size &&
++		    ops->read_slot(slots[i], load_addr, read_size) != 0) {
 +			ops->print(slots[i]);
 +			ops->print(": mtd read failed; trying next slot\n");
 +			continue;
 +		}
-+		if (rearm_wdt)
-+			ops->rearm_wdt();
++		if (rearm_wdt && ops->rearm_wdt() != 0)
++			ops->print("AB: warning: wdt start 16000 failed\n");
 +		if (ops->boot_fit(load_addr) == 0)
 +			return 0;
 +		ops->print(slots[i]);
@@ -124,16 +164,30 @@ index ed6ef09d..4a5b6c7d 100644
 +
 +static int sunxi_ab_stop_wdt(void)
 +{
-+	run_command("wdt dev watchdog@20500a0", 0);
-+	run_command("wdt stop", 0);
++	int ret, rc = 0;
++
++	ret = run_command("wdt dev watchdog@20500a0", 0);
++	if (ret != 0)
++		rc = ret;
++	ret = run_command("wdt stop", 0);
++	if (ret != 0 && rc == 0)
++		rc = ret;
 +	writel(0x16aa0000, (void __iomem *)0x020500b8);
 +	dsb();
-+	return 0;
++	return rc;
 +}
 +
 +static int sunxi_ab_rearm_wdt(void)
 +{
-+	return run_command("wdt start 0 16000", 0);
++	return run_command("wdt start 16000", 0);
++}
++
++static u32 sunxi_ab_read_be32(ulong addr)
++{
++	const u8 *p = (const u8 *)addr;
++
++	return ((u32)p[0] << 24) | ((u32)p[1] << 16) |
++	       ((u32)p[2] << 8) | (u32)p[3];
 +}
 +
 +static int sunxi_ab_read_slot(const char *part, ulong addr, ulong size)
@@ -148,7 +202,9 @@ index ed6ef09d..4a5b6c7d 100644
 +{
 +	char cmd[64];
 +
-+	snprintf(cmd, sizeof(cmd), "bootm 0x%lx#conf-1", addr);
++	/* Select the FIT's declared default configuration (matches both
++	 * Yocto's conf-v851se-yunlian.dtb and standalone conf-1). */
++	snprintf(cmd, sizeof(cmd), "bootm 0x%lx", addr);
 +	return run_command(cmd, 0);
 +}
 +
@@ -171,6 +227,7 @@ index ed6ef09d..4a5b6c7d 100644
 +		.rearm_wdt = sunxi_ab_rearm_wdt,
 +		.set_env = env_set,
 +		.read_slot = sunxi_ab_read_slot,
++		.read_be32 = sunxi_ab_read_be32,
 +		.boot_fit = sunxi_ab_boot_fit,
 +		.print = sunxi_ab_print,
 +		.recover = sunxi_ab_recover,
@@ -180,6 +237,7 @@ index ed6ef09d..4a5b6c7d 100644
 +		env_set("bootargs", "console=ttyS0,115200 root=/dev/initrd rootfstype=erofs ro");
 +
 +	return sunxi_ab_boot_run(&ops, slots, ARRAY_SIZE(slots), 0x41000000UL,
++				 CONFIG_SPL_SUNXI_SPI_NAND_PAGE_SIZE,
 +				 CONFIG_SUNXI_AB_BOOT_SLOT_MAX_SIZE,
 +				 IS_ENABLED(CONFIG_SUNXI_AB_BOOT_REARM_WDT))
 +		? CMD_RET_FAILURE : CMD_RET_SUCCESS;

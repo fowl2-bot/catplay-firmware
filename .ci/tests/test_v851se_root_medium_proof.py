@@ -43,7 +43,7 @@ class RootMediumProofTests(unittest.TestCase):
         self.assertEqual(output['dram_bytes'], 64 * 1024 * 1024)
         self.assertEqual(output['root']['device'], '/dev/initrd')
         self.assertEqual([p['label'] for p in output['partitions']],
-                         ['boot0', 'uboot', 'secure_storage', 'fit_a', 'fit_b', 'ubi'])
+                         ['boot0', 'uboot', 'secure_storage', 'fit_a', 'fit_b', 'persist'])
         self.assertEqual(output['fit']['read_offset_bytes'], 0x100000)
         self.assertEqual(output['fit']['read_window_bytes'], 0x300000)
         self.assertEqual(output['ubi']['peb_size'], 0x20000)
@@ -68,7 +68,7 @@ class RootMediumProofTests(unittest.TestCase):
             (1, 'label = "secure_storage";\n                reg = <0x00400000 0x00100000>;\n                read-only;',
                 'label = "secure_storage";\n                reg = <0x00400000 0x00100000>;'),
             (2, 'reg = <0x00100000 0x00300000>;', 'reg = <0x00100000 0x00400000>;'),
-            (1, 'label = "ubi";', 'label = "data";'),
+            (1, 'label = "persist";', 'label = "data";'),
         ):
             with self.subTest(index=index, before=before):
                 self.assertRejected(self.mutate(index, before, after))

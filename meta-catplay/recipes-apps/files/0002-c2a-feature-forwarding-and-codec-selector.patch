@@ -1,0 +1,374 @@
+From: CatPlay build integration <build@catplay.invalid>
+Subject: [PATCH] c2a: forward optional features and add [audio] codec policy
+
+Forward fb_export, chacha_fused, codec_c_opus, codec_c_aac, and
+codec_c_fallback Cargo features from catplay_c2a through catplay_carplay
+to catplay_audio, and add a validated persisted [audio] backend policy
+(auto / rust / c, default auto with Rust->C fallback for stereo Opus).
+
+Upstream-Status: Pending
+---
+diff --git a/c2a/catplay_c2a/Cargo.toml b/c2a/catplay_c2a/Cargo.toml
+index 4444471..504d9d1 100644
+--- a/c2a/catplay_c2a/Cargo.toml
++++ b/c2a/catplay_c2a/Cargo.toml
+@@ -10,6 +10,11 @@ default = ["jemalloc", "ui"]
+ ui = []
+ jemalloc = ["dep:tikv-jemallocator", "dep:tikv-jemalloc-sys"]
+ mimalloc = ["dep:mimalloc"]
++fb_export = ["catplay_fb/export"]
++chacha_fused = ["catplay_hap/chacha_fused"]
++codec_c_opus = ["catplay_carplay/codec_c_opus"]
++codec_c_aac = ["catplay_carplay/codec_c_aac"]
++codec_c_fallback = ["codec_c_opus", "codec_c_aac"]
+ 
+ [dependencies]
+ 
+diff --git a/c2a/catplay_c2a/src/config.rs b/c2a/catplay_c2a/src/config.rs
+index 266f569..722e396 100644
+--- a/c2a/catplay_c2a/src/config.rs
++++ b/c2a/catplay_c2a/src/config.rs
+@@ -14,6 +14,46 @@ pub struct AppConfig {
+     pub wifi_network: WifiNetwork,
+ 
+     pub gadget: GadgetConfig,
++
++    #[serde(default)]
++    pub audio: AudioConfig,
++}
++
++// Audio backend policy start
++
++#[derive(Debug, Deserialize, Default, Clone, Copy, PartialEq, Eq)]
++#[serde(rename_all = "lowercase")]
++pub enum AudioBackendSetting {
++    #[default]
++    Auto,
++    Rust,
++    C,
++}
++
++impl From<AudioBackendSetting> for catplay_carplay::audio::codec::runtime::AudioCodecPreference {
++    fn from(value: AudioBackendSetting) -> Self {
++        match value {
++            AudioBackendSetting::Auto => Self::Auto,
++            AudioBackendSetting::Rust => Self::NativeRust,
++            AudioBackendSetting::C => Self::C,
++        }
++    }
++}
++
++#[derive(Debug, Deserialize, Default, Clone, PartialEq, Eq)]
++#[serde(default)]
++pub struct AudioConfig {
++    pub opus_backend: AudioBackendSetting,
++    pub aac_backend: AudioBackendSetting,
++}
++
++impl AudioConfig {
++    pub fn codec_policy(&self) -> catplay_carplay::audio::codec::runtime::CodecPolicy {
++        catplay_carplay::audio::codec::runtime::CodecPolicy {
++            opus: self.opus_backend.into(),
++            aac: self.aac_backend.into(),
++        }
++    }
+ }
+ 
+ // MFI start
+@@ -266,5 +306,22 @@ udc_car = "udc"
+         assert!(!config.gadget.pinned);
+         assert_eq!(config.gadget.udc_car.as_deref(), Some("udc"));
+         assert!(config.gadget.udc_extra.is_none());
++        assert_eq!(config.audio, AudioConfig::default());
++    }
++
++    #[test]
++    fn parses_optional_audio_backend_policy_and_rejects_unknown_values() {
++        let with_policy = format!("{PACKAGED_CATPLAY_CONF}\n[audio]\nopus_backend = \"c\"\naac_backend = \"rust\"\n");
++        let parsed = AppConfig::parse(&with_policy).expect("audio policy must parse");
++        assert_eq!(parsed.audio.opus_backend, AudioBackendSetting::C);
++        assert_eq!(parsed.audio.aac_backend, AudioBackendSetting::Rust);
++
++        let with_auto = format!("{PACKAGED_CATPLAY_CONF}\n[audio]\nopus_backend = \"auto\"\n");
++        let parsed = AppConfig::parse(&with_auto).expect("partial audio policy must parse");
++        assert_eq!(parsed.audio.opus_backend, AudioBackendSetting::Auto);
++        assert_eq!(parsed.audio.aac_backend, AudioBackendSetting::Auto);
++
++        let invalid = format!("{PACKAGED_CATPLAY_CONF}\n[audio]\nopus_backend = \"bogus\"\n");
++        assert!(AppConfig::parse(&invalid).is_err());
+     }
+ }
+diff --git a/c2a/catplay_c2a/src/main_init.rs b/c2a/catplay_c2a/src/main_init.rs
+index 2768d1b..d6dbce3 100644
+--- a/c2a/catplay_c2a/src/main_init.rs
++++ b/c2a/catplay_c2a/src/main_init.rs
+@@ -56,6 +56,9 @@ impl Main {
+         };
+         let export_enabled = snapshot_opt_in(requested.as_deref())?;
+ 
++        // Validate and apply persisted audio codec fallback policy before any stream starts.
++        catplay_carplay::audio::codec::runtime::set_codec_policy(config.audio.codec_policy())?;
++
+         // if let Err(_err) = GadgetHelper::cleanup_once() {
+         //     error!("Failed to clean up gadgets, continuing anyway");
+         // }
+diff --git a/carplay/catplay_audio/src/codec/runtime/audio_decoder_dispatch.rs b/carplay/catplay_audio/src/codec/runtime/audio_decoder_dispatch.rs
+index 36a7cb6..7a8b113 100644
+--- a/carplay/catplay_audio/src/codec/runtime/audio_decoder_dispatch.rs
++++ b/carplay/catplay_audio/src/codec/runtime/audio_decoder_dispatch.rs
+@@ -179,7 +179,14 @@ impl AudioDecoderFactory for AudioDecoderDispatch {
+     type Error = CodecDispatchError;
+ 
+     fn new(asbd: AudioStreamBasicDescription) -> Result<Self, Self::Error> {
+-        Self::backends(asbd.format).create(|backend| Self::new_with_backend(asbd, backend, super::CodecOptions::default()))
++        let policy = super::codec_policy();
++        let pref = match asbd.format {
++            AudioCodec::Mpeg4Aac | AudioCodec::Mpeg4AacEld => policy.aac,
++            AudioCodec::Opus => policy.opus,
++            _ => super::AudioCodecPreference::Auto,
++        };
++        Self::backends(asbd.format)
++            .create_with_preference(pref, |backend| Self::new_with_backend(asbd, backend, super::CodecOptions::default()))
+     }
+ }
+ 
+diff --git a/carplay/catplay_audio/src/codec/runtime/audio_encoder_dispatch.rs b/carplay/catplay_audio/src/codec/runtime/audio_encoder_dispatch.rs
+index d3d329c..25b2dc1 100644
+--- a/carplay/catplay_audio/src/codec/runtime/audio_encoder_dispatch.rs
++++ b/carplay/catplay_audio/src/codec/runtime/audio_encoder_dispatch.rs
+@@ -170,7 +170,14 @@ impl AudioEncoderFactory for AudioEncoderDispatch {
+     type Error = CodecDispatchError;
+ 
+     fn new(input: AudioStreamBasicDescription, output: AudioStreamBasicDescription) -> Result<Self, Self::Error> {
+-        Self::backends(output.format).create(|backend| Self::new_with_backend(input, output, backend, super::CodecOptions::default()))
++        let policy = super::codec_policy();
++        let pref = match output.format {
++            AudioCodec::Mpeg4Aac | AudioCodec::Mpeg4AacEld => policy.aac,
++            AudioCodec::Opus => policy.opus,
++            _ => super::AudioCodecPreference::Auto,
++        };
++        Self::backends(output.format)
++            .create_with_preference(pref, |backend| Self::new_with_backend(input, output, backend, super::CodecOptions::default()))
+     }
+ }
+ 
+diff --git a/carplay/catplay_audio/src/codec/runtime/mod.rs b/carplay/catplay_audio/src/codec/runtime/mod.rs
+index 0caf938..c61f695 100644
+--- a/carplay/catplay_audio/src/codec/runtime/mod.rs
++++ b/carplay/catplay_audio/src/codec/runtime/mod.rs
+@@ -1,3 +1,5 @@
++use std::sync::atomic::{AtomicU8, Ordering};
++
+ mod audio_decoder_dispatch;
+ mod audio_encoder_dispatch;
+ 
+@@ -12,6 +14,81 @@ pub enum CodecBackend {
+     NativeRust,
+ }
+ 
++/// Persisted runtime backend preference configured from `catplay.conf`.
++#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
++#[repr(u8)]
++pub enum AudioCodecPreference {
++    /// Follow compile-time preference; fall back from Rust to C when available
++    /// (required for stereo Opus when pure-Rust mono Opus is preferred).
++    #[default]
++    Auto = 0,
++    NativeRust = 1,
++    C = 2,
++}
++
++impl AudioCodecPreference {
++    fn from_u8(value: u8) -> Self {
++        match value {
++            1 => Self::NativeRust,
++            2 => Self::C,
++            _ => Self::Auto,
++        }
++    }
++}
++
++#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
++pub struct CodecPolicy {
++    pub opus: AudioCodecPreference,
++    pub aac: AudioCodecPreference,
++}
++
++#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
++pub enum CodecPolicyError {
++    #[error("requested {backend:?} backend for {codec} is not compiled into this binary")]
++    BackendUnavailable {
++        codec: &'static str,
++        backend: AudioCodecPreference,
++    },
++}
++
++static OPUS_POLICY: AtomicU8 = AtomicU8::new(AudioCodecPreference::Auto as u8);
++static AAC_POLICY: AtomicU8 = AtomicU8::new(AudioCodecPreference::Auto as u8);
++
++pub fn validate_codec_policy(policy: CodecPolicy) -> Result<(), CodecPolicyError> {
++    let opus_c = cfg!(feature = "opus_enc") && cfg!(feature = "opus_dec");
++    let opus_rust = cfg!(feature = "rust_opus_enc") && cfg!(feature = "rust_opus_dec");
++    let aac_c = cfg!(feature = "aac_enc") && cfg!(feature = "aac_dec");
++    let aac_rust = cfg!(feature = "rust_aac_enc") && cfg!(feature = "rust_aac_dec");
++
++    let check = |codec: &'static str, backend: AudioCodecPreference, c_ok: bool, rust_ok: bool| {
++        match backend {
++            AudioCodecPreference::Auto => Ok(()),
++            AudioCodecPreference::C if c_ok => Ok(()),
++            AudioCodecPreference::NativeRust if rust_ok => Ok(()),
++            _ => Err(CodecPolicyError::BackendUnavailable { codec, backend }),
++        }
++    };
++
++    check("opus", policy.opus, opus_c, opus_rust)?;
++    check("aac", policy.aac, aac_c, aac_rust)?;
++    Ok(())
++}
++
++/// Validate and install the process-wide runtime codec policy before streams start.
++pub fn set_codec_policy(policy: CodecPolicy) -> Result<(), CodecPolicyError> {
++    validate_codec_policy(policy)?;
++    OPUS_POLICY.store(policy.opus as u8, Ordering::Release);
++    AAC_POLICY.store(policy.aac as u8, Ordering::Release);
++    Ok(())
++}
++
++pub fn codec_policy() -> CodecPolicy {
++    CodecPolicy {
++        opus: AudioCodecPreference::from_u8(OPUS_POLICY.load(Ordering::Acquire)),
++        aac: AudioCodecPreference::from_u8(AAC_POLICY.load(Ordering::Acquire)),
++    }
++}
++
+ /// Availability and factory preference for a single codec and direction.
+ #[derive(Default)]
+ struct Backends {
+@@ -35,7 +112,19 @@ impl Backends {
+         }
+     }
+ 
+-    fn create<T>(&self, build: impl Fn(CodecBackend) -> Result<T, CodecDispatchError>) -> Result<T, CodecDispatchError> {
++    fn create_with_preference<T>(
++        &self,
++        preference: AudioCodecPreference,
++        mut build: impl FnMut(CodecBackend) -> Result<T, CodecDispatchError>,
++    ) -> Result<T, CodecDispatchError> {
++        match preference {
++            AudioCodecPreference::Auto => self.create(build),
++            AudioCodecPreference::C => build(CodecBackend::C),
++            AudioCodecPreference::NativeRust => build(CodecBackend::NativeRust),
++        }
++    }
++
++    fn create<T>(&self, mut build: impl FnMut(CodecBackend) -> Result<T, CodecDispatchError>) -> Result<T, CodecDispatchError> {
+         if self.rust && (self.prefer_rust || !self.c) {
+             match build(CodecBackend::NativeRust) {
+                 // Rust supports a subset of configurations, e.g. mono Opus.
+@@ -93,3 +182,92 @@ fn carplay_profiles() -> [crate::AudioStreamBasicDescription; 11] {
+         Asbd::fill_opus(48000, 1),
+     ]
+ }
++
++#[cfg(test)]
++mod policy_tests {
++    use super::*;
++
++    #[test]
++    fn default_policy_is_auto_and_always_valid() {
++        let policy = codec_policy();
++        assert_eq!(policy, CodecPolicy::default());
++        assert_eq!(validate_codec_policy(policy), Ok(()));
++    }
++
++    #[test]
++    fn validate_policy_matches_compiled_features() {
++        let opus_c = cfg!(feature = "opus_enc") && cfg!(feature = "opus_dec");
++        let opus_rust = cfg!(feature = "rust_opus_enc") && cfg!(feature = "rust_opus_dec");
++        let aac_c = cfg!(feature = "aac_enc") && cfg!(feature = "aac_dec");
++        let aac_rust = cfg!(feature = "rust_aac_enc") && cfg!(feature = "rust_aac_dec");
++
++        assert_eq!(
++            validate_codec_policy(CodecPolicy {
++                opus: AudioCodecPreference::C,
++                aac: AudioCodecPreference::Auto,
++            })
++            .is_ok(),
++            opus_c
++        );
++        assert_eq!(
++            validate_codec_policy(CodecPolicy {
++                opus: AudioCodecPreference::NativeRust,
++                aac: AudioCodecPreference::Auto,
++            })
++            .is_ok(),
++            opus_rust
++        );
++        assert_eq!(
++            validate_codec_policy(CodecPolicy {
++                opus: AudioCodecPreference::Auto,
++                aac: AudioCodecPreference::C,
++            })
++            .is_ok(),
++            aac_c
++        );
++        assert_eq!(
++            validate_codec_policy(CodecPolicy {
++                opus: AudioCodecPreference::Auto,
++                aac: AudioCodecPreference::NativeRust,
++            })
++            .is_ok(),
++            aac_rust
++        );
++    }
++
++    #[test]
++    fn create_with_preference_honors_explicit_and_auto_fallback() {
++        let both = Backends {
++            c: true,
++            rust: true,
++            prefer_rust: true,
++        };
++        let fail_rust = |backend| match backend {
++            CodecBackend::NativeRust => Err(CodecDispatchError::BackendUnavailable(
++                backend,
++                crate::AudioCodec::Opus,
++            )),
++            CodecBackend::C => Ok(CodecBackend::C),
++        };
++        // Auto falls back to C when Rust fails (e.g. stereo Opus).
++        assert_eq!(
++            both.create_with_preference(AudioCodecPreference::Auto, fail_rust).unwrap(),
++            CodecBackend::C
++        );
++        // Explicit NativeRust does NOT fall back to C.
++        assert!(
++            both.create_with_preference(AudioCodecPreference::NativeRust, fail_rust)
++                .is_err()
++        );
++        // Explicit C goes straight to C without attempting Rust.
++        let mut called = Vec::new();
++        let res = both
++            .create_with_preference(AudioCodecPreference::C, |backend| {
++                called.push(backend);
++                Ok(backend)
++            })
++            .unwrap();
++        assert_eq!(res, CodecBackend::C);
++        assert_eq!(called, vec![CodecBackend::C]);
++    }
++}
+diff --git a/carplay/catplay_carplay/Cargo.toml b/carplay/catplay_carplay/Cargo.toml
+index 773e21d..a436fa0 100644
+--- a/carplay/catplay_carplay/Cargo.toml
++++ b/carplay/catplay_carplay/Cargo.toml
+@@ -65,6 +65,9 @@ bonjour = []
+ tracing = []
+ # Build OpenSSL and the enabled Opus codecs from their upstream sources.
+ vendored-native = ["catplay_hap/vendored-openssl", "catplay_audio/bundled-opus"]
++# Opt-in C audio codec fallbacks (stereo Opus requires opus_enc + opus_dec).
++codec_c_opus = ["catplay_audio/opus_enc", "catplay_audio/opus_dec"]
++codec_c_aac = ["catplay_audio/aac_enc", "catplay_audio/aac_dec"]
+ 
+ # Skip screen RX frame authentication when supported by the cipher backend.
+ # Disabled by default; improves latency but is technically a security downgrade.

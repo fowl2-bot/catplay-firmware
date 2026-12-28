@@ -57,16 +57,18 @@ index 83bd6ba2..a9a7a840 100644
 diff --git a/arch/arm/mach-sunxi/board.c b/arch/arm/mach-sunxi/board.c
 --- a/arch/arm/mach-sunxi/board.c
 +++ b/arch/arm/mach-sunxi/board.c
-@@ -555,6 +555,16 @@ void board_init_f(ulong dummy)
+@@ -555,6 +555,18 @@ void board_init_f(ulong dummy)
  	     readb(&egon_head->boot_media) == SUNXI_BOOTED_FROM_SPI_NAND))
  		sunxi_fel_jump_if_requested();
  
-+#if defined(CONFIG_MACH_SUN8I_V851S)
++#if defined(CONFIG_MACH_SUN8I_V851S) && defined(CONFIG_SUNXI_FEL_RECOVERY) && \
++	!defined(CONFIG_SPL_SUNXI_FORCE_BOOT_DEVICE)
 +	/*
 +	 * DDR2 training runs in sunxi_board_init() below, before the
 +	 * board_init_r() DM watchdog takes over. After a consumed FEL
 +	 * window the window watchdog is already stopped; arm a safe
 +	 * 16-second watchdog so a DDR2-training hang also recovers.
++	 * Skip on RAM/FEL-forced SPL builds (v851-fel).
 +	 */
 +	sunxi_fel_boot_watchdog();
 +#endif

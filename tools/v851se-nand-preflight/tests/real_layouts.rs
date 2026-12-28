@@ -141,7 +141,7 @@ fn build_fixture_dtb(spi_status: &[u8], uboot_size: u32) -> Vec<u8> {
         b.part("secure_storage", 0x0040_0000, 0x0010_0000, true);
         b.part("fit_a", 0x0050_0000, 0x0100_0000, false);
         b.part("fit_b", 0x0150_0000, 0x0100_0000, false);
-        b.part("ubi", 0x0250_0000, 0x05B0_0000, false);
+        b.part("persist", 0x0250_0000, 0x05B0_0000, false);
     } else {
         b.part("rootfs", 0x0090_0000, 0x0100_0000, true);
         b.part("persist", 0x0190_0000, 0x0200_0000, false);

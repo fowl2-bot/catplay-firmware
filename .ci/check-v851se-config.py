@@ -28,7 +28,7 @@ EXPECTED_PARTITIONS = (
     ("secure_storage", 0x00400000, 0x00100000),
     ("fit_a", 0x00500000, 0x01000000),
     ("fit_b", 0x01500000, 0x01000000),
-    ("ubi", 0x02500000, 0x05b00000),
+    ("persist", 0x02500000, 0x05b00000),
 )
 
 
@@ -84,6 +84,7 @@ def check() -> None:
         # FORESEE F35SQA001G (JEDEC cd:71:71)
         "SPL_SUNXI_SPI_NAND_MFR": 0xcd,
         "SPL_SUNXI_SPI_NAND_DEVID": 0x71,
+        "SPL_SUNXI_SPI_NAND_DEVID2": 0x71,
         "SPL_SUNXI_SPI_NAND_PAGE_SIZE": 2048,
         "SPL_SUNXI_SPI_NAND_OOB_SIZE": 64,
         "SPL_SUNXI_SPI_NAND_PAGES_PER_BLOCK": 64,

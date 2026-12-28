@@ -333,6 +333,7 @@ impl BootUltra {
                 udc_extra: boot.extra_udc,
                 mfi_bus,
                 mfi_dev_addr,
+                mfi_selftest: boot.platform == BootPlatform::V851SeYunlian,
                 // Yunlian's AP must not expose the MFi signer. Loopback allows
                 // any future local RPC consumer without changing other boards.
                 mfi_server_bind: if boot.platform == BootPlatform::V851SeYunlian {

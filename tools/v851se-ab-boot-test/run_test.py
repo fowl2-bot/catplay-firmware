@@ -16,7 +16,7 @@ def extract_helper(patch_text: str) -> str:
     added = [line[1:] for line in patch_text.splitlines() if line.startswith("+") and not line.startswith("+++")]
     joined = "\n".join(added)
     match = re.search(
-        r"(struct sunxi_ab_boot_ops\s*\{.*?\};\s*static int sunxi_ab_boot_run\(.*?\n\})",
+        r"(#define SUNXI_AB_FDT_MAGIC.*?static int sunxi_ab_boot_run\(.*?\n\})",
         joined,
         re.S,
     )

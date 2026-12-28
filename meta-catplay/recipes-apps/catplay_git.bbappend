@@ -7,10 +7,36 @@ CARGO_BUILD_FLAGS:append = " --jobs ${C2A_CARGO_JOBS}"
 # #991 resume fix (product owner delegated): stable CAS replacement for the
 # unstable AtomicUsize::try_update used by catplay_mfi. Remove to revert.
 SRC_URI += "file://0001-mfi-slot-stable-atomic.patch"
+# #991 feature forwarding (fb_export, chacha_fused, codec_c_opus, codec_c_aac)
+# and persisted [audio] runtime codec backend selector (default auto).
+SRC_URI += "file://0002-c2a-feature-forwarding-and-codec-selector.patch"
 
-# #991 c81b0c84 feature switches: forward only catplay_c2a-declared features.
-# Sub-crate features (catplay_audio C fallbacks, catplay_fb/export,
-# catplay_decoder/openh264, catplay_hap/chacha_fused) remain declared in
-# v851se-yunlian.conf and default off until wired in catplay_c2a/Cargo.toml.
+# #991 c81b0c84 feature switches: forward declared catplay_c2a features.
+# Risky/experimental features default off in v851se-yunlian.conf; enabling
+# CATPLAY_FEATURE_CODEC_C_FALLBACK_OPUS=1 links C Opus for stereo Opus /
+# [audio] opus_backend = "c" or "auto" fallback.
+# Note: catplay_decoder is not a dependency of catplay_c2a.
 CATPLAY_FEATURE_UI ??= "1"
-CARGO_BUILD_FLAGS:append = "${@' --no-default-features --features jemalloc' if d.getVar('CATPLAY_FEATURE_UI') == '0' else ''}"
+CATPLAY_FEATURE_FB_EXPORT ??= "0"
+CATPLAY_FEATURE_CHACHA_FUSED ??= "0"
+CATPLAY_FEATURE_CODEC_C_FALLBACK_OPUS ??= "0"
+CATPLAY_FEATURE_CODEC_C_FALLBACK_AAC ??= "0"
+
+def catplay_c2a_cargo_feature_flags(d):
+    extra = []
+    if d.getVar('CATPLAY_FEATURE_FB_EXPORT') == '1':
+        extra.append('fb_export')
+    if d.getVar('CATPLAY_FEATURE_CHACHA_FUSED') == '1':
+        extra.append('chacha_fused')
+    if d.getVar('CATPLAY_FEATURE_CODEC_C_FALLBACK_OPUS') == '1':
+        extra.append('codec_c_opus')
+    if d.getVar('CATPLAY_FEATURE_CODEC_C_FALLBACK_AAC') == '1':
+        extra.append('codec_c_aac')
+    if d.getVar('CATPLAY_FEATURE_UI') == '0':
+        feats = ['jemalloc'] + extra
+        return ' --no-default-features --features ' + ','.join(feats)
+    if extra:
+        return ' --features ' + ','.join(extra)
+    return ''
+
+CARGO_BUILD_FLAGS:append = "${@catplay_c2a_cargo_feature_flags(d)}"

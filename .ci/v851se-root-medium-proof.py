@@ -33,7 +33,7 @@ EXPECTED_PARTITIONS = (
     ('secure_storage', 0x00100000, True),
     ('fit_a', 0x01000000, False),
     ('fit_b', 0x01000000, False),
-    ('ubi', 0x05b00000, False),
+    ('persist', 0x05b00000, False),
 )
 PERSIST_BEB_PER_1024 = 20   # CONFIG_MTD_UBI_BEB_LIMIT in v851s_defconfig
 UBI_LAYOUT_PEBS = 2        # one layout volume with two copies
@@ -261,7 +261,7 @@ def inspect_sources(machine: str, linux_dts: str, boot_dts: str,
     if fdt != EXPECTED_FDT_LOAD or not DRAM_START <= fdt < DRAM_END:
         raise ProofError('FDT load candidate changed without complete FIT review')
 
-    # UBI geometry: F35SQA001G 2048 B page / 128 KiB PEB / 91 MiB 'ubi' (mtd5).
+    # UBI geometry: F35SQA001G 2048 B page / 128 KiB PEB / 91 MiB 'persist' (mtd5).
     base_ubinize = source_value(persist, 'UBINIZE_ARGS', r'^UBINIZE_ARGS\s*=\s*"([^"]*)"\s*$')
     ubinize = kernel_options(source_value(machine, 'UBINIZE_ARGS',
                                          r'^UBINIZE_ARGS\s*=\s*"([^"]*)"\s*$'))
@@ -272,7 +272,7 @@ def inspect_sources(machine: str, linux_dts: str, boot_dts: str,
     volume_name = source_value(persist, 'UBI_VOLNAME', r'^UBI_VOLNAME\s*=\s*"([^"]*)"\s*$')
     if volume_name != 'persist':
         raise ProofError('persist UBI volume name must stay "persist" for boot_persist')
-    persist_pebs = partitions[index['ubi']]['size'] // erase
+    persist_pebs = partitions[index['persist']]['size'] // erase
     if int(ubinize.get('m', 0)) != page or int(ubinize.get('p', 0)) != erase:
         raise ProofError('UBINIZE geometry differs from the F35SQA001G NAND geometry')
     if int(ubinize.get('s', 0)) != page:
@@ -311,7 +311,7 @@ def inspect_sources(machine: str, linux_dts: str, boot_dts: str,
                 'read_offset_bytes': first * erase,
                 'read_window_bytes': count * erase,
                 'prior_observed_fit_bytes': PRIOR_OBSERVED_FIT_BYTES},
-        'ubi': {'partition': 'ubi', 'page_size': page, 'peb_size': erase,
+        'ubi': {'partition': 'persist', 'page_size': page, 'peb_size': erase,
                 'pebs': persist_pebs, 'bad_block_max': bad_block_max,
                 'layout_overhead_pebs': UBI_LAYOUT_PEBS, 'usable_pebs': usable_pebs,
                 'leb_size': leb_size, 'max_leb_count': int(mkubifs.get('c', 0)),

@@ -40,7 +40,7 @@ class YunlianRootPolicy(unittest.TestCase):
         self.assertIn('status = "okay";', uart0.group(1))
         self.assertIn('pinctrl-0 = <&uart0_ph9_pins>;', uart0.group(1))
         labels = partition_labels(dts)
-        self.assertEqual(labels, ['boot0', 'uboot', 'secure_storage', 'fit_a', 'fit_b', 'ubi'])
+        self.assertEqual(labels, ['boot0', 'uboot', 'secure_storage', 'fit_a', 'fit_b', 'persist'])
         self.assertNotIn('require conf/machine/include/v851s3/flash-nand.conf', source)
         self.assertIn('bootargs = C2A_BOOTARGS;', dts)
         self.assertIn('CONFIG_MTD_UBI=y', (ROOT / 'meta-sunxi/recipes-kernel/linux-sunxi/files/v851s_defconfig').read_text())

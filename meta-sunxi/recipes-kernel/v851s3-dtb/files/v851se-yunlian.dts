@@ -238,9 +238,10 @@
                 reg = <0x01500000 0x01000000>;
             };
 
-            /* MTD5: 91 MiB UBI (728 x 128 KiB PEBs); matches UBINIZE_ARGS. */
-            ubi@2500000 {
-                label = "ubi";
+            /* MTD5: 91 MiB UBI (728 x 128 KiB PEBs); label must stay "persist"
+             * for boot_persist.rs and c2a-device-identity. */
+            persist@2500000 {
+                label = "persist";
                 reg = <0x02500000 0x05b00000>;
             };
         };

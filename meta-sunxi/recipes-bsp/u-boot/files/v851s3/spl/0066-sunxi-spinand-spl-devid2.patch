@@ -1,0 +1,53 @@
+From: CatPlay Firmware <catplay@local>
+Subject: [PATCH] sunxi: spinand SPL: optionally verify JEDEC DEVID2 byte
+
+Add CONFIG_SPL_SUNXI_SPI_NAND_DEVID2 (hex, default 0x0). When non-zero,
+the SPL SPI-NAND loader reads 3 JEDEC ID bytes after 9f 00 and rejects
+chips whose third byte does not match with -ENODEV. Existing boards
+with default 0x0 remain unchanged.
+
+Upstream-Status: Pending
+---
+ arch/arm/mach-sunxi/Kconfig         |  7 +++++++
+ arch/arm/mach-sunxi/spl_spi_sunxi.c |  7 ++++---
+ 2 files changed, 11 insertions(+), 3 deletions(-)
+
+diff --git a/arch/arm/mach-sunxi/Kconfig b/arch/arm/mach-sunxi/Kconfig
+--- a/arch/arm/mach-sunxi/Kconfig
++++ b/arch/arm/mach-sunxi/Kconfig
+@@ -1395,6 +1395,13 @@ config SPL_SUNXI_SPI_NAND_DEVID
+ 	help
+ 	  Must be set to the ID returned by the target chip. Zero is rejected.
+ 
++config SPL_SUNXI_SPI_NAND_DEVID2
++	hex "SPI NAND second device ID byte after 9f 00"
++	default 0x0
++	help
++	  Optional third JEDEC ID byte (id[2]) returned by 9f 00. When non-zero,
++	  SPL rejects chips whose third ID byte does not match.
++
+ config SPL_SUNXI_SPI_NAND_PAGE_SIZE
+ 	int "SPI NAND data bytes per page"
+ 	default 2048
+diff --git a/arch/arm/mach-sunxi/spl_spi_sunxi.c b/arch/arm/mach-sunxi/spl_spi_sunxi.c
+--- a/arch/arm/mach-sunxi/spl_spi_sunxi.c
++++ b/arch/arm/mach-sunxi/spl_spi_sunxi.c
+@@ -571,7 +571,7 @@ static int spl_sunxi_spinand_load_image(struct spl_image_info *spl_image,
+ #ifdef CONFIG_SPL_SUNXI_SPI_NAND_BENCH_RTC
+ 	struct spinand_spl_bench bench = {};
+ #endif
+-	u8 id[2], cfg = 0;
++	u8 id[3], cfg = 0;
+ 	bool restore_quad = false;
+ 	struct spinand_spl nand = {
+ 		.transfer = spi0_nand_transfer,
+@@ -603,7 +603,8 @@ static int spl_sunxi_spinand_load_image(struct spl_image_info *spl_image,
+ 	if (ret)
+ 		goto out;
+ 	if (id[0] != CONFIG_SPL_SUNXI_SPI_NAND_MFR ||
+-	    id[1] != CONFIG_SPL_SUNXI_SPI_NAND_DEVID) {
++	    id[1] != CONFIG_SPL_SUNXI_SPI_NAND_DEVID ||
++	    (CONFIG_SPL_SUNXI_SPI_NAND_DEVID2 && id[2] != CONFIG_SPL_SUNXI_SPI_NAND_DEVID2)) {
+ 		/* Never read NAND using geometry/ECC for a different chip. */
+ 		ret = -ENODEV;
+ 		goto out;

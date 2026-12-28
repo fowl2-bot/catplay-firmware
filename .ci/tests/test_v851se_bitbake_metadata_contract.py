@@ -13,7 +13,7 @@ SPEC.loader.exec_module(mod)
 class EffectiveMetadataTests(unittest.TestCase):
     def valid(self, kernel=False):
         data = {'C2A_APPEND': mod.EXPECTED_BOOTARGS, 'C2A_BOOTARGS': mod.EXPECTED_BOOTARGS,
-                'INITRAMFS_IMAGE': '', 'MACHINE': 'v851se-yunlian',
+                'INITRAMFS_IMAGE': 'c2a-initrd-image', 'MACHINE': 'v851se-yunlian',
                 'MACHINEOVERRIDES': 'v851:v851s:allwinner:armv7ve:v851se:v851se-yunlian',
                 'PREFERRED_PROVIDER_virtual/kernel': 'linux-sunxi'}
         if kernel:
@@ -28,7 +28,7 @@ class EffectiveMetadataTests(unittest.TestCase):
 
     def test_rejects_missing_real_root_and_fake_initrd(self):
         for key, value in (('C2A_BOOTARGS', 'root=/dev/initrd quiet'),
-                           ('INITRAMFS_IMAGE', 'c2a-initrd-image'),
+                           ('INITRAMFS_IMAGE', ''),
                            ('C2A_BOOTARGS', 'root=/dev/mtdblock3'),
                            ('C2A_BOOTARGS', 'quiet'),
                            ('C2A_ROOTFS_OFFSET', '0x800000'),
@@ -56,10 +56,10 @@ class EffectiveMetadataTests(unittest.TestCase):
         ))
         return ({'C2A_SYSTEM_IMAGE': 'c2a-system-image', 'C2A_ROOTFS_FSTYPE': 'ubi',
                  'UBI_VOLNAME': 'persist', 'IMAGE_FSTYPES': 'tar.gz ubi'},
-                {'IMAGE_FSTYPES': 'erofs-lz4hc tar.gz', 'INITRAMFS_IMAGE': ''},
+                {'IMAGE_FSTYPES': 'erofs-lz4hc tar.gz', 'INITRAMFS_IMAGE': 'c2a-initrd-image'},
                 {'C2A_USE_FITIMAGE': '1', 'C2A_WIC_INITRAMFS_EXT': 'erofs-lz4hc',
                  'C2A_BUNDLE_ARTIFACTS': artifacts},
-                {'INITRAMFS_IMAGE': '', 'C2A_BOOTARGS': mod.EXPECTED_BOOTARGS})
+                {'INITRAMFS_IMAGE': 'c2a-initrd-image', 'C2A_BOOTARGS': mod.EXPECTED_BOOTARGS})
 
     def test_media_contract_never_claims_mapped_boot(self):
         report = mod.inspect_rootfs_artifacts(*self.media())
@@ -75,7 +75,7 @@ class EffectiveMetadataTests(unittest.TestCase):
             (1, 'IMAGE_FSTYPES', 'tar.gz'),
             (2, 'C2A_USE_FITIMAGE', '0'),
             (2, 'C2A_FLASH_PARTITIONS', 'rootfs:0x100000'),
-            (3, 'INITRAMFS_IMAGE', 'c2a-initrd-image'),
+            (3, 'INITRAMFS_IMAGE', ''),
         ):
             sources = self.media()
             sources[index][key] = value

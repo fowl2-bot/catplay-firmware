@@ -1,6 +1,6 @@
-# V851SE #991 F35SQA001G + `catplay` `c81b0c84` Integration Receipt
+# V851SE #991 F35SQA001G + `catplay` `c81b0c84` Full Offline Image Receipt (rev2)
 
-**Status: offline ARM boot-chain link/build, DTB compile, PR #938 NAND preflight, and C A/B slot fallback unit tests PASSED. Full Yocto `c2a-system-bundle` / EROFS / UBI / runtime ARM image build is NOT produced locally because BitBake build host (`host:jlap-build`) and Yocto ARM musl sysroot are absent offline. NOT flashed, NOT boot-tested, NOT hardware-verified.**
+**Status: FULL OFFLINE YOCTO/BITBAKE BUILD (`c2a-system-bundle`, `virtual/bootloader`, `virtual/dtb`) SUCCEEDED on `jlap-build` (`BB_NO_NETWORK=1`, `C2A_CARGO_OFFLINE=1`). Both compiled DTBs passed `tools/v851se-nand-preflight` with `ok: true`, `devid2_verified: true`, `violations: []`. NOT flashed, NOT boot-tested, NOT hardware-verified.**
 
 Machine-readable manifest: [V851SE-991-F35SQA001G-RECEIPT.json](V851SE-991-F35SQA001G-RECEIPT.json).
 
@@ -8,121 +8,100 @@ Historical `5842ffbb` build receipt (`docs/V851SE-991-BUILD-RECEIPT.md` / `.json
 
 ## Scope & Preserved Holds
 
-- Issue: `#991` (`catplay-firmware`), workspace `ws-3113-apct7s`, checkout `chk-3080-mv82pt`.
-- Base: `port/v851se-i2c` @ `884583a1bd12132d649140e1443fd3198c37d09b`.
-- PR #938 (`orch/ws-3111-hkhb4j` @ `65d8acc02cbb95549abb5ee9af12f608c0caaa05`): `tools/v851se-nand-preflight` executed read-only against our compiled merged U-Boot control DTB.
-- Runtime pin bumped to `catplay` `c81b0c8437974296455fc01c9faa937aa799bbe6`.
-- Preserved holds untouched: `#5`, `#332/#333`, `#434/#435/#439`, `#449/#453`, `#511`, `#889`.
-- Offline only: no device, no flash, no NAND dump/write, no GitHub Actions, no paid services.
+- Issue: `#991` (`catplay-firmware`), workspace `ws-3116-6whsej`, checkout `chk-3083-0aqbjv`.
+- Base: `port/v851se-i2c` @ `29b1b5b0` (includes PR #938 `tools/v851se-nand-preflight` and PR #939), merged with PR #940 (`56fda065`).
+- Build host: `jlap-build` (`/home/fowl/v851se-991-build/build-940`, layers in `fw-940/`, isolated per-recipe `C2A_CARGO_HOME:pn-*` symlinking shared `cargo-home-940/{registry,git}`).
+- Runtime pin: `catplay` `c81b0c8437974296455fc01c9faa937aa799bbe6` with patches `0001-mfi-slot-stable-atomic.patch` and `0002-c2a-feature-forwarding-and-codec-selector.patch`.
+- Offline only: `BB_NO_NETWORK=1`, `BB_FETCH_PREMIRRORONLY=1`, `C2A_CARGO_OFFLINE=1`, `--offline --locked`. No device, no flash, no NAND dump/write, no GitHub Actions, no paid services.
+- Preserved holds untouched: `#5`, `#332/#333`, `#434/#435/#439`, `#449/#453`, `#511`, `#889`, `#937` (draft).
+- Build host AppArmor note: `kernel.apparmor_restrict_unprivileged_userns` toggled `1 -> 0` only during BitBake runs via `trap ... EXIT` and verified restored to `1` after every run (`logs/userns-restore.log`).
 
-## Verified FORESEE F35SQA001G Geometry & 6-Partition Map
+## Review #1510, Gap Fixes & MFi Wiring
 
-JEDEC `cd:71:71`, `2048 B` page, `64 B` OOB, `64` pages / `128 KiB` eraseblock, `65536` pages (`1024` blocks = `128 MiB`), on-die ECC status in feature `0xc0` (`ECC_MASK=0x20`, `ECC_UNCORRECTABLE=0x20` rejecting `0x20` and `0x30`, accepting `0x00` and `0x10`).
+1. **MTD5 label kept as `"persist"`** (required by `boot_persist.rs:68,80` and `c2a-device-identity:25`) across `v851se-yunlian.dts`, `sun8i-v851s-yunlian.dts`, `tools/v851se-nand-preflight/src/lib.rs` (+ tests), `.ci/check-v851se-config.py`, `.ci/v851se-root-medium-proof.py`, and `.ci/tests/`.
+2. **Patch `0065-sunxi-ab-fit-slot-fallback.patch`**:
+   - Fixed `sunxi_ab_rearm_wdt()` from `wdt start 0 16000` to `wdt start 16000` (`argv[1]` is timeout ms).
+   - Fixed full 16 MiB `mtd read` to header-first bounded read: reads page 0 (`writesize = 2048` B), checks `magic == 0xd00dfeed` and `40 <= totalsize <= max_size`, then reads `ALIGN(totalsize, writesize)` bounded by `max_size`.
+   - Checked `run_command` return codes in `sunxi_ab_stop_wdt()` (and `rearm_wdt()`), logging warnings while still executing the direct HW WDT stop write.
+   - Fixed `sunxi_ab_boot_fit()` from `bootm 0x%lx#conf-1` to `bootm 0x%lx` after discovering Yocto `linux-yocto-fitimage` names its default configuration `conf-v851se-yunlian.dtb` (now matches both `conf-v851se-yunlian.dtb` and `conf-1`).
+   - Expanded `tools/v851se-ab-boot-test` to **12/12 PASS** (`-Wall -Wextra -Werror`), including bad block in unused tail, bad block inside FIT, corrupt magic, oversized/tiny FIT, and `stop_wdt()` failure.
+3. **Patch `0064-f35sqa001g-spl-wdt-ddr-and-explicit-gp2.patch`**: guarded `sunxi_fel_boot_watchdog()` with `defined(CONFIG_SUNXI_FEL_RECOVERY) && !defined(CONFIG_SPL_SUNXI_FORCE_BOOT_DEVICE)` so RAM/FEL-forced SPL (`v851-fel`) is not reset every 16 s.
+4. **Patch `0066-sunxi-spinand-spl-devid2.patch`**: added optional `CONFIG_SPL_SUNXI_SPI_NAND_DEVID2` (hex, default `0x0`), reading 3 JEDEC ID bytes (`9f 00`) and rejecting `id[2]` mismatches with `-ENODEV`; set `CONFIG_SPL_SUNXI_SPI_NAND_DEVID2=0x71` in `v851se_yunlian_defconfig`. Preflight now reports `devid2_verified: true`.
+5. **Patch `0002-c2a-feature-forwarding-and-codec-selector.patch`**:
+   - Forwards `fb_export`, `chacha_fused`, `codec_c_opus`, `codec_c_aac`, and `codec_c_fallback` from `catplay_c2a` through `catplay_carplay` to `catplay_audio`.
+   - Adds validated persisted `[audio]` TOML section (`opus_backend`, `aac_backend` in `auto` / `rust` / `c`; default `auto`, falling back from Rust to C for stereo Opus when C backend is compiled in) applied in `Main::start()` before any stream starts.
+   - `v851se-yunlian.conf` keeps only the 5 wired `CATPLAY_FEATURE_*` switches (`UI=1`, risky `FB_EXPORT=0`, `CHACHA_FUSED=0`, `CODEC_C_FALLBACK_OPUS=0`, `CODEC_C_FALLBACK_AAC=0`); removed unwired placeholder variables and documented real U-Boot Kconfig names and crate defaults.
+   - Note: `catplay_decoder` is not a dependency of `catplay_c2a`.
+6. **Hardware-verified MFi settings wired in `carlinkit-otalib`**:
+   - Confirmed `MfiDeviceI2C::new(bus_offset, dev_addr)` opens `/dev/i2c-{bus_offset}` and `catplay_formatter.rs` writes `bus_offset = {mfi_bus}` directly.
+   - `boot_params_v851se_yunlian()` now sets `mfi_bus = Some("0")` (`gpio_i2c0`) and `mfi_dev_addr = Some("0x10")` (`16`).
+   - Added `CatplayConfig::mfi_selftest: bool`; `boot_ultra.rs` sets `true` for `BootPlatform::V851SeYunlian` (legacy boards stay `false`).
+   - **Deliberately kept gated off (`None`)**: `main_udc`, `main_rs_name`, and `main_role_switch` remain `None` in `boot_params_v851se_yunlian()` (2026-11-26 test configs used `udc_car = "musb-hdrc.2.auto"`, pending explicit Yunlian USB/role-switch admission and live verification).
+7. **Stale CI gates updated**: `.ci/tests/test_v851se_rootfs_components.py` (`UBINIZE_ARGS`), `.ci/v851se-bitbake-metadata-contract.py` (`EXPECTED_BOOTARGS` and `INITRAMFS_IMAGE = 'c2a-initrd-image'`), `.ci/tests/test_v851se_bitbake_metadata_contract.py`.
+   - `test_v851se_991_reproducibility.py` still pins the historical `5842ffbb` manifest (`docs/V851SE-991-BUILD-INPUTS.json`) and was intentionally not overwritten.
 
-| MTD | Label | Offset | Size | End | Blocks | Flags |
-|---:|---|---:|---:|---:|---:|---|
-| 0 | `boot0` | `0x00000000` | `0x00100000` (1 MiB) | `0x00100000` | 0..=7 | `read-only` (protected) |
-| 1 | `uboot` | `0x00100000` | `0x00300000` (3 MiB) | `0x00400000` | 8..=31 | `read-only` (protected) |
-| 2 | `secure_storage` | `0x00400000` | `0x00100000` (1 MiB) | `0x00500000` | 32..=39 | `read-only` (protected) |
-| 3 | `fit_a` | `0x00500000` | `0x01000000` (16 MiB) | `0x01500000` | 40..=167 | rw |
-| 4 | `fit_b` | `0x01500000` | `0x01000000` (16 MiB) | `0x02500000` | 168..=295 | rw |
-| 5 | `ubi` | `0x02500000` | `0x05b00000` (91 MiB) | `0x08000000` | 296..=1023 | rw |
+## Full Offline Build Artifacts (`jlap-build`)
 
-- `MKUBIFS_ARGS = "-m 2048 -e 126976 -c 728 -x zlib"` (`131072 - 2 * 2048 = 126976`; `91 MiB / 128 KiB = 728` PEBs).
-- `UBINIZE_ARGS = "-m 2048 -p 131072 -s 2048"`.
-- `C2A_APPEND = "console=ttyS0,115200 root=/dev/initrd rootfstype=erofs ro"` (UART0 console kept separate from BT UART2; never points `root=` at `mtd2`, which is protected `secure_storage`).
+Deploy root: `/home/fowl/v851se-991-build/tmp/deploy/images/v851se-yunlian/`
+Logs:
+- Full build (3670/3670 tasks, `BITBAKE_RC=0`): `/home/fowl/v851se-991-build/logs/build-pr940-resume3-20261228T062933Z.log`
+- U-Boot `bootm 0x%lx` rebuild (1564/1564 tasks, `BITBAKE_RC=0`): `/home/fowl/v851se-991-build/logs/build-pr940-uboot-fix2-20261228T065913Z.log`
 
-## U-Boot Patch Stack Ported (clean `git apply` on `b6e84228`)
-
-1. `meta-sunxi/recipes-bsp/u-boot/files/v851s3/fel/0063-v851s-spl-5s-fel-boot-window.patch` — 6 s timed ROM FEL window via RTC GP3 (`0x0709010c`, magic `0x43504635`) and sun20i WDT.
-2. `meta-sunxi/recipes-bsp/u-boot/files/v851s3/fel/0064-f35sqa001g-spl-wdt-ddr-and-explicit-gp2.patch` — 16 s DDR2-training WDT (`sunxi_fel_boot_watchdog()`, encoding `0xb`) and `CONFIG_SUNXI_FEL_EXPLICIT_ONLY` for GP2-only fallback SPL.
-3. `meta-sunxi/recipes-bsp/u-boot/files/v851s3/board/0065-sunxi-ab-fit-slot-fallback.patch` — C helper `sunxi_ab_boot_run()` + `U_BOOT_CMD(catplay_ab_boot)` in `board/sunxi/board.c`. Replaces the broken Hush `if/elif` pattern so BOTH `mtd read` failure and `bootm` failure on `fit_a` fall through to `fit_b`, then call `sunxi_fel_recover()`. Stops DM/HW WDT around every slot read (including re-stopping before `fit_b` if `CONFIG_SUNXI_AB_BOOT_REARM_WDT=y`).
-
-## Compiled ARM Artifacts (outside git; SHA-256 & sizes)
-
-Built with `/data/workspace/v851se-boot-local-toolchain` (`arm-linux-gnueabihf-gcc-12`, `ld.bfd`, LTO, `SOURCE_DATE_EPOCH=1795651200`):
-
-| Artifact | Bytes | SHA-256 | Verification |
+| Artifact | Bytes | SHA-256 | Notes |
 |---|---:|---|---|
-| `sunxi-spl-f35sqa001g-5sfel.bin` | 57,344 | `c128594319bcff8a0652d4ebc9fe6243b08a462b68df731991a7512d10152f58` | eGON PASS (`branch=0xea000016`, `csum=0x76fa6717`); objdump `0xcd`, `0x71`, `#177` (16 s WDT), `#97` (6 s FEL window) |
-| `sunxi-spl-f35sqa001g-5sfel.elf` | 833,952 | `1cfb7fd1626198c5d762df7771cae66ad48d8de0e43beb5b06509b71e1f5d54e` | ARM ELF |
-| `sunxi-spl-f35sqa001g-gp2only.bin` | 57,344 | `daab83f93c6480b59271eb4b8ccb4d7611c03a82320890d5559a5e2d1c23ebda` | eGON PASS (`branch=0xea000016`, `csum=0xb81afc73`); objdump `0xcd`, `0x71`, `#177`, **no** `#97` |
-| `sunxi-spl-f35sqa001g-gp2only.elf` | 829,280 | `94d67572e7b0b8aaa6be7b3d16da00862f28ed451c8166c21e7818f351a64abd` | ARM ELF |
-| `u-boot-f35sqa001g.bin` | 305,768 | `deb9a0d55cbd83f3b122deca0a96f8c9d1e58e7e1ade7a9e2481e6f7eee5bcb6` | Contains `bootcmd=catplay_ab_boot`, `fit_a`/`fit_b`, error strings |
-| `u-boot-f35sqa001g.elf` | 3,327,948 | `0f0e2a476abe793c70e2c252145d85c0beee3a7bbcdebaee489c77c617d8ae80` | Symbol `42000700 t do_catplay_ab_boot` |
-| `uboot-proper-fit.itb` | 306,526 | `dab687701d9530415160282e305fbe2e206f407861b4ebe8239676d9173e7406` | 9.74% of 3 MiB `uboot` slot; `load`/`entry` `0x42000000`, `conf-1`, `crc32=0xeda8b514` matches host `zlib.crc32` |
-| `sun8i-v851s-yunlian.dtb` | 6,760 | `3c8518546aa1bf38ff40289658cc91404bfe91bbb5f9a0a30fc1736837faf1b6` | **PR #938 `v851se-nand-preflight`: PASS (`ok: true`, `violations: []`, `devid2_verified: false`)** |
-| `v851se-yunlian-linux.dtb` | 16,176 | `0967bd1ea786ff88c5ed4158712034d0924cec4e9e897c0e2ac6b55fb2d6ef7a` | **PR #938 `v851se-nand-preflight`: PASS (`ok: true`, `violations: []`, `devid2_verified: false`)**; non-fatal `avoid_unnecessary_addr_size` warning on `flash@0` |
+| `fitImage` | 12,378,555 | `05fde00ef8c64930bbbfe8a01fd96b01c288c38276b2f3d332f48bc0f78f755e` | Kernel + DTB + EROFS; default `conf-v851se-yunlian.dtb` |
+| `fit-image.its` | 2,253 | `4320b71b42ee2132bb987b3342b8745f3d1bb61d6a14b8be4f6e149a1dc327b1` | `kernel @ 0x40008000`, `fdt @ 0x43000000`, `crc32` |
+| `c2a-initrd-image-v851se-yunlian-20261228063311.erofs-lz4hc` | 8,638,464 | `4b07363ea5158fb243f8eab5297184afffd8b1d63f9fdc6f66b2c6471c8e20c6` | Read-only EROFS rootfs (down from 11.24 MB) |
+| `c2a-initrd-image-v851se-yunlian-20261228063311.tar.gz` | 6,687,015 | `b13c99850f59d86877f980cd8e9ad7812d01f55618e567e232cd4a2a24cada3a` | Contains `catplay_c2a`, `carlinkit_otalib`, `wpa_supplicant`, `g_iphone.ko` |
+| `c2a-system-image-v851se-yunlian.rootfs-20261228063311.ubi` | 2,097,152 | `bd257f4350f61ff189dafe3db7c52e6099323c031c9af3c6496279554744c9c` | 128 KiB PEB, 2048 B page |
+| `c2a-system-image-v851se-yunlian.rootfs-20261228063311.ubifs` | 1,777,664 | `ee575e09b3696c7854b613867792434af7c671af9f249de137fceba4015096b4` | `persist` volume |
+| `devicetree/v851se-yunlian.dtb` | 33,056 | `f3cf76e01d0a1e71cb8ec22a08adffa8b909a69c9afe19d93199de792ee6afa6` | Preflight PASS (`devid2_verified: true`) |
+| `zImage` / `linux.bin` | 3,705,336 | `7b65cac395db2a1aa74eda08a3182264beb125b367e94d83081169a499b87869` | Linux `7.2.13-c2a`, `CMA=16`, `I2C_GPIO=y`, `MMC_SUNXI=y` |
+| `linux-defconfig-v851se-yunlian-7.2.13+git-r7.txt` | 92,133 | `10f39d0d1d1c16775042d23fab2960338ec3b7599bd9493498532d96c12baa10` | Kernel config |
+| `v851se-yunlian-u-boot-spl.egon.bin` | 57,344 | `db89445ad0613c401192cda16b68450ff04018d5d2f8319e02cd4668101bdab7` | eGON PASS (`csum=0xe013c590`, `DEVID2=0x71`) |
+| `v851se-yunlian-u-boot-fel.egon.bin` | 57,344 | `cd379411c416729c2cba237e58670e44c59b448c74c3e13a5979baf8ae6dd44b` | eGON PASS (`csum=0x93acf09b`, `0064` WDT skipped) |
+| `v851se-yunlian-u-boot-staging.egon.bin` | 57,344 | `aef01fd06205a5a91b72306fcff69896e0acb5d55b6c088010854e0ae67ab703` | eGON PASS (`csum=0xfbf03a10`) |
+| `v851se-yunlian-u-boot-proper.bin` | 221,280 | `61bd794512ea3f9674111e38a7ef3bd1140e382b9dbdc4029e00ae73b915e3f4` | `bootm 0x%lx`, embedded DTB preflight PASS (`devid2_verified: true`) |
+| `v851se-yunlian-u-boot-staging-proper.bin` | 221,320 | `1bf6ddd3c184880765d2d4bacb78abefb463a356103f8e7c7c09b0f1c2ec040e` | Staging proper |
 
-## Runtime Pin (`catplay` `c81b0c84`)
+Inside `c2a-initrd-image-v851se-yunlian.tar.gz`:
+- `/usr/bin/catplay_c2a`: **4,463,332 B**, ELF32 ARM PIE, `NEEDED`: `libdbus-1.so.3`, `libunwind.so.1`, `libc.so`. Contains `opus_backend`, `aac_backend`, `is not compiled into this binary`, `MFI booted cert size =`.
+- `/usr/bin/carlinkit_otalib`: **516,016 B**, contains `selftest = `, `bus_offset = `, `127.0.0.1:9000`.
+- `/usr/sbin/wpa_supplicant`: **1,168,988 B**.
+- `/lib/modules/7.2.13-c2a/updates/g_iphone.ko`: **88,036 B**.
 
-Updated `meta-catplay/recipes-apps/reviewed-source-pin.json` and `meta-catplay/recipes-apps/files/0001-mfi-slot-stable-atomic.patch`:
+## Partition Fit (FORESEE F35SQA001G, 128 MiB)
 
-- Commit: `c81b0c8437974296455fc01c9faa937aa799bbe6` (115 commits ahead of `0a5c94ff`).
-- `catplay.tar.gz`: `8,498,430 B`, SHA-256 `bbea144fe57053a29c540eae6a87879d93994249cfbdf664caed2a9407cf4b6e`.
-- `catplay-g-iphone.tar.gz`: `67,507 B`, SHA-256 `3f10bb473718ded6e2a63a622ff0f9cd42c4a682a25fd62c6b3a06675aca866c`.
-- Rebased MFI patch: SHA-256 `c2645bc2f3ee0662e2dae6209c5eeb495308b5f1c2833283817da36c8edcfeaf` (20/20 `catplay_mfi --features local --lib` tests recorded in #991 comment 5718).
+| MTD | Label | Offset | Slot Size | Payload | Used | Headroom |
+|---:|---|---:|---:|---:|---:|---:|
+| 0 | `boot0` (ro) | `0x00000000` | 1 MiB | preserved stock Boot0 (ref SPL: 57,344 B) | 5.47% | 968 KiB |
+| 1 | `uboot` (ro) | `0x00100000` | 3 MiB | `u-boot-proper.bin` (221,280 B) | 7.03% | 2.79 MiB |
+| 2 | `secure_storage` (ro) | `0x00400000` | 1 MiB | preserved factory | — | untouched |
+| 3 | `fit_a` (rw) | `0x00500000` | 16 MiB | `fitImage` (12,378,555 B / 11.81 MiB) | 73.78% | 4.19 MiB |
+| 4 | `fit_b` (rw) | `0x01500000` | 16 MiB | mirror `fitImage` (11.81 MiB) | 73.78% | 4.19 MiB |
+| 5 | `persist` (rw) | `0x02500000` | 91 MiB | `c2a-system-image.ubi` (2,097,152 B / 2.00 MiB) | 2.20% | 89.00 MiB |
 
-## Feature Switches (risky/experimental OFF by default)
+## RAM Budget (64 MiB Physical DRAM)
 
-| Feature | Switch | Default | Wiring Status |
-|---|---|---|---|
-| A/B boot WDT re-arm before `bootm` | `CONFIG_SUNXI_AB_BOOT_REARM_WDT` / `CATPLAY_FEATURE_SUNXI_AB_BOOT_REARM_WDT` | `n` / `"0"` | Wired in U-Boot Kconfig & `board/sunxi/board.c` |
-| SPL quad-output cache read (`0x6b`) | `CONFIG_SPL_SUNXI_SPI_NAND_QUAD` / `CATPLAY_FEATURE_SPL_QUAD_READ` | `n` / `"0"` | Wired in U-Boot Kconfig & defconfig |
-| SPL SPI0 sampling delay override | `CONFIG_SPL_SUNXI_SPI_NAND_SAMPLING` / `CATPLAY_FEATURE_SPL_SAMPLING` | `n` / `"0"` | Wired in U-Boot Kconfig & defconfig |
-| `catplay_c2a` UI renderer | `CATPLAY_FEATURE_UI` | `"1"` | Wired in `catplay_git.bbappend` (`CARGO_BUILD_FLAGS`) |
-| `catplay_fb` private snapshot export | `CATPLAY_FEATURE_FB_EXPORT` (`catplay_fb/export`) | `"0"` | Policy switch; needs `catplay_c2a/Cargo.toml` forwarding |
-| `catplay_decoder` OpenH264 backend | `CATPLAY_FEATURE_DECODER_OPENH264` (`catplay_decoder/openh264`) | `"0"` | Policy switch; needs `catplay_c2a/Cargo.toml` forwarding |
-| Cedrus V4L2 H.264 encoder backend | `CATPLAY_FEATURE_CEDRUS_V4L2` | `"0"` | Policy switch; pending hardware validation |
-| Native dashboard | `CATPLAY_FEATURE_NATIVE_DASHBOARD` | `"0"` | Policy switch; pending target validation |
-| Experimental view areas | `CATPLAY_FEATURE_EXPERIMENTAL_VIEW_AREAS` | `"0"` | Policy switch; pending target validation |
-| Fused ChaCha20-Poly1305 ASM | `CATPLAY_FEATURE_CHACHA_FUSED` (`catplay_hap/chacha_fused`) | `"0"` | Policy switch; needs `catplay_c2a/Cargo.toml` forwarding |
-| C Opus fallback backend | `CATPLAY_FEATURE_CODEC_C_FALLBACK_OPUS` (`catplay_audio/opus_enc,opus_dec`) | `"0"` | Policy switch; needs `catplay_c2a/Cargo.toml` + `catplay.conf` wiring |
-| C AAC fallback backend | `CATPLAY_FEATURE_CODEC_C_FALLBACK_AAC` (`catplay_audio/aac_enc,aac_dec`) | `"0"` | Policy switch; needs `catplay_c2a/Cargo.toml` + `catplay.conf` wiring |
-| Pure-Rust audio codecs | `CATPLAY_FEATURE_RUST_AUDIO_CODECS` (`catplay_audio/prefer_rust_*`) | `"1"` | Crate default in `c81b0c84` (note: stereo Opus requires C fallback) |
-| AF_ALG AES-CTR preference | `CATPLAY_FEATURE_AF_ALG_AES` (`catplay_hap/prefers_af_alg`) | `"1"` | Crate default in `c81b0c84` |
-| HAP pair-setup cache | `CATPLAY_FEATURE_PAIR_SETUP_CACHE` (`catplay_hap/carplay_pair_setup_cache`) | `"1"` | Crate default in `c81b0c84` |
-| Plist codec stack | `CATPLAY_FEATURE_PLIST_CODEC` (`catplay_plist/codec`) | `"1"` | Crate default in `c81b0c84` |
+| Consumer | Size | Notes |
+|---|---:|---|
+| Physical DRAM | 64.00 MiB | `[0x40000000, 0x44000000)` |
+| CMA pool (`CONFIG_CMA_SIZE_MBYTES=16`) | 16.00 MiB | Reserved for DMA/VE (movable pages reclaimable) |
+| Resident EROFS ramdisk | 8.24 MiB | `c2a-initrd-image-*.erofs-lz4hc` (8,638,464 B) |
+| Kernel image (`linux.bin`) | 3.53 MiB | Loaded at `0x40008000` |
+| `catplay_c2a` idle RSS (Phase A #5722) | 4.39 MiB | 4,492 KiB VmRSS/VmHWM on prior `5842ffbb` baseline |
+| **Remaining before kernel slab/daemons/streaming** | **~31.84 MiB** | Active CarPlay/BT/Wi-Fi/BlueZ/hostapd RSS unmeasured |
+| Boot-time FIT staging `[0x41000000, 0x42000000)` | 16.00 MiB | Transient; `fitImage` 11.81 MiB leaves 4.19 MiB headroom |
 
-## Verification Results
+## Verification Notes & Remaining Gates
 
-- `python3 tools/v851se-ab-boot-test/run_test.py` -> **8/8 cases PASS** (GCC `-Wall -Wextra -Werror` on exact C helper extracted from patch `0065`).
-- `cargo run --offline --manifest-path <PR938>/tools/v851se-nand-preflight/Cargo.toml -- sun8i-v851s-yunlian.dtb --config meta-sunxi/recipes-bsp/u-boot/files/v851s3/v851se_yunlian_defconfig --json` -> **PASS (`ok: true`, `violations: []`, `devid2_verified: false`)**.
-- `cargo run --offline --manifest-path <PR938>/tools/v851se-nand-preflight/Cargo.toml -- v851se-yunlian-linux.dtb --config meta-sunxi/recipes-bsp/u-boot/files/v851s3/v851se_yunlian_defconfig --json` -> **PASS (`ok: true`, `violations: []`, `devid2_verified: false`)**.
-- `python3 .ci/check-v851se-config.py` -> **PASS**.
-- `python3 .ci/v851se-root-medium-proof.py --report /tmp/991-root-medium.json` -> **PASS**.
-- `python3 .ci/v851se_boot_failure_recovery_contract.py` -> **PASS**.
-- `python3 -m unittest discover -s .ci/tests -p 'test_v851se_rootfs_boot_policy.py'` -> **3/3 PASS**.
-- `python3 -m unittest discover -s .ci/tests -p 'test_v851se_root_medium_proof.py'` -> **5/5 PASS**.
-- `python3 -m unittest discover -s .ci/tests -p 'test_v851se_reviewed_source_provenance.py'` -> **22/22 PASS**.
-- `python3 -m unittest discover -s .ci/tests -p 'test_v851se_boot_failure_recovery_contract.py'` -> **6/6 PASS**.
-- `python3 -m unittest discover -s .ci/tests -p 'test_v851se_bt_nand_parity.py'` -> **6/6 PASS**.
-- Expected historical divergence: `test_v851se_991_reproducibility.py::test_every_recorded_input_matches_committed_file` fails on `catplay_git.bbappend` size because `docs/V851SE-991-BUILD-INPUTS.json` snapshots the prior `5842ffbb` build.
-
-## Exact Missing Inputs (offline)
-
-1. **Yocto/BitBake build host (`host:jlap-build`) and ARM musl sysroot** — needed to run `bitbake c2a-system-bundle virtual/bootloader virtual/dtb` and link `catplay_c2a` (`c81b0c84`) against `libopus`, `libfdk-aac`, `libsdl2`, `libdbus-1`, `openssl-slim`, `alsa-lib`, `x264`, `libyuv`, `pixman`, `libjpeg-turbo`, plus `mkfs.erofs`, `mkfs.ubifs`, `ubinize`, and Clang 22.1.3 kernel build output. (Rust 1.100.0 `armv7-unknown-linux-musleabihf` stdlib is present locally at `/data/workspace/nv12-bench-879/rust-std-1.100.0-armv7-unknown-linux-musleabihf`.)
-2. **`CONFIG_SPL_SUNXI_SPI_NAND_DEVID2` / `--devid2 0x71`** — standard U-Boot Kconfig does not carry the 3rd JEDEC byte (`devid2_verified: false` in preflight JSON).
-3. **Stereo Opus runtime fallback** — `c81b0c84` defaults to pure-Rust audio codecs; stereo Opus requires compiling/wiring the C fallback (`catplay_audio/opus_enc,opus_dec`) with a persisted config selector in `catplay_c2a`.
-4. **Hardware qualification (out of scope offline)** — NAND readback/ECC/timing at 24 MHz, ROM FEL window WDT reset preserving RTC GP3, Stage-N1/product restore verification, and joint leases/approvals before any flash.
-
-## Repeatable Offline Build Command
-
-```sh
-# From a clean clone of U-Boot baseline b6e8422840dfd37f01f688cd75b4a4c769eb7338
-git apply meta-sunxi/recipes-bsp/u-boot/files/v851s3/fel/0063-v851s-spl-5s-fel-boot-window.patch
-git apply meta-sunxi/recipes-bsp/u-boot/files/v851s3/fel/0064-f35sqa001g-spl-wdt-ddr-and-explicit-gp2.patch
-git apply meta-sunxi/recipes-bsp/u-boot/files/v851s3/board/0065-sunxi-ab-fit-slot-fallback.patch
-cp meta-sunxi/recipes-bsp/u-boot/files/v851s3/v851se_yunlian_defconfig "$UBOOT/configs/"
-cp meta-sunxi/recipes-bsp/u-boot/files/v851s3/board/sun8i-v851s-yunlian.dts "$UBOOT/arch/arm/dts/"
-
-export ARCH=arm CROSS_COMPILE=arm-linux-gnueabihf- HOSTCC=gcc LC_ALL=C TZ=UTC SOURCE_DATE_EPOCH=1795651200
-make -C "$UBOOT" O="$BUILD5" v851se_yunlian_defconfig olddefconfig
-make -C "$UBOOT" O="$BUILD5" KCFLAGS=-O3 NPROC=8 LTO_FINAL_LDFLAGS='-fuse-linker-plugin -flto=2 -no-pie' -j4 u-boot.bin spl/sunxi-spl.bin
-"$BUILD5/tools/mkimage" -f uboot-proper-f35sqa001g.its uboot-proper-fit.itb
-
-make -C "$UBOOT" O="$BUILD2" v851se_yunlian_defconfig
-"$UBOOT/scripts/config" --file "$BUILD2/.config" -d SUNXI_FEL_BOOT_WINDOW -e SUNXI_FEL_EXPLICIT_ONLY
-make -C "$UBOOT" O="$BUILD2" olddefconfig
-make -C "$UBOOT" O="$BUILD2" KCFLAGS=-O3 NPROC=8 LTO_FINAL_LDFLAGS='-fuse-linker-plugin -flto=2 -no-pie' -j4 spl/sunxi-spl.bin
-```
+- `tools/v851se-nand-preflight` (merged target): PASS on both `v851se-yunlian.dtb` and rebuilt `u-boot-proper.bin` embedded DTB (`ok: true`, `devid2_verified: true`, `violations: []`).
+- `tools/v851se-ab-boot-test/run_test.py`: 12/12 PASS (`-Wall -Wextra -Werror`).
+- `catplay_audio` `policy_tests`: 3/3 PASS on default and C fallback features (`opus_enc,opus_dec,aac_enc,aac_dec`).
+- `carlinkit-otalib` `boot::` tests: 54/54 PASS.
+- `.ci/` contract tests: `check-v851se-config.py`, `v851se-root-medium-proof.py`, `v851se_boot_failure_recovery_contract.py`, `v851se_boot_health_contract.py`, `test_v851se_rootfs_components.py` (6/6), `test_v851se_rootfs_boot_policy.py` (3/3), `test_v851se_root_medium_proof.py` (5/5), `test_v851se_bitbake_metadata_contract.py` (7/7), `test_v851se_reviewed_source_provenance.py` (22/22), `test_v851se_boot_failure_recovery_contract.py` (6/6), `test_v851se_bt_nand_parity.py` (6/6).
+- **Still pending before any flash / car-ready acceptance**:
+  1. `main_udc`, `main_rs_name`, and `main_role_switch` admission in `boot_params_v851se_yunlian()` (currently `None`; 2026-11-26 test configs used `musb-hdrc.2.auto`).
+  2. Live ARM validation of `CATPLAY_FEATURE_CODEC_C_FALLBACK_OPUS=1` if stereo Opus is required (current image keeps it off by default; `[audio] opus_backend = "c"` fails closed when not compiled in).
+  3. Note from BitBake build: sharing one `C2A_CARGO_HOME` across concurrent Rust recipes collides on `config.toml`; builds must use per-recipe `C2A_CARGO_HOME:pn-<recipe>` (or `c2a-rust-app.bbclass` can symlink caches into per-recipe `CARGO_HOME`).
+  4. Hardware qualification, NAND readback/ECC/timing at 24 MHz, ROM FEL window WDT reset preserving RTC GP3, Stage-N1/product restore verification, and explicit flash approval (#5719).

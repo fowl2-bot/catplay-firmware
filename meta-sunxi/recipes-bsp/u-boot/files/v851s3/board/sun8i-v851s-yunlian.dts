@@ -96,8 +96,8 @@
                 reg = <0x01500000 0x01000000>;
             };
 
-            ubi@2500000 {
-                label = "ubi";
+            persist@2500000 {
+                label = "persist";
                 reg = <0x02500000 0x05b00000>;
             };
         };

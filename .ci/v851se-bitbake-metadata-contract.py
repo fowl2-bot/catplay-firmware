@@ -24,7 +24,7 @@ VARS = ('C2A_APPEND', 'C2A_BOOTARGS', 'INITRAMFS_IMAGE', 'MACHINE',
         'UBI_VOLNAME', 'IMAGE_FSTYPES', 'C2A_SYSTEM_IMAGE',
         'C2A_WIC_INITRAMFS_EXT', 'C2A_BUNDLE_ARTIFACTS',
         'C2A_USE_FITIMAGE', 'C2A_FLASH_PARTITIONS', 'C2A_OTA_PARTITIONS')
-EXPECTED_BOOTARGS = 'console=ttyS0,115200 root=/dev/mtdblock_bbt_ro2 rootfstype=erofs ro'
+EXPECTED_BOOTARGS = 'console=ttyS0,115200 root=/dev/initrd rootfstype=erofs ro'
 ASSIGNMENT = re.compile(r'^([A-Za-z][A-Za-z0-9_:/+.-]*)=(.*)$')
 
 
@@ -51,7 +51,7 @@ def inspect(dtb: dict[str, str], kernel: dict[str, str]) -> dict:
         for key, required in (('MACHINE', 'v851se-yunlian'),
                               ('C2A_BOOTARGS', EXPECTED_BOOTARGS),
                               ('C2A_APPEND', EXPECTED_BOOTARGS),
-                              ('INITRAMFS_IMAGE', ''),
+                              ('INITRAMFS_IMAGE', 'c2a-initrd-image'),
                               ('PREFERRED_PROVIDER_virtual/kernel', 'linux-sunxi')):
             if values.get(key) != required:
                 raise ContractError(f'{name} effective {key} differs from build-only Yunlian policy')
@@ -88,11 +88,11 @@ def inspect_rootfs_artifacts(system: dict[str, str], initrd: dict[str, str],
             'ubi' not in system.get('IMAGE_FSTYPES', '').split()):
         raise ContractError('unexpected system image / UBI persistence type')
     if ('erofs-lz4hc' not in initrd.get('IMAGE_FSTYPES', '').split() or
-            initrd.get('INITRAMFS_IMAGE') != ''):
+            initrd.get('INITRAMFS_IMAGE') != 'c2a-initrd-image'):
         raise ContractError('standalone EROFS image contract missing')
-    if (fit.get('INITRAMFS_IMAGE') != '' or
+    if (fit.get('INITRAMFS_IMAGE') != 'c2a-initrd-image' or
             fit.get('C2A_BOOTARGS') != EXPECTED_BOOTARGS):
-        raise ContractError('FIT cannot claim EROFS initramfs or unverified root=')
+        raise ContractError('FIT must declare c2a-initrd-image and verified bootargs')
     if (bundle.get('C2A_USE_FITIMAGE') != '1' or
             bundle.get('C2A_WIC_INITRAMFS_EXT') != 'erofs-lz4hc'):
         raise ContractError('FIT / standalone EROFS bundling contract drift')

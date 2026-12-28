@@ -1,86 +1,92 @@
 {
-  "schema": "catplay-v851se-f35sqa001g-receipt-v1",
-  "generated_utc": "2026-12-28T04:10:00Z",
   "issue": 991,
-  "status": "OFFLINE_ARM_BOOT_CHAIN_BUILT_AND_PREFLIGHT_PASS_FULL_YOCTO_IMAGE_MISSING_INPUTS",
-  "flashable": false,
-  "hardware_tested": false,
-  "base_commit": "884583a1bd12132d649140e1443fd3198c37d09b",
-  "base_branch": "port/v851se-i2c",
-  "workspace": "ws-3113-apct7s",
-  "checkout": "chk-3080-mv82pt",
-  "pr938_preflight_ref": "65d8acc02cbb95549abb5ee9af12f608c0caaa05",
-  "preserved_holds": [5, 332, 333, 434, 435, 439, 449, 453, 511, 889],
-  "uboot_baseline_commit": "b6e8422840dfd37f01f688cd75b4a4c769eb7338",
-  "uboot_patches": [
-    "meta-sunxi/recipes-bsp/u-boot/files/v851s3/fel/0063-v851s-spl-5s-fel-boot-window.patch",
-    "meta-sunxi/recipes-bsp/u-boot/files/v851s3/fel/0064-f35sqa001g-spl-wdt-ddr-and-explicit-gp2.patch",
-    "meta-sunxi/recipes-bsp/u-boot/files/v851s3/board/0065-sunxi-ab-fit-slot-fallback.patch"
+  "status": "FULL_OFFLINE_YOCTO_BUILD_PASS_NOT_FLASHED",
+  "base_target": "29b1b5b06c6134501e3a85612fb0595477fccb59",
+  "merged_pr940_head": "56fda0654c797821126ba3a81143dd7188984935",
+  "build_host": "jlap-build",
+  "deploy_dir": "/home/fowl/v851se-991-build/tmp/deploy/images/v851se-yunlian",
+  "build_logs": [
+    "/home/fowl/v851se-991-build/logs/build-pr940-resume3-20261228T062933Z.log",
+    "/home/fowl/v851se-991-build/logs/build-pr940-uboot-fix2-20261228T065913Z.log"
   ],
   "runtime_pin": {
     "commit": "c81b0c8437974296455fc01c9faa937aa799bbe6",
-    "bundles": {
-      "catplay.tar.gz": {
-        "bytes": 8498430,
-        "sha256": "bbea144fe57053a29c540eae6a87879d93994249cfbdf664caed2a9407cf4b6e"
-      },
-      "catplay-g-iphone.tar.gz": {
-        "bytes": 67507,
-        "sha256": "3f10bb473718ded6e2a63a622ff0f9cd42c4a682a25fd62c6b3a06675aca866c"
-      }
-    },
-    "mfi_patch_sha256": "c2645bc2f3ee0662e2dae6209c5eeb495308b5f1c2833283817da36c8edcfeaf"
-  },
-  "nand_geometry": {
-    "part": "FORESEE F35SQA001G",
-    "jedec": "cd:71:71",
-    "page_bytes": 2048,
-    "oob_bytes": 64,
-    "pages_per_block": 64,
-    "eraseblock_bytes": 131072,
-    "page_count": 65536,
-    "total_bytes": 134217728,
-    "ecc_mask": "0x20",
-    "ecc_uncorrectable": "0x20",
-    "spl_first_block": 8,
-    "spl_block_count": 24,
-    "mkubifs_args": "-m 2048 -e 126976 -c 728 -x zlib",
-    "ubinize_args": "-m 2048 -p 131072 -s 2048"
-  },
-  "partitions": [
-    {"mtd": 0, "label": "boot0", "start": "0x00000000", "size": "0x00100000", "read_only": true, "protected": true},
-    {"mtd": 1, "label": "uboot", "start": "0x00100000", "size": "0x00300000", "read_only": true, "protected": true},
-    {"mtd": 2, "label": "secure_storage", "start": "0x00400000", "size": "0x00100000", "read_only": true, "protected": true},
-    {"mtd": 3, "label": "fit_a", "start": "0x00500000", "size": "0x01000000", "read_only": false, "protected": false},
-    {"mtd": 4, "label": "fit_b", "start": "0x01500000", "size": "0x01000000", "read_only": false, "protected": false},
-    {"mtd": 5, "label": "ubi", "start": "0x02500000", "size": "0x05b00000", "read_only": false, "protected": false}
-  ],
-  "build": {
-    "toolchain": "/data/workspace/v851se-boot-local-toolchain (arm-linux-gnueabihf-gcc-12)",
-    "source_date_epoch": 1795651200,
-    "artifacts": [
-      {"name": "sunxi-spl-f35sqa001g-5sfel.bin", "bytes": 57344, "sha256": "c128594319bcff8a0652d4ebc9fe6243b08a462b68df731991a7512d10152f58", "egon_checksum": "0x76fa6717"},
-      {"name": "sunxi-spl-f35sqa001g-5sfel.elf", "bytes": 833952, "sha256": "1cfb7fd1626198c5d762df7771cae66ad48d8de0e43beb5b06509b71e1f5d54e"},
-      {"name": "sunxi-spl-f35sqa001g-gp2only.bin", "bytes": 57344, "sha256": "daab83f93c6480b59271eb4b8ccb4d7611c03a82320890d5559a5e2d1c23ebda", "egon_checksum": "0xb81afc73"},
-      {"name": "sunxi-spl-f35sqa001g-gp2only.elf", "bytes": 829280, "sha256": "94d67572e7b0b8aaa6be7b3d16da00862f28ed451c8166c21e7818f351a64abd"},
-      {"name": "u-boot-f35sqa001g.bin", "bytes": 305768, "sha256": "deb9a0d55cbd83f3b122deca0a96f8c9d1e58e7e1ade7a9e2481e6f7eee5bcb6"},
-      {"name": "u-boot-f35sqa001g.elf", "bytes": 3327948, "sha256": "0f0e2a476abe793c70e2c252145d85c0beee3a7bbcdebaee489c77c617d8ae80"},
-      {"name": "uboot-proper-fit.itb", "bytes": 306526, "sha256": "dab687701d9530415160282e305fbe2e206f407861b4ebe8239676d9173e7406", "payload_crc32": "0xeda8b514", "uboot_slot_usage_pct": 9.74},
-      {"name": "sun8i-v851s-yunlian.dtb", "bytes": 6760, "sha256": "3c8518546aa1bf38ff40289658cc91404bfe91bbb5f9a0a30fc1736837faf1b6"},
-      {"name": "v851se-yunlian-linux.dtb", "bytes": 16176, "sha256": "0967bd1ea786ff88c5ed4158712034d0924cec4e9e897c0e2ac6b55fb2d6ef7a"}
+    "catplay_tar_gz_sha256": "bbea144fe57053a29c540eae6a87879d93994249cfbdf664caed2a9407cf4b6e",
+    "catplay_g_iphone_tar_gz_sha256": "3f10bb473718ded6e2a63a622ff0f9cd42c4a682a25fd62c6b3a06675aca866c",
+    "patches": [
+      "0001-mfi-slot-stable-atomic.patch",
+      "0002-c2a-feature-forwarding-and-codec-selector.patch"
     ]
   },
-  "preflight": {
-    "tool": "tools/v851se-nand-preflight (PR #938 @ 65d8acc0)",
-    "dtbs": ["sun8i-v851s-yunlian.dtb", "v851se-yunlian-linux.dtb"],
-    "config": "meta-sunxi/recipes-bsp/u-boot/files/v851s3/v851se_yunlian_defconfig",
-    "ok": true,
-    "devid2_verified": false,
-    "violations": []
+  "offline_flags": {
+    "BB_NO_NETWORK": "1",
+    "BB_FETCH_PREMIRRORONLY": "1",
+    "C2A_CARGO_OFFLINE": "1",
+    "cargo_args": "--jobs 2 --offline --locked"
   },
-  "missing_inputs": [
-    "Yocto/BitBake build host (host:jlap-build) and ARM musl sysroot for full c2a-system-bundle, EROFS, UBI, and catplay_c2a c81b0c84 ARM link",
-    "CONFIG_SPL_SUNXI_SPI_NAND_DEVID2 / --devid2 0x71 in standard U-Boot Kconfig",
-    "catplay_c2a Cargo feature forwarding and persisted runtime selector for C Opus/AAC fallback backends"
-  ]
+  "preflight": {
+    "tool": "tools/v851se-nand-preflight",
+    "linux_dtb": {
+      "ok": true,
+      "devid2_verified": true,
+      "violations": []
+    },
+    "uboot_embedded_dtb": {
+      "ok": true,
+      "devid2_verified": true,
+      "violations": []
+    }
+  },
+  "mfi_config": {
+    "mfi_bus": "0",
+    "mfi_dev_addr": "0x10",
+    "mfi_selftest": true,
+    "mfi_server_bind": "127.0.0.1:9000",
+    "main_udc": null,
+    "main_rs_name": null,
+    "main_role_switch": null,
+    "note": "Hardware-verified MFi settings wired; USB/role-switch admission kept None pending explicit Yunlian admission (2026-11-26 test configs used musb-hdrc.2.auto)."
+  },
+  "artifacts": [
+    {"file": "fitImage", "bytes": 12378555, "sha256": "05fde00ef8c64930bbbfe8a01fd96b01c288c38276b2f3d332f48bc0f78f755e"},
+    {"file": "fit-image.its", "bytes": 2253, "sha256": "4320b71b42ee2132bb987b3342b8745f3d1bb61d6a14b8be4f6e149a1dc327b1"},
+    {"file": "c2a-initrd-image-v851se-yunlian-20261228063311.erofs-lz4hc", "bytes": 8638464, "sha256": "4b07363ea5158fb243f8eab5297184afffd8b1d63f9fdc6f66b2c6471c8e20c6"},
+    {"file": "c2a-initrd-image-v851se-yunlian-20261228063311.tar.gz", "bytes": 6687015, "sha256": "b13c99850f59d86877f980cd8e9ad7812d01f55618e567e232cd4a2a24cada3a"},
+    {"file": "c2a-system-image-v851se-yunlian.rootfs-20261228063311.ubi", "bytes": 2097152, "sha256": "bd257f4350f61ff189dafe3db7c52e6099323c031c9af3c6496279554744c9c"},
+    {"file": "c2a-system-image-v851se-yunlian.rootfs-20261228063311.ubifs", "bytes": 1777664, "sha256": "ee575e09b3696c7854b613867792434af7c671af9f249de137fceba4015096b4"},
+    {"file": "devicetree/v851se-yunlian.dtb", "bytes": 33056, "sha256": "f3cf76e01d0a1e71cb8ec22a08adffa8b909a69c9afe19d93199de792ee6afa6"},
+    {"file": "linux.bin", "bytes": 3705336, "sha256": "7b65cac395db2a1aa74eda08a3182264beb125b367e94d83081169a499b87869"},
+    {"file": "linux-defconfig-v851se-yunlian-7.2.13+git-r7.txt", "bytes": 92133, "sha256": "10f39d0d1d1c16775042d23fab2960338ec3b7599bd9493498532d96c12baa10"},
+    {"file": "v851se-yunlian-u-boot-spl.egon.bin", "bytes": 57344, "sha256": "db89445ad0613c401192cda16b68450ff04018d5d2f8319e02cd4668101bdab7"},
+    {"file": "v851se-yunlian-u-boot-fel.egon.bin", "bytes": 57344, "sha256": "cd379411c416729c2cba237e58670e44c59b448c74c3e13a5979baf8ae6dd44b"},
+    {"file": "v851se-yunlian-u-boot-staging.egon.bin", "bytes": 57344, "sha256": "aef01fd06205a5a91b72306fcff69896e0acb5d55b6c088010854e0ae67ab703"},
+    {"file": "v851se-yunlian-u-boot-proper.bin", "bytes": 221280, "sha256": "61bd794512ea3f9674111e38a7ef3bd1140e382b9dbdc4029e00ae73b915e3f4"},
+    {"file": "v851se-yunlian-u-boot-staging-proper.bin", "bytes": 221320, "sha256": "1bf6ddd3c184880765d2d4bacb78abefb463a356103f8e7c7c09b0f1c2ec040e"}
+  ],
+  "partition_fit": {
+    "boot0": {"offset": "0x00000000", "size": 1048576, "read_only": true, "ref_spl_bytes": 57344},
+    "uboot": {"offset": "0x00100000", "size": 3145728, "read_only": true, "payload_bytes": 221280, "used_pct": 7.03},
+    "secure_storage": {"offset": "0x00400000", "size": 1048576, "read_only": true, "preserved": true},
+    "fit_a": {"offset": "0x00500000", "size": 16777216, "read_only": false, "payload_bytes": 12378555, "used_pct": 73.78},
+    "fit_b": {"offset": "0x01500000", "size": 16777216, "read_only": false, "payload_bytes": 12378555, "used_pct": 73.78},
+    "persist": {"offset": "0x02500000", "size": 95420416, "read_only": false, "payload_bytes": 2097152, "used_pct": 2.20}
+  },
+  "ram_budget_bytes": {
+    "physical_dram": 67108864,
+    "cma_pool": 16777216,
+    "resident_erofs": 8638464,
+    "kernel_image": 3705336,
+    "catplay_c2a_idle_rss_phase_a_5842ffbb": 4599808,
+    "remaining_before_slab_and_streaming": 33388032,
+    "boot_fit_arena": 16777216
+  },
+  "feature_switches": {
+    "CATPLAY_FEATURE_UI": "1",
+    "CATPLAY_FEATURE_FB_EXPORT": "0",
+    "CATPLAY_FEATURE_CHACHA_FUSED": "0",
+    "CATPLAY_FEATURE_CODEC_C_FALLBACK_OPUS": "0",
+    "CATPLAY_FEATURE_CODEC_C_FALLBACK_AAC": "0"
+  },
+  "hardware_verified": false,
+  "flashed": false
 }

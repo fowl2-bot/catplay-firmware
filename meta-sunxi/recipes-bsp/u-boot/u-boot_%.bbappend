@@ -72,6 +72,7 @@ C2A_UBOOT_V851_FILES = " \
     file://board/0065-sunxi-ab-fit-slot-fallback.patch \
     file://watchdog/0037-sunxi-spl-watchdog-dt.patch \
     file://spl/0039-sunxi-spinand-spl-loader.patch \
+    file://spl/0066-sunxi-spinand-spl-devid2.patch \
     file://spl/0040-v851s-fel-spinand-linux-stage.patch \
     file://spl/0042-v851s-spl-dcache-poc.patch \
     file://spl/0061-v851s-spl-require-fit-image-hashes.patch \

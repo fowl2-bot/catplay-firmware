@@ -13,6 +13,8 @@ pub struct CatplayConfig<'a> {
     pub udc_extra: Option<&'a str>,
     pub mfi_bus: &'a str,
     pub mfi_dev_addr: &'a str,
+    /// Run MFi certificate self-test on startup (verified true on V851SE Yunlian).
+    pub mfi_selftest: bool,
     /// Local signer RPC listener; per-board policy, not a fixed public bind.
     pub mfi_server_bind: &'a str,
     pub disable_gadget: bool,
@@ -34,7 +36,7 @@ impl<'a> CatplayConfig<'a> {
         pushf!("persist_dir = \"/persist/\"\n\n");
 
         pushf!("[mfi]\n");
-        pushf!("selftest = false\n\n");
+        pushf!("selftest = {}\n\n", if self.mfi_selftest { "true" } else { "false" });
 
         pushf!("[mfi.i2c]\n");
         pushf!("bus_offset = {}\n", self.mfi_bus);
@@ -87,6 +89,7 @@ fn format_catplay() {
         udc_extra: None,
         mfi_bus: "0",
         mfi_dev_addr: "0x10",
+        mfi_selftest: false,
         mfi_server_bind: "0.0.0.0:9000", // legacy platforms retain existing behavior
         disable_gadget: false,
         channel: Some("48"),
@@ -146,11 +149,13 @@ fn yunlian_local_signing_endpoint_preserves_other_config() {
         udc_extra: None,
         mfi_bus: "0",
         mfi_dev_addr: "0x10",
+        mfi_selftest: true,
         mfi_server_bind: "127.0.0.1:9000",
         disable_gadget: false,
     }
     .format()
     .unwrap();
+    assert!(config.contains("[mfi]\nselftest = true\n"));
     assert!(config.contains("[mfi.server]\nenabled = true\nbind = \"127.0.0.1:9000\"\n"));
     assert!(!config.contains("bind = \"0.0.0.0:9000\""));
     assert!(config.contains("[mfi.i2c]\nbus_offset = 0\ndev_addr = 0x10\n"));

@@ -282,17 +282,18 @@ impl BootPlatform {
     }
 
     /// The V851S3 reference board has a specific UDC and licensed signer.
-    /// Neither controller name nor signer bus/address has been established
-    /// for Yunlian. Do not start CatPlay/g_iphone or bind recovery USB until
-    /// these contracts have been validated and deliberately filled in.
+    /// Hardware verification (2026-11-26, cert 908 B) confirmed the Yunlian
+    /// MFi chip on gpio_i2c0 (/dev/i2c-0, bus_offset = 0) at 0x10 (16).
+    /// Do not open main_udc / role_switch admission until explicitly verified
+    /// and approved (2026-11-26 test configs used udc_car = "musb-hdrc.2.auto").
     pub fn boot_params_v851se_yunlian() -> Boot<'static> {
         let mut boot = Self::boot_params_v851();
         boot.platform = Self::V851SeYunlian;
         boot.main_udc = None;
         boot.main_rs_name = None;
         boot.main_role_switch = None;
-        boot.mfi_bus = None;
-        boot.mfi_dev_addr = None;
+        boot.mfi_bus = Some("0");
+        boot.mfi_dev_addr = Some("0x10");
         boot
     }
 
@@ -574,11 +575,11 @@ mod yunlian_startup_admission_tests {
             ("main_udc", profile.main_udc),
             ("main_rs_name", profile.main_rs_name),
             ("main_role_switch", profile.main_role_switch),
-            ("mfi_bus", profile.mfi_bus),
-            ("mfi_dev_addr", profile.mfi_dev_addr),
         ] {
             assert_eq!(value, None, "{field} must not be inherited from the V851 reference profile");
         }
+        assert_eq!(profile.mfi_bus, Some("0"), "mfi_bus must use hardware-verified Yunlian bus_offset=0, not reference V851 bus 3");
+        assert_eq!(profile.mfi_dev_addr, Some("0x10"), "mfi_dev_addr must use hardware-verified Yunlian address 0x10 (16)");
         assert!(profile.carplay_io().is_none(), "receiver must stay disabled");
         assert!(profile.recovery_io().is_none(), "unverified recovery must not start");
         assert!(!profile.spawn_legacy_debug_telnet());
@@ -648,15 +649,16 @@ mod v851se_profile_tests {
     use super::*;
 
     #[test]
-    fn yunlian_profile_refuses_unverified_udc_and_mfi() {
+    fn yunlian_profile_sets_verified_mfi_and_refuses_unverified_udc() {
         let profile = BootPlatform::boot_params_v851se_yunlian();
         assert_eq!(profile.platform, BootPlatform::V851SeYunlian);
         assert!(profile.carplay_io().is_none());
         assert!(profile.recovery_io().is_none());
         assert_eq!(profile.main_udc, None);
-        assert_eq!(profile.mfi_bus, None);
-        assert_eq!(profile.mfi_dev_addr, None);
+        assert_eq!(profile.mfi_bus, Some("0"));
+        assert_eq!(profile.mfi_dev_addr, Some("0x10"));
         assert_eq!(profile.main_rs_name, None);
+        assert_eq!(profile.main_role_switch, None);
         assert!(!profile.p2p_allow);
         assert!(!profile.spawn_legacy_debug_telnet());
     }

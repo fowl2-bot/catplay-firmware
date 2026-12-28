@@ -212,7 +212,7 @@ pub const FIXED_PARTITIONS: [PartitionSpec; 6] = [
         protected: false,
     },
     PartitionSpec {
-        label: "ubi",
+        label: "persist",
         index: 5,
         range: PartitionRange::new(0x0250_0000, 0x05B0_0000),
         read_only: false,
@@ -1401,7 +1401,7 @@ CONFIG_SPL_SUNXI_SPI_NAND_BLOCK_COUNT=24
         add_part(&mut b, "secure_storage", 0x0040_0000, 0x0010_0000, Some(b""));
         add_part(&mut b, "fit_a", 0x0050_0000, 0x0100_0000, None);
         add_part(&mut b, "fit_b", 0x0150_0000, 0x0100_0000, None);
-        add_part(&mut b, "ubi", 0x0250_0000, 0x05B0_0000, None);
+        add_part(&mut b, "persist", 0x0250_0000, 0x05B0_0000, None);
         b.end();
         b.end();
         b.end();
@@ -1598,7 +1598,7 @@ CONFIG_SPL_SUNXI_SPI_NAND_BLOCK_COUNT=24
         add_part(&mut b, "secure_storage", 0x0040_0000, 0x0010_0000, None);
         add_part(&mut b, "fit_b", 0x0150_0000, 0x0100_0000, None);
         add_part(&mut b, "fit_a", 0x0050_0000, 0x0100_0000, None);
-        add_part(&mut b, "ubi", 0x0250_0000, 0x05B0_0000, None);
+        add_part(&mut b, "persist", 0x0250_0000, 0x05B0_0000, None);
         b.end();
         b.end();
         let parts = parse_dtb_partitions(&b.finish())?;
@@ -1719,7 +1719,7 @@ CONFIG_SPL_SUNXI_SPI_NAND_BLOCK_COUNT=24
         add_part(&mut b, "secure_storage", 0x0040_0000, 0x0010_0000, Some(b""));
         add_part(&mut b, "fit_a", 0x0050_0000, 0x0100_0000, None);
         add_part(&mut b, "fit_b", 0x0150_0000, 0x0100_0000, None);
-        add_part(&mut b, "ubi", 0x0250_0000, 0x05B0_0000, None);
+        add_part(&mut b, "persist", 0x0250_0000, 0x05B0_0000, None);
         b.end();
         b.end();
         let parts = parse_dtb_partitions(&b.finish())?;

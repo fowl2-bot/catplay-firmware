@@ -53,7 +53,7 @@ class RootfsComponentContract(unittest.TestCase):
         machine = read('meta-sunxi/conf/machine/v851se-yunlian.conf')
         dts = read('meta-sunxi/recipes-kernel/v851s3-dtb/files/v851se-yunlian.dts')
         self.assertEqual(assignment(persist, 'UBI_VOLNAME'), 'persist')
-        self.assertEqual(assignment(machine, 'UBINIZE_ARGS'), '-m 4096 -p 262144 -s 4096')
+        self.assertEqual(assignment(machine, 'UBINIZE_ARGS'), '-m 2048 -p 131072 -s 2048')
         self.assertIn('label = "persist";', dts)
 
     def test_catplay_services_and_init_are_packaged(self):

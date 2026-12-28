@@ -1,48 +1,66 @@
 /*
  * Host unit test for the V851SE A/B FIT slot fallback helper in
  * meta-sunxi/recipes-bsp/u-boot/files/v851s3/board/0065-sunxi-ab-fit-slot-fallback.patch.
- *
- * Expects SUNXI_AB_BOOT_INC to point to a header containing the exact
- * `struct sunxi_ab_boot_ops` and `sunxi_ab_boot_run()` lines extracted
- * from patch 0065 (or run via tools/v851se-ab-boot-test/run_test.py).
  */
 #include <assert.h>
 #include <stdbool.h>
 #include <stddef.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 
 typedef unsigned long ulong;
+typedef uint32_t u32;
 
 #ifndef SUNXI_AB_BOOT_INC
 #error "Define SUNXI_AB_BOOT_INC to the extracted C helper file"
 #endif
 #include SUNXI_AB_BOOT_INC
 
+#define PAGE_SIZE 2048UL
+#define SLOT_MAX  0x01000000UL
+#define LOAD_ADDR 0x41000000UL
+
+struct slot_cfg {
+	int hdr_rc;
+	u32 magic;
+	u32 totalsize;
+	ulong bad_block_offset; /* 0 = no bad block; otherwise fail reads reaching >= offset */
+	int boot_rc;
+};
+
 struct stub_state {
 	int stop_calls;
+	int stop_rc;
 	int rearm_calls;
 	int recover_calls;
 	int read_calls;
 	int boot_calls;
 	int env_calls;
-	char read_order[4][16];
-	int read_rc[2];
-	int boot_rc[2];
-	int boot_idx;
+	int warn_calls;
+	char slot_order[4][16];
+	int slot_order_len;
+	ulong last_read_size[2];
 	bool wdt_stopped;
 	bool saw_rearm_before_boot;
-	bool saw_stop_before_read[2];
+	bool saw_stop_before_slot[2];
 	char verify_val[16];
+	struct slot_cfg cfg[2];
+	const char *cur_slot;
 };
 
 static struct stub_state g_state;
+
+static int slot_index(const char *part)
+{
+	return strcmp(part, "fit_a") == 0 ? 0 : 1;
+}
 
 static int stub_stop_wdt(void)
 {
 	g_state.stop_calls++;
 	g_state.wdt_stopped = true;
-	return 0;
+	return g_state.stop_rc;
 }
 
 static int stub_rearm_wdt(void)
@@ -64,33 +82,54 @@ static int stub_set_env(const char *name, const char *value)
 
 static int stub_read_slot(const char *part, ulong addr, ulong size)
 {
-	int idx = g_state.read_calls;
+	int idx = slot_index(part);
 
-	assert(addr == 0x41000000UL);
-	assert(size == 0x01000000UL);
-	assert(idx < 2);
-	g_state.saw_stop_before_read[idx] = g_state.wdt_stopped;
-	strncpy(g_state.read_order[idx], part, sizeof(g_state.read_order[idx]) - 1);
-	g_state.read_order[idx][sizeof(g_state.read_order[idx]) - 1] = '\0';
+	assert(addr == LOAD_ADDR);
+	assert(size % PAGE_SIZE == 0);
+	assert(size <= SLOT_MAX);
+	g_state.cur_slot = part;
+	if (g_state.slot_order_len == 0 ||
+	    strcmp(g_state.slot_order[g_state.slot_order_len - 1], part) != 0) {
+		g_state.saw_stop_before_slot[g_state.slot_order_len] = g_state.wdt_stopped;
+		strncpy(g_state.slot_order[g_state.slot_order_len], part, 15);
+		g_state.slot_order_len++;
+	}
 	g_state.read_calls++;
-	return g_state.read_rc[idx];
+	g_state.last_read_size[idx] = size;
+
+	if (size == PAGE_SIZE && g_state.cfg[idx].hdr_rc != 0)
+		return g_state.cfg[idx].hdr_rc;
+	if (g_state.cfg[idx].bad_block_offset != 0 &&
+	    size > g_state.cfg[idx].bad_block_offset)
+		return -1;
+	return 0;
+}
+
+static u32 stub_read_be32(ulong addr)
+{
+	int idx = slot_index(g_state.cur_slot);
+
+	if (addr == LOAD_ADDR)
+		return g_state.cfg[idx].magic;
+	assert(addr == LOAD_ADDR + 4);
+	return g_state.cfg[idx].totalsize;
 }
 
 static int stub_boot_fit(ulong addr)
 {
-	int slot_idx = g_state.read_calls - 1;
+	int idx = slot_index(g_state.cur_slot);
 
-	assert(addr == 0x41000000UL);
-	assert(slot_idx >= 0 && slot_idx < 2);
+	assert(addr == LOAD_ADDR);
 	if (!g_state.wdt_stopped)
 		g_state.saw_rearm_before_boot = true;
 	g_state.boot_calls++;
-	return g_state.boot_rc[slot_idx];
+	return g_state.cfg[idx].boot_rc;
 }
 
 static void stub_print(const char *msg)
 {
-	(void)msg;
+	if (strstr(msg, "warning:") != NULL)
+		g_state.warn_calls++;
 }
 
 static void stub_recover(void)
@@ -98,7 +137,7 @@ static void stub_recover(void)
 	g_state.recover_calls++;
 }
 
-static int run_case(int r0, int b0, int r1, int b1, bool rearm_wdt)
+static int run_case(struct slot_cfg a, struct slot_cfg b, bool rearm_wdt, int stop_rc)
 {
 	static const char *const slots[] = { "fit_a", "fit_b" };
 	static const struct sunxi_ab_boot_ops ops = {
@@ -106,67 +145,107 @@ static int run_case(int r0, int b0, int r1, int b1, bool rearm_wdt)
 		.rearm_wdt = stub_rearm_wdt,
 		.set_env = stub_set_env,
 		.read_slot = stub_read_slot,
+		.read_be32 = stub_read_be32,
 		.boot_fit = stub_boot_fit,
 		.print = stub_print,
 		.recover = stub_recover,
 	};
 
 	memset(&g_state, 0, sizeof(g_state));
-	g_state.read_rc[0] = r0;
-	g_state.read_rc[1] = r1;
-	g_state.boot_rc[0] = b0;
-	g_state.boot_rc[1] = b1;
-	return sunxi_ab_boot_run(&ops, slots, 2, 0x41000000UL, 0x01000000UL, rearm_wdt);
+	g_state.cfg[0] = a;
+	g_state.cfg[1] = b;
+	g_state.stop_rc = stop_rc;
+	return sunxi_ab_boot_run(&ops, slots, 2, LOAD_ADDR, PAGE_SIZE, SLOT_MAX, rearm_wdt);
+}
+
+static struct slot_cfg good_slot(u32 totalsize, int boot_rc)
+{
+	struct slot_cfg s = {
+		.hdr_rc = 0,
+		.magic = SUNXI_AB_FDT_MAGIC,
+		.totalsize = totalsize,
+		.bad_block_offset = 0,
+		.boot_rc = boot_rc,
+	};
+	return s;
 }
 
 int main(void)
 {
-	/* Case 1: fit_a reads and boots cleanly -> fit_b never touched, no recovery. */
-	assert(run_case(0, 0, 0, 0, false) == 0);
-	assert(g_state.read_calls == 1 && strcmp(g_state.read_order[0], "fit_a") == 0);
+	/* 1: fit_a reads header + aligned FIT size and boots cleanly. */
+	assert(run_case(good_slot(3739103U, 0), good_slot(3739103U, 0), false, 0) == 0);
+	assert(g_state.slot_order_len == 1 && strcmp(g_state.slot_order[0], "fit_a") == 0);
+	assert(g_state.last_read_size[0] == ((3739103UL + PAGE_SIZE - 1UL) & ~(PAGE_SIZE - 1UL)));
 	assert(g_state.boot_calls == 1 && g_state.recover_calls == 0);
-	assert(g_state.stop_calls == 1 && g_state.rearm_calls == 0);
 	assert(strcmp(g_state.verify_val, "yes") == 0);
-	assert(g_state.saw_stop_before_read[0]);
+	assert(g_state.saw_stop_before_slot[0]);
 
-	/* Case 2: fit_a read fails -> falls through to fit_b and boots. */
-	assert(run_case(-1, 0, 0, 0, false) == 0);
-	assert(g_state.read_calls == 2);
-	assert(strcmp(g_state.read_order[0], "fit_a") == 0);
-	assert(strcmp(g_state.read_order[1], "fit_b") == 0);
-	assert(g_state.boot_calls == 1 && g_state.recover_calls == 0);
+	/* 2: bad block in unused tail past ALIGN(totalsize, 2048) MUST NOT fail fit_a! */
+	{
+		struct slot_cfg a = good_slot(4000000U, 0);
+		a.bad_block_offset = 0x00800000UL; /* 8 MiB bad block inside 16 MiB slot */
+		assert(run_case(a, good_slot(4000000U, 0), false, 0) == 0);
+		assert(g_state.slot_order_len == 1 && strcmp(g_state.slot_order[0], "fit_a") == 0);
+		assert(g_state.last_read_size[0] == ((4000000UL + PAGE_SIZE - 1UL) & ~(PAGE_SIZE - 1UL)));
+	}
 
-	/* Case 3: Hush bug regression! fit_a reads OK, bootm fails -> MUST try fit_b. */
-	assert(run_case(0, -1, 0, 0, false) == 0);
-	assert(g_state.read_calls == 2);
-	assert(strcmp(g_state.read_order[0], "fit_a") == 0);
-	assert(strcmp(g_state.read_order[1], "fit_b") == 0);
-	assert(g_state.boot_calls == 2 && g_state.recover_calls == 0);
+	/* 3: bad block inside FIT payload fails fit_a and falls back to fit_b. */
+	{
+		struct slot_cfg a = good_slot(4000000U, 0);
+		a.bad_block_offset = 0x00200000UL;
+		assert(run_case(a, good_slot(4000000U, 0), false, 0) == 0);
+		assert(g_state.slot_order_len == 2);
+		assert(strcmp(g_state.slot_order[0], "fit_a") == 0);
+		assert(strcmp(g_state.slot_order[1], "fit_b") == 0);
+		assert(g_state.boot_calls == 1 && g_state.recover_calls == 0);
+	}
 
-	/* Case 4: rearm_wdt=true -> WDT stopped before fit_a read, rearmed before bootm,
-	 * and stopped AGAIN before fit_b read after fit_a bootm fails! */
-	assert(run_case(0, -1, 0, 0, true) == 0);
+	/* 4: Hush bug regression: fit_a reads OK, bootm fails -> MUST try fit_b. */
+	assert(run_case(good_slot(3000000U, -1), good_slot(3000000U, 0), false, 0) == 0);
+	assert(g_state.slot_order_len == 2 && g_state.boot_calls == 2 && g_state.recover_calls == 0);
+
+	/* 5: rearm_wdt=true stops WDT again before fit_b read. */
+	assert(run_case(good_slot(3000000U, -1), good_slot(3000000U, 0), true, 0) == 0);
 	assert(g_state.stop_calls == 2 && g_state.rearm_calls == 2);
-	assert(g_state.saw_stop_before_read[0] && g_state.saw_stop_before_read[1]);
+	assert(g_state.saw_stop_before_slot[0] && g_state.saw_stop_before_slot[1]);
 	assert(g_state.saw_rearm_before_boot);
-	assert(g_state.recover_calls == 0);
 
-	/* Case 5: double read failure -> FEL recovery exactly once. */
-	assert(run_case(-1, 0, -1, 0, false) == -1);
-	assert(g_state.boot_calls == 0 && g_state.recover_calls == 1);
+	/* 6: corrupt magic in fit_a -> skips payload read, boots fit_b. */
+	{
+		struct slot_cfg a = good_slot(3000000U, 0);
+		a.magic = 0xdeadbeefU;
+		assert(run_case(a, good_slot(3000000U, 0), false, 0) == 0);
+		assert(g_state.last_read_size[0] == PAGE_SIZE);
+		assert(g_state.slot_order_len == 2 && g_state.boot_calls == 1);
+	}
 
-	/* Case 6: fit_a bootm fail + fit_b read fail -> FEL recovery exactly once. */
-	assert(run_case(0, -1, -1, 0, false) == -1);
-	assert(g_state.boot_calls == 1 && g_state.recover_calls == 1);
+	/* 7: oversized totalsize > slot max -> rejected without full read, boots fit_b. */
+	assert(run_case(good_slot(SLOT_MAX + 1U, 0), good_slot(3000000U, 0), false, 0) == 0);
+	assert(g_state.last_read_size[0] == PAGE_SIZE && g_state.slot_order_len == 2);
 
-	/* Case 7: fit_a read fail + fit_b bootm fail -> FEL recovery exactly once. */
-	assert(run_case(-1, 0, 0, -1, false) == -1);
-	assert(g_state.boot_calls == 1 && g_state.recover_calls == 1);
+	/* 8: tiny totalsize < FDT header -> rejected, boots fit_b. */
+	assert(run_case(good_slot(16U, 0), good_slot(3000000U, 0), false, 0) == 0);
+	assert(g_state.last_read_size[0] == PAGE_SIZE && g_state.slot_order_len == 2);
 
-	/* Case 8: double bootm failure -> FEL recovery exactly once. */
-	assert(run_case(0, -1, 0, -1, false) == -1);
+	/* 9: double header read failure -> FEL recovery exactly once. */
+	{
+		struct slot_cfg bad = { .hdr_rc = -1, .magic = SUNXI_AB_FDT_MAGIC, .totalsize = 4096U };
+		assert(run_case(bad, bad, false, 0) == -1);
+		assert(g_state.boot_calls == 0 && g_state.recover_calls == 1);
+	}
+
+	/* 10: double bootm failure -> FEL recovery exactly once. */
+	assert(run_case(good_slot(4096U, -1), good_slot(4096U, -1), false, 0) == -1);
 	assert(g_state.boot_calls == 2 && g_state.recover_calls == 1);
 
-	puts("v851se-ab-boot-test: 8/8 cases PASS");
+	/* 11: DM stop_wdt() failure emits warning and still boots fit_a. */
+	assert(run_case(good_slot(4096U, 0), good_slot(4096U, 0), false, -1) == 0);
+	assert(g_state.warn_calls == 1 && g_state.boot_calls == 1 && g_state.recover_calls == 0);
+
+	/* 12: tiny FIT fitting in a single page performs exactly 1 read. */
+	assert(run_case(good_slot(1024U, 0), good_slot(1024U, 0), false, 0) == 0);
+	assert(g_state.read_calls == 1 && g_state.last_read_size[0] == PAGE_SIZE);
+
+	puts("v851se-ab-boot-test: 12/12 cases PASS");
 	return 0;
 }

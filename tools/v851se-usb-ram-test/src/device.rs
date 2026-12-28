@@ -9,6 +9,7 @@ use std::fs;
 use std::io::{self, Read, Write};
 use std::net::TcpListener;
 use std::os::unix::fs::symlink;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitCode, Output, Stdio};
 use std::thread;
@@ -466,21 +467,169 @@ pub fn configure_recovery_interface(
     );
 }
 
-/// Restores Stage-N1 `catplay_diag` plus the diagnostic `usb0` address.
-/// Returns the catplay_diag UDC bind return code so callers only cancel the
-/// reboot safety net after diagnostic USB was actually restored.
-pub fn restore_catplay_diag(log: &mut Logger, restore_label: &str) -> i32 {
-    let rc = write_and_rc(CATPLAY_DIAG_UDC, "musb-hdrc.2.auto\n");
-    log.line(format_args!("{restore_label}={rc}"));
-    thread::sleep(Duration::from_secs(1));
-    let _ = log_ip(log, "RESTORE_USB0_FLUSH_RC", &["addr", "flush", "dev", "usb0"]);
-    let _ = log_ip(
+trait DiagRestoreOps {
+    fn write_udc(&mut self, path: &str, value: &str) -> i32;
+    fn run_ip(&mut self, log: &mut Logger, label: &str, args: &[&str]) -> i32;
+    fn ip_output(&mut self, args: &[&str]) -> Result<String, String>;
+    fn sleep(&mut self, duration: Duration);
+}
+
+struct SystemDiagRestoreOps;
+
+impl DiagRestoreOps for SystemDiagRestoreOps {
+    fn write_udc(&mut self, path: &str, value: &str) -> i32 {
+        write_and_rc(path, value)
+    }
+
+    fn run_ip(&mut self, log: &mut Logger, label: &str, args: &[&str]) -> i32 {
+        log_ip(log, label, args)
+    }
+
+    fn ip_output(&mut self, args: &[&str]) -> Result<String, String> {
+        let mut full = Vec::with_capacity(args.len() + 1);
+        full.push("ip");
+        full.extend_from_slice(args);
+        let output = busybox(&full).map_err(|err| format!("failed to run ip: {err}"))?;
+        if output.status.success() {
+            Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+        } else {
+            Err(format!("ip {:?} exited {}", args, output.status))
+        }
+    }
+
+    fn sleep(&mut self, duration: Duration) {
+        thread::sleep(duration);
+    }
+}
+
+fn ip_addr_has_diag_address(output: &str) -> bool {
+    output
+        .split_whitespace()
+        .any(|token| token == "10.42.0.2/24")
+}
+
+fn ip_link_is_up(output: &str) -> bool {
+    output.lines().any(|line| {
+        let Some(start) = line.find('<') else {
+            return false;
+        };
+        let Some(end) = line[start + 1..].find('>') else {
+            return false;
+        };
+        line[start + 1..start + 1 + end]
+            .split(',')
+            .any(|flag| flag.trim() == "UP")
+    })
+}
+
+fn restore_catplay_diag_with<O: DiagRestoreOps>(
+    log: &mut Logger,
+    restore_label: &str,
+    ops: &mut O,
+) -> Result<(), String> {
+    let udc_rc = ops.write_udc(CATPLAY_DIAG_UDC, "musb-hdrc.2.auto\n");
+    log.line(format_args!("{restore_label}={udc_rc}"));
+    ops.sleep(Duration::from_secs(1));
+    let flush_rc = ops.run_ip(log, "RESTORE_USB0_FLUSH_RC", &["addr", "flush", "dev", "usb0"]);
+    let addr_rc = ops.run_ip(
         log,
         "RESTORE_USB0_ADDR_RC",
         &["addr", "add", "10.42.0.2/24", "dev", "usb0"],
     );
-    let _ = log_ip(log, "RESTORE_USB0_UP_RC", &["link", "set", "usb0", "up"]);
-    rc
+    let up_rc = ops.run_ip(log, "RESTORE_USB0_UP_RC", &["link", "set", "usb0", "up"]);
+
+    let failure = if udc_rc != 0 {
+        Some(format!("catplay_diag UDC restore failed (rc={udc_rc})"))
+    } else if flush_rc != 0 {
+        Some(format!("usb0 address flush failed (rc={flush_rc})"))
+    } else if addr_rc != 0 {
+        Some(format!("usb0 address restore failed (rc={addr_rc})"))
+    } else if up_rc != 0 {
+        Some(format!("usb0 link up failed (rc={up_rc})"))
+    } else {
+        None
+    };
+    if let Some(err) = failure {
+        log.line(format_args!("RESTORE_USB0_VERIFY_RC=1"));
+        log.line(format_args!("RESTORE_USB0_ERR={err}"));
+        return Err(err);
+    }
+
+    let addr_show = match ops.ip_output(&["addr", "show", "dev", "usb0"]) {
+        Ok(output) => output,
+        Err(err) => {
+            log.line(format_args!("RESTORE_USB0_VERIFY_RC=1"));
+            log.line(format_args!("RESTORE_USB0_ERR={err}"));
+            return Err(err);
+        }
+    };
+    if !ip_addr_has_diag_address(&addr_show) {
+        let err = "usb0 address readback missing 10.42.0.2/24".to_string();
+        log.line(format_args!("RESTORE_USB0_VERIFY_RC=1"));
+        log.line(format_args!("RESTORE_USB0_ERR={err}"));
+        return Err(err);
+    }
+    let link_show = match ops.ip_output(&["link", "show", "dev", "usb0"]) {
+        Ok(output) => output,
+        Err(err) => {
+            log.line(format_args!("RESTORE_USB0_VERIFY_RC=1"));
+            log.line(format_args!("RESTORE_USB0_ERR={err}"));
+            return Err(err);
+        }
+    };
+    if !ip_link_is_up(&link_show) {
+        let err = "usb0 link readback is not UP".to_string();
+        log.line(format_args!("RESTORE_USB0_VERIFY_RC=1"));
+        log.line(format_args!("RESTORE_USB0_ERR={err}"));
+        return Err(err);
+    }
+    log.line(format_args!("RESTORE_USB0_VERIFY_RC=0"));
+    Ok(())
+}
+
+/// Restores Stage-N1 `catplay_diag` plus the diagnostic `usb0` address.
+/// Succeeds only when the UDC rebind, all `usb0` `ip` commands, and the
+/// address/UP readback are verified.
+pub fn restore_catplay_diag(log: &mut Logger, restore_label: &str) -> Result<(), String> {
+    restore_catplay_diag_with(log, restore_label, &mut SystemDiagRestoreOps)
+}
+
+fn restore_then_disarm<R, D>(
+    log: &mut Logger,
+    log_prefix: &str,
+    restore_label: &str,
+    restore: R,
+    disarm: D,
+) -> Result<(), String>
+where
+    R: FnOnce(&mut Logger, &str) -> Result<(), String>,
+    D: FnOnce(&mut Logger, &str) -> Result<(), String>,
+{
+    match restore(log, restore_label) {
+        Ok(()) => disarm(log, log_prefix),
+        Err(err) => {
+            log.line(format_args!("{log_prefix}_REBOOT_GUARD_STAYS_ARMED=1"));
+            Err(format!("failed to restore catplay_diag: {err}"))
+        }
+    }
+}
+
+/// Restores diagnostic USB, then disarms the reboot guard only when every
+/// restore check passed. A failed restore drops the guard handle without
+/// disarming, leaving the timed reboot safety net armed.
+pub fn restore_catplay_diag_and_disarm(
+    log: &mut Logger,
+    restore_label: &str,
+    guard: RebootGuard,
+    log_prefix: &str,
+) -> Result<(), String> {
+    restore_then_disarm(
+        log,
+        log_prefix,
+        restore_label,
+        restore_catplay_diag,
+        |log, prefix| guard.disarm(log, prefix),
+    )
 }
 
 /// A self-armed reboot safety net running in a detached child process.
@@ -527,15 +676,58 @@ impl RebootGuard {
     }
 }
 
-// Writes a Linux reboot command. Kept narrow and unsafe-only at the libc
-// wrapper boundary; this is exercised only by the detached guard child.
+// Writes a Linux reboot command and detaches the guard session. Kept narrow
+// and unsafe-only at the libc wrapper boundary; this is exercised only by the
+// detached guard child.
 #[allow(unsafe_code)]
 unsafe extern "C" {
     fn reboot(howto: i32) -> i32;
     fn sync();
+    fn setsid() -> i32;
+    fn getsid(pid: i32) -> i32;
+    fn getpid() -> i32;
+    fn signal(signum: i32, handler: usize) -> usize;
 }
 
 const LINUX_REBOOT_CMD_RESTART: i32 = 0x0123_4567;
+const SIGHUP: i32 = 1;
+const SIGPIPE: i32 = 13;
+const SIG_IGN: usize = 1;
+const SIG_ERR: usize = usize::MAX;
+
+/// Puts the guard in its own session with no controlling tty and ignores
+/// terminal hangup/closed-pipe signals so the deadline still fires after
+/// `/dev/ttyACM0` disappears or the parent/session leader exits.
+#[allow(unsafe_code)]
+fn detach_reboot_guard_session() -> Result<(), String> {
+    // SAFETY: `getsid(0)`, `getpid()`, `setsid()` and `signal()` are
+    // async-signal-safe libc calls with scalar arguments. Signal disposition
+    // applies to this guard process only.
+    unsafe {
+        let sid = getsid(0);
+        if sid < 0 {
+            return Err(format!(
+                "failed to query guard session: {}",
+                io::Error::last_os_error()
+            ));
+        }
+        if sid != getpid() && setsid() < 0 {
+            return Err(format!(
+                "failed to detach reboot guard session: {}",
+                io::Error::last_os_error()
+            ));
+        }
+        for (signum, name) in [(SIGHUP, "SIGHUP"), (SIGPIPE, "SIGPIPE")] {
+            if signal(signum, SIG_IGN) == SIG_ERR {
+                return Err(format!(
+                    "failed to ignore {name} in reboot guard: {}",
+                    io::Error::last_os_error()
+                ));
+            }
+        }
+    }
+    Ok(())
+}
 
 #[allow(unsafe_code)]
 fn reboot_now() -> Result<(), String> {
@@ -595,7 +787,11 @@ fn run_reboot_guard_with(
     result
 }
 
-fn run_reboot_guard_args(args: &[String]) -> Result<(), String> {
+fn run_reboot_guard_args_with(
+    args: &[String],
+    ready: &mut dyn Write,
+    reboot: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
     if args.len() != 2 {
         return Err("usage: --reboot-guard <marker-path> <timeout-seconds>".to_string());
     }
@@ -605,14 +801,19 @@ fn run_reboot_guard_args(args: &[String]) -> Result<(), String> {
     if timeout_secs == 0 {
         return Err("reboot guard timeout must be positive".to_string());
     }
-    let mut stdout = io::stdout();
+    detach_reboot_guard_session()?;
     run_reboot_guard_with(
         &args[0],
         Duration::from_secs(timeout_secs),
-        &mut stdout,
+        ready,
         thread::sleep,
-        reboot_now,
+        reboot,
     )
+}
+
+fn run_reboot_guard_args(args: &[String]) -> Result<(), String> {
+    let mut stdout = io::stdout();
+    run_reboot_guard_args_with(args, &mut stdout, reboot_now)
 }
 
 /// Recognizes the hidden guard child mode before any normal test logic or log
@@ -624,16 +825,39 @@ pub fn reboot_guard_cli(args: &[String]) -> Option<ExitCode> {
     Some(match run_reboot_guard_args(&args[1..]) {
         Ok(()) => ExitCode::from(1),
         Err(err) => {
-            eprintln!("reboot guard: {err}");
+            let _ = writeln!(io::stderr(), "reboot guard: {err}");
             ExitCode::from(1)
         }
     })
 }
 
+fn remove_marker_if_owned_by(marker_path: &str, owner_pid: u32) -> bool {
+    let expected = owner_pid.to_string();
+    if try_read_trim(marker_path).as_deref() != Some(expected.as_str()) {
+        return false;
+    }
+    fs::remove_file(marker_path).is_ok()
+}
+
 fn cleanup_failed_guard(child: &mut Child, marker_path: &str) {
+    let child_pid = child.id();
     let _ = child.kill();
     let _ = child.wait();
-    let _ = fs::remove_file(marker_path);
+    let _ = remove_marker_if_owned_by(marker_path, child_pid);
+}
+
+#[allow(unsafe_code)]
+fn detach_guard_spawn(command: &mut Command) {
+    // SAFETY: `setsid()` is async-signal-safe and uses no captured state.
+    unsafe {
+        command.pre_exec(|| {
+            if setsid() < 0 {
+                Err(io::Error::last_os_error())
+            } else {
+                Ok(())
+            }
+        });
+    }
 }
 
 /// Spawns the detached reboot guard and waits for its readiness handshake.
@@ -651,13 +875,16 @@ pub fn arm_reboot_guard(marker_path: &str, timeout_secs: u64) -> Result<RebootGu
     }
     let exe = env::current_exe()
         .map_err(|err| format!("failed to locate current binary for reboot guard: {err}"))?;
-    let mut child = Command::new(&exe)
+    let mut command = Command::new(&exe);
+    command
         .arg(REBOOT_GUARD_FLAG)
         .arg(marker_path)
         .arg(timeout_secs.to_string())
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(Stdio::null());
+    detach_guard_spawn(&mut command);
+    let mut child = command
         .spawn()
         .map_err(|err| format!("failed to spawn reboot guard: {err}"))?;
     let mut ready = [0u8; 6];
@@ -876,6 +1103,18 @@ mod tests {
                 !source.contains("CATPLAY_DIAG_UDC"),
                 "{name} must not bypass the guarded unbind helper"
             );
+            assert!(
+                source.contains("restore_catplay_diag_and_disarm("),
+                "{name} must restore and disarm through the verified interlock helper"
+            );
+            assert!(
+                !source.contains("restore_catplay_diag("),
+                "{name} must not disarm from an unverified restore result"
+            );
+            assert!(
+                !source.contains("guard.disarm("),
+                "{name} must only disarm through the restore interlock"
+            );
         }
     }
 
@@ -914,5 +1153,535 @@ mod tests {
             stderr: b"err\n".to_vec(),
         };
         assert_eq!(combined_output(&output), "err out");
+    }
+
+    struct FakeRestoreOps {
+        udc_rc: i32,
+        flush_rc: i32,
+        addr_rc: i32,
+        up_rc: i32,
+        addr_show: Result<String, String>,
+        link_show: Result<String, String>,
+        sleep_calls: u32,
+        ip_calls: Vec<String>,
+    }
+
+    impl FakeRestoreOps {
+        fn ok() -> Self {
+            Self {
+                udc_rc: 0,
+                flush_rc: 0,
+                addr_rc: 0,
+                up_rc: 0,
+                addr_show: Ok(
+                    "2: usb0: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500\n    inet 10.42.0.2/24 scope global usb0\n".to_string(),
+                ),
+                link_show: Ok(
+                    "2: usb0: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500 qdisc pfifo_fast state UP\n".to_string(),
+                ),
+                sleep_calls: 0,
+                ip_calls: Vec::new(),
+            }
+        }
+    }
+
+    impl DiagRestoreOps for FakeRestoreOps {
+        fn write_udc(&mut self, _path: &str, _value: &str) -> i32 {
+            self.udc_rc
+        }
+
+        fn run_ip(&mut self, _log: &mut Logger, label: &str, args: &[&str]) -> i32 {
+            self.ip_calls.push(format!("{label}:{}", args.join(" ")));
+            match label {
+                "RESTORE_USB0_FLUSH_RC" => self.flush_rc,
+                "RESTORE_USB0_ADDR_RC" => self.addr_rc,
+                "RESTORE_USB0_UP_RC" => self.up_rc,
+                _ => 1,
+            }
+        }
+
+        fn ip_output(&mut self, args: &[&str]) -> Result<String, String> {
+            let command = args.join(" ");
+            if command.starts_with("addr show") {
+                self.addr_show.clone()
+            } else {
+                self.link_show.clone()
+            }
+        }
+
+        fn sleep(&mut self, _duration: Duration) {
+            self.sleep_calls += 1;
+        }
+    }
+
+    fn test_log(name: &str) -> Result<(Logger, String), String> {
+        let path = format!("/tmp/v851se-usb-test-{name}-{}.log", std::process::id());
+        let log = Logger::create(&path).map_err(|err| format!("create {path}: {err}"))?;
+        Ok((log, path))
+    }
+
+    #[test]
+    fn restore_catplay_diag_requires_udc_and_all_usb0_ip_commands() {
+        let log_result = test_log("restore-fail");
+        assert!(log_result.is_ok(), "failed to create restore test log");
+        let Ok((mut log, log_path)) = log_result else {
+            return;
+        };
+
+        let mut failing_cases = Vec::new();
+        let mut bad_udc = FakeRestoreOps::ok();
+        bad_udc.udc_rc = 1;
+        failing_cases.push(("udc", bad_udc));
+        let mut bad_flush = FakeRestoreOps::ok();
+        bad_flush.flush_rc = 1;
+        failing_cases.push(("flush", bad_flush));
+        let mut bad_addr = FakeRestoreOps::ok();
+        bad_addr.addr_rc = 1;
+        failing_cases.push(("addr", bad_addr));
+        let mut bad_up = FakeRestoreOps::ok();
+        bad_up.up_rc = 1;
+        failing_cases.push(("up", bad_up));
+        let mut missing_addr = FakeRestoreOps::ok();
+        missing_addr.addr_show =
+            Ok("2: usb0: <BROADCAST,MULTICAST,UP> mtu 1500\n    inet 10.42.0.3/24 scope global usb0\n".to_string());
+        failing_cases.push(("readback-addr", missing_addr));
+        let mut link_down = FakeRestoreOps::ok();
+        link_down.link_show =
+            Ok("2: usb0: <BROADCAST,MULTICAST> mtu 1500 qdisc pfifo_fast state DOWN\n".to_string());
+        failing_cases.push(("readback-link", link_down));
+
+        for (name, mut ops) in failing_cases {
+            let result = restore_catplay_diag_with(&mut log, "RESTORE_RC", &mut ops);
+            assert!(result.is_err(), "{name} failure must fail restore");
+            assert_eq!(ops.ip_calls.len(), 3, "{name}: all usb0 ip commands are attempted/logged");
+        }
+
+        let mut ok_ops = FakeRestoreOps::ok();
+        let result = restore_catplay_diag_with(&mut log, "RESTORE_RC", &mut ok_ops);
+        assert_eq!(result, Ok(()));
+        assert_eq!(ok_ops.sleep_calls, 1);
+        assert_eq!(ok_ops.ip_calls.len(), 3);
+        let _ = fs::remove_file(log_path);
+    }
+
+    #[test]
+    fn reboot_guard_disarms_only_after_verified_restore() {
+        let log_result = test_log("restore-interlock");
+        assert!(log_result.is_ok(), "failed to create interlock test log");
+        let Ok((mut log, log_path)) = log_result else {
+            return;
+        };
+
+        let mut failing_cases = Vec::new();
+        let mut bad_udc = FakeRestoreOps::ok();
+        bad_udc.udc_rc = 1;
+        failing_cases.push(("udc", bad_udc));
+        let mut bad_addr = FakeRestoreOps::ok();
+        bad_addr.addr_rc = 1;
+        failing_cases.push(("usb0-addr", bad_addr));
+        let mut bad_up = FakeRestoreOps::ok();
+        bad_up.up_rc = 1;
+        failing_cases.push(("usb0-up", bad_up));
+
+        for (name, mut ops) in failing_cases {
+            let disarm_calls = std::cell::Cell::new(0);
+            let result = restore_then_disarm(
+                &mut log,
+                "TEST",
+                "RESTORE_RC",
+                |log, label| restore_catplay_diag_with(log, label, &mut ops),
+                |_log, _prefix| {
+                    disarm_calls.set(disarm_calls.get() + 1);
+                    Ok(())
+                },
+            );
+            assert!(result.is_err(), "{name} failed restore must return Err");
+            assert_eq!(disarm_calls.get(), 0, "{name} failed restore must keep guard armed");
+        }
+
+        let log_text = fs::read_to_string(&log_path).unwrap_or_default();
+        assert!(log_text.contains("TEST_REBOOT_GUARD_STAYS_ARMED=1"));
+
+        let mut ok_ops = FakeRestoreOps::ok();
+        let disarm_calls = std::cell::Cell::new(0);
+        let result = restore_then_disarm(
+            &mut log,
+            "TEST",
+            "RESTORE_RC",
+            |log, label| restore_catplay_diag_with(log, label, &mut ok_ops),
+            |_log, _prefix| {
+                disarm_calls.set(disarm_calls.get() + 1);
+                Ok(())
+            },
+        );
+        assert_eq!(result, Ok(()));
+        assert_eq!(disarm_calls.get(), 1);
+        let _ = fs::remove_file(log_path);
+    }
+
+    #[test]
+    fn cleanup_failed_guard_never_removes_another_guards_marker() {
+        let foreign_marker = format!("/tmp/v851se-guard-foreign-{}.pid", std::process::id());
+        let _ = fs::remove_file(&foreign_marker);
+        let write_result = fs::write(&foreign_marker, "99999\n");
+        assert!(
+            write_result.is_ok(),
+            "failed to write foreign marker: {write_result:?}"
+        );
+        if write_result.is_err() {
+            return;
+        }
+        let child = Command::new("sleep").arg("30").spawn();
+        assert!(child.is_ok(), "failed to spawn sleep helper");
+        let Ok(mut child) = child else {
+            let _ = fs::remove_file(&foreign_marker);
+            return;
+        };
+        cleanup_failed_guard(&mut child, &foreign_marker);
+        assert_eq!(
+            fs::read_to_string(&foreign_marker).ok().as_deref(),
+            Some("99999\n"),
+            "cleanup must preserve another guard's marker"
+        );
+        let _ = fs::remove_file(&foreign_marker);
+
+        let own_marker = format!("/tmp/v851se-guard-own-{}.pid", std::process::id());
+        let _ = fs::remove_file(&own_marker);
+        let child = Command::new("sleep").arg("30").spawn();
+        assert!(child.is_ok(), "failed to spawn sleep helper");
+        let Ok(mut child) = child else {
+            return;
+        };
+        let child_pid = child.id();
+        let write_own = fs::write(&own_marker, format!("{child_pid}\n"));
+        assert!(
+            write_own.is_ok(),
+            "failed to write own marker: {write_own:?}"
+        );
+        if write_own.is_err() {
+            let _ = child.kill();
+            let _ = child.wait();
+            return;
+        }
+        cleanup_failed_guard(&mut child, &own_marker);
+        assert!(
+            !Path::new(&own_marker).exists(),
+            "cleanup must remove the failed child's own marker"
+        );
+    }
+
+    const GUARD_TEST_ROLE_ENV: &str = "V851SE_GUARD_TEST_ROLE";
+    const GUARD_TEST_SCENARIO_ENV: &str = "V851SE_GUARD_TEST_SCENARIO";
+    const GUARD_TEST_SLAVE_ENV: &str = "V851SE_GUARD_TEST_SLAVE";
+    const GUARD_TEST_MARKER_ENV: &str = "V851SE_GUARD_TEST_MARKER";
+    const GUARD_TEST_READY_ENV: &str = "V851SE_GUARD_TEST_READY";
+    const GUARD_TEST_PROOF_ENV: &str = "V851SE_GUARD_TEST_PROOF";
+    const GUARD_TEST_PARENT_READY_ENV: &str = "V851SE_GUARD_TEST_PARENT_READY";
+    const GUARD_SURVIVAL_TEST_NAME: &str =
+        "device::tests::reboot_guard_survives_pty_hangup_and_session_leader_exit";
+
+    #[allow(unsafe_code)]
+    mod test_posix {
+        use std::ffi::CStr;
+        use std::fs::File;
+        use std::io;
+        use std::os::fd::AsRawFd;
+
+        unsafe extern "C" {
+            fn setsid() -> i32;
+            fn signal(signum: i32, handler: usize) -> usize;
+            fn grantpt(fd: i32) -> i32;
+            fn unlockpt(fd: i32) -> i32;
+            fn ptsname_r(fd: i32, buf: *mut i8, buflen: usize) -> i32;
+            fn kill(pid: i32, sig: i32) -> i32;
+        }
+
+        const SIGHUP: i32 = 1;
+        pub const SIGKILL: i32 = 9;
+        const SIG_DFL: usize = 0;
+
+        pub fn setsid_or_err() -> Result<(), String> {
+            // SAFETY: setsid takes no pointer arguments.
+            if unsafe { setsid() } < 0 {
+                Err(format!("setsid failed: {}", io::Error::last_os_error()))
+            } else {
+                Ok(())
+            }
+        }
+
+        pub fn default_sighup() -> Result<(), String> {
+            // SAFETY: signal sets this process's SIGHUP disposition to default.
+            if unsafe { signal(SIGHUP, SIG_DFL) } == usize::MAX {
+                Err(format!(
+                    "signal(SIGHUP, SIG_DFL) failed: {}",
+                    io::Error::last_os_error()
+                ))
+            } else {
+                Ok(())
+            }
+        }
+
+        pub fn pty_slave_path(master: &File) -> Result<String, String> {
+            let fd = master.as_raw_fd();
+            // SAFETY: grantpt/unlockpt operate on a live pty master fd.
+            if unsafe { grantpt(fd) } != 0 {
+                return Err(format!("grantpt failed: {}", io::Error::last_os_error()));
+            }
+            if unsafe { unlockpt(fd) } != 0 {
+                return Err(format!("unlockpt failed: {}", io::Error::last_os_error()));
+            }
+            let mut buf = [0i8; 256];
+            // SAFETY: buf is writable for 256 bytes; ptsname_r NUL-terminates on success.
+            if unsafe { ptsname_r(fd, buf.as_mut_ptr(), buf.len()) } != 0 {
+                return Err(format!("ptsname_r failed: {}", io::Error::last_os_error()));
+            }
+            // SAFETY: successful ptsname_r writes a NUL-terminated C string.
+            let path = unsafe { CStr::from_ptr(buf.as_ptr()) };
+            path.to_str()
+                .map(ToString::to_string)
+                .map_err(|err| format!("non-UTF8 pty path: {err}"))
+        }
+
+        pub fn kill_pid(pid: i32, signal: i32) -> bool {
+            // SAFETY: kill takes scalar arguments.
+            unsafe { kill(pid, signal) == 0 }
+        }
+    }
+
+    fn wait_for_file_content(path: &str, expected: &str, timeout: Duration) -> bool {
+        let deadline = Instant::now() + timeout;
+        loop {
+            if let Ok(text) = fs::read_to_string(path) {
+                if text == expected {
+                    return true;
+                }
+            }
+            if Instant::now() >= deadline {
+                return false;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    fn wait_for_path_absent(path: &str, timeout: Duration) -> bool {
+        let deadline = Instant::now() + timeout;
+        loop {
+            if !Path::new(path).exists() {
+                return true;
+            }
+            if Instant::now() >= deadline {
+                return false;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    fn guard_test_role() -> Result<(), String> {
+        let marker = env::var(GUARD_TEST_MARKER_ENV)
+            .map_err(|err| format!("missing guard marker env: {err}"))?;
+        let ready_path = env::var(GUARD_TEST_READY_ENV)
+            .map_err(|err| format!("missing guard ready env: {err}"))?;
+        let proof_path = env::var(GUARD_TEST_PROOF_ENV)
+            .map_err(|err| format!("missing guard proof env: {err}"))?;
+        let mut ready = fs::File::create(&ready_path)
+            .map_err(|err| format!("failed to create ready file {ready_path}: {err}"))?;
+        let args = [marker, "1".to_string()];
+        let result = run_reboot_guard_args_with(&args, &mut ready, || {
+            fs::write(&proof_path, "REBOOT_STUBBED\n")
+                .map_err(|err| format!("failed to write reboot proof: {err}"))?;
+            Err("stub reboot".to_string())
+        });
+        match result {
+            Err(err) if err == "stub reboot" => Ok(()),
+            other => Err(format!("unexpected guard result: {other:?}")),
+        }
+    }
+
+    fn scenario_test_parent_role() -> Result<(), String> {
+        let scenario = env::var(GUARD_TEST_SCENARIO_ENV)
+            .map_err(|err| format!("missing scenario env: {err}"))?;
+        let slave_path = env::var(GUARD_TEST_SLAVE_ENV)
+            .map_err(|err| format!("missing slave env: {err}"))?;
+        let marker = env::var(GUARD_TEST_MARKER_ENV)
+            .map_err(|err| format!("missing marker env: {err}"))?;
+        let ready = env::var(GUARD_TEST_READY_ENV)
+            .map_err(|err| format!("missing ready env: {err}"))?;
+        let proof = env::var(GUARD_TEST_PROOF_ENV)
+            .map_err(|err| format!("missing proof env: {err}"))?;
+        let parent_ready = env::var(GUARD_TEST_PARENT_READY_ENV)
+            .map_err(|err| format!("missing parent-ready env: {err}"))?;
+        let exe = env::current_exe()
+            .map_err(|err| format!("failed to locate test binary: {err}"))?;
+
+        test_posix::setsid_or_err()?;
+        test_posix::default_sighup()?;
+        // As session leader without a controlling tty, opening the slave
+        // acquires the pty as this session's controlling terminal.
+        let _slave = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&slave_path)
+            .map_err(|err| format!("failed to open pty slave {slave_path}: {err}"))?;
+
+        let mut command = Command::new(&exe);
+        command
+            .arg("--exact")
+            .arg(GUARD_SURVIVAL_TEST_NAME)
+            .arg("--nocapture")
+            .env(GUARD_TEST_ROLE_ENV, "guard")
+            .env(GUARD_TEST_MARKER_ENV, &marker)
+            .env(GUARD_TEST_READY_ENV, &ready)
+            .env(GUARD_TEST_PROOF_ENV, &proof)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        let mut guard_child = command
+            .spawn()
+            .map_err(|err| format!("failed to spawn guard role: {err}"))?;
+
+        let result = (|| -> Result<(), String> {
+            if !wait_for_file_content(&ready, "ARMED\n", Duration::from_secs(10)) {
+                return Err("guard did not signal ARMED".to_string());
+            }
+            let expected_pid = guard_child.id().to_string();
+            if try_read_trim(&marker).as_deref() != Some(expected_pid.as_str()) {
+                return Err(format!(
+                    "guard marker mismatch: {:?} vs {expected_pid}",
+                    try_read_trim(&marker)
+                ));
+            }
+            fs::write(&parent_ready, "READY\n")
+                .map_err(|err| format!("failed to signal parent ready: {err}"))?;
+            match scenario.as_str() {
+                "pty-close" => loop {
+                    thread::sleep(Duration::from_secs(1));
+                },
+                "leader-exit" => Ok(()),
+                other => Err(format!("unknown scenario {other:?}")),
+            }
+        })();
+        if result.is_err() {
+            let _ = guard_child.kill();
+            let _ = guard_child.wait();
+        }
+        result
+    }
+
+    fn run_guard_survival_scenario(scenario: &str) -> Result<(), String> {
+        let base = format!("/tmp/v851se-guard-survival-{}-{scenario}", std::process::id());
+        let marker = format!("{base}.pid");
+        let ready = format!("{base}.ready");
+        let proof = format!("{base}.proof");
+        let parent_ready = format!("{base}.parent-ready");
+        for path in [&marker, &ready, &proof, &parent_ready] {
+            let _ = fs::remove_file(path);
+        }
+        let exe = env::current_exe()
+            .map_err(|err| format!("failed to locate test binary: {err}"))?;
+        let master = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open("/dev/ptmx")
+            .map_err(|err| format!("failed to open /dev/ptmx: {err}"))?;
+        let slave_path = test_posix::pty_slave_path(&master)?;
+        let mut master = Some(master);
+        let mut scenario_child: Option<Child> = None;
+
+        let outcome = (|| -> Result<(), String> {
+            let mut command = Command::new(&exe);
+            command
+                .arg("--exact")
+                .arg(GUARD_SURVIVAL_TEST_NAME)
+                .arg("--nocapture")
+                .env(GUARD_TEST_ROLE_ENV, "scenario")
+                .env(GUARD_TEST_SCENARIO_ENV, scenario)
+                .env(GUARD_TEST_SLAVE_ENV, &slave_path)
+                .env(GUARD_TEST_MARKER_ENV, &marker)
+                .env(GUARD_TEST_READY_ENV, &ready)
+                .env(GUARD_TEST_PROOF_ENV, &proof)
+                .env(GUARD_TEST_PARENT_READY_ENV, &parent_ready)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null());
+            scenario_child = Some(
+                command
+                    .spawn()
+                    .map_err(|err| format!("failed to spawn scenario role: {err}"))?,
+            );
+            if !wait_for_file_content(&parent_ready, "READY\n", Duration::from_secs(10)) {
+                return Err("scenario did not reach armed trigger".to_string());
+            }
+            match scenario {
+                "pty-close" => {
+                    drop(master.take());
+                }
+                "leader-exit" => {
+                    let deadline = Instant::now() + Duration::from_secs(5);
+                    loop {
+                        let Some(child) = scenario_child.as_mut() else {
+                            return Err("scenario child missing".to_string());
+                        };
+                        match child.try_wait() {
+                            Ok(Some(_)) => break,
+                            Ok(None) => {
+                                if Instant::now() >= deadline {
+                                    return Err("session leader did not exit".to_string());
+                                }
+                                thread::sleep(Duration::from_millis(20));
+                            }
+                            Err(err) => return Err(format!("scenario wait failed: {err}")),
+                        }
+                    }
+                }
+                other => return Err(format!("unknown scenario {other:?}")),
+            }
+            if !wait_for_file_content(&proof, "REBOOT_STUBBED\n", Duration::from_secs(5)) {
+                return Err("guard did not survive to stub reboot deadline".to_string());
+            }
+            let _ = wait_for_path_absent(&marker, Duration::from_secs(1));
+            Ok(())
+        })();
+
+        if let Some(mut child) = scenario_child {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        if let Ok(marker_text) = fs::read_to_string(&marker) {
+            if let Ok(pid) = marker_text.trim().parse::<i32>() {
+                if pid > 1 {
+                    let _ = test_posix::kill_pid(pid, test_posix::SIGKILL);
+                }
+            }
+        }
+        drop(master.take());
+        for path in [&marker, &ready, &proof, &parent_ready] {
+            let _ = fs::remove_file(path);
+        }
+        outcome
+    }
+
+    #[test]
+    fn reboot_guard_survives_pty_hangup_and_session_leader_exit() {
+        match env::var(GUARD_TEST_ROLE_ENV).as_deref() {
+            Ok("guard") => {
+                let result = guard_test_role();
+                assert!(result.is_ok(), "guard test role failed: {result:?}");
+                return;
+            }
+            Ok("scenario") => {
+                let result = scenario_test_parent_role();
+                assert!(result.is_ok(), "scenario test role failed: {result:?}");
+                return;
+            }
+            Ok(other) => {
+                assert_eq!(other.len(), 0, "unexpected guard test role {other:?}");
+                return;
+            }
+            Err(_) => {}
+        }
+        for scenario in ["pty-close", "leader-exit"] {
+            let result = run_guard_survival_scenario(scenario);
+            assert!(result.is_ok(), "scenario {scenario}: {result:?}");
+        }
     }
 }

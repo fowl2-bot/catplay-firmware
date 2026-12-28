@@ -16,6 +16,23 @@ fn umount_errno_is_tolerable(errno: libc::c_int) -> bool {
     errno == libc::ENOENT || errno == libc::EINVAL
 }
 
+#[cfg(test)]
+mod umount_test_seam {
+    use core::cell::Cell;
+
+    std::thread_local! {
+        static FORCED_ERRNO: Cell<Option<libc::c_int>> = const { Cell::new(None) };
+    }
+
+    pub fn force_errno(errno: Option<libc::c_int>) {
+        FORCED_ERRNO.with(|slot| slot.set(errno));
+    }
+
+    pub fn take_errno() -> Option<libc::c_int> {
+        FORCED_ERRNO.with(Cell::take)
+    }
+}
+
 pub struct ForkGuard {
     exit_code: libc::c_int,
 }
@@ -334,6 +351,14 @@ impl SystemUtil {
 
     pub fn path_umount(path: &str) -> Result<(), &'static str> {
         let c_path = Self::to_cstring::<256>(path)?;
+        #[cfg(test)]
+        if let Some(errno) = umount_test_seam::take_errno() {
+            return if umount_errno_is_tolerable(errno) {
+                Ok(())
+            } else {
+                Err("umount failed")
+            };
+        }
         let ret = unsafe { libc::umount2(c_path.as_ptr(), 0) };
         if ret == 0 {
             return Ok(());
@@ -539,5 +564,39 @@ mod runtime_startup_environment_tests {
         let missing = format!("/tmp/carlinkit-umount-missing-{}", std::process::id());
         assert_eq!(SystemUtil::path_umount(&missing), Ok(()));
         assert_eq!(SystemUtil::path_umount(&format!("{}/{}", missing, "x".repeat(260))), Err("path too long"));
+    }
+
+    #[test]
+    fn path_umount_propagates_non_tolerated_errno_and_accepts_tolerated() {
+        use super::umount_test_seam;
+
+        let path = format!("/tmp/carlinkit-umount-seam-{}", std::process::id());
+        for errno in [libc::EPERM, libc::EACCES, libc::EBUSY, libc::ENOMEM] {
+            umount_test_seam::force_errno(Some(errno));
+            assert_eq!(
+                SystemUtil::path_umount(&path),
+                Err("umount failed"),
+                "errno {errno} must propagate as a real failure"
+            );
+        }
+        for errno in [libc::ENOENT, libc::EINVAL] {
+            umount_test_seam::force_errno(Some(errno));
+            assert_eq!(
+                SystemUtil::path_umount(&path),
+                Ok(()),
+                "errno {errno} must remain tolerated"
+            );
+        }
+        umount_test_seam::force_errno(None);
+        assert_eq!(umount_test_seam::take_errno(), None, "seam must be consumed");
+
+        let euid = unsafe { libc::geteuid() };
+        if euid != 0 && std::path::Path::new("/proc/self/mountinfo").exists() {
+            assert_eq!(
+                SystemUtil::path_umount("/proc"),
+                Err("umount failed"),
+                "non-root umount2(2) on a real mount must propagate EPERM"
+            );
+        }
     }
 }

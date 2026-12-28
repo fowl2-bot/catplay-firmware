@@ -18,7 +18,7 @@ use v851se_usb_ram_test::device::{
     UDC_STATE_PATH, arm_reboot_guard, busybox, cleanup_configfs_tree,
     configure_recovery_interface, create_mock_old_ncm_gadget, create_ncm_gadget_files,
     gadget_ifname, list_dir_names, log_ip_addr_show, output_rc, read_trim, reboot_guard_cli,
-    restore_catplay_diag, tcp_greeting, unbind_catplay_diag, which, write_and_rc,
+    restore_catplay_diag_and_disarm, tcp_greeting, unbind_catplay_diag, which, write_and_rc,
 };
 
 fn main() -> ExitCode {
@@ -134,12 +134,12 @@ fn run() -> Result<(), String> {
         log.line(format_args!("B1_CLEANUP_DOWN_RC={}", output_rc(&output)));
     }
 
-    let restore_rc = restore_catplay_diag(&mut log, "B1_CATPLAY_DIAG_RESTORE_RC");
+    let restore = restore_catplay_diag_and_disarm(
+        &mut log,
+        "B1_CATPLAY_DIAG_RESTORE_RC",
+        guard,
+        "B1",
+    );
     log.line(format_args!("B1_END uptime={}", read_trim("/proc/uptime")));
-    if restore_rc != 0 {
-        log.line(format_args!("B1_REBOOT_GUARD_STAYS_ARMED=1"));
-        return Err(format!("failed to restore catplay_diag (rc={restore_rc})"));
-    }
-    guard.disarm(&mut log, "B1")?;
-    Ok(())
+    restore
 }

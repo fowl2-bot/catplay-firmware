@@ -18,8 +18,8 @@ use v851se_usb_ram_test::device::{
     Logger, NCM_UDC, REBOOT_GUARD_TIMEOUT_SECS, ROLE_PATH, UDC_STATE_PATH, arm_reboot_guard,
     busybox, combined_output, configure_recovery_interface, create_ncm_gadget_files,
     filtered_modules, gadget_ifname, init_module, list_dir_names, log_filtered_dmesg,
-    log_ip_addr_show, log_sha256sums, output_rc, read_trim, reboot_guard_cli, restore_catplay_diag,
-    tcp_greeting, unbind_catplay_diag, write_and_rc,
+    log_ip_addr_show, log_sha256sums, output_rc, read_trim, reboot_guard_cli,
+    restore_catplay_diag_and_disarm, tcp_greeting, unbind_catplay_diag, write_and_rc,
 };
 
 const MODULES: [&str; 5] = [
@@ -208,12 +208,12 @@ fn run() -> Result<(), String> {
         log.line(format_args!("B2_CLEANUP_DOWN_RC={}", output_rc(&output)));
     }
 
-    let restore_rc = restore_catplay_diag(&mut log, "A_CATPLAY_DIAG_RESTORE_RC");
+    let restore = restore_catplay_diag_and_disarm(
+        &mut log,
+        "A_CATPLAY_DIAG_RESTORE_RC",
+        guard,
+        "A",
+    );
     log.line(format_args!("A_END uptime={}", read_trim("/proc/uptime")));
-    if restore_rc != 0 {
-        log.line(format_args!("A_REBOOT_GUARD_STAYS_ARMED=1"));
-        return Err(format!("failed to restore catplay_diag (rc={restore_rc})"));
-    }
-    guard.disarm(&mut log, "A")?;
-    Ok(())
+    restore
 }

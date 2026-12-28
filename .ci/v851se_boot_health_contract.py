@@ -164,23 +164,103 @@ TRACKED_SOURCES = {
 }
 
 
+def _production_source(text: str) -> str:
+    """Strip trailing #[cfg(test)] modules so test assertions cannot mask drift."""
+    marker = "\n#[cfg(test)]"
+    idx = text.find(marker)
+    return text if idx == -1 else text[:idx]
+
+
+def _extract_yunlian_match_arm(prod_src: str, fn_name: str) -> str:
+    """Return the BootPlatform::V851SeYunlian match arm inside `fn_name`."""
+    fn_idx = prod_src.find(f"pub fn {fn_name}")
+    if fn_idx == -1:
+        raise ContractError(f"tracked platform changed: missing function {fn_name!r}")
+    arm_marker = "BootPlatform::V851SeYunlian => {"
+    arm_idx = prod_src.find(arm_marker, fn_idx)
+    if arm_idx == -1:
+        raise ContractError(
+            f"tracked platform changed: missing V851SeYunlian arm in {fn_name!r}"
+        )
+    brace_start = prod_src.index("{", arm_idx)
+    depth = 0
+    for pos in range(brace_start, len(prod_src)):
+        ch = prod_src[pos]
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return prod_src[arm_idx:pos + 1]
+    raise ContractError(
+        f"tracked platform changed: unterminated V851SeYunlian arm in {fn_name!r}"
+    )
+
+
 def inspect_current_sources(root: Path) -> dict[str, object]:
     """Fail on source drift; never mistake missing evidence for live readiness."""
     src = {key: (root / rel).read_text(encoding="utf-8")
            for key, rel in TRACKED_SOURCES.items()}
+    prod = {
+        key: _production_source(text) if key in ("boot", "platform") else text
+        for key, text in src.items()
+    }
     exact_invariants = {
         "watchdog": ("pub fn run_forked(self)", "libc::fork()", "SystemUtil::sleep(Duration::from_secs(1))"),
-        "boot": ("Watchdog::start_best_effort();", "pub fn boot_early()"),
-        "platform": ("V851SeYunlian", "assert!(profile.recovery_io().is_none());",
-                     "assert!(profile.carplay_io().is_none());"),
+        "boot": (
+            "Watchdog::start_best_effort();",
+            "pub fn boot_early()",
+            "let recovery_evidence = Self::runtime_recovery_evidence();",
+            "RecoveryEvidence::Unproven",
+        ),
+        "platform": (
+            "V851SeYunlian",
+            "ReceiverAdmission::Denied(ReceiverDenial::BoardNotAdmitted)",
+            "RecoveryAdmission::Denied(RecoveryDenial::BoardNotAdmitted)",
+        ),
         "linux": ("CONFIG_WATCHDOG_OPEN_TIMEOUT=0", "CONFIG_WATCHDOG_NOWAYOUT=y"),
         "fel_api": ("SUNXI_FEL_RTC_REG\t\t0x07090108", "SUNXI_FEL_RTC_MAGIC\t\t0x5aa5a55a"),
         "fel_flow": ("sunxi_fel_jump_if_requested()", "sunxi_fel_recover()"),
     }
     for name, tokens in exact_invariants.items():
         for token in tokens:
-            if token not in src[name]:
+            if token not in prod[name]:
                 raise ContractError(f"tracked {name} changed: must re-review {token!r}")
+
+    # Verify boot_ultra.rs runtime recovery evidence cannot silently flip to Proven.
+    ev_sig = "pub(crate) fn runtime_recovery_evidence() -> RecoveryEvidence {"
+    ev_idx = prod["boot"].find(ev_sig)
+    if ev_idx == -1:
+        raise ContractError(
+            "tracked boot changed: missing runtime_recovery_evidence() helper"
+        )
+    ev_end = prod["boot"].find("}", ev_idx)
+    if ev_end == -1:
+        raise ContractError(
+            "tracked boot changed: unterminated runtime_recovery_evidence() helper"
+        )
+    ev_body = prod["boot"][ev_idx:ev_end + 1]
+    if "RecoveryEvidence::Unproven" not in ev_body or "Proven" in ev_body:
+        raise ContractError(
+            "tracked boot changed: runtime_recovery_evidence() must return RecoveryEvidence::Unproven"
+        )
+
+    # Verify both production Yunlian admission match arms deny unconditionally.
+    for fn_name, denied_prefix, denial_enum in (
+        ("decide_receiver_admission", "ReceiverAdmission::Denied", "ReceiverDenial"),
+        ("decide_recovery_admission", "RecoveryAdmission::Denied", "RecoveryDenial"),
+    ):
+        arm = _extract_yunlian_match_arm(prod["platform"], fn_name)
+        if "Allowed" in arm:
+            raise ContractError(
+                f"tracked platform changed: {fn_name} V851SeYunlian arm contains Allowed"
+            )
+        for reason in ("RecoveryNotProven", "PersistNotVerified", "BoardNotAdmitted"):
+            token = f"{denied_prefix}({denial_enum}::{reason})"
+            if token not in arm:
+                raise ContractError(
+                    f"tracked platform changed: must re-review {token!r} in {fn_name}"
+                )
 
     return {
         "status": "OFFLINE_BLOCKED_NOT_LIVE_READY",
@@ -194,7 +274,7 @@ def inspect_current_sources(root: Path) -> dict[str, object]:
             "SPL RTC FEL flag remains armed after Linux jump; no verified Linux healthy-boot disarm",
             "existing watchdog.run_forked feeds indefinitely without critical-service heartbeat",
             "Linux CONFIG_WATCHDOG_OPEN_TIMEOUT=0 masks early userland hangs",
-            "V851SE recovery_io and carplay_io remain unverified/None",
+            "V851SE admission stays closed (RecoveryEvidence::Unproven, BoardNotAdmitted); g_iphone/recovery UDC unproven live",
             "Mini SE external immutable-ROM USB FEL 1f3a:efe8 never physically observed",
             "actual cold-boot health timings not measured; cannot select production timeout",
         ),

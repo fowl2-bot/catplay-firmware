@@ -202,7 +202,9 @@ pub(super) fn usb_from_udc(sampled_at:&str, state:&str, speed:&str)->Result<Vec<
 }
 
 // A source owner must explicitly identify the actual controller and pass its
-// resolved sysfs directory. V851SE intentionally has no verified main_udc yet.
+// resolved sysfs directory. V851SE populates main_udc from Stage-N1 sysfs
+// capture, but admission gates stay closed until g_iphone/RecoveryGadget are
+// proven live.
 // No scanning, gadget binding, role switching, or user-controlled paths.
 fn read_udc_token(dir: libc::c_int, name: &CStr) -> Result<String, ()> {
     let fd = OwnedFd(unsafe { libc::openat(dir, name.as_ptr(),

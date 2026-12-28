@@ -46,6 +46,16 @@ class BootHealthContractTests(unittest.TestCase):
         self.assertEqual(report["status"], "OFFLINE_BLOCKED_NOT_LIVE_READY")
         self.assertFalse(report["hardware_action_authorized"])
         self.assertGreaterEqual(len(report["blocking_facts"]), 6)
+        self.assertTrue(
+            any("RecoveryEvidence::Unproven" in fact and "BoardNotAdmitted" in fact
+                for fact in report["blocking_facts"]),
+            report["blocking_facts"],
+        )
+        self.assertFalse(
+            any("recovery_io and carplay_io remain unverified/None" in fact
+                for fact in report["blocking_facts"]),
+            report["blocking_facts"],
+        )
         self.assertTrue(all(not v for key,v in report.items()
                             if key not in ("status", "blocking_facts")))
 
@@ -187,7 +197,12 @@ class BootHealthContractTests(unittest.TestCase):
                 ("linux","CONFIG_WATCHDOG_OPEN_TIMEOUT=0"),
                 ("watchdog","SystemUtil::sleep(Duration::from_secs(1))"),
                 ("boot","Watchdog::start_best_effort();"),
-                ("platform","assert!(profile.recovery_io().is_none());"),
+                ("boot","let recovery_evidence = Self::runtime_recovery_evidence();"),
+                ("boot","RecoveryEvidence::Unproven"),
+                ("platform","ReceiverAdmission::Denied(ReceiverDenial::BoardNotAdmitted)"),
+                ("platform","RecoveryAdmission::Denied(RecoveryDenial::BoardNotAdmitted)"),
+                ("platform","ReceiverAdmission::Denied(ReceiverDenial::RecoveryNotProven)"),
+                ("platform","RecoveryAdmission::Denied(RecoveryDenial::PersistNotVerified)"),
                 ("fel_api","SUNXI_FEL_RTC_MAGIC\t\t0x5aa5a55a"),
                 ("fel_flow","sunxi_fel_recover()"),
             )
@@ -195,10 +210,35 @@ class BootHealthContractTests(unittest.TestCase):
                 target=root/health.TRACKED_SOURCES[key]
                 original=target.read_text()
                 self.assertIn(anchor,original)
-                target.write_text(original.replace(anchor,"UNREVIEWED"))
-                with self.subTest(key=key),self.assertRaises(health.ContractError):
+                # For Rust modules with #[cfg(test)], mutate only the first
+                # occurrence so production drift is not masked by test lines.
+                count = 1 if key in ("boot", "platform") else -1
+                target.write_text(original.replace(anchor,"UNREVIEWED",count))
+                with self.subTest(key=key,anchor=anchor),self.assertRaises(health.ContractError):
                     health.inspect_current_sources(root)
                 target.write_text(original)
+            # Flipping runtime_recovery_evidence() to Proven must fail closed.
+            boot_target=root/health.TRACKED_SOURCES["boot"]
+            boot_orig=boot_target.read_text()
+            boot_target.write_text(
+                boot_orig.replace("RecoveryEvidence::Unproven","RecoveryEvidence::Proven",1)
+            )
+            with self.subTest(key="boot",anchor="runtime_recovery_evidence=Proven"),self.assertRaises(health.ContractError):
+                health.inspect_current_sources(root)
+            boot_target.write_text(boot_orig)
+            # Introducing Allowed into the Yunlian match arm must fail closed.
+            plat_target=root/health.TRACKED_SOURCES["platform"]
+            plat_orig=plat_target.read_text()
+            plat_target.write_text(
+                plat_orig.replace(
+                    "ReceiverAdmission::Denied(ReceiverDenial::BoardNotAdmitted)",
+                    "ReceiverAdmission::Allowed { udc, mfi_bus, mfi_dev_addr }",
+                    1,
+                )
+            )
+            with self.subTest(key="platform",anchor="yunlian_receiver_allowed"),self.assertRaises(health.ContractError):
+                health.inspect_current_sources(root)
+            plat_target.write_text(plat_orig)
 
     def test_source_contract_contains_no_mmio_or_live_actuator(self):
         text=(ROOT/'.ci/v851se_boot_health_contract.py').read_text()

@@ -15,7 +15,9 @@ use crate::{
         catplay::{CatPlay, CatplayConfig},
         hostapd::{Hostapd, HostapdConfigParams, P2P_ULTRA, match_hostapd_template},
         persist_config::PersistConfig,
-        recovery_gadget::{RecoveryGadget, RecoveryStartOutcome, SystemRecoveryUsbActions},
+        recovery_gadget::{
+            RecoveryGadget, RecoveryStartOutcome, RecoveryUsbActions, SystemRecoveryUsbActions,
+        },
         sysctl::apply_sysctl,
     },
     dmesg,
@@ -41,17 +43,38 @@ impl BootUltra {
         }
     }
 
+    /// Returns the recovery evidence available to `boot_early()` in this build.
+    /// No independent recovery-proof mechanism exists yet, so Yunlian cannot be
+    /// handed off by a copied complete reference tuple.
+    pub(crate) fn runtime_recovery_evidence() -> RecoveryEvidence {
+        RecoveryEvidence::Unproven
+    }
+
+    fn start_recovery_with_actions<A: RecoveryUsbActions>(
+        boot: &Boot<'_>,
+        persist_backing: PersistBacking,
+        recovery_evidence: RecoveryEvidence,
+        actions: &A,
+    ) -> RecoveryStartOutcome {
+        let admission = decide_recovery_admission(boot, persist_backing, recovery_evidence);
+        let outcome = RecoveryGadget::start_with_admission(admission, actions);
+        if matches!(outcome, RecoveryStartOutcome::Skipped(_)) {
+            dmesg!("[boot] USB recovery not started; diagnostic USB retained");
+        }
+        outcome
+    }
+
     fn start_recovery_if_admitted(
         boot: &Boot<'_>,
         persist_backing: PersistBacking,
         recovery_evidence: RecoveryEvidence,
     ) -> RecoveryStartOutcome {
-        let admission = decide_recovery_admission(boot, persist_backing, recovery_evidence);
-        let outcome = RecoveryGadget::start_with_admission(admission, &SystemRecoveryUsbActions);
-        if matches!(outcome, RecoveryStartOutcome::Skipped(_)) {
-            dmesg!("[boot] USB recovery not started; diagnostic USB retained");
-        }
-        outcome
+        Self::start_recovery_with_actions(
+            boot,
+            persist_backing,
+            recovery_evidence,
+            &SystemRecoveryUsbActions,
+        )
     }
 
     pub fn boot_early() {
@@ -245,12 +268,9 @@ impl BootUltra {
         // No independent recovery-proof mechanism exists in this build.
         // The pure admission decision uses this explicit evidence value so
         // Yunlian cannot be handed off by a copied complete reference tuple.
-        let recovery_evidence = RecoveryEvidence::Unproven;
+        let recovery_evidence = Self::runtime_recovery_evidence();
         let receiver_admission = decide_receiver_admission(&boot, persist_backing, recovery_evidence);
 
-        let mut recovery_outcome = RecoveryStartOutcome::Skipped(
-            crate::boot::boot_platform::RecoveryDenial::RecoveryIoIncomplete,
-        );
         let mut recovery_attempted = false;
         let g_iphone_params = if target == BootTarget::CatPlay {
             match receiver_admission {
@@ -287,8 +307,7 @@ impl BootUltra {
             }
         } else if target == BootTarget::Recovery {
             dmesg!("[boot] Starting USB recovery gadget");
-            recovery_outcome =
-                Self::start_recovery_if_admitted(&boot, persist_backing, recovery_evidence);
+            let _ = Self::start_recovery_if_admitted(&boot, persist_backing, recovery_evidence);
             recovery_attempted = true;
         }
 
@@ -454,7 +473,7 @@ impl BootUltra {
             false => {
                 dmesg!("[boot] Failed radio start; starting USB recovery gadget");
                 if !recovery_attempted {
-                    recovery_outcome =
+                    let _ =
                         Self::start_recovery_if_admitted(&boot, persist_backing, recovery_evidence);
                     recovery_attempted = true;
                 }
@@ -473,14 +492,13 @@ impl BootUltra {
             });
             if test.is_err() {
                 dmesg!("[boot] Hostapd has crashed post-start! Starting recovery...");
-                recovery_outcome =
-                    Self::start_recovery_if_admitted(&boot, persist_backing, recovery_evidence);
+                let _ = Self::start_recovery_if_admitted(&boot, persist_backing, recovery_evidence);
                 recovery_attempted = true;
             } else {
                 dmesg!("[boot] Hostapd seems stable, no need to start recovery")
             }
         }
-        let _ = (recovery_outcome, recovery_attempted);
+        let _ = recovery_attempted;
     }
 
     pub fn boot_late() {
@@ -514,10 +532,76 @@ mod tests {
         assert_eq!(imx_params.as_str(), "udc_name=ci_hdrc.1 device_name=default");
     }
 
+    struct CountingActions(core::cell::Cell<u32>);
+
+    impl CountingActions {
+        fn new() -> Self {
+            Self(core::cell::Cell::new(0))
+        }
+
+        fn bump(&self) {
+            self.0.set(self.0.get() + 1);
+        }
+
+        fn calls(&self) -> u32 {
+            self.0.get()
+        }
+    }
+
+    impl RecoveryUsbActions for CountingActions {
+        fn modprobe(&self, _module: &str) -> Result<(), crate::ModprobeError> {
+            self.bump();
+            Ok(())
+        }
+        fn run_shell(&self, _cmd: &str) -> Result<(), &'static str> {
+            self.bump();
+            Ok(())
+        }
+        fn write_file(&self, _path: &str, _data: &str) -> Result<(), &'static str> {
+            self.bump();
+            Ok(())
+        }
+        fn path_exists(&self, _path: &str) -> Result<bool, &'static str> {
+            self.bump();
+            Ok(false)
+        }
+        fn path_umount(&self, _path: &str) -> Result<(), &'static str> {
+            self.bump();
+            Ok(())
+        }
+        fn ensure_symlink(&self, _target: &str, _link: &str) -> Result<(), &'static str> {
+            self.bump();
+            Ok(())
+        }
+        fn sleep(&self, _duration: Duration) {
+            self.bump();
+        }
+        fn start_udhcpd(&self) -> Result<(), &'static str> {
+            self.bump();
+            Ok(())
+        }
+    }
+
     #[test]
     fn yunlian_runtime_recovery_evidence_keeps_receiver_and_recovery_denied() {
+        use crate::boot::boot_platform::{ReceiverAdmission, ReceiverDenial, RecoveryDenial};
+
         let profile = BootPlatform::boot_params_v851se_yunlian();
-        assert!(!decide_receiver_admission(&profile, PersistBacking::Unverified, RecoveryEvidence::Unproven).is_allowed());
-        assert!(!decide_recovery_admission(&profile, PersistBacking::Unverified, RecoveryEvidence::Unproven).is_allowed());
+        let evidence = BootUltra::runtime_recovery_evidence();
+        assert_eq!(evidence, RecoveryEvidence::Unproven);
+        for backing in [PersistBacking::Unverified, PersistBacking::Flash] {
+            assert_eq!(
+                decide_receiver_admission(&profile, backing, evidence),
+                ReceiverAdmission::Denied(ReceiverDenial::RecoveryNotProven)
+            );
+            let actions = CountingActions::new();
+            let outcome =
+                BootUltra::start_recovery_with_actions(&profile, backing, evidence, &actions);
+            assert_eq!(
+                outcome,
+                RecoveryStartOutcome::Skipped(RecoveryDenial::RecoveryNotProven)
+            );
+            assert_eq!(actions.calls(), 0);
+        }
     }
 }

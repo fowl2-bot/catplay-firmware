@@ -14,3 +14,33 @@ Exclusive mkdir creates `/persist/c2a_identity_v1` once, with separate mode-0700
 * Actual isolated BitBake Tinfoil recipe parsing with explicit pinned OE recipes and project bbappends, separate local.conf/TMPDIR/cache, network disabled. Verified exact board `PACKAGE_ARCH=v851se_yunlian`, `SRC_URI` includes guarded scripts, both service RDEPENDS include helper, pregen=0, legacy D-Bus ID=0; helper compatible with exact board, BusyBox dependency present. Both sibling recipes omit helper and scripts, retain legacy settings. Forced `C2A_DROPBEAR_KEY_PREGEN:forcevariable=1` rejected at parse. The direct -b dump alone did not include appends, and restricted recipe-name graph lacked dependencies; Tinfoil explicit append parsing resolves the metadata question, not the full graph. Private evidence under `build/issue370-private` includes `candidate-final-{dropbear,dbus,identity}.json`, `sibling-{dropbear,dbus}.json`, `negative-pregen.log`, `parse.py`, QEMU wrappers. Original production artifacts accessed read-only. No target package rebuild, rootfs integration, physical reboot or USB-recovery runtime test performed; these are subsequent production image and hardware gates. No claim that SSH is currently reachable.
 
 Reproduce host tests `python3 -m unittest discover -s .ci/tests -p test_v851se_device_identity.py`; provide `C2A_TEST_DROPBEARKEY` and `C2A_TEST_DBUS_UUIDGEN` paths to isolated QEMU wrappers for the actual ARM generator run. Future package build must verify installed ownership/modes/symlinks, absence of baked identities, no alternate key-generating service, package closure, and real mount source/mode. First-install console enrollment and reboot continuity are hardware acceptance steps, not proven by this offline work.
+
+## Rev 3 update (2026-12-29): first-boot enrollment on exact fresh persist
+
+The earlier rule that ordinary boot must never enroll was superseded after a
+first boot of the production image showed `bluetoothd` failing closed at
+`/etc/init.d/dbus-1` (`c2a-device-identity check-dbus`) because the factory
+`persist.ubi` contains no enrolled identity. The revised contract keeps every
+check validator-only (`check-ssh`/`check-dbus` still never create files) and
+keeps explicit `enroll`; it adds one narrowly gated `first-boot` mode called by
+`BootUltra::boot_early` on V851SE Yunlian only after the verified writable
+flash `/persist` mount succeeds and before early radio/D-Bus starts. It
+enrolls only when the store is absent/not partial and the mounted volume is
+the exact factory-fresh image: `hello.txt` must be a root-owned 0644 regular
+file of 20 bytes containing `Hello from Yocto!!!\n`, and `/persist` may
+contain only `hello.txt`, `etc`, `run`, `var`. An erased marker, extra
+post-boot state, a symlink, recovery/`c2a_no_ovl`, tmpfs, read-only or wrong
+MTD, or any existing/partial store refuses and fails closed. Successful
+enrollment still uses the exclusive `mkdir` claim and fresh per-device random
+RSA host key plus random machine-id; idempotent subsequent boots report
+already-enrolled without rewriting bytes. Unit tests cover fresh enrollment,
+idempotence, partial/existing store refusal, extra-state/marker mismatch,
+recovery/tmpfs/wrong-UBI refusal, and boot early-path gating (`check-dbus`
+still fails closed if identity is missing/corrupt). On-target verification on
+the sealed dongle with the exact factory `persist.ubi` is recorded in
+`docs/V851SE-991-FLASH-READINESS.md` §9. Specifically, rev/3 PHRAM evidence
+`/home/fowl/v851se-991-bench/out-phram-test/rev3-final-run-20261228T231243Z`
+shows `c2a-device-identity: first-boot enrolled` at dmesg line 189 before the
+first `INIT START dbus-1` at line 203, `check-ssh`/`check-dbus` rc=0, and an
+idempotent rerun logging `already enrolled` with unchanged key/machine-id
+hashes; no shared identity was present.

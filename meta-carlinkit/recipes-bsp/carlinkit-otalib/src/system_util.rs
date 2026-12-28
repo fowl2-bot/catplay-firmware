@@ -273,6 +273,26 @@ impl SystemUtil {
         Ok(())
     }
 
+    pub fn read_file<const N: usize>(path: &str) -> Result<heapless::String<N>, &'static str> {
+        let fd = SmallFd::open_readonly(path)?;
+        let mut bytes = [0u8; 256];
+        let mut len = 0usize;
+        loop {
+            if len >= bytes.len() {
+                return Err("file too long");
+            }
+            let n = fd.read(&mut bytes[len..])?;
+            if n == 0 {
+                break;
+            }
+            len += n;
+        }
+        let text = core::str::from_utf8(&bytes[..len]).map_err(|_| "file is not utf8")?;
+        let mut out = heapless::String::new();
+        out.push_str(text).map_err(|_| "file content too long")?;
+        Ok(out)
+    }
+
     pub fn unlink_if_exists(path: &str) -> Result<(), &'static str> {
         let c_path = Self::to_cstring::<256>(path)?;
         let ret = unsafe { libc::unlink(c_path.as_ptr()) };
@@ -445,5 +465,17 @@ mod runtime_startup_environment_tests {
     #[test]
     fn shell_child_nonzero_status_is_propagated() {
         assert_eq!(SystemUtil::run_shell("exit 7"), Err("command failed"));
+    }
+
+    #[test]
+    fn read_file_reads_bytes_and_enforces_capacity_bounds() {
+        let path = format!("/tmp/carlinkit-read-file-{}.txt", std::process::id());
+        std::fs::write(&path, "usb1\n").unwrap();
+        let text = SystemUtil::read_file::<16>(&path).unwrap();
+        assert_eq!(text.as_str(), "usb1\n");
+        assert!(SystemUtil::read_file::<3>(&path).is_err());
+        std::fs::write(&path, "x".repeat(300)).unwrap();
+        assert!(SystemUtil::read_file::<512>(&path).is_err());
+        let _ = std::fs::remove_file(&path);
     }
 }

@@ -118,9 +118,12 @@ and its `SHA256SUMS` are kept untouched, with a corrected new manifest
 in the new artifact directory (and a non-destructive
 `MANIFEST-corrected.txt` note in the old directory).
 
-### Build verification receipt (exact head)
+### Build verification receipt (exact source layer tree)
 
-Filled from the real BitBake run on `jlap-build` for this PR's exact head:
+Filled from the real BitBake run on `jlap-build` for the exact source layer
+tree of this PR (base `b571e521` + recipe fix; companion docs/tool commits do
+not alter any `meta-*` layer file, and the final cached BitBake re-run plus
+exact PR head are recorded in the artifact manifest):
 
 - exact command: `source /home/fowl/v851se-991-build/config/env.sh && cd
   /home/fowl/v851se-991-build/build-940 && bitbake c2a-system-bundle

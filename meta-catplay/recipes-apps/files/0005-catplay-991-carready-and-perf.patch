@@ -1,0 +1,988 @@
+From 44176d0388881508bece91a7a536f9292e1f8f83 Mon Sep 17 00:00:00 2001
+From: CatPlay Dev <catplay-dev@localhost>
+Date: Tue, 29 Dec 2026 09:24:16 +1100
+Subject: [PATCH] catplay: #991 car-ready durability, 16kHz Siri/AltAudio,
+ TCP_NODELAY/opt-level=3, and 6-digit BT passkey
+
+- C2: Make HomekitStorageFile::flush() and BT last-connect cache writes
+  atomic and power-cut durable via sibling .tmp + sync_all() + rename()
+  + Unix parent directory fsync(), with non-truncation unit tests.
+- C3: Advertise PCM_8000_MONO | PCM_16000_MONO | PCM_24000_MONO for
+  SpeechRecognition and PCM_16000_MONO | PCM_24000_MONO for AltAudio
+  (Compatibility and Default); filter audio_input_formats symmetrically
+  alongside audio_output_formats (including 8 kHz) in audio_info.rs so
+  16 kHz-only OEM head units (e.g. MHI2Q) do not collapse to 0x0.
+- Perf: Set TCP_NODELAY on ScreenReceiverSession::init_stream,
+  ScreenTransmitSession::init_stream, MediaSocket::adopt, and
+  ScreenWireWriter::adopt; enable opt-level = 3 for catplay_carplay,
+  catplay_ring, catplay_raster, aes, ctr, and poly1305 in Cargo.toml.
+- H5: Zero-pad Bluetooth pairing passkeys to 6 digits ({:06}) in
+  OverlayPolicyDefault.
+Upstream-Status: Pending
+---
+ Cargo.toml                                    |  18 ++
+ c2a/catplay_c2a/src/airplay/output.rs         |   7 +-
+ c2a/catplay_c2a/src/airplay/socket.rs         |   6 +
+ c2a/catplay_c2a/src/proxy_rpc/audio_info.rs   | 181 +++++++++++++-----
+ .../src/proxy_rpc/overlay_default.rs          |  72 +++++--
+ ...s_48k_for_media_and_16k_for_alt_audio.snap |  17 +-
+ .../src/carplay_rx/sink/audio_defaults.rs     |  42 +++-
+ .../src/screen/rx/screen_rx_session.rs        |  49 +++++
+ .../src/screen/tx/screen_tx_session.rs        |  28 +++
+ .../src/server_wireless.rs                    | 121 +++++++++++-
+ core/catplay_hap/src/storage/storage_file.rs  | 109 ++++++++++-
+ 11 files changed, 570 insertions(+), 80 deletions(-)
+
+diff --git a/Cargo.toml b/Cargo.toml
+index 83e9edc..666a1ca 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -104,3 +104,21 @@ opt-level = 3
+ 
+ [profile.release.package.catplay_audio]
+ opt-level = 3
++
++[profile.release.package.catplay_carplay]
++opt-level = 3
++
++[profile.release.package.catplay_ring]
++opt-level = 3
++
++[profile.release.package.catplay_raster]
++opt-level = 3
++
++[profile.release.package.aes]
++opt-level = 3
++
++[profile.release.package.ctr]
++opt-level = 3
++
++[profile.release.package.poly1305]
++opt-level = 3
+diff --git a/c2a/catplay_c2a/src/airplay/output.rs b/c2a/catplay_c2a/src/airplay/output.rs
+index c015de1..4ff19aa 100644
+--- a/c2a/catplay_c2a/src/airplay/output.rs
++++ b/c2a/catplay_c2a/src/airplay/output.rs
+@@ -41,7 +41,7 @@ pub struct ScreenWireWriter {
+ 
+ impl ScreenWireWriter {
+     pub fn adopt(socket: TcpStream, epoch: u64) -> Result<Self, Error> {
+-        if epoch == 0 || socket.set_nonblocking(true).is_err() {
++        if epoch == 0 || socket.set_nonblocking(true).is_err() || socket.set_nodelay(true).is_err() {
+             let _ = socket.shutdown(Shutdown::Both);
+             return Err(Error::Header);
+         }
+@@ -247,4 +247,9 @@ mod tests {
+         assert_eq!(w.stage(identity(), vec![2]), Err(Error::Budget));
+         assert!(w.is_closed());
+     }
++    #[test]
++    fn adopt_enables_tcp_nodelay() {
++        let (w, _peer) = pair();
++        assert!(w.socket.as_ref().unwrap().nodelay().unwrap());
++    }
+ }
+diff --git a/c2a/catplay_c2a/src/airplay/socket.rs b/c2a/catplay_c2a/src/airplay/socket.rs
+index be11856..59c2086 100644
+--- a/c2a/catplay_c2a/src/airplay/socket.rs
++++ b/c2a/catplay_c2a/src/airplay/socket.rs
+@@ -22,6 +22,7 @@ pub struct MediaSocket {
+ impl MediaSocket {
+     pub fn adopt(stream: TcpStream) -> io::Result<Self> {
+         stream.set_nonblocking(true)?;
++        stream.set_nodelay(true)?;
+         Ok(Self {
+             stream: Some(stream),
+             scratch: Box::new([0; CHUNK_BYTES]),
+@@ -132,4 +133,9 @@ mod tests {
+         tx.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+         assert_eq!(tx.read(&mut [0; 1]).unwrap(), 0);
+     }
++    #[test]
++    fn adopt_enables_tcp_nodelay() {
++        let (rx, _tx) = pair();
++        assert!(rx.stream.as_ref().unwrap().nodelay().unwrap());
++    }
+ }
+diff --git a/c2a/catplay_c2a/src/proxy_rpc/audio_info.rs b/c2a/catplay_c2a/src/proxy_rpc/audio_info.rs
+index cd1cc8e..bf3eeaf 100644
+--- a/c2a/catplay_c2a/src/proxy_rpc/audio_info.rs
++++ b/c2a/catplay_c2a/src/proxy_rpc/audio_info.rs
+@@ -3,8 +3,51 @@ use catplay_carplay::{
+     msg::{AudioFormat, AudioFormatStruct, AudioType, StreamType},
+ };
+ 
+-/// The proxy decodes to PCM without resampling. Advertise 44.1/48 kHz only
+-/// where the car can consume PCM at that rate, including for compressed input.
++fn car_formats_for(
++    car: &[AudioFormatStruct],
++    stream_type: StreamType,
++    entry_audio_type: Option<AudioType>,
++    extract: impl Fn(&AudioFormatStruct) -> Option<AudioFormat>,
++) -> Option<AudioFormat> {
++    // Prefer the specific audio type, then legacy catch-all capabilities,
++    // then Compatibility when the car does not advertise that audio type.
++    let audio_type = [entry_audio_type, None, Some(AudioType::Compatibility)]
++        .into_iter()
++        .find(|audio_type| {
++            car.iter().any(|other| {
++                other.stream_type == stream_type
++                    && other.audio_type == *audio_type
++                    && extract(other).is_some()
++            })
++        })?;
++    car.iter()
++        .filter(|other| other.stream_type == stream_type && other.audio_type == audio_type)
++        .filter_map(extract)
++        .reduce(|formats, other| formats | other)
++}
++
++fn filter_formats_by_pcm(formats: &mut AudioFormat, pcm: AudioFormat) {
++    for format in *formats {
++        let Ok(asbd) = AudioStreamBasicDescription::try_from(format) else {
++            continue;
++        };
++        let supported = match asbd.sample_rate {
++            8_000 => pcm.intersects(AudioFormat::PCM_8000_MONO | AudioFormat::PCM_8000_STEREO),
++            16_000 => pcm.intersects(AudioFormat::PCM_16000_MONO | AudioFormat::PCM_16000_STEREO),
++            24_000 => pcm.intersects(AudioFormat::PCM_24000_MONO | AudioFormat::PCM_24000_STEREO),
++            44_100 => pcm.intersects(AudioFormat::PCM_44100_MONO | AudioFormat::PCM_44100_STEREO),
++            48_000 => pcm.intersects(AudioFormat::PCM_48000_MONO | AudioFormat::PCM_48000_STEREO),
++            _ => true,
++        };
++        if !supported {
++            formats.remove(format);
++        }
++    }
++}
++
++/// The proxy decodes to PCM without resampling. Advertise sample rates only
++/// where the car can consume (output) or produce (input) PCM at that rate,
++/// including for compressed input.
+ pub(super) fn filter_audio_sample_rates(iphone: &mut [AudioFormatStruct], car: &[AudioFormatStruct]) {
+     for entry in iphone {
+         // AudioProxyUtil opens MainHighAudio on the car as MainAudio.
+@@ -12,36 +55,18 @@ pub(super) fn filter_audio_sample_rates(iphone: &mut [AudioFormatStruct], car: &
+             StreamType::MainHighAudio => StreamType::MainAudio,
+             stream_type => stream_type,
+         };
+-        // Prefer the specific audio type, then legacy catch-all capabilities,
+-        // then Compatibility when the car does not advertise that audio type.
+-        let audio_type = [entry.audio_type, None, Some(AudioType::Compatibility)]
+-            .into_iter()
+-            .find(|audio_type| {
+-                car.iter()
+-                    .any(|other| other.stream_type == stream_type && other.audio_type == *audio_type)
+-            });
+-        let pcm = car
+-            .iter()
+-            .filter(|other| other.stream_type == stream_type && Some(other.audio_type) == audio_type)
+-            .filter_map(|other| other.audio_output_formats)
+-            .fold(AudioFormat::empty(), |formats, other| formats | other);
+ 
++        let out_pcm = car_formats_for(car, stream_type, entry.audio_type, |other| other.audio_output_formats)
++            .unwrap_or(AudioFormat::empty());
+         if let Some(formats) = entry.audio_output_formats.as_mut() {
+-            for format in *formats {
+-                let Ok(asbd) = AudioStreamBasicDescription::try_from(format) else {
+-                    continue;
+-                };
+-                let supported = match asbd.sample_rate {
+-                    44_100 => pcm.intersects(AudioFormat::PCM_44100_MONO | AudioFormat::PCM_44100_STEREO),
+-                    48_000 => pcm.intersects(AudioFormat::PCM_48000_MONO | AudioFormat::PCM_48000_STEREO),
+-                    16_000 => pcm.intersects(AudioFormat::PCM_16000_MONO | AudioFormat::PCM_16000_STEREO),
+-                    24_000 => pcm.intersects(AudioFormat::PCM_24000_MONO | AudioFormat::PCM_24000_STEREO),
+-                    _ => true,
+-                };
+-                if !supported {
+-                    formats.remove(format);
+-                }
+-            }
++            filter_formats_by_pcm(formats, out_pcm);
++        }
++
++        if let (Some(formats), Some(in_pcm)) = (
++            entry.audio_input_formats.as_mut(),
++            car_formats_for(car, stream_type, entry.audio_type, |other| other.audio_input_formats),
++        ) {
++            filter_formats_by_pcm(formats, in_pcm);
+         }
+     }
+ }
+@@ -67,6 +92,14 @@ mod tests {
+         }
+     }
+ 
++    fn input(info: &[AudioFormatStruct], stream_type: StreamType, audio_type: AudioType) -> AudioFormat {
++        info.iter()
++            .find(|entry| entry.stream_type == stream_type && entry.audio_type == Some(audio_type))
++            .unwrap()
++            .audio_input_formats
++            .unwrap()
++    }
++
+     fn output(info: &[AudioFormatStruct], stream_type: StreamType, audio_type: AudioType) -> AudioFormat {
+         info.iter()
+             .find(|entry| entry.stream_type == stream_type && entry.audio_type == Some(audio_type))
+@@ -131,9 +164,10 @@ mod tests {
+             ),
+         ];
+         filter_audio_sample_rates(&mut info, &car);
+-        // Supporting both media rates does not imply support for 16/24 kHz
+-        // microphone/voice output. Input capabilities remain unchanged.
+-        let unsupported = AudioFormat::PCM_16000_MONO | AudioFormat::PCM_24000_MONO;
++        // Supporting both media rates does not imply support for 8/16/24 kHz
++        // microphone/voice output. When the car omits audio_input_formats,
++        // input capabilities remain unchanged.
++        let unsupported = AudioFormat::PCM_8000_MONO | AudioFormat::PCM_16000_MONO | AudioFormat::PCM_24000_MONO;
+         for (entry, original) in info.iter().zip(original) {
+             assert_eq!(
+                 entry.audio_output_formats,
+@@ -200,21 +234,30 @@ mod tests {
+             AudioFormat::PCM_48000_STEREO,
+         );
+ 
+-        // // The legacy PCM-only entry must remain usable.
+-        // assert_eq!(
+-        //     output(&iphone, StreamType::AltAudio, AudioType::Compatibility),
+-        //     AudioFormat::PCM_16000_MONO,
+-        // );
+-
++        // The legacy PCM-only entry must remain usable at 16 kHz.
+         assert_eq!(
+             output(&iphone, StreamType::AltAudio, AudioType::Compatibility),
+-            AudioFormat::empty(),
++            AudioFormat::PCM_16000_MONO,
++        );
++
++        // Advertised defaults carry no Opus (#956), and 16 kHz PCM survives
++        // for both AltAudio/Default (turn-by-turn nav) and SpeechRecognition (Siri).
++        assert_eq!(
++            output(&iphone, StreamType::AltAudio, AudioType::Default),
++            AudioFormat::PCM_16000_MONO,
++        );
++        assert_eq!(
++            output(&iphone, StreamType::MainAudio, AudioType::SpeechRecognition),
++            AudioFormat::PCM_16000_MONO,
++        );
++        assert_eq!(
++            input(&iphone, StreamType::MainAudio, AudioType::SpeechRecognition),
++            AudioFormat::PCM_16000_MONO,
++        );
++        assert_eq!(
++            input(&iphone, StreamType::MainAudio, AudioType::Default),
++            AudioFormat::PCM_16000_MONO,
+         );
+-        // Advertised defaults carry no Opus (#956). This car offers only PCM 16 kHz
+-        // on AltAudio, and the PCM 44.1/48 kHz AltAudio/Default default has no rate
+-        // the car can consume, so no AltAudio/Default format survives.
+-        let alt = output(&iphone, StreamType::AltAudio, AudioType::Default);
+-        assert_eq!(alt, AudioFormat::empty(), "AltAudio/Default must not offer a rate the car cannot consume: {alt:?}");
+ 
+         let opus = AudioFormat::OPUS_16000_MONO | AudioFormat::OPUS_24000_MONO | AudioFormat::OPUS_48000_MONO;
+         for entry in &iphone {
+@@ -222,7 +265,55 @@ mod tests {
+             let output = entry.audio_output_formats.unwrap_or(AudioFormat::empty());
+             assert!((input & opus).is_empty(), "no Opus input for {:?}/{:?}", entry.stream_type, entry.audio_type);
+             assert!((output & opus).is_empty(), "no Opus output for {:?}/{:?}", entry.stream_type, entry.audio_type);
++            if let Some(in_mask) = entry.audio_input_formats {
++                assert!(!in_mask.is_empty(), "audio_input_formats must not collapse to 0x0 for {:?}/{:?}", entry.stream_type, entry.audio_type);
++            }
++            if let Some(out_mask) = entry.audio_output_formats {
++                assert!(!out_mask.is_empty(), "audio_output_formats must not collapse to 0x0 for {:?}/{:?}", entry.stream_type, entry.audio_type);
++            }
+         }
+         assert_debug_snapshot!(iphone);
+     }
++
++    #[test]
++    fn input_formats_are_filtered_symmetrically_against_car_input_rates() {
++        let car = [
++            AudioFormatStruct {
++                audio_input_formats: Some(AudioFormat::PCM_8000_MONO),
++                audio_output_formats: Some(AudioFormat::PCM_24000_MONO | AudioFormat::PCM_48000_STEREO),
++                stream_type: StreamType::MainAudio,
++                audio_type: None,
++            },
++            AudioFormatStruct {
++                audio_input_formats: None,
++                audio_output_formats: Some(AudioFormat::PCM_24000_MONO),
++                stream_type: StreamType::AltAudio,
++                audio_type: None,
++            },
++        ];
++
++        let mut iphone = defaults();
++        filter_audio_sample_rates(&mut iphone, &car);
++
++        assert_eq!(
++            input(&iphone, StreamType::MainAudio, AudioType::SpeechRecognition),
++            AudioFormat::PCM_8000_MONO,
++        );
++        assert_eq!(
++            output(&iphone, StreamType::MainAudio, AudioType::SpeechRecognition),
++            AudioFormat::PCM_24000_MONO,
++        );
++        assert_eq!(
++            input(&iphone, StreamType::MainAudio, AudioType::Compatibility),
++            AudioFormat::PCM_8000_MONO,
++        );
++        assert_eq!(
++            output(&iphone, StreamType::MainAudio, AudioType::Compatibility),
++            AudioFormat::PCM_24000_MONO | AudioFormat::PCM_48000_STEREO,
++        );
++        assert_eq!(
++            output(&iphone, StreamType::AltAudio, AudioType::Default),
++            AudioFormat::PCM_24000_MONO,
++        );
++    }
+ }
+diff --git a/c2a/catplay_c2a/src/proxy_rpc/overlay_default.rs b/c2a/catplay_c2a/src/proxy_rpc/overlay_default.rs
+index 4166eb8..a504326 100644
+--- a/c2a/catplay_c2a/src/proxy_rpc/overlay_default.rs
++++ b/c2a/catplay_c2a/src/proxy_rpc/overlay_default.rs
+@@ -103,6 +103,26 @@ impl OverlayPolicyDefault {
+     }
+ }
+ 
++fn pairing_overlay_state(
++    remote_name: Option<String>,
++    remote_mac: &str,
++    kernel: bool,
++    passkey: u32,
++    is_just_works: bool,
++) -> UiState {
++    let device = remote_name.unwrap_or_else(|| if kernel { remote_mac.to_owned() } else { "unknown".into() });
++    if is_just_works {
++        return UiState::Pairing {
++            device,
++            pin: "JUST WORKS (no MITM)".into(),
++        };
++    }
++    UiState::Pairing {
++        device,
++        pin: format!("{:06}", passkey),
++    }
++}
++
+ impl OverlayPolicy for OverlayPolicyDefault {
+     fn overlay(&mut self) -> Option<UiState> {
+         if self.peer != OverlayPeerState::Unconnected {
+@@ -112,17 +132,13 @@ impl OverlayPolicy for OverlayPolicyDefault {
+         if let Some(req) = self.pending_pairing()
+         {
+             let is_just_works = req.is_just_works();
+-            let device = req.remote_name.unwrap_or_else(|| if self.kernel { req.remote_mac.clone() } else { "unknown".into() });
+-            if is_just_works {
+-                return Some(UiState::Pairing {
+-                    device,
+-                    pin: "JUST WORKS (no MITM)".into(),
+-                });
+-            }
+-            return Some(UiState::Pairing {
+-                device,
+-                pin: format!("{}", req.passkey),
+-            });
++            return Some(pairing_overlay_state(
++                req.remote_name,
++                &req.remote_mac,
++                self.kernel,
++                req.passkey,
++                is_just_works,
++            ));
+         }
+ 
+         // return Some(UiState::Connecting {
+@@ -177,3 +193,37 @@ impl EventSleeper for OverlayPolicyDefault {
+         }
+     }
+ }
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn numeric_passkey_is_zero_padded_to_six_digits() {
++        for (passkey, expected) in [
++            (0, "000000"),
++            (7, "000007"),
++            (4_231, "004231"),
++            (123_456, "123456"),
++        ] {
++            assert_eq!(
++                pairing_overlay_state(Some("Test iPhone".into()), "11:22:33:44:55:66", false, passkey, false),
++                UiState::Pairing {
++                    device: "Test iPhone".into(),
++                    pin: expected.into(),
++                }
++            );
++        }
++    }
++
++    #[test]
++    fn just_works_overlay_does_not_display_passkey() {
++        assert_eq!(
++            pairing_overlay_state(None, "11:22:33:44:55:66", true, 0, true),
++            UiState::Pairing {
++                device: "11:22:33:44:55:66".into(),
++                pin: "JUST WORKS (no MITM)".into(),
++            }
++        );
++    }
++}
+diff --git a/c2a/catplay_c2a/src/proxy_rpc/snapshots/catplay_c2a__proxy_rpc__audio_info__tests__mhi2q_210_81_uses_48k_for_media_and_16k_for_alt_audio.snap b/c2a/catplay_c2a/src/proxy_rpc/snapshots/catplay_c2a__proxy_rpc__audio_info__tests__mhi2q_210_81_uses_48k_for_media_and_16k_for_alt_audio.snap
+index 0d4f3cc..9e6fbb2 100644
+--- a/c2a/catplay_c2a/src/proxy_rpc/snapshots/catplay_c2a__proxy_rpc__audio_info__tests__mhi2q_210_81_uses_48k_for_media_and_16k_for_alt_audio.snap
++++ b/c2a/catplay_c2a/src/proxy_rpc/snapshots/catplay_c2a__proxy_rpc__audio_info__tests__mhi2q_210_81_uses_48k_for_media_and_16k_for_alt_audio.snap
+@@ -1,18 +1,17 @@
+ ---
+ source: c2a/catplay_c2a/src/proxy_rpc/audio_info.rs
+-assertion_line: 226
+ expression: iphone
+ ---
+ [
+     AudioFormatStruct {
+         audio_input_formats: Some(
+             AudioFormat(
+-                PCM_8000_MONO | PCM_16000_MONO | PCM_24000_MONO,
++                PCM_16000_MONO,
+             ),
+         ),
+         audio_output_formats: Some(
+             AudioFormat(
+-                PCM_8000_MONO | PCM_16000_MONO | PCM_48000_STEREO,
++                PCM_16000_MONO | PCM_48000_STEREO,
+             ),
+         ),
+         stream_type: MainAudio,
+@@ -24,7 +23,7 @@ expression: iphone
+         audio_input_formats: None,
+         audio_output_formats: Some(
+             AudioFormat(
+-                0x0,
++                PCM_16000_MONO,
+             ),
+         ),
+         stream_type: AltAudio,
+@@ -47,7 +46,7 @@ expression: iphone
+     AudioFormatStruct {
+         audio_input_formats: Some(
+             AudioFormat(
+-                PCM_16000_MONO | PCM_24000_MONO,
++                PCM_16000_MONO,
+             ),
+         ),
+         audio_output_formats: Some(
+@@ -75,7 +74,7 @@ expression: iphone
+     AudioFormatStruct {
+         audio_input_formats: Some(
+             AudioFormat(
+-                PCM_16000_MONO | PCM_24000_MONO | PCM_32000_MONO,
++                PCM_16000_MONO | PCM_32000_MONO,
+             ),
+         ),
+         audio_output_formats: Some(
+@@ -91,12 +90,12 @@ expression: iphone
+     AudioFormatStruct {
+         audio_input_formats: Some(
+             AudioFormat(
+-                PCM_24000_MONO,
++                PCM_16000_MONO,
+             ),
+         ),
+         audio_output_formats: Some(
+             AudioFormat(
+-                0x0,
++                PCM_16000_MONO,
+             ),
+         ),
+         stream_type: MainAudio,
+@@ -108,7 +107,7 @@ expression: iphone
+         audio_input_formats: None,
+         audio_output_formats: Some(
+             AudioFormat(
+-                0x0,
++                PCM_16000_MONO,
+             ),
+         ),
+         stream_type: AltAudio,
+diff --git a/carplay/catplay_carplay/src/carplay_rx/sink/audio_defaults.rs b/carplay/catplay_carplay/src/carplay_rx/sink/audio_defaults.rs
+index 3420550..2260bc8 100644
+--- a/carplay/catplay_carplay/src/carplay_rx/sink/audio_defaults.rs
++++ b/carplay/catplay_carplay/src/carplay_rx/sink/audio_defaults.rs
+@@ -22,7 +22,12 @@ impl AirPlayReceiver {
+         // --- Alt Audio - Compatibility ---
+         r.audio_formats.push(AudioFormatStruct {
+             audio_input_formats: None,
+-            audio_output_formats: Some(AudioFormat::PCM_44100_STEREO | AudioFormat::PCM_48000_STEREO),
++            audio_output_formats: Some(
++                AudioFormat::PCM_16000_MONO
++                    | AudioFormat::PCM_24000_MONO
++                    | AudioFormat::PCM_44100_STEREO
++                    | AudioFormat::PCM_48000_STEREO,
++            ),
+             stream_type: StreamType::AltAudio,
+             audio_type: Some(AudioType::Compatibility),
+         });
+@@ -73,8 +78,16 @@ impl AirPlayReceiver {
+ 
+         // --- Main Audio - SpeechRecognition (Siri) ---
+         r.audio_formats.push(AudioFormatStruct {
+-            audio_input_formats: Some(AudioFormat::PCM_24000_MONO),
+-            audio_output_formats: Some(AudioFormat::PCM_24000_MONO),
++            audio_input_formats: Some(
++                AudioFormat::PCM_8000_MONO
++                    | AudioFormat::PCM_16000_MONO
++                    | AudioFormat::PCM_24000_MONO,
++            ),
++            audio_output_formats: Some(
++                AudioFormat::PCM_8000_MONO
++                    | AudioFormat::PCM_16000_MONO
++                    | AudioFormat::PCM_24000_MONO,
++            ),
+             stream_type: StreamType::MainAudio,
+             audio_type: Some(AudioType::SpeechRecognition),
+         });
+@@ -83,7 +96,9 @@ impl AirPlayReceiver {
+         r.audio_formats.push(AudioFormatStruct {
+             audio_input_formats: None,
+             audio_output_formats: Some(
+-                AudioFormat::PCM_44100_STEREO
++                AudioFormat::PCM_16000_MONO
++                    | AudioFormat::PCM_24000_MONO
++                    | AudioFormat::PCM_44100_STEREO
+                     | AudioFormat::PCM_48000_STEREO,
+             ),
+             stream_type: StreamType::AltAudio,
+@@ -245,5 +260,24 @@ mod tests {
+                 && f.audio_output_formats.is_some_and(|m| m.contains(AudioFormat::PCM_24000_MONO | AudioFormat::PCM_16000_MONO))
+         });
+         assert!(has_main_default_pcm, "MainAudio/Default PCM must remain advertised");
++
++        let speech_pcm = AudioFormat::PCM_8000_MONO | AudioFormat::PCM_16000_MONO | AudioFormat::PCM_24000_MONO;
++        let has_speech_pcm = r.audio_formats.iter().any(|f| {
++            f.stream_type == StreamType::MainAudio
++                && f.audio_type == Some(AudioType::SpeechRecognition)
++                && f.audio_input_formats.is_some_and(|m| m.contains(speech_pcm))
++                && f.audio_output_formats.is_some_and(|m| m.contains(speech_pcm))
++        });
++        assert!(has_speech_pcm, "MainAudio/SpeechRecognition must advertise 8/16/24 kHz mono PCM");
++
++        let alt_pcm = AudioFormat::PCM_16000_MONO | AudioFormat::PCM_24000_MONO | AudioFormat::PCM_44100_STEREO | AudioFormat::PCM_48000_STEREO;
++        for audio_type in [AudioType::Compatibility, AudioType::Default] {
++            let has_alt = r.audio_formats.iter().any(|f| {
++                f.stream_type == StreamType::AltAudio
++                    && f.audio_type == Some(audio_type)
++                    && f.audio_output_formats.is_some_and(|m| m.contains(alt_pcm))
++            });
++            assert!(has_alt, "AltAudio/{audio_type:?} must advertise 16/24 kHz mono and 44.1/48 kHz stereo PCM");
++        }
+     }
+ }
+diff --git a/carplay/catplay_carplay/src/screen/rx/screen_rx_session.rs b/carplay/catplay_carplay/src/screen/rx/screen_rx_session.rs
+index 5d314a5..b8341d2 100644
+--- a/carplay/catplay_carplay/src/screen/rx/screen_rx_session.rs
++++ b/carplay/catplay_carplay/src/screen/rx/screen_rx_session.rs
+@@ -85,6 +85,7 @@ impl TcpSession for ScreenReceiverSession {
+                 return Err(RtspError::ProtocolViolation("screen socket peer differs from control connection"));
+             }
+         }
++        stream.set_nodelay(true)?;
+         Ok(())
+     }
+ 
+@@ -236,3 +237,51 @@ impl AsyncShutdown for ScreenReceiverSession {
+         self.sink.shutdown_pinned().await;
+     }
+ }
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use crate::{
++        clock::MediaClockSession,
++        screen::rx::screen_rx_sink::ScreenReceiverSink,
++        video::EncodedVideoFrame,
++    };
++    use std::net::{Ipv4Addr, TcpListener};
++
++    struct NoopScreenSink;
++
++    #[async_trait]
++    impl ScreenReceiverSink for NoopScreenSink {
++        async fn init(&mut self) -> RtspResult<()> {
++            Ok(())
++        }
++        async fn set_avcc_config(&mut self, _config: AvccConfigExtended) -> RtspResult<()> {
++            Ok(())
++        }
++        async fn process_frame(&mut self, _frame: EncodedVideoFrame) -> RtspResult<()> {
++            Ok(())
++        }
++    }
++
++    impl AsyncShutdown for NoopScreenSink {
++        async fn shutdown(&mut self) {}
++    }
++
++    #[test]
++    fn init_stream_enables_tcp_nodelay() {
++        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
++        let _client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
++        let (mut stream, _) = listener.accept().unwrap();
++        stream.set_nodelay(false).unwrap();
++
++        let mut session = ScreenReceiverSession::new(
++            AirPlayStreamEncryption::None,
++            1,
++            Duration::from_millis(50),
++            Box::new(NoopScreenSink),
++            Box::new(MediaClockSession::new()),
++        );
++        session.init_stream(&mut stream).unwrap();
++        assert!(stream.nodelay().unwrap());
++    }
++}
+diff --git a/carplay/catplay_carplay/src/screen/tx/screen_tx_session.rs b/carplay/catplay_carplay/src/screen/tx/screen_tx_session.rs
+index 9c43546..1300e9f 100644
+--- a/carplay/catplay_carplay/src/screen/tx/screen_tx_session.rs
++++ b/carplay/catplay_carplay/src/screen/tx/screen_tx_session.rs
+@@ -1,5 +1,6 @@
+ use std::{
+     collections::VecDeque,
++    net::TcpStream,
+     sync::{Arc, Mutex},
+     time::{Duration, Instant},
+ };
+@@ -149,6 +150,11 @@ impl TcpSession for ScreenTransmitSession {
+     type Codec = ScreenFrameCodec;
+     type Error = RtspError;
+ 
++    fn init_stream(&mut self, stream: &mut TcpStream) -> RtspResult<()> {
++        stream.set_nodelay(true)?;
++        Ok(())
++    }
++
+     fn init_codec(&mut self) -> RtspResult<ScreenFrameCodec> {
+         Ok(ScreenFrameCodec::new_with_flags(
+             self.cipher,
+@@ -278,4 +284,26 @@ mod tests {
+             }
+         }
+     }
++
++    #[test]
++    fn init_stream_enables_tcp_nodelay() {
++        use std::net::{Ipv4Addr, TcpListener};
++
++        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
++        let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
++        let _server = listener.accept().unwrap();
++        client.set_nodelay(false).unwrap();
++
++        let (mut session, _proxy) = ScreenTransmitSession::new(
++            AirPlayStreamEncryption::None,
++            1,
++            Box::new(MediaClockSession::new()),
++            8,
++            Duration::from_secs(1),
++            false,
++            Duration::ZERO,
++        );
++        session.init_stream(&mut client).unwrap();
++        assert!(client.nodelay().unwrap());
++    }
+ }
+diff --git a/catplay_carplay_rx_gadget/src/server_wireless.rs b/catplay_carplay_rx_gadget/src/server_wireless.rs
+index 13c99d7..8644c1d 100644
+--- a/catplay_carplay_rx_gadget/src/server_wireless.rs
++++ b/catplay_carplay_rx_gadget/src/server_wireless.rs
+@@ -1,7 +1,9 @@
+ use std::{
+     collections::BTreeSet,
+-    fs, io,
++    fs::{self, File},
++    io::{self, Write},
+     net::SocketAddr,
++    path::{Path, PathBuf},
+     sync::{Arc, Mutex},
+     time::{Duration, Instant},
+ };
+@@ -289,6 +291,42 @@ fn poll_interval(status: &Result<CarPlayWirelessGadgetState, CarPlayWirelessGadg
+     }
+ }
+ 
++fn temp_path_for(path: &Path) -> PathBuf {
++    let mut os = path.as_os_str().to_os_string();
++    os.push(".tmp");
++    PathBuf::from(os)
++}
++
++fn atomic_write_durable(path: &Path, data: &[u8]) -> io::Result<()> {
++    let tmp_path = temp_path_for(path);
++    let write_res = (|| -> io::Result<()> {
++        let mut file = File::create(&tmp_path)?;
++        file.write_all(data)?;
++        file.sync_all()?;
++        drop(file);
++        fs::rename(&tmp_path, path)?;
++        Ok(())
++    })();
++    if let Err(err) = write_res {
++        let _ = fs::remove_file(&tmp_path);
++        return Err(err);
++    }
++    #[cfg(unix)]
++    {
++        let parent = match path.parent() {
++            Some(dir) if !dir.as_os_str().is_empty() => dir,
++            _ => Path::new("."),
++        };
++        File::open(parent)?.sync_all()?;
++    }
++    Ok(())
++}
++
++fn write_bt_last_connect_cache(path: &Path, mac: MacAddr6) -> io::Result<()> {
++    let content = format!("{mac}\n");
++    atomic_write_durable(path, content.as_bytes())
++}
++
+ fn cached_peer_to_page(invites_blocked: bool, last_bt_peer: Option<MacAddr6>) -> Option<MacAddr6> {
+     if invites_blocked { None } else { last_bt_peer }
+ }
+@@ -384,8 +422,7 @@ impl<T: AirPlayReceiverSink> CarPlayWirelessGadget<T> {
+                 return;
+             }
+ 
+-            let content = format!("{mac}\n");
+-            if let Err(err) = fs::write(file, content) {
++            if let Err(err) = write_bt_last_connect_cache(Path::new(file), last_connect) {
+                 warn!("Failed to sync Bluetooth last-connect cache file {file}: {err:?}");
+             }
+         }
+@@ -1205,3 +1242,81 @@ mod bound_set_recovery_tests {
+         assert!(matches!(err, CarPlayWirelessGadgetError::InterfaceGone(_)));
+     }
+ }
++
++#[cfg(test)]
++mod last_connect_cache_persistence_tests {
++    use super::*;
++    use std::io::Read;
++    #[cfg(unix)]
++    use std::os::unix::fs::MetadataExt;
++    use std::sync::atomic::{AtomicU64, Ordering};
++
++    struct TestDir(PathBuf);
++
++    impl TestDir {
++        fn new(tag: &str) -> Self {
++            static COUNTER: AtomicU64 = AtomicU64::new(0);
++            let n = COUNTER.fetch_add(1, Ordering::Relaxed);
++            let path = std::env::temp_dir().join(format!("catplay-last-connect-{tag}-{}-{n}", std::process::id()));
++            fs::create_dir_all(&path).unwrap();
++            Self(path)
++        }
++    }
++
++    impl Drop for TestDir {
++        fn drop(&mut self) {
++            let _ = fs::remove_dir_all(&self.0);
++        }
++    }
++
++    #[test]
++    fn bt_last_connect_cache_replaces_atomically_without_truncation() {
++        let dir = TestDir::new("atomic");
++        let path = dir.0.join("catplay_last_connect.txt");
++        let tmp_path = temp_path_for(&path);
++        let mac_a = MacAddr6::new(0x11, 0x22, 0x33, 0x44, 0x55, 0x66);
++        let mac_b = MacAddr6::new(0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff);
++
++        write_bt_last_connect_cache(&path, mac_a).unwrap();
++        assert!(!tmp_path.exists(), "temp file must not remain after write");
++        assert_eq!(fs::read_to_string(&path).unwrap(), format!("{mac_a}\n"));
++
++        #[cfg(unix)]
++        let initial_ino = fs::metadata(&path).unwrap().ino();
++        let mut old_handle = File::open(&path).unwrap();
++
++        write_bt_last_connect_cache(&path, mac_b).unwrap();
++        assert!(!tmp_path.exists(), "temp file must not remain after replacement");
++        assert_eq!(fs::read_to_string(&path).unwrap(), format!("{mac_b}\n"));
++
++        #[cfg(unix)]
++        {
++            let new_ino = fs::metadata(&path).unwrap().ino();
++            assert_ne!(initial_ino, new_ino, "atomic rename must replace inode rather than truncating in place");
++        }
++
++        let mut old_content = String::new();
++        old_handle.read_to_string(&mut old_content).unwrap();
++        assert_eq!(old_content, format!("{mac_a}\n"), "previous open handle must remain intact and non-truncated");
++    }
++
++    #[test]
++    fn bt_last_connect_cache_write_failure_preserves_existing_file() {
++        let dir = TestDir::new("preserve");
++        let path = dir.0.join("catplay_last_connect.txt");
++        let tmp_path = temp_path_for(&path);
++        let mac_a = MacAddr6::new(0x11, 0x22, 0x33, 0x44, 0x55, 0x66);
++        let mac_b = MacAddr6::new(0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff);
++
++        write_bt_last_connect_cache(&path, mac_a).unwrap();
++        // Block temp-file creation deterministically (even under root).
++        fs::create_dir(&tmp_path).unwrap();
++
++        assert!(write_bt_last_connect_cache(&path, mac_b).is_err());
++        assert_eq!(
++            fs::read_to_string(&path).unwrap(),
++            format!("{mac_a}\n"),
++            "failed write must preserve existing cache file untouched"
++        );
++    }
++}
+diff --git a/core/catplay_hap/src/storage/storage_file.rs b/core/catplay_hap/src/storage/storage_file.rs
+index 5c9b9ba..6d75e82 100644
+--- a/core/catplay_hap/src/storage/storage_file.rs
++++ b/core/catplay_hap/src/storage/storage_file.rs
+@@ -6,7 +6,7 @@ use std::{
+     collections::HashMap,
+     fs::File,
+     io::{self, BufWriter, Write},
+-    path::Path,
++    path::{Path, PathBuf},
+     sync::Mutex,
+ };
+ 
+@@ -36,6 +36,40 @@ pub struct HomekitStorageFile {
+     file_path: Option<String>,
+ }
+ 
++fn temp_path_for(path: &Path) -> PathBuf {
++    let mut os = path.as_os_str().to_os_string();
++    os.push(".tmp");
++    PathBuf::from(os)
++}
++
++fn atomic_write_durable(path: &Path, data: &[u8]) -> io::Result<()> {
++    let tmp_path = temp_path_for(path);
++    let write_res = (|| -> io::Result<()> {
++        let file = File::create(&tmp_path)?;
++        let mut writer = BufWriter::new(file);
++        writer.write_all(data)?;
++        writer.flush()?;
++        let file = writer.into_inner().map_err(io::IntoInnerError::into_error)?;
++        file.sync_all()?;
++        drop(file);
++        std::fs::rename(&tmp_path, path)?;
++        Ok(())
++    })();
++    if let Err(err) = write_res {
++        let _ = std::fs::remove_file(&tmp_path);
++        return Err(err);
++    }
++    #[cfg(unix)]
++    {
++        let parent = match path.parent() {
++            Some(dir) if !dir.as_os_str().is_empty() => dir,
++            _ => Path::new("."),
++        };
++        File::open(parent)?.sync_all()?;
++    }
++    Ok(())
++}
++
+ fn read_length(input: &mut Slice<'_>) -> postcard::Result<usize> {
+     let mut length = 0;
+     for shift in (0..usize::BITS).step_by(7) {
+@@ -136,12 +170,8 @@ impl HomekitStorage for HomekitStorageFile {
+             // Hold the pairing lock until the write completes to serialize flushes.
+             let paired = self.paired.lock().unwrap();
+             let data = self.encode(&paired).map_err(io::Error::other)?;
+-            let file = File::create(file_path).inspect_err(|err| debug!("Failed File::create {file_path}: {err:?}"))?;
+-            let mut writer = BufWriter::new(file);
+-            writer
+-                .write_all(&data)
+-                .and_then(|()| writer.flush())
+-                .inspect_err(|err| debug!("Failed File::write_all {file_path}: {err:?}"))?;
++            atomic_write_durable(Path::new(file_path), &data)
++                .inspect_err(|err| debug!("Failed atomic write {file_path}: {err:?}"))?;
+         }
+ 
+         Ok(())
+@@ -371,4 +401,69 @@ mod tests {
+             Err(postcard::Error::DeserializeBadVarint)
+         ));
+     }
++
++    #[test]
++    fn flush_replaces_file_atomically_without_truncating_old_handle() {
++        use std::io::Read;
++        #[cfg(unix)]
++        use std::os::unix::fs::MetadataExt;
++
++        let dir = tempfile::tempdir().unwrap();
++        let path = dir.path().join("homekit.postcard");
++        let tmp_path = temp_path_for(&path);
++        let path_str = path.to_str().unwrap();
++
++        let store = HomekitStorageFile::file_try(path_str).unwrap();
++        let peer_a = Uuid::new_v4();
++        store.add_paired(peer_a, [0xaa; 32]).unwrap();
++        let initial_bytes = std::fs::read(&path).unwrap();
++        #[cfg(unix)]
++        let initial_ino = std::fs::metadata(&path).unwrap().ino();
++        let mut old_handle = File::open(&path).unwrap();
++
++        let peer_b = Uuid::new_v4();
++        store.add_paired(peer_b, [0xbb; 32]).unwrap();
++
++        assert!(!tmp_path.exists(), "sibling temp file must be removed after rename");
++        #[cfg(unix)]
++        {
++            let new_ino = std::fs::metadata(&path).unwrap().ino();
++            assert_ne!(initial_ino, new_ino, "atomic rename must replace inode rather than truncating in place");
++        }
++
++        let mut old_bytes = Vec::new();
++        old_handle.read_to_end(&mut old_bytes).unwrap();
++        assert_eq!(old_bytes, initial_bytes, "old open file handle must remain intact and non-truncated");
++
++        let reopened = HomekitStorageFile::file_try(path_str).unwrap();
++        assert_eq!(reopened.find_paired_by_id(&peer_a), Some([0xaa; 32]));
++        assert_eq!(reopened.find_paired_by_id(&peer_b), Some([0xbb; 32]));
++    }
++
++    #[test]
++    fn flush_failure_preserves_existing_file_without_truncation() {
++        let dir = tempfile::tempdir().unwrap();
++        let path = dir.path().join("homekit.postcard");
++        let tmp_path = temp_path_for(&path);
++        let path_str = path.to_str().unwrap();
++
++        let store = HomekitStorageFile::file_try(path_str).unwrap();
++        let peer_a = Uuid::new_v4();
++        store.add_paired(peer_a, [0x11; 32]).unwrap();
++        let expected_bytes = std::fs::read(&path).unwrap();
++
++        // Block temp-file creation deterministically (even under root).
++        std::fs::create_dir(&tmp_path).unwrap();
++        let peer_b = Uuid::new_v4();
++        assert!(store.add_paired(peer_b, [0x22; 32]).is_err());
++
++        assert_eq!(
++            std::fs::read(&path).unwrap(),
++            expected_bytes,
++            "failed flush must leave existing persisted file intact and non-truncated"
++        );
++        let reopened = HomekitStorageFile::file_try(path_str).unwrap();
++        assert_eq!(reopened.find_paired_by_id(&peer_a), Some([0x11; 32]));
++        assert_eq!(reopened.find_paired_by_id(&peer_b), None);
++    }
+ }
+-- 
+2.47.3
+

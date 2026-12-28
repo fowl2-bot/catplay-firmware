@@ -25,6 +25,8 @@ do_compile[vardeps] += "RUSTC_BOOTSTRAP"
 # Yocto target does not emit; keep the integer NEON path usable on armv7.
 SRC_URI:append:v851se = " file://0003-catplay-opus-v5te-neon-gate.patch"
 SRC_URI:append:v851se = " file://0004-catplay-raster-neon-target-abi.patch"
+# Helium-approved #991 car-ready durability/audio/perf patch (C2/C3/TCP_NODELAY/opt-level=3/passkey).
+SRC_URI:append:v851se = " file://0005-catplay-991-carready-and-perf.patch"
 
 # #991 8fba0bf4 feature switches: forward declared catplay_c2a features.
 # Risky/experimental features default off in v851se-yunlian.conf; enabling

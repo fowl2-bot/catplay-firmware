@@ -152,6 +152,10 @@ impl BootRadio {
         let settings = bluez_adapter_settings(name)?;
         SystemUtil::mkdir_if_missing("/var/lib/bluetooth")?;
         SystemUtil::mkdir_if_missing(dir.as_str())?;
+        // SystemUtil::write_file opens O_WRONLY without O_TRUNC; remove any
+        // previous file so a reboot after a name/alias change cannot leave
+        // stale trailing bytes in BlueZ's settings file.
+        let _ = SystemUtil::unlink_if_exists(settings_path.as_str());
         SystemUtil::write_file(settings_path.as_str(), settings.as_str())?;
         let mut c_path = CString::<128>::new();
         c_path

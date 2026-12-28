@@ -71,7 +71,10 @@ static int g_put_calls;
 static int g_map_ok;
 static int g_unmap_ok;
 static const char *g_expected_part;
-static int g_fail_read_at_page = -1;
+static int g_read_err_page = -1;
+static int g_read_err = 0;
+static int g_read_short_page = -1;
+static int g_isbad_fail_block = -1;
 
 static void page_pattern(uint8_t *dst, uint32_t physical_page)
 {
@@ -103,7 +106,10 @@ static void reset_model(void)
 	g_map_ok = 0;
 	g_unmap_ok = 0;
 	g_expected_part = "fit_a";
-	g_fail_read_at_page = -1;
+	g_read_err_page = -1;
+	g_read_err = 0;
+	g_read_short_page = -1;
+	g_isbad_fail_block = -1;
 }
 
 static int mtd_probe_devices(void)
@@ -135,6 +141,8 @@ static int mtd_block_isbad(struct mtd_info *mtd, loff_t ofs)
 	if ((u64)ofs == mtd->size)
 		return 0;
 	block = (uint32_t)((u64)ofs / mtd->erasesize);
+	if (g_isbad_fail_block >= 0 && (int)block == g_isbad_fail_block)
+		return -EIO;
 	return g_bad[block] ? 1 : 0;
 }
 
@@ -149,9 +157,21 @@ static int mtd_read_oob(struct mtd_info *mtd, loff_t from,
 	assert(from >= 0 && (u64)from + ops->len <= mtd->size);
 	assert(!g_bad[(uint32_t)((u64)from / mtd->erasesize)]);
 	page = (uint32_t)((u64)from / mtd->writesize);
-	if (g_fail_read_at_page >= 0 && page == (uint32_t)g_fail_read_at_page) {
+	if (g_read_err_page >= 0 && page == (uint32_t)g_read_err_page) {
+		if (g_read_err == -EUCLEAN) {
+			memcpy(ops->datbuf, g_backing + (size_t)from, ops->len);
+			ops->retlen = ops->len;
+			g_read_calls++;
+			return -EUCLEAN;
+		}
 		ops->retlen = 0;
-		return -EIO;
+		return g_read_err;
+	}
+	if (g_read_short_page >= 0 && page == (uint32_t)g_read_short_page) {
+		memcpy(ops->datbuf, g_backing + (size_t)from, ops->len - 1);
+		ops->retlen = ops->len - 1;
+		g_read_calls++;
+		return 0;
 	}
 	memcpy(ops->datbuf, g_backing + (size_t)from, ops->len);
 	ops->retlen = ops->len;
@@ -203,7 +223,7 @@ int main(void)
 				  3u * BLOCK_BYTES, true) == 0);
 	assert(memcmp(out, expected, 3u * BLOCK_BYTES) == 0);
 	assert(g_probe_calls == 1 && g_read_calls == 3u * 64u);
-	assert(g_watchdog_calls == 3);
+	assert(g_watchdog_calls == 4); /* initial chunk + bad-block entry/skip + final block */
 	assert(g_map_ok && g_unmap_ok && g_put_calls == 1);
 	assert(out[3u * BLOCK_BYTES] == 0xA5); /* no overrun */
 
@@ -214,7 +234,7 @@ int main(void)
 	assert(sunxi_ab_read_slot("fit_a", (ulong)(uintptr_t)out,
 				  PAGE_BYTES, true) == 0);
 	assert(memcmp(out, g_backing + BLOCK_BYTES, PAGE_BYTES) == 0);
-	assert(g_read_calls == 1 && g_watchdog_calls == 1);
+	assert(g_read_calls == 1 && g_watchdog_calls == 2); /* entry + bad-block skip */
 
 	/* 3: consecutive leading bad blocks skip without consuming data. */
 	reset_model();
@@ -224,7 +244,7 @@ int main(void)
 	assert(sunxi_ab_read_slot("fit_a", (ulong)(uintptr_t)out,
 				  BLOCK_BYTES, true) == 0);
 	assert(memcmp(out, g_backing + 2u * BLOCK_BYTES, BLOCK_BYTES) == 0);
-	assert(g_watchdog_calls == 1);
+	assert(g_watchdog_calls == 3); /* entry + two bad-block skips */
 
 	/* 4: non-guard read performs the same compaction with no WDT writes. */
 	reset_model();
@@ -267,12 +287,60 @@ int main(void)
 
 	/* 8: MTD read error aborts after releasing the device and mapping. */
 	reset_model();
-	g_fail_read_at_page = 0;
+	g_read_err_page = 0;
+	g_read_err = -EIO;
 	assert(sunxi_ab_read_slot("fit_a", (ulong)(uintptr_t)out,
 				  PAGE_BYTES, true) == -1);
 	assert(g_read_calls == 0 && g_watchdog_calls == 1);
 	assert(g_map_ok && g_unmap_ok && g_put_calls == 1);
 
-	puts("v851se-ab-read-slot-test: 8/8 cases PASS");
+	/* 9: -EUCLEAN on a single-page read still returns success and data. */
+	reset_model();
+	g_read_err_page = 0;
+	g_read_err = -EUCLEAN;
+	memset(out, 0, sizeof(out));
+	assert(sunxi_ab_read_slot("fit_a", (ulong)(uintptr_t)out,
+				  PAGE_BYTES, true) == 0);
+	assert(memcmp(out, g_backing, PAGE_BYTES) == 0);
+	assert(g_read_calls == 1 && g_watchdog_calls == 1);
+	assert(g_map_ok && g_unmap_ok && g_put_calls == 1);
+
+	/* 10: -EUCLEAN on the final page must not leave ret negative. */
+	reset_model();
+	g_read_err_page = 1;
+	g_read_err = -EUCLEAN;
+	memset(out, 0, sizeof(out));
+	assert(sunxi_ab_read_slot("fit_a", (ulong)(uintptr_t)out,
+				  2u * PAGE_BYTES, true) == 0);
+	assert(memcmp(out, g_backing, 2u * PAGE_BYTES) == 0);
+	assert(g_read_calls == 2 && g_watchdog_calls == 1);
+	assert(g_map_ok && g_unmap_ok && g_put_calls == 1);
+
+	/* 11: -EBADMSG is still a hard read failure. */
+	reset_model();
+	g_read_err_page = 0;
+	g_read_err = -EBADMSG;
+	assert(sunxi_ab_read_slot("fit_a", (ulong)(uintptr_t)out,
+				  PAGE_BYTES, true) == -1);
+	assert(g_read_calls == 0 && g_watchdog_calls == 1);
+	assert(g_map_ok && g_unmap_ok && g_put_calls == 1);
+
+	/* 12: short retlen (even with ret=0) fails closed. */
+	reset_model();
+	g_read_short_page = 0;
+	assert(sunxi_ab_read_slot("fit_a", (ulong)(uintptr_t)out,
+				  PAGE_BYTES, true) == -1);
+	assert(g_read_calls == 1 && g_watchdog_calls == 1);
+	assert(g_map_ok && g_unmap_ok && g_put_calls == 1);
+
+	/* 13: mtd_block_isbad < 0 is a hard error, not a skip. */
+	reset_model();
+	g_isbad_fail_block = 0;
+	assert(sunxi_ab_read_slot("fit_a", (ulong)(uintptr_t)out,
+				  PAGE_BYTES, true) == -1);
+	assert(g_read_calls == 0 && g_watchdog_calls == 1);
+	assert(g_map_ok && g_unmap_ok && g_put_calls == 1);
+
+	puts("v851se-ab-read-slot-test: 13/13 cases PASS");
 	return 0;
 }

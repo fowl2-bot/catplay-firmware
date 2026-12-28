@@ -436,9 +436,9 @@ fn validate_unit_addr_matches_start(node_name: &str, start: u64) -> Result<(), P
             "partition node {node_name:?} is missing required '@<addr>' unit address"
         )));
     };
-    if addr_hex.is_empty() {
+    if addr_hex.is_empty() || !addr_hex.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err(ParseError(format!(
-            "partition node {node_name:?} has empty unit address"
+            "partition node {node_name:?} has invalid unit address (must be ASCII hex digits)"
         )));
     }
     let unit_addr = u64::from_str_radix(addr_hex, 16).map_err(|e| {
@@ -634,7 +634,27 @@ pub fn parse_dtb_partitions(data: &[u8]) -> Result<Vec<ParsedPartition>, ParseEr
         node: &'a DtbNode,
         ancestors: &mut Vec<&'a DtbNode>,
         out: &mut Vec<(Vec<&'a DtbNode>, &'a DtbNode)>,
-    ) {
+    ) -> Result<(), ParseError> {
+        if matches!(
+            node.name.as_str(),
+            "__overlay__" | "__fixups__" | "__local_fixups__" | "__overrides__"
+        ) || node.name.starts_with("fragment@")
+        {
+            return Err(ParseError(format!(
+                "unmerged overlay node {:?} is forbidden in DTB input",
+                node.name
+            )));
+        }
+        if ancestors.len() == 1 && node.name == "chosen" {
+            if let Some(bootargs) = node.props.get("bootargs") {
+                let text = String::from_utf8_lossy(bootargs);
+                if text.contains("mtdparts=") {
+                    return Err(ParseError(
+                        "/chosen/bootargs contains forbidden 'mtdparts=' override".into(),
+                    ));
+                }
+            }
+        }
         let is_named = node.name.starts_with("partitions");
         let is_compat = node
             .props
@@ -645,14 +665,15 @@ pub fn parse_dtb_partitions(data: &[u8]) -> Result<Vec<ParsedPartition>, ParseEr
         }
         ancestors.push(node);
         for child in &node.children {
-            collect_partition_nodes(child, ancestors, out);
+            collect_partition_nodes(child, ancestors, out)?;
         }
         ancestors.pop();
+        Ok(())
     }
 
     let mut ancestors = Vec::new();
     let mut found = Vec::new();
-    collect_partition_nodes(&root, &mut ancestors, &mut found);
+    collect_partition_nodes(&root, &mut ancestors, &mut found)?;
     let (p_ancestors, pnode) = match found.as_slice() {
         [] => return Err(ParseError("no 'partitions' node found in DTB".into())),
         [(anc, only)] => (anc, *only),
@@ -815,8 +836,48 @@ pub fn parse_dtb_partitions(data: &[u8]) -> Result<Vec<ParsedPartition>, ParseEr
     Ok(parts)
 }
 
+const CHECKED_KCONFIG_KEYS: [&str; 11] = [
+    "CONFIG_SPL_SUNXI_SPI_NAND_MFR",
+    "CONFIG_SPL_SUNXI_SPI_NAND_DEVID",
+    "CONFIG_SPL_SUNXI_SPI_NAND_DEVID2",
+    "CONFIG_SPL_SUNXI_SPI_NAND_PAGE_SIZE",
+    "CONFIG_SPL_SUNXI_SPI_NAND_OOB_SIZE",
+    "CONFIG_SPL_SUNXI_SPI_NAND_PAGES_PER_BLOCK",
+    "CONFIG_SPL_SUNXI_SPI_NAND_PAGE_COUNT",
+    "CONFIG_SPL_SUNXI_SPI_NAND_FIRST_BLOCK",
+    "CONFIG_SPL_SUNXI_SPI_NAND_BLOCK_COUNT",
+    "CONFIG_MTDPARTS_DEFAULT",
+    "CONFIG_BOOTARGS",
+];
+
+fn line_mentions_key(line: &str, key: &str) -> bool {
+    let bytes = line.as_bytes();
+    let mut start = 0;
+    while let Some(rel) = line.get(start..).and_then(|s| s.find(key)) {
+        let idx = start + rel;
+        let end = idx + key.len();
+        let prev_ok = idx == 0
+            || bytes
+                .get(idx - 1)
+                .is_some_and(|b| !(b.is_ascii_alphanumeric() || *b == b'_'));
+        let next_ok = end == bytes.len()
+            || bytes
+                .get(end)
+                .is_some_and(|b| !(b.is_ascii_alphanumeric() || *b == b'_'));
+        if prev_ok && next_ok {
+            return true;
+        }
+        start = end;
+    }
+    false
+}
+
 /// Parse SPI-NAND geometry settings from a U-Boot defconfig or `.config`.
-/// Rejects `export KEY=` lines, duplicate geometry keys, and invalid integers.
+///
+/// Any non-comment line that mentions a checked key must be strictly
+/// `KEY=value` (rejecting `export<TAB>`, `:=`, `+=`, `?=`, `override`, etc.).
+/// Rejects `mtdparts=` in `CONFIG_MTDPARTS_DEFAULT` and `CONFIG_BOOTARGS`,
+/// duplicate geometry keys, and invalid integer values.
 pub fn parse_kconfig_geometry(input: &str) -> Result<CandidateGeometry, ParseError> {
     let mut geo = CandidateGeometry::default();
     for (lineno, line) in input.lines().enumerate() {
@@ -824,17 +885,29 @@ pub fn parse_kconfig_geometry(input: &str) -> Result<CandidateGeometry, ParseErr
         if trimmed.is_empty() || trimmed.starts_with('#') {
             continue;
         }
-        if trimmed.starts_with("export ") && trimmed.contains('=') {
-            return Err(ParseError(format!(
-                "line {}: 'export KEY=' syntax is rejected in config input",
-                lineno + 1
-            )));
-        }
-        let Some((key, val)) = trimmed.split_once('=') else {
+        let mentioned = CHECKED_KCONFIG_KEYS
+            .iter()
+            .copied()
+            .find(|k| line_mentions_key(trimmed, k));
+        let Some(key) = mentioned else {
             continue;
         };
-        let key = key.trim();
-        let val = val.trim().trim_matches('"');
+        let Some(val_raw) = trimmed.strip_prefix(key).and_then(|s| s.strip_prefix('=')) else {
+            return Err(ParseError(format!(
+                "line {}: non-canonical assignment for {key} (must be exact 'KEY=value')",
+                lineno + 1
+            )));
+        };
+        let val = val_raw.trim().trim_matches('"');
+        if matches!(key, "CONFIG_MTDPARTS_DEFAULT" | "CONFIG_BOOTARGS") {
+            if val.contains("mtdparts=") {
+                return Err(ParseError(format!(
+                    "line {}: {key} contains forbidden 'mtdparts=' override",
+                    lineno + 1
+                )));
+            }
+            continue;
+        }
         let target = match key {
             "CONFIG_SPL_SUNXI_SPI_NAND_MFR" => &mut geo.mfr,
             "CONFIG_SPL_SUNXI_SPI_NAND_DEVID" => &mut geo.devid,
@@ -1603,6 +1676,113 @@ CONFIG_SPL_SUNXI_SPI_NAND_BLOCK_COUNT=24
         truncated.truncate(45);
         assert!(parse_dtb_partitions(&truncated).is_err());
         assert!(PartitionRange::new(u64::MAX - 4, 16).overlaps(SECURE_STORAGE_RANGE));
+    }
+
+    #[test]
+    fn rejects_overlay_nodes_and_allows_symbols() -> Result<(), ParseError> {
+        for bad_node in [
+            "__overlay__",
+            "__fixups__",
+            "__local_fixups__",
+            "__overrides__",
+            "fragment@0",
+        ] {
+            let mut b = DtbBuilder::new();
+            b.begin("");
+            b.begin(bad_node);
+            b.end();
+            b.begin("partitions");
+            b.prop("compatible", b"fixed-partitions\0");
+            b.prop("#address-cells", &1u32.to_be_bytes());
+            b.prop("#size-cells", &1u32.to_be_bytes());
+            add_part(&mut b, "boot0", 0, 0x10_0000, Some(b""));
+            b.end();
+            b.end();
+            assert!(
+                parse_dtb_partitions(&b.finish()).is_err(),
+                "expected {bad_node} to be rejected"
+            );
+        }
+
+        // `__symbols__` stays allowed.
+        let mut b = DtbBuilder::new();
+        b.begin("");
+        b.begin("__symbols__");
+        b.prop("spi0", b"/soc/spi@4025000\0");
+        b.end();
+        b.begin("partitions");
+        b.prop("compatible", b"fixed-partitions\0");
+        b.prop("#address-cells", &1u32.to_be_bytes());
+        b.prop("#size-cells", &1u32.to_be_bytes());
+        add_part(&mut b, "boot0", 0x0000_0000, 0x0010_0000, Some(b""));
+        add_part(&mut b, "uboot", 0x0010_0000, 0x0030_0000, Some(b""));
+        add_part(&mut b, "secure_storage", 0x0040_0000, 0x0010_0000, Some(b""));
+        add_part(&mut b, "fit_a", 0x0050_0000, 0x0100_0000, None);
+        add_part(&mut b, "fit_b", 0x0150_0000, 0x0100_0000, None);
+        add_part(&mut b, "ubi", 0x0250_0000, 0x05B0_0000, None);
+        b.end();
+        b.end();
+        let parts = parse_dtb_partitions(&b.finish())?;
+        assert_eq!(parts.len(), 6);
+        Ok(())
+    }
+
+    #[test]
+    fn rejects_mtdparts_in_chosen_bootargs() {
+        let mut b = DtbBuilder::new();
+        b.begin("");
+        b.begin("chosen");
+        b.prop(
+            "bootargs",
+            b"console=ttyGS0,115200 mtdparts=spi0.0:1m(boot0)\0",
+        );
+        b.end();
+        b.begin("partitions");
+        b.prop("compatible", b"fixed-partitions\0");
+        b.prop("#address-cells", &1u32.to_be_bytes());
+        b.prop("#size-cells", &1u32.to_be_bytes());
+        add_part(&mut b, "boot0", 0, 0x10_0000, Some(b""));
+        b.end();
+        b.end();
+        assert!(parse_dtb_partitions(&b.finish()).is_err());
+    }
+
+    #[test]
+    fn rejects_non_ascii_hex_unit_address() {
+        let mut b = DtbBuilder::new();
+        b.begin("");
+        b.begin("partitions");
+        b.prop("compatible", b"fixed-partitions\0");
+        b.prop("#address-cells", &1u32.to_be_bytes());
+        b.prop("#size-cells", &1u32.to_be_bytes());
+        b.begin("boot0@+0");
+        b.prop("reg", &[0u8; 8]);
+        b.end();
+        b.end();
+        b.end();
+        assert!(parse_dtb_partitions(&b.finish()).is_err());
+    }
+
+    #[test]
+    fn rejects_non_canonical_kconfig_and_mtdparts() {
+        for bad_line in [
+            "export CONFIG_SPL_SUNXI_SPI_NAND_PAGE_SIZE=2048",
+            "export\tCONFIG_SPL_SUNXI_SPI_NAND_PAGE_SIZE=2048",
+            "CONFIG_SPL_SUNXI_SPI_NAND_PAGE_SIZE:=2048",
+            "CONFIG_SPL_SUNXI_SPI_NAND_PAGE_SIZE+=2048",
+            "CONFIG_SPL_SUNXI_SPI_NAND_PAGE_SIZE?=2048",
+            "override CONFIG_SPL_SUNXI_SPI_NAND_PAGE_SIZE=2048",
+            "CONFIG_SPL_SUNXI_SPI_NAND_PAGE_SIZE = 2048",
+            "CONFIG_MTDPARTS_DEFAULT=\"mtdparts=spi0.0:1m(boot0)\"",
+            "CONFIG_BOOTARGS=\"console=ttyGS0,115200 mtdparts=spi0.0:1m(boot0)\"",
+        ] {
+            assert!(
+                parse_kconfig_geometry(bad_line).is_err(),
+                "expected {bad_line:?} to fail"
+            );
+        }
+        assert!(parse_kconfig_geometry("CONFIG_BOOTARGS=\"console=ttyGS0,115200\"").is_ok());
+        assert!(parse_kconfig_geometry("# CONFIG_MTDPARTS_DEFAULT is not set").is_ok());
     }
 
     #[test]

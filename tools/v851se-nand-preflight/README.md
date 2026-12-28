@@ -4,6 +4,11 @@ Read-only offline validator for V851SE `FORESEE F35SQA001G` (`cd:71:71`,
 2048+64 byte pages, 128 KiB eraseblocks, 1024 blocks = 128 MiB) candidate
 layouts and SPL SPI-NAND geometry.
 
+Threat model: this tool guards against honest mistakes in our own build inputs
+(stale DTS, forgotten overlays, disabled SPI-NAND ancestors, `mtdparts=`
+overrides, wrong NAND geometry, or non-canonical Kconfig edits), not hostile
+adversarial files.
+
 ## Compile DTS to a merged DTB first
 
 Raw DTS text is intentionally rejected because preprocessor directives

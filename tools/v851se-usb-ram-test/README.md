@@ -28,7 +28,7 @@ of the files actually staged on jlap-build before USB traffic:
 
 - xfel v1.4.0 `bfd0b9ba...bd12`
 - helper SPL `7555b3b7...ae0d` (49,152 B)
-- U-Boot proper `8a28ebf8...4bd8` (221,432 B, rev/3 build with direct MTD bad-block read fix and ECC/short-read/isbad hardening)
+- U-Boot proper `7cde14ea...63f1` (221,432 B, rev/4 build with direct MTD bad-block read fix, ECC/short-read/isbad hardening, and EUCLEAN retlen/ret reset)
 - RAM-flasher FIT `944b31ef...def4` (8,607,148 B, from exact-head
   `tools/v851se-nand-bringup/nand-image/nand_init.c` with
   `-DCATPLAY_RAM_FLASHER=1`)

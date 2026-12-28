@@ -26,7 +26,7 @@ spl="$stage/pinned/sunxi-spl.bin"
 proper="$stage/pinned/u-boot-proper.bin"
 fit="$stage/pinned/stage-n1-ram-flasher.fit"
 expected_spl_sha=7555b3b7a1204218d4146ae15a4ee400ebf4adabfc488360e0e431110f7cae0d
-expected_proper_sha=8a28ebf8670f8288ad9d755a7bb26f0a9c26567ee49067603b9b4d8651144bd8
+expected_proper_sha=7cde14ea4d130cc5d16669bd3d9feae473710665121c8a6c188f064cdc7263f1
 expected_fit_sha=944b31efe954a2490fd6115d14210ca33d40a95c1fb0bcbec178bb46fe92def4
 
 tag() { printf '%s\n' "$*"; }

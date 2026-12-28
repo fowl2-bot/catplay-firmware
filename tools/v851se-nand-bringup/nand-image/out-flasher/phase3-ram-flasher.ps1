@@ -199,7 +199,7 @@ function Invoke-Preflight {
     Assert-StageFile (Join-Path $dir 'phase3-ram-flasher-wsl.sh') 'phase3-ram-flasher-wsl.sh'
     Assert-StageFile (Join-Path $dir 'parse_phase2_results.py') 'parse_phase2_results.py'
     Assert-FileSha256 (Join-Path $dir 'pinned\sunxi-spl.bin') '7555b3b7a1204218d4146ae15a4ee400ebf4adabfc488360e0e431110f7cae0d' 'pinned RAM helper SPL (sunxi-spl.bin)'
-    Assert-FileSha256 (Join-Path $dir 'pinned\u-boot-proper.bin') '8a28ebf8670f8288ad9d755a7bb26f0a9c26567ee49067603b9b4d8651144bd8' 'pinned U-Boot proper (u-boot-proper.bin)'
+    Assert-FileSha256 (Join-Path $dir 'pinned\u-boot-proper.bin') '7cde14ea4d130cc5d16669bd3d9feae473710665121c8a6c188f064cdc7263f1' 'pinned U-Boot proper (u-boot-proper.bin)'
     Assert-FileSha256 (Join-Path $dir 'pinned\stage-n1-ram-flasher.fit') '944b31efe954a2490fd6115d14210ca33d40a95c1fb0bcbec178bb46fe92def4' 'audited Stage-N1 RAM-flasher FIT'
     Write-Output 'PREFLIGHT_OK'
 }

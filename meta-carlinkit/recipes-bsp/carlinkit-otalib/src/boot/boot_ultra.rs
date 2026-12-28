@@ -1,3 +1,4 @@
+use core::sync::atomic::{AtomicBool, Ordering};
 use core::time::Duration;
 
 use crate::{
@@ -5,9 +6,9 @@ use crate::{
     modprobe_util::ModprobeUtil,
     boot::{
         boot_flow::{
-            BootFlowActions, BootFlowInput, BootFlowOutcome, RecoveryStartKind,
-            host_talk_observed, run_boot_flow,
+            BootFlowActions, BootFlowInput, BootFlowOutcome, RecoveryStartKind, run_boot_flow,
         },
+        diagnostic_probe::DiagnosticProbeListener,
         boot_params::BootParams,
         boot_persist::{
             PersistBacking, PersistOutcome, mount_persist_overlays, mount_persist_with_fallback,
@@ -27,11 +28,12 @@ use crate::{
     },
     dmesg,
     imx::boot::ImxBootUtil,
-    nostd::SmallFd,
     telnet::TelnetServer,
     watchdog::Watchdog,
 };
 use heapless::{String, format};
+
+static DIAGNOSTICS_ACTIVE: AtomicBool = AtomicBool::new(false);
 
 pub struct BootUltra(());
 
@@ -141,19 +143,6 @@ impl BootUltra {
         Self::start_diagnostic_window_with_actions(boot, &SystemRecoveryUsbActions)
     }
 
-    fn read_prefix(path: &str, buf: &mut [u8]) -> Option<usize> {
-        let fd = SmallFd::open_readonly(path).ok()?;
-        let mut len = 0usize;
-        while len < buf.len() {
-            match fd.read(&mut buf[len..]) {
-                Ok(0) => break,
-                Ok(n) => len += n,
-                Err(_) => return None,
-            }
-        }
-        Some(len)
-    }
-
     fn catplay_process_alive() -> bool {
         let Ok(text) = SystemUtil::read_file::<32>("/var/run/catplay.pid") else {
             return false;
@@ -196,6 +185,7 @@ impl BootUltra {
             cfg,
             rust_log_level: persist_config.rust_log_level.as_deref(),
             catplay_tracing: persist_config.catplay_tracing,
+            probe: core::cell::RefCell::new(None),
         };
         let input = BootFlowInput {
             boot,
@@ -430,6 +420,7 @@ impl BootUltra {
                 g_iphone_start_delay,
             );
             if outcome.is_carplay_running() {
+                Self::set_diagnostics_active(false);
                 // Preserve bounded post-start health check: if hostapd or
                 // CatPlay disappears shortly after startup, transition to
                 // recovery USB instead of leaving the device unreachable.
@@ -444,6 +435,7 @@ impl BootUltra {
                     }
                 }
             } else {
+                Self::set_diagnostics_active(true);
                 dmesg!("[boot] Boot flow ended in USB recovery/diagnostics: {outcome:?}");
             }
             return;
@@ -488,6 +480,9 @@ impl BootUltra {
                 }
             }
         } else if target == BootTarget::Recovery {
+            if boot.platform == BootPlatform::V851SeYunlian {
+                Self::set_diagnostics_active(true);
+            }
             dmesg!("[boot] Starting USB recovery gadget");
             let _ = Self::start_recovery_if_admitted(&boot);
             recovery_attempted = true;
@@ -683,13 +678,72 @@ impl BootUltra {
         let _ = recovery_attempted;
     }
 
+    pub fn set_diagnostics_active(active: bool) {
+        DIAGNOSTICS_ACTIVE.store(active, Ordering::Relaxed);
+    }
+
+    pub fn diagnostics_active() -> bool {
+        DIAGNOSTICS_ACTIVE.load(Ordering::Relaxed)
+    }
+
     pub fn boot_late() {
-        // Some timing or UPX issue used to make Dropbear crash on first start on MIPS so keeping this to be safe
+        // Some timing or UPX issue used to make Dropbear crash on first start on MIPS so keeping this to be safe.
+        // Diagnostics mode must reach an actual login: pass the USB-only
+        // diagnostics flag so the Yunlian Dropbear init binds usb0 and permits
+        // the image's configured root/blank-password path.
+        let diagnostics = Self::diagnostics_active();
+        let gadget_iface = if diagnostics {
+            Self::diagnostic_gadget_iface()
+        } else {
+            String::new()
+        };
         if let Some(_fork_guard) = SystemUtil::fork_guard() {
             for _i in 0..10 {
-                let _ = SystemUtil::run_shell("/etc/init.d/dropbear start");
+                let started = if diagnostics {
+                    SystemUtil::run_shell_with_env(
+                        "/etc/init.d/dropbear start",
+                        &[
+                            ("C2A_DIAGNOSTICS", "1"),
+                            (
+                                "C2A_DIAGNOSTICS_IFACE",
+                                if gadget_iface.is_empty() {
+                                    "usb0"
+                                } else {
+                                    gadget_iface.as_str()
+                                },
+                            ),
+                        ],
+                    )
+                } else {
+                    SystemUtil::run_shell("/etc/init.d/dropbear start")
+                };
+                if started.is_ok() {
+                    break;
+                }
                 SystemUtil::sleep(Duration::from_millis(50));
             }
+        }
+    }
+
+    fn diagnostic_gadget_iface() -> String<16> {
+        let path = "/sys/kernel/config/usb_gadget/ncm_gadget/functions/ncm.usb0/ifname";
+        let Ok(raw) = SystemUtil::read_file::<32>(path) else {
+            return String::new();
+        };
+        let name = raw.trim();
+        if name.is_empty()
+            || name.len() > 15
+            || !name
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.'))
+        {
+            return String::new();
+        }
+        let mut out = String::new();
+        if out.push_str(name).is_ok() {
+            out
+        } else {
+            String::new()
         }
     }
 }
@@ -699,6 +753,7 @@ struct SystemBootFlowActions<'a> {
     cfg: CatplayConfig<'a>,
     rust_log_level: Option<&'a str>,
     catplay_tracing: bool,
+    probe: core::cell::RefCell<Option<DiagnosticProbeListener>>,
 }
 
 impl<'a> BootFlowActions for SystemBootFlowActions<'a> {
@@ -715,24 +770,21 @@ impl<'a> BootFlowActions for SystemBootFlowActions<'a> {
         RecoveryGadget::stop_diagnostic_gadget(self.boot, &SystemRecoveryUsbActions)
     }
 
-    fn host_talked(&self) -> bool {
-        let Ok(iface) = SystemUtil::read_file::<64>(RecoveryGadget::GADGET_IFNAME_PATH) else {
-            return false;
-        };
-        let iface = iface.trim();
-        if iface.is_empty() {
-            return false;
-        }
+    fn start_contact_listener(&self) -> Result<(), &'static str> {
+        let listener = DiagnosticProbeListener::open()?;
+        *self.probe.borrow_mut() = Some(listener);
+        Ok(())
+    }
 
-        let mut lease_buf = [0u8; 1024];
-        let lease_text = BootUltra::read_prefix(RecoveryGadget::RECOVERY_LEASE_PATH, &mut lease_buf)
-            .and_then(|len| core::str::from_utf8(&lease_buf[..len]).ok());
-        let rx_path = match format!(128; "/sys/class/net/{iface}/statistics/rx_packets") {
-            Ok(path) => path,
-            Err(_) => return false,
-        };
-        let rx_text = SystemUtil::read_file::<32>(rx_path.as_str()).ok();
-        host_talk_observed(lease_text, rx_text.as_deref())
+    fn host_talked(&self) -> bool {
+        self.probe
+            .borrow()
+            .as_ref()
+            .is_some_and(DiagnosticProbeListener::recv_magic)
+    }
+
+    fn stop_contact_listener(&self) {
+        let _ = self.probe.borrow_mut().take();
     }
 
     fn wait(&self, duration: Duration) {

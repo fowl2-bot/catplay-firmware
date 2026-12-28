@@ -351,14 +351,31 @@ pub fn create_mock_old_ncm_gadget() -> io::Result<()> {
     Ok(())
 }
 
-/// Unbinds the NCM gadget UDC, tolerating ENOENT when already absent, without
-/// creating a missing attribute file.
+/// Kernel configfs returns ENODEV (19) from unregister_gadget() when writing
+/// "\n" to an already-unbound UDC. Only UDC unbind writes tolerate it.
+pub fn udc_unbind_error_is_already_unbound(err: &io::Error) -> bool {
+    err.raw_os_error() == Some(19)
+}
+
+/// Unbinds the NCM gadget UDC, tolerating ENOENT when already absent and
+/// ENODEV when the gadget is already unbound, without creating a missing
+/// attribute file. Ordinary `write_and_rc` remains strict.
 fn unbind_ncm_udc() -> io::Result<()> {
     match fs::OpenOptions::new().write(true).open(NCM_UDC) {
-        Ok(mut file) => file.write_all(b"\n"),
+        Ok(mut file) => match file.write_all(b"\n") {
+            Ok(()) => Ok(()),
+            Err(err) if udc_unbind_error_is_already_unbound(&err) => Ok(()),
+            Err(err) => Err(err),
+        },
         Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
         Err(err) => Err(err),
     }
+}
+
+/// Shell-style 0/1 result for NCM UDC unbind, treating already-unbound ENODEV
+/// as success for the test logs.
+pub fn unbind_ncm_udc_and_rc() -> i32 {
+    if unbind_ncm_udc().is_ok() { 0 } else { 1 }
 }
 
 /// Removes the NCM configfs gadget tree with Rust fs calls, mirroring
@@ -969,6 +986,16 @@ mod tests {
     use super::*;
 
     #[test]
+    fn udc_unbind_enodev_is_tolerated_only_by_classifier() {
+        let enodev = io::Error::from_raw_os_error(19);
+        assert!(udc_unbind_error_is_already_unbound(&enodev));
+        for code in [2, 1, 5, 13, 16, 22, 28] {
+            assert!(!udc_unbind_error_is_already_unbound(&io::Error::from_raw_os_error(code)), "errno={code}");
+        }
+        assert!(!udc_unbind_error_is_already_unbound(&io::Error::other("not os errno")));
+    }
+
+    #[test]
     fn cleanup_order_is_deepest_first_and_root_last() {
         assert_eq!(CLEANUP_RMDIRS.last().copied(), Some(NCM_GADGET_DIR));
         for (index, dir) in CLEANUP_RMDIRS.iter().enumerate() {
@@ -1083,6 +1110,7 @@ mod tests {
         let sources = [
             ("test-recovery-gadget", include_str!("bin/test_recovery_gadget.rs")),
             ("test-g-iphone", include_str!("bin/test_g_iphone.rs")),
+            ("test-production-recovery", include_str!("bin/test_production_recovery.rs")),
         ];
         for (name, source) in sources {
             let arm = source.find("let guard = arm_reboot_guard(");
@@ -1218,6 +1246,20 @@ mod tests {
         let path = format!("/tmp/v851se-usb-test-{name}-{}.log", std::process::id());
         let log = Logger::create(&path).map_err(|err| format!("create {path}: {err}"))?;
         Ok((log, path))
+    }
+
+    #[test]
+    fn production_recovery_entrypoint_uses_public_start_path_and_guarded_restore() {
+        let source = include_str!("bin/test_production_recovery.rs");
+        assert!(source.contains("RecoveryGadget::start_with_admission("));
+        assert!(source.contains("SystemRecoveryUsbActions"));
+        assert!(source.contains("RecoveryAdmission::Allowed"));
+        assert!(source.contains("arm_reboot_guard("));
+        let arm = source.find("arm_reboot_guard(").unwrap_or(usize::MAX);
+        let unbind = source.find("unbind_catplay_diag(&guard").unwrap_or(0);
+        assert!(arm < unbind, "production proof must arm guard before unbinding catplay_diag");
+        assert!(source.contains("restore_catplay_diag_and_disarm("));
+        assert!(!source.contains("guard.disarm("));
     }
 
     #[test]

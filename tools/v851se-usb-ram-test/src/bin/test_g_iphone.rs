@@ -19,7 +19,7 @@ use v851se_usb_ram_test::device::{
     busybox, combined_output, configure_recovery_interface, create_ncm_gadget_files,
     filtered_modules, gadget_ifname, init_module, list_dir_names, log_filtered_dmesg,
     log_ip_addr_show, log_sha256sums, output_rc, read_trim, reboot_guard_cli,
-    restore_catplay_diag_and_disarm, tcp_greeting, unbind_catplay_diag, write_and_rc,
+    restore_catplay_diag_and_disarm, unbind_ncm_udc_and_rc, tcp_greeting, unbind_catplay_diag, write_and_rc,
 };
 
 const MODULES: [&str; 5] = [
@@ -199,7 +199,7 @@ fn run() -> Result<(), String> {
         read_trim(UDC_STATE_PATH)
     ));
 
-    let rc = write_and_rc(NCM_UDC, "\n");
+    let rc = unbind_ncm_udc_and_rc();
     log.line(format_args!("B2_NCM_UNBIND_RC={rc}"));
     if let Ok(output) = busybox(&["ip", "addr", "flush", "dev", &ifname]) {
         log.line(format_args!("B2_CLEANUP_FLUSH_RC={}", output_rc(&output)));

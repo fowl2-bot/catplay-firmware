@@ -16,8 +16,32 @@ fn umount_errno_is_tolerable(errno: libc::c_int) -> bool {
     errno == libc::ENOENT || errno == libc::EINVAL
 }
 
+/// A configfs UDC write of "\n" while the gadget is already unbound returns
+/// ENODEV from kernel unregister_gadget(). Treat only that unbind operation
+/// (and missing path) as already unbound; ordinary writes remain strict.
+fn udc_unbind_errno_is_tolerable(errno: libc::c_int) -> bool {
+    errno == libc::ENOENT || errno == libc::ENODEV
+}
+
 #[cfg(test)]
 mod umount_test_seam {
+    use core::cell::Cell;
+
+    std::thread_local! {
+        static FORCED_ERRNO: Cell<Option<libc::c_int>> = const { Cell::new(None) };
+    }
+
+    pub fn force_errno(errno: Option<libc::c_int>) {
+        FORCED_ERRNO.with(|slot| slot.set(errno));
+    }
+
+    pub fn take_errno() -> Option<libc::c_int> {
+        FORCED_ERRNO.with(Cell::take)
+    }
+}
+
+#[cfg(test)]
+mod udc_unbind_test_seam {
     use core::cell::Cell;
 
     std::thread_local! {
@@ -62,6 +86,36 @@ impl SystemUtil {
             return Ok(());
         };
         Self::write_all_to_fd(&fd, value.as_bytes())
+    }
+
+    /// Write the newline unbind value to a configfs UDC attribute, tolerating
+    /// ENODEV from an already-unbound gadget (and ENOENT). Does not create a
+    /// missing attribute and does not relax any other write path.
+    pub fn write_udc_unbind(path: &str) -> Result<(), &'static str> {
+        let Some(fd) = SmallFd::open_writeonly_if_exists(path)? else {
+            return Ok(());
+        };
+        #[cfg(test)]
+        if let Some(errno) = udc_unbind_test_seam::take_errno() {
+            return if udc_unbind_errno_is_tolerable(errno) {
+                Ok(())
+            } else {
+                Err("failed to write to fd")
+            };
+        }
+        match fd.write(b"\n") {
+            Ok(1) => Ok(()),
+            Ok(0) => Err("failed to fully write to fd"),
+            Ok(_) => Err("failed to fully write to fd"),
+            Err(_) => {
+                let errno = unsafe { *libc::__errno_location() };
+                if udc_unbind_errno_is_tolerable(errno) {
+                    Ok(())
+                } else {
+                    Err("failed to write to fd")
+                }
+            }
+        }
     }
 
     fn write_all_to_fd(fd: &SmallFd, bytes: &[u8]) -> Result<(), &'static str> {
@@ -544,6 +598,59 @@ mod runtime_startup_environment_tests {
         assert_eq!(std::fs::read_to_string(&existing).unwrap(), "usb1\n");
         assert!(!std::path::Path::new(&missing).exists());
         let _ = std::fs::remove_file(&existing);
+    }
+
+    #[test]
+    fn udc_unbind_tolerates_enodev_and_enoent_only_there() {
+        use super::udc_unbind_errno_is_tolerable;
+        assert!(udc_unbind_errno_is_tolerable(libc::ENOENT));
+        assert!(udc_unbind_errno_is_tolerable(libc::ENODEV));
+        for errno in [libc::EINVAL, libc::EPERM, libc::EACCES, libc::EBUSY, libc::ENOMEM, libc::EIO] {
+            assert!(!udc_unbind_errno_is_tolerable(errno), "errno {errno} must not be tolerated");
+        }
+
+        let base = format!("/tmp/carlinkit-udc-unbind-{}", std::process::id());
+        let existing = format!("{base}.existing");
+        let missing = format!("{base}.missing");
+        let _ = std::fs::remove_file(&existing);
+        let _ = std::fs::remove_file(&missing);
+
+        // Missing path is already unbound and not created.
+        assert_eq!(SystemUtil::write_udc_unbind(&missing), Ok(()));
+        assert!(!std::path::Path::new(&missing).exists());
+
+        // Existing path still gets the newline unbind value.
+        std::fs::write(&existing, "").unwrap();
+        assert_eq!(SystemUtil::write_udc_unbind(&existing), Ok(()));
+        assert_eq!(std::fs::read(&existing).unwrap(), b"\n");
+
+        // Ordinary writes must stay strict: /dev/full is not ENODEV.
+        if std::path::Path::new("/dev/full").exists() {
+            assert!(SystemUtil::write_file_if_exists("/dev/full", "\n").is_err());
+            let errno = std::fs::OpenOptions::new()
+                .write(true)
+                .open("/dev/full")
+                .and_then(|mut f| {
+                    use std::io::Write;
+                    f.write_all(b"\n")
+                })
+                .unwrap_err()
+                .raw_os_error();
+            assert_eq!(errno, Some(libc::ENOSPC));
+            assert!(SystemUtil::write_udc_unbind("/dev/full").is_err());
+        }
+        let _ = std::fs::remove_file(&existing);
+
+        use super::udc_unbind_test_seam;
+        udc_unbind_test_seam::force_errno(Some(libc::ENODEV));
+        let path = format!("{base}.seam");
+        std::fs::write(&path, "x").unwrap();
+        assert_eq!(SystemUtil::write_udc_unbind(&path), Ok(()));
+        udc_unbind_test_seam::force_errno(Some(libc::EINVAL));
+        assert_eq!(SystemUtil::write_udc_unbind(&path), Err("failed to write to fd"));
+        udc_unbind_test_seam::force_errno(None);
+        assert_eq!(udc_unbind_test_seam::take_errno(), None);
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]

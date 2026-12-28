@@ -18,7 +18,7 @@ use v851se_usb_ram_test::device::{
     UDC_STATE_PATH, arm_reboot_guard, busybox, cleanup_configfs_tree,
     configure_recovery_interface, create_mock_old_ncm_gadget, create_ncm_gadget_files,
     gadget_ifname, list_dir_names, log_ip_addr_show, output_rc, read_trim, reboot_guard_cli,
-    restore_catplay_diag_and_disarm, tcp_greeting, unbind_catplay_diag, which, write_and_rc,
+    restore_catplay_diag_and_disarm, unbind_ncm_udc_and_rc, tcp_greeting, unbind_catplay_diag, which, write_and_rc,
 };
 
 fn main() -> ExitCode {
@@ -124,7 +124,7 @@ fn run() -> Result<(), String> {
         read_trim(UDC_STATE_PATH)
     ));
 
-    let rc = write_and_rc(NCM_UDC, "\n");
+    let rc = unbind_ncm_udc_and_rc();
     log.line(format_args!("B1_NCM_UNBIND_RC={rc}"));
     let _ = fs::metadata(NCM_IFNAME);
     if let Ok(output) = busybox(&["ip", "addr", "flush", "dev", &ifname]) {

@@ -62,7 +62,7 @@ impl RecoveryUsbActions for SystemRecoveryUsbActions {
         SystemUtil::write_file(path, data)
     }
     fn unbind_udc(&self, path: &str) -> Result<(), &'static str> {
-        SystemUtil::write_file_if_exists(path, "\n")
+        SystemUtil::write_udc_unbind(path)
     }
     fn read_file(&self, path: &str) -> Result<String<64>, &'static str> {
         SystemUtil::read_file::<64>(path)
@@ -127,10 +127,6 @@ impl RecoveryGadget {
         "/sys/kernel/config/usb_gadget/ncm_gadget/functions/acm.usb0",
         "/sys/kernel/config/usb_gadget/ncm_gadget",
     ];
-    pub(crate) const GADGET_IFNAME_PATH: &str =
-        "/sys/kernel/config/usb_gadget/ncm_gadget/functions/ncm.usb0/ifname";
-    /// Matches `format_udhcpd_config`'s recovery instance lease path.
-    pub(crate) const RECOVERY_LEASE_PATH: &str = "/var/lib/udhcpd.recov.leases";
 
     /// Pure decision + side-effectful start. The decision is evaluated
     /// before any USB mutation. Skipped decisions perform zero actions.
@@ -206,6 +202,9 @@ impl RecoveryGadget {
             let flush = heapless::format!(128; "ip addr flush dev {}", iface)
                 .map_err(|_| "gadget interface name too long")?;
             let _ = actions.run_shell(flush.as_str());
+            let flush6 = heapless::format!(128; "ip -6 addr flush dev {}", iface)
+                .map_err(|_| "gadget interface name too long")?;
+            let _ = actions.run_shell(flush6.as_str());
         }
         if let Ok(role_path) = Self::usb_role_path(role_switch) {
             let _ = actions.write_file(role_path.as_str(), "device\n");
@@ -410,6 +409,21 @@ impl RecoveryGadget {
         let addr = heapless::format!(128; "ip addr add 192.168.51.2/24 dev {}", iface)
             .map_err(|_| "gadget interface name too long")?;
         actions.run_shell(addr.as_str())?;
+        // Deterministic IPv6 link-local for the deliberate boot-window magic
+        // probe (no DHCP round trip needed). Disable DAD on this interface so
+        // the address is usable immediately; host still needs its own LL
+        // address to leave tentative/DAD before sending.
+        let accept_dad = heapless::format!(128; "/proc/sys/net/ipv6/conf/{}/accept_dad", iface)
+            .map_err(|_| "gadget interface name too long")?;
+        let _ = actions.write_file(accept_dad.as_str(), "0\n");
+        let addr6 = heapless::format!(
+            128;
+            "ip -6 addr replace {}/64 dev {}",
+            crate::boot::diagnostic_probe::DIAGNOSTIC_PROBE_IPV6,
+            iface
+        )
+        .map_err(|_| "gadget interface name too long")?;
+        actions.run_shell(addr6.as_str())?;
         Ok(())
     }
 
@@ -732,6 +746,7 @@ mod tests {
         assert!(cmds.iter().any(|cmd| cmd == "killall udhcpd"), "{cmds:?}");
         assert!(cmds.iter().any(|cmd| cmd == "ip link set usb0 down"), "{cmds:?}");
         assert!(cmds.iter().any(|cmd| cmd == "ip addr flush dev usb0"), "{cmds:?}");
+        assert!(cmds.iter().any(|cmd| cmd == "ip -6 addr flush dev usb0"), "{cmds:?}");
         assert!(
             !cmds.iter().any(|cmd| cmd.contains("catplay")),
             "diagnostic window teardown must not stop/move catplay: {cmds:?}"
@@ -1015,6 +1030,10 @@ mod tests {
             "must address actual gadget ifname: {cmds:?}"
         );
         assert!(
+            cmds.iter().any(|cmd| cmd == "ip -6 addr replace fe80::2/64 dev usb1"),
+            "must configure deterministic IPv6 link-local magic-probe address: {cmds:?}"
+        );
+        assert!(
             !cmds.iter().any(|cmd| {
                 cmd.starts_with("ip ") && cmd.split_whitespace().any(|token| token == "usb0")
             }),
@@ -1026,6 +1045,11 @@ mod tests {
             "udhcpd recovery config must use actual gadget ifname"
         );
         let events = actions.events.borrow();
+        assert!(
+            events.iter().any(|event| event
+                == "write:/proc/sys/net/ipv6/conf/usb1/accept_dad=\"0\\n\""),
+            "must disable DAD on gadget interface before address use: {events:?}"
+        );
         let bind_index = events
             .iter()
             .position(|event| {

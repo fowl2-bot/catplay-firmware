@@ -6,6 +6,9 @@ license = "MIT OR Apache-2.0"
 description = "Serial diagnostic and RAM-only USB admission test harness for V851SE Yunlian Stage-N1 (#991)."
 publish = false
 
+[dependencies]
+carlinkit_otalib = { path = "../../meta-carlinkit/recipes-bsp/carlinkit-otalib" }
+
 [lib]
 name = "v851se_usb_ram_test"
 path = "src/lib.rs"
@@ -25,6 +28,10 @@ path = "src/bin/test_recovery_gadget.rs"
 [[bin]]
 name = "test-g-iphone"
 path = "src/bin/test_g_iphone.rs"
+
+[[bin]]
+name = "test-production-recovery"
+path = "src/bin/test_production_recovery.rs"
 
 [lints.rust]
 unsafe_code = "deny"

@@ -10,14 +10,16 @@ use crate::{
             Boot, BootTarget, ReceiverAdmission, ReceiverDenial, RuntimeConditions,
             decide_receiver_admission,
         },
+        diagnostic_probe::{self, is_diagnostic_magic},
         persist_config::{ConfigState, PersistConfig},
         recovery_gadget::RecoveryStartOutcome,
     },
 };
 
-/// V851SE Yunlian boot diagnostic window. Kept short because every cold boot
-/// waits this long before g_iphone/CatPlay when no computer contacts the gadget.
-pub const DIAGNOSTIC_WINDOW: Duration = Duration::from_secs(3);
+/// V851SE Yunlian boot diagnostic window. Five seconds leaves margin for USB
+/// enumeration plus a host IPv6 link-local address leaving DAD, while still
+/// bounding the cold-boot delay before g_iphone/CatPlay.
+pub const DIAGNOSTIC_WINDOW: Duration = Duration::from_secs(5);
 pub const DIAGNOSTIC_POLL_INTERVAL: Duration = Duration::from_millis(100);
 pub const DIAGNOSTIC_WINDOW_POLLS: usize =
     (DIAGNOSTIC_WINDOW.as_millis() / DIAGNOSTIC_POLL_INTERVAL.as_millis()) as usize;
@@ -68,7 +70,11 @@ pub enum RecoveryStartKind {
 pub trait BootFlowActions {
     fn start_recovery(&self, kind: RecoveryStartKind) -> RecoveryStartOutcome;
     fn stop_recovery_gadget(&self) -> Result<(), &'static str>;
+    /// Open the deliberate-contact listener before polling the window.
+    fn start_contact_listener(&self) -> Result<(), &'static str>;
+    /// True only when the exact magic datagram was received.
     fn host_talked(&self) -> bool;
+    fn stop_contact_listener(&self);
     fn wait(&self, duration: Duration);
     fn load_g_iphone(&self, params: &str) -> Result<(), &'static str>;
     fn start_catplay(&self) -> Result<(), &'static str>;
@@ -173,8 +179,19 @@ pub fn run_boot_flow<A: BootFlowActions>(
     // real host network contact counts; USB enumeration alone leaves the
     // interface silent and continues to CarPlay after clean teardown.
     if recovery.is_verified() {
-        if detect_host_contact(actions) {
-            dmesg!("[boot] Computer contacted diagnostic gadget; staying in diagnostics");
+        let contacted = match actions.start_contact_listener() {
+            Ok(()) => {
+                let contacted = detect_host_contact(actions);
+                actions.stop_contact_listener();
+                contacted
+            }
+            Err(err) => {
+                diagnostic_probe::log_probe_listener_error(err);
+                false
+            }
+        };
+        if contacted {
+            dmesg!("[boot] Deliberate magic diagnostic contact received; staying in diagnostics");
             return BootFlowOutcome::Diagnostics {
                 reason: DiagnosticsReason::HostContact,
                 recovery,
@@ -182,7 +199,7 @@ pub fn run_boot_flow<A: BootFlowActions>(
         }
         match actions.stop_recovery_gadget() {
             Ok(()) => {
-                dmesg!("[boot] Diagnostic window closed with no host contact");
+                dmesg!("[boot] Diagnostic window closed with no deliberate host contact");
             }
             Err(err) => {
                 dmesg!(
@@ -283,26 +300,10 @@ pub fn run_boot_flow<A: BootFlowActions>(
     BootFlowOutcome::CarPlayRunning
 }
 
-/// Pure probe decision: a host "talks" when it actually exchanged network
-/// packets or obtained a DHCP lease through the recovery NCM gadget/udhcpd.
-/// USB enumeration alone leaves both signals negative.
-pub(crate) fn host_talk_observed(
-    lease_file_text: Option<&str>,
-    rx_packets_text: Option<&str>,
-) -> bool {
-    if lease_file_text.is_some_and(lease_text_contains_lease) {
-        return true;
-    }
-    rx_packets_text
-        .and_then(|text| text.trim().parse::<u64>().ok())
-        .is_some_and(|packets| packets > 0)
-}
-
-pub(crate) fn lease_text_contains_lease(text: &str) -> bool {
-    text.split(|c| c == '\n' || c == '\r').any(|line| {
-        let line = line.trim();
-        !line.is_empty() && !line.starts_with('#')
-    })
+/// Pure probe decision used by tests and documentation: only the exact magic
+/// datagram counts. DHCP/IPv6/ARP and any other automatic traffic do not.
+pub(crate) fn deliberate_magic_contact(payload: &[u8]) -> bool {
+    is_diagnostic_magic(payload)
 }
 
 #[cfg(test)]
@@ -320,6 +321,7 @@ mod tests {
         recovery_outcomes: RefCell<VecDeque<RecoveryStartOutcome>>,
         stop_result: Result<(), &'static str>,
         host_talk_script: RefCell<VecDeque<bool>>,
+        listener_result: Result<(), &'static str>,
         gphone_result: Result<(), &'static str>,
         catplay_result: Result<(), &'static str>,
         catplay_alive_script: RefCell<VecDeque<bool>>,
@@ -340,6 +342,7 @@ mod tests {
                 ])),
                 stop_result: Ok(()),
                 host_talk_script: RefCell::new(VecDeque::new()), // default silent
+                listener_result: Ok(()),
                 gphone_result: Ok(()),
                 catplay_result: Ok(()),
                 catplay_alive_script: RefCell::new(VecDeque::from([true])),
@@ -392,9 +395,18 @@ mod tests {
             self.stop_result
         }
 
+        fn start_contact_listener(&self) -> Result<(), &'static str> {
+            self.record("start_listener");
+            self.listener_result
+        }
+
         fn host_talked(&self) -> bool {
             self.host_polls.set(self.host_polls.get() + 1);
             self.host_talk_script.borrow_mut().pop_front().unwrap_or(false)
+        }
+
+        fn stop_contact_listener(&self) {
+            self.record("stop_listener");
         }
 
         fn wait(&self, duration: Duration) {
@@ -471,6 +483,8 @@ mod tests {
         assert_eq!(actions.total_wait_ms(), DIAGNOSTIC_POLL_INTERVAL.as_millis() as u64);
         let events = actions.events.borrow();
         assert!(events.contains(&std::string::String::from("start_recovery_window")));
+        assert!(events.contains(&std::string::String::from("start_listener")));
+        assert!(events.contains(&std::string::String::from("stop_listener")));
         assert!(!events.contains(&std::string::String::from("stop_recovery")));
         assert!(!events.contains(&std::string::String::from("load_g_iphone")));
         assert!(!events.contains(&std::string::String::from("start_catplay")));
@@ -491,7 +505,9 @@ mod tests {
         );
         let events = actions.events.borrow();
         let pos = |name: &str| events.iter().position(|e| e == name);
-        assert!(pos("start_recovery_window").unwrap() < pos("stop_recovery").unwrap());
+        assert!(pos("start_recovery_window").unwrap() < pos("start_listener").unwrap());
+        assert!(pos("start_listener").unwrap() < pos("stop_listener").unwrap());
+        assert!(pos("stop_listener").unwrap() < pos("stop_recovery").unwrap());
         assert!(pos("stop_recovery").unwrap() < pos("load_g_iphone").unwrap());
         assert!(pos("load_g_iphone").unwrap() < pos("start_catplay").unwrap());
         assert!(pos("start_catplay").unwrap() < pos("check_catplay").unwrap());
@@ -778,23 +794,41 @@ mod tests {
     }
 
     #[test]
-    fn host_talk_probe_ignores_enumeration_and_detects_real_contact() {
-        assert!(!host_talk_observed(None, Some("0\n")));
-        assert!(!host_talk_observed(Some(""), Some("0")));
-        assert!(!host_talk_observed(Some("# comment only\n"), Some("0")));
-        assert!(!host_talk_observed(None, None));
-        assert!(host_talk_observed(
-            Some("12345678 192.168.51.100 aa:bb:cc:dd:ee:ff laptop\n"),
-            Some("0")
+    fn traffic_only_dhcp_ipv6_arp_does_not_count_as_contact() {
+        // Simulate a head unit/OS emitting DHCP, IPv6 RS/NS and ARP traffic:
+        // the listener never produces the exact magic payload, so every poll
+        // is negative and CarPlay must start after the silent window.
+        let boot = yunlian_boot();
+        let config = PersistConfig::default();
+        let actions = FakeActions::carplay_ok(); // host_talk_script empty => all false
+        let outcome = run_boot_flow(&base_input(&boot, &config), &actions);
+        assert_eq!(outcome, BootFlowOutcome::CarPlayRunning);
+        assert_eq!(actions.host_polls.get(), DIAGNOSTIC_WINDOW_POLLS);
+        assert!(!deliberate_magic_contact(b"DHCP request"));
+        assert!(!deliberate_magic_contact(&[0x86, 0x00, 0, 0, 0, 0, 0, 1]));
+        assert!(!deliberate_magic_contact(&[0x00, 0x01, 0x08, 0x00, 0x06, 0x04, 0x00, 0x01]));
+        assert!(deliberate_magic_contact(
+            crate::boot::diagnostic_probe::DIAGNOSTIC_PROBE_MAGIC
         ));
-        assert!(host_talk_observed(None, Some("1\n")));
-        assert!(!lease_text_contains_lease("\n\r\n# header\n"));
+    }
+
+    #[test]
+    fn listener_failure_is_visible_and_does_not_block_carplay() {
+        let boot = yunlian_boot();
+        let config = PersistConfig::default();
+        let mut actions = FakeActions::carplay_ok();
+        actions.listener_result = Err("cannot bind diagnostic probe port");
+        let outcome = run_boot_flow(&base_input(&boot, &config), &actions);
+        assert_eq!(outcome, BootFlowOutcome::CarPlayRunning);
+        assert_eq!(actions.host_polls.get(), 0);
+        let events = actions.events.borrow();
+        assert!(!events.contains(&std::string::String::from("stop_listener")));
     }
 
     #[test]
     fn diagnostic_window_is_short_and_polled_exactly() {
-        assert_eq!(DIAGNOSTIC_WINDOW, Duration::from_secs(3));
-        assert_eq!(DIAGNOSTIC_WINDOW_POLLS, 30);
+        assert_eq!(DIAGNOSTIC_WINDOW, Duration::from_secs(5));
+        assert_eq!(DIAGNOSTIC_WINDOW_POLLS, 50);
         assert_eq!(CATPLAY_STARTUP_GRACE, Duration::from_millis(1000));
     }
 }

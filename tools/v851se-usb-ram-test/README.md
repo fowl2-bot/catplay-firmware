@@ -34,10 +34,18 @@ ported to compile-time-checked Rust in this crate:
 - `test-g-iphone` replaces `device-scripts/test-g-iphone.sh` (a `g_iphone.ko`
   admission plus b2 recovery NCM path, Rust `TcpListener` greeting on `:19998`,
   logs `/tmp/test_a.log`).
+- `test-production-recovery` is the production-path proof entry point: after
+  arming the reboot guard it unbinds Stage-N1 `catplay_diag`, calls the real
+  public `RecoveryGadget::start_with_admission(...SystemRecoveryUsbActions)`
+  (explicit allowed only in this test binary, not a production gate), verifies
+  the bound gadget/ifname, waits on `192.168.51.2:19996` for a host DHCP/TCP
+  check, then tears down and restores `catplay_diag`. Intended to run inside a
+  chroot of the new rootfs archive on tmpfs with `/sys`, `/proc` and `/dev`
+  bound; logs `/tmp/test_production_recovery.log`. Never run on NAND/persist.
 
 ### Self-armed reboot safety net
 
-Both test binaries unbind Stage-N1 `catplay_diag`, which drops
+All three device test binaries unbind Stage-N1 `catplay_diag`, which drops
 `/dev/ttyACM0`. Before any such USB/role mutation they self-arm a detached
 timed-reboot guard by re-executing themselves in the hidden `--reboot-guard`
 mode (no shell script or extra helper binary):
@@ -100,7 +108,8 @@ Build the ARMv7 static device binaries for upload to Stage-N1 (`/tmp/mods`):
 
 ```sh
 cargo build --release --offline --target armv7-unknown-linux-musleabihf \
-  --bin insmod_params --bin test-recovery-gadget --bin test-g-iphone
+  --bin insmod_params --bin test-recovery-gadget --bin test-g-iphone \
+  --bin test-production-recovery
 ```
 
 This requires the `armv7-unknown-linux-musleabihf` Rust std target and a

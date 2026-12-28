@@ -38,6 +38,7 @@ SRC_URI += "\
     file://src/watchdog.rs \
     \
     file://src/boot/boot_flow.rs \
+    file://src/boot/diagnostic_probe.rs \
     file://src/boot/boot_params.rs \
     file://src/boot/boot_persist.rs \
     file://src/boot/persist_config.rs \

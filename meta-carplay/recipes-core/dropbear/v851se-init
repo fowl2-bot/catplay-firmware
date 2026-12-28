@@ -39,10 +39,26 @@ check_key() {
     /usr/sbin/c2a-device-identity check-ssh
 }
 
+if [ "${C2A_DIAGNOSTICS:-0}" = "1" ]; then
+    # Diagnostics boot window/fallback: bind SSH only to the USB recovery NCM
+    # interface and allow the image-configured root/blank-password login so a
+    # computer on usb0 can actually log in. If no persistent identity is
+    # enrolled yet, use a per-boot tmpfs host key (never write /persist).
+    DIAG_IFACE="${C2A_DIAGNOSTICS_IFACE:-usb0}"
+    DROPBEAR_EXTRA_ARGS="-B -l $DIAG_IFACE"
+    if ! check_key; then
+        DROPBEAR_RSAKEY=/tmp/dropbear_diag_host_key
+        if [ ! -s "$DROPBEAR_RSAKEY" ]; then
+            dropbearkey -t rsa -f "$DROPBEAR_RSAKEY" >/dev/null 2>&1 || exit 1
+            chmod 600 "$DROPBEAR_RSAKEY" || exit 1
+        fi
+    fi
+fi
+
 case "$1" in
   start)
 	echo -n "Starting $DESC: "
-	check_key || exit 1
+	[ "${C2A_DIAGNOSTICS:-0}" = "1" ] || check_key || exit 1
 	start-stop-daemon -S -p $PIDFILE \
 	  -x "$DAEMON" -- -r $DROPBEAR_RSAKEY \
 	    -p "$DROPBEAR_PORT" $DROPBEAR_EXTRA_ARGS
@@ -54,7 +70,7 @@ case "$1" in
 	echo "$NAME."
 	;;
   restart|force-reload)
-	check_key || exit 1
+	[ "${C2A_DIAGNOSTICS:-0}" = "1" ] || check_key || exit 1
 	echo -n "Restarting $DESC: "
 	start-stop-daemon -K -x "$DAEMON" -p $PIDFILE
 	sleep 1

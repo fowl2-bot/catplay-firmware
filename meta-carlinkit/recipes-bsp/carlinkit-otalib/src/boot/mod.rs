@@ -2,6 +2,7 @@ pub mod catplay;
 pub mod hostapd;
 
 mod boot_flow;
+pub(crate) mod diagnostic_probe;
 mod boot_params;
 pub mod boot_persist;
 pub mod boot_platform;

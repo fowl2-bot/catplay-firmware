@@ -30,35 +30,43 @@ test -x "$DAEMON" || exit 0
 test ! -h /var/service/dropbear || exit 0
 
 
-# V851SE: never generate or select a fallback key in a service start.
+# V851SE open-access decision (#991): SSH is exposed only when the persisted
+# WebUI setting enables it on normal CarPlay (wlan0), or always on the recovery
+# USB gadget interface. Root + blank password are accepted like stock ADB;
+# Wi-Fi password authentication is not relied on beyond the AP passphrase.
 DROPBEAR_RSAKEY=/persist/c2a_identity_v1/ssh/dropbear_rsa_host_key
-# Preserve the shipped no-root-login policy; arbitrary -r/-R options would
-# defeat the persistent identity contract. Port and NO_START remain supported.
-DROPBEAR_EXTRA_ARGS="-w"
+if [ "${C2A_DIAGNOSTICS:-0}" = "1" ]; then
+    # Rust supplies the actual NCM interface name; never silently fall back to
+    # usb0 (a missing name must fail closed rather than open another iface).
+    SSH_IFACE="${C2A_DIAGNOSTICS_IFACE:-}"
+    if [ -z "$SSH_IFACE" ]; then
+        echo "dropbear: missing C2A_DIAGNOSTICS_IFACE" >&2
+        exit 1
+    fi
+else
+    SSH_IFACE="wlan0"
+fi
+# No -w (root allowed), no -s (blank password allowed), bind only to the
+# selected AP or recovery USB interface. Patched Dropbear fails closed if
+# SO_BINDTODEVICE cannot be applied.
+DROPBEAR_EXTRA_ARGS="-B -l $SSH_IFACE"
 check_key() {
     /usr/sbin/c2a-device-identity check-ssh
 }
 
-if [ "${C2A_DIAGNOSTICS:-0}" = "1" ]; then
-    # Diagnostics boot window/fallback: bind SSH only to the USB recovery NCM
-    # interface and allow the image-configured root/blank-password login so a
-    # computer on usb0 can actually log in. If no persistent identity is
-    # enrolled yet, use a per-boot tmpfs host key (never write /persist).
-    DIAG_IFACE="${C2A_DIAGNOSTICS_IFACE:-usb0}"
-    DROPBEAR_EXTRA_ARGS="-B -l $DIAG_IFACE"
-    if ! check_key; then
-        DROPBEAR_RSAKEY=/tmp/dropbear_diag_host_key
-        if [ ! -s "$DROPBEAR_RSAKEY" ]; then
-            dropbearkey -t rsa -f "$DROPBEAR_RSAKEY" >/dev/null 2>&1 || exit 1
-            chmod 600 "$DROPBEAR_RSAKEY" || exit 1
-        fi
+if ! check_key; then
+    # No factory key is baked in. Without explicit enrollment use a per-boot
+    # tmpfs host key; never write /persist from ordinary boot.
+    DROPBEAR_RSAKEY=/tmp/dropbear_diag_host_key
+    if [ ! -s "$DROPBEAR_RSAKEY" ]; then
+        dropbearkey -t rsa -f "$DROPBEAR_RSAKEY" >/dev/null 2>&1 || exit 1
+        chmod 600 "$DROPBEAR_RSAKEY" || exit 1
     fi
 fi
 
 case "$1" in
   start)
 	echo -n "Starting $DESC: "
-	[ "${C2A_DIAGNOSTICS:-0}" = "1" ] || check_key || exit 1
 	start-stop-daemon -S -p $PIDFILE \
 	  -x "$DAEMON" -- -r $DROPBEAR_RSAKEY \
 	    -p "$DROPBEAR_PORT" $DROPBEAR_EXTRA_ARGS
@@ -70,7 +78,6 @@ case "$1" in
 	echo "$NAME."
 	;;
   restart|force-reload)
-	[ "${C2A_DIAGNOSTICS:-0}" = "1" ] || check_key || exit 1
 	echo -n "Restarting $DESC: "
 	start-stop-daemon -K -x "$DAEMON" -p $PIDFILE
 	sleep 1

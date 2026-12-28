@@ -398,7 +398,7 @@ fn read_from(dir: &CStr, uid: libc::uid_t, now: i64) -> Result<Vec<u8>, ()> {
     Ok(raw)
 }
 
-/// Invoked only by an explicit, manually started firmware WebServer.
+/// Invoked by the boot-started open-access local firmware WebServer.
 /// Any missing mount, wrong UID, malformed or stale snapshot returns `Err(())`.
 pub(super) fn read_status() -> Result<Vec<u8>, ()> {
     let now = unsafe { libc::time(core::ptr::null_mut()) };

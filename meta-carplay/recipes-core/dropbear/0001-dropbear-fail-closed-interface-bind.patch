@@ -1,0 +1,28 @@
+From: CatPlay V851SE <c2a@localhost>
+Subject: [PATCH] netio: fail closed when SO_BINDTODEVICE fails
+
+Dropbear -l currently logs a warning and still binds the unrestricted
+listening socket if SO_BINDTODEVICE fails. On V851SE that would expose
+root/blank-password SSH on interfaces other than the selected AP or
+recovery USB gadget. Close the socket and continue without binding it
+so the server fails to start when the interface bind cannot be applied.
+
+---
+ src/netio.c | 5 ++++-
+ 1 file changed, 4 insertions(+), 1 deletion(-)
+
+diff --git a/src/netio.c b/src/netio.c
+index 0b00000..0000001 100644
+--- a/src/netio.c
++++ b/src/netio.c
+@@ -621,6 +621,9 @@ int dropbear_listen(const char* address, const char* port,
+ #ifdef SO_BINDTODEVICE
+ 		if(interface && setsockopt(sock, SOL_SOCKET, SO_BINDTODEVICE, interface, strlen(interface)) < 0) {
+-			dropbear_log(LOG_WARNING, "Couldn't set SO_BINDTODEVICE");
++			err = errno;
++			dropbear_log(LOG_WARNING, "Couldn't set SO_BINDTODEVICE: %s", strerror(err));
+ 			TRACE(("Failed setsockopt with errno failure, %d %s", errno, strerror(errno)))
++			close(sock);
++			continue;
+ 		}
+ #endif

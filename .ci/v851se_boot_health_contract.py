@@ -159,7 +159,6 @@ TRACKED_SOURCES = {
     "boot": "meta-carlinkit/recipes-bsp/carlinkit-otalib/src/boot/boot_ultra.rs",
     "platform": "meta-carlinkit/recipes-bsp/carlinkit-otalib/src/boot/boot_platform.rs",
     "flow": "meta-carlinkit/recipes-bsp/carlinkit-otalib/src/boot/boot_flow.rs",
-    "probe": "meta-carlinkit/recipes-bsp/carlinkit-otalib/src/boot/diagnostic_probe.rs",
     "linux": "meta-sunxi/recipes-kernel/linux-sunxi/files/v851s_defconfig",
     "fel_api": "meta-sunxi/recipes-bsp/u-boot/files/v851s3/fel/0035-sunxi-arm-fel-api-poc.patch",
     "fel_flow": "meta-sunxi/recipes-bsp/u-boot/files/v851s3/fel/0036-v851s-fel-recovery-flow.patch",
@@ -215,7 +214,7 @@ def inspect_current_sources(root: Path) -> dict[str, object]:
     src = {key: (root / rel).read_text(encoding="utf-8")
            for key, rel in TRACKED_SOURCES.items()}
     prod = {
-        key: _production_source(text) if key in ("boot", "platform", "flow", "probe") else text
+        key: _production_source(text) if key in ("boot", "platform", "flow") else text
         for key, text in src.items()
     }
     exact_invariants = {
@@ -223,10 +222,12 @@ def inspect_current_sources(root: Path) -> dict[str, object]:
         "boot": (
             "Watchdog::start_best_effort();",
             "pub fn boot_early()",
-            "if boot.platform == BootPlatform::V851SeYunlian && target == BootTarget::CatPlay {",
+            "if boot.platform == BootPlatform::V851SeYunlian {",
             "let outcome = Self::run_yunlian_boot_flow(",
             "runtime_recovery_evidence(boot: &Boot<'_>)",
             "Self::start_recovery_if_admitted(&boot);",
+            "Self::start_web_best_effort();",
+            "Self::monitor_carplay_health(&boot);",
         ),
         "platform": (
             "V851SeYunlian",
@@ -235,21 +236,12 @@ def inspect_current_sources(root: Path) -> dict[str, object]:
             "decide_recovery_admission",
         ),
         "flow": (
-            "pub const DIAGNOSTIC_WINDOW: Duration = Duration::from_secs(5);",
             "pub fn run_boot_flow<A: BootFlowActions>(",
             "BootFlowOutcome::Diagnostics",
             "bring_up_recovery(actions",
-            "start_contact_listener",
-            "stop_contact_listener",
-            "is_diagnostic_magic",
-            "RecoveryStartKind::DiagnosticWindow",
-            "RecoveryStartKind::Fallback",
-        ),
-        "probe": (
-            "pub const DIAGNOSTIC_PROBE_PORT: u16 = 19997;",
-            "pub const DIAGNOSTIC_PROBE_MAGIC: &[u8] = b\"CARLINKIT-DIAG-PROBE-V1\\n\";",
-            "pub const DIAGNOSTIC_PROBE_IPV6: &str = \"fe80::2\";",
-            "recvfrom",
+            "DiagnosticsReason::ExplicitRecoveryTarget",
+            "actions.start_recovery()",
+            "catplay_running()",
         ),
         "linux": ("CONFIG_WATCHDOG_OPEN_TIMEOUT=0", "CONFIG_WATCHDOG_NOWAYOUT=y"),
         "fel_api": ("SUNXI_FEL_RTC_REG\t\t0x07090108", "SUNXI_FEL_RTC_MAGIC\t\t0x5aa5a55a"),
@@ -308,18 +300,21 @@ def inspect_current_sources(root: Path) -> dict[str, object]:
     # Every non-CarPlay flow branch must attempt recovery USB; lock the reason
     # list to the host-tested state machine.
     flow_prod = prod["flow"]
-    for reason in ("ExplicitRecoveryTarget", "HostContact",
-                   "RecoveryWindowTeardownFailed", "ConfigDisabled", "ConfigCorrupt",
+    for reason in ("ExplicitRecoveryTarget", "ConfigDisabled", "ConfigCorrupt",
                    "AdmissionDenied(", "GphoneLoadFailed", "CatplayStartFailed",
                    "CatplayExited", "RadioFailed"):
         if reason not in flow_prod:
             raise ContractError(f"tracked boot flow changed: missing diagnostics reason {reason!r}")
     if flow_prod.count("bring_up_recovery(actions") < 6:
         raise ContractError("tracked boot flow changed: fallback recovery calls missing")
-    for forbidden in ("rx_packets", "RECOVERY_LEASE_PATH", "udhcpd.recov.leases", "host_talk_observed"):
+    for forbidden in (
+        "rx_packets", "RECOVERY_LEASE_PATH", "udhcpd.recov.leases", "host_talk_observed",
+        "DIAGNOSTIC_WINDOW", "DiagnosticProbe", "diagnostic_probe", "RecoveryStartKind",
+        "start_contact_listener", "ip -6 addr replace",
+    ):
         if forbidden in prod["flow"] or forbidden in prod["boot"]:
             raise ContractError(
-                f"tracked boot changed: automatic traffic criterion {forbidden!r} must not count"
+                f"tracked boot changed: boot diagnostic window/probe artifact {forbidden!r} must be absent"
             )
 
     return {

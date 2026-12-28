@@ -3,7 +3,7 @@ name = "v851se-diag-probe"
 version = "0.1.0"
 edition = "2021"
 license = "MIT OR Apache-2.0"
-description = "Deliberate magic-datagram host probe for the V851SE USB diagnostic boot window (#991)."
+description = "Tiny host sender for V851SE g_iphone runtime vendor request 0x99 (#991)."
 publish = false
 
 [[bin]]

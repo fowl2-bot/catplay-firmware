@@ -5,13 +5,11 @@ use crate::{
     Flash, SystemUtil,
     modprobe_util::ModprobeUtil,
     boot::{
-        boot_flow::{
-            BootFlowActions, BootFlowInput, BootFlowOutcome, RecoveryStartKind, run_boot_flow,
-        },
-        diagnostic_probe::DiagnosticProbeListener,
+        boot_flow::{BootFlowActions, BootFlowInput, BootFlowOutcome, run_boot_flow},
         boot_params::BootParams,
         boot_persist::{
-            PersistBacking, PersistOutcome, mount_persist_overlays, mount_persist_with_fallback,
+            PersistBacking, PersistOutcome, PERSIST_MOUNT_TIMEOUT, mount_persist_overlays,
+            mount_persist_with_timeout,
         },
         boot_platform::{
             Boot, BootPlatform, BootTarget, RecoveryEvidence, RuntimeConditions,
@@ -34,6 +32,52 @@ use crate::{
 use heapless::{String, format};
 
 static DIAGNOSTICS_ACTIVE: AtomicBool = AtomicBool::new(false);
+
+/// Shared across the independently spawned runtime `gadget` helper, health
+/// monitor, web server and boot_late: a present file means USB diagnostics /
+/// recovery owns the device and Dropbear must bind the recovery USB iface.
+pub const DIAGNOSTICS_MARKER_PATH: &str = "/tmp/carlinkit_diagnostics_active";
+pub const WEB_PORT: u16 = 8080;
+pub const WIFI_SSH_IFACE: &str = "wlan0";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SshMode {
+    Off,
+    Wifi,
+    Diagnostics,
+}
+
+impl SshMode {
+    pub fn from_state(diagnostics_active: bool, persisted_enabled: bool) -> Self {
+        if diagnostics_active {
+            Self::Diagnostics
+        } else if persisted_enabled {
+            Self::Wifi
+        } else {
+            Self::Off
+        }
+    }
+}
+
+fn valid_ssh_iface(iface: &str) -> bool {
+    !iface.is_empty()
+        && iface.len() <= 15
+        && iface
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.'))
+}
+
+fn set_marker_at(path: &str, active: bool) {
+    if active {
+        let _ = SystemUtil::write_file(path, "1\n");
+    } else {
+        let _ = SystemUtil::unlink_if_exists(path);
+    }
+}
+
+fn marker_exists_at(path: &str) -> bool {
+    SystemUtil::path_exists(path).unwrap_or(false)
+}
 
 pub struct BootUltra(());
 
@@ -129,20 +173,6 @@ impl BootUltra {
         Self::start_recovery_with_actions(boot, &SystemRecoveryUsbActions)
     }
 
-    fn start_diagnostic_window_with_actions<A: RecoveryUsbActions>(
-        boot: &Boot<'_>,
-        actions: &A,
-    ) -> RecoveryStartOutcome {
-        let admission = decide_recovery_admission(boot);
-        let outcome = RecoveryGadget::start_diagnostic_window_with_admission(admission, actions);
-        Self::log_recovery_outcome(outcome);
-        outcome
-    }
-
-    fn start_diagnostic_window_if_admitted(boot: &Boot<'_>) -> RecoveryStartOutcome {
-        Self::start_diagnostic_window_with_actions(boot, &SystemRecoveryUsbActions)
-    }
-
     fn catplay_process_alive() -> bool {
         let Ok(text) = SystemUtil::read_file::<32>("/var/run/catplay.pid") else {
             return false;
@@ -185,7 +215,6 @@ impl BootUltra {
             cfg,
             rust_log_level: persist_config.rust_log_level.as_deref(),
             catplay_tracing: persist_config.catplay_tracing,
-            probe: core::cell::RefCell::new(None),
         };
         let input = BootFlowInput {
             boot,
@@ -246,7 +275,7 @@ impl BootUltra {
         let mut persist_backing = PersistBacking::Unverified;
         let mut config_state = ConfigState::Missing;
         if target != BootTarget::Recovery {
-            match mount_persist_with_fallback() {
+            match mount_persist_with_timeout(PERSIST_MOUNT_TIMEOUT) {
                 Ok(backing) => {
                     persist_backing = backing;
                     if backing.is_verified_flash() {
@@ -256,18 +285,21 @@ impl BootUltra {
                             "[boot] /persist backing is {backing:?}, not verified flash; continuing diagnostically, remembered pairing will not persist"
                         );
                     }
+                    let (loaded, state) = PersistConfig::load_with_status();
+                    persist_config = loaded;
+                    config_state = state;
+                    if config_state == ConfigState::Corrupt {
+                        dmesg!("[boot] /persist/config.txt corrupt; CarPlay will not start");
+                    }
                 }
                 Err(err) => {
+                    // A timed-out mount must not trap boot before fallback.
+                    // Leave config defaults/Missing and let receiver admission
+                    // reject Unverified persist into recovery USB.
                     dmesg!(
-                        "[boot] Failed to mount /persist: {err}; backing unverified, continuing diagnostically"
+                        "[boot] Failed to mount /persist within timeout: {err}; backing unverified, continuing diagnostically"
                     );
                 }
-            }
-            let (loaded, state) = PersistConfig::load_with_status();
-            persist_config = loaded;
-            config_state = state;
-            if config_state == ConfigState::Corrupt {
-                dmesg!("[boot] /persist/config.txt corrupt; CarPlay will not start");
             }
         }
 
@@ -392,7 +424,7 @@ impl BootUltra {
             return;
         }
 
-        if boot.platform == BootPlatform::V851SeYunlian && target == BootTarget::CatPlay {
+        if boot.platform == BootPlatform::V851SeYunlian {
             let persist_outcome = PersistOutcome {
                 backing: persist_backing,
                 bluetooth_bind_verified: mount_persist_overlays(),
@@ -421,22 +453,18 @@ impl BootUltra {
             );
             if outcome.is_carplay_running() {
                 Self::set_diagnostics_active(false);
-                // Preserve bounded post-start health check: if hostapd or
-                // CatPlay disappears shortly after startup, transition to
-                // recovery USB instead of leaving the device unreachable.
+                // Bind web UI once; parent/child isolation keeps CarPlay and
+                // recovery independent of a web server crash or bind failure.
+                Self::start_web_best_effort();
+                // Continuous post-start health monitor: any later CatPlay or
+                // hostapd death transitions to recovery USB (never one-shot).
                 if let Some(_fork_guard) = SystemUtil::fork_guard() {
-                    SystemUtil::sleep(Duration::from_millis(10000));
-                    let test = SystemUtil::run_shell("ps | grep hostapd | grep -v grep");
-                    if test.is_err() || !Self::catplay_process_alive() {
-                        dmesg!("[boot] Hostapd or CatPlay exited post-start; starting USB recovery");
-                        let _ = Self::start_recovery_if_admitted(&boot);
-                    } else {
-                        dmesg!("[boot] Hostapd and CatPlay stable, no need for recovery");
-                    }
+                    Self::monitor_carplay_health(&boot);
                 }
             } else {
                 Self::set_diagnostics_active(true);
                 dmesg!("[boot] Boot flow ended in USB recovery/diagnostics: {outcome:?}");
+                Self::start_web_best_effort();
             }
             return;
         }
@@ -680,71 +708,214 @@ impl BootUltra {
 
     pub fn set_diagnostics_active(active: bool) {
         DIAGNOSTICS_ACTIVE.store(active, Ordering::Relaxed);
+        set_marker_at(DIAGNOSTICS_MARKER_PATH, active);
     }
 
     pub fn diagnostics_active() -> bool {
-        DIAGNOSTICS_ACTIVE.load(Ordering::Relaxed)
+        DIAGNOSTICS_ACTIVE.load(Ordering::Relaxed) || marker_exists_at(DIAGNOSTICS_MARKER_PATH)
+    }
+
+    fn monitor_carplay_health(boot: &Boot<'_>) {
+        // Let startup settle while still noticing an earlier runtime switch.
+        for _ in 0..10 {
+            if Self::diagnostics_active() {
+                return;
+            }
+            SystemUtil::sleep(Duration::from_secs(1));
+        }
+        let mut hostapd_misses = 0u8;
+        loop {
+            if Self::diagnostics_active() {
+                dmesg!("[boot] Diagnostics active; CarPlay health monitor exiting");
+                return;
+            }
+            let catplay_alive = Self::catplay_process_alive();
+            let hostapd_alive = SystemUtil::run_shell("ps | grep hostapd | grep -v grep").is_ok();
+            if hostapd_alive {
+                hostapd_misses = 0;
+            } else {
+                hostapd_misses = hostapd_misses.saturating_add(1);
+            }
+            if !catplay_alive || hostapd_misses >= 2 {
+                dmesg!(
+                    "[boot] CarPlay or hostapd exited post-start (catplay_alive={catplay_alive}, hostapd_misses={hostapd_misses}); switching to USB recovery"
+                );
+                Self::set_diagnostics_active(true);
+                let outcome = Self::start_recovery_if_admitted(boot);
+                if outcome.is_verified() {
+                    if let Err(err) = Self::restart_diagnostics_dropbear() {
+                        dmesg!("[boot] ERROR: late recovery Dropbear restart failed: {err}");
+                    }
+                } else {
+                    dmesg!("[boot] ERROR: late recovery gadget failed: {outcome:?}");
+                }
+                return;
+            }
+            SystemUtil::sleep(Duration::from_secs(1));
+        }
+    }
+
+    /// Start the unauthenticated local WebUI. Called once on the Yunlian boot
+    /// path regardless of CarPlay/recovery outcome. Failures are logged only:
+    /// the web server can never block or tear down CarPlay or recovery USB.
+    pub fn start_web_best_effort() {
+        match crate::web::WebServer::new(WEB_PORT) {
+            Ok(server) => match server.run_forked() {
+                Ok(()) => dmesg!("[boot] Web UI listening on port {WEB_PORT}"),
+                Err(err) => dmesg!("[boot] ERROR: Web UI fork failed: errno {}", err.0),
+            },
+            Err(err) => dmesg!("[boot] ERROR: Web UI bind failed: errno {}", err.0),
+        }
+    }
+
+    fn interface_exists(iface: &str) -> bool {
+        if !valid_ssh_iface(iface) {
+            return false;
+        }
+        format!(64; "/sys/class/net/{iface}")
+            .map(|path| Self::path_exists(path.as_str()))
+            .unwrap_or(false)
+    }
+
+    fn dropbear_process_alive() -> bool {
+        let Ok(text) = SystemUtil::read_file::<32>("/var/run/dropbear.pid") else {
+            return false;
+        };
+        let Ok(pid) = text.trim().parse::<i32>() else {
+            return false;
+        };
+        pid > 0 && unsafe { libc::kill(pid, 0) } == 0
+    }
+
+    fn stop_dropbear() {
+        let _ = SystemUtil::run_shell("/etc/init.d/dropbear stop");
+        for _ in 0..10 {
+            if !Self::dropbear_process_alive() {
+                return;
+            }
+            SystemUtil::sleep(Duration::from_millis(50));
+        }
+        if Self::dropbear_process_alive() {
+            let _ = SystemUtil::run_shell("killall dropbear");
+            SystemUtil::sleep(Duration::from_millis(100));
+        }
+    }
+
+    fn wait_dropbear_alive() -> bool {
+        for _ in 0..20 {
+            if Self::dropbear_process_alive() {
+                return true;
+            }
+            SystemUtil::sleep(Duration::from_millis(50));
+        }
+        false
+    }
+
+    fn start_dropbear_mode(mode: SshMode, iface: &str) -> Result<(), &'static str> {
+        if !Self::interface_exists(iface) {
+            return Err("SSH bind interface unavailable");
+        }
+        for _ in 0..10 {
+            let result = match mode {
+                SshMode::Diagnostics => SystemUtil::run_shell_with_env(
+                    "/etc/init.d/dropbear start",
+                    &[
+                        ("C2A_DIAGNOSTICS", "1"),
+                        ("C2A_DIAGNOSTICS_IFACE", iface),
+                    ],
+                ),
+                SshMode::Wifi => SystemUtil::run_shell("/etc/init.d/dropbear start"),
+                SshMode::Off => return Ok(()),
+            };
+            if result.is_ok() {
+                if Self::wait_dropbear_alive() {
+                    return Ok(());
+                }
+                return Err("Dropbear exited after start (check interface bind)");
+            }
+            SystemUtil::sleep(Duration::from_millis(50));
+        }
+        Err("failed to start Dropbear")
+    }
+
+    pub fn start_dropbear_wifi() -> Result<(), &'static str> {
+        if Self::diagnostics_active() {
+            return Ok(());
+        }
+        Self::stop_dropbear();
+        if Self::diagnostics_active() {
+            return Ok(());
+        }
+        Self::start_dropbear_mode(SshMode::Wifi, WIFI_SSH_IFACE)
+    }
+
+    pub fn restart_diagnostics_dropbear() -> Result<(), &'static str> {
+        let Some(iface) = Self::diagnostic_gadget_iface() else {
+            dmesg!("[boot] ERROR: diagnostics gadget interface unavailable; refusing unbound Dropbear");
+            return Err("diagnostics gadget interface unavailable");
+        };
+        Self::stop_dropbear();
+        Self::start_dropbear_mode(SshMode::Diagnostics, iface.as_str())
+    }
+
+    /// Persisted WebUI SSH toggle runtime hook. Normal CarPlay honors the
+    /// setting on wlan0 only; an active recovery USB session keeps its root
+    /// login on the gadget interface and never opens Wi-Fi.
+    pub fn apply_ssh_setting(enabled: bool) -> Result<(), &'static str> {
+        if Self::diagnostics_active() {
+            dmesg!("[web] SSH setting persisted; recovery USB Dropbear remains bound to gadget interface");
+            return Ok(());
+        }
+        if enabled {
+            Self::start_dropbear_wifi()
+        } else {
+            Self::stop_dropbear();
+            Ok(())
+        }
+    }
+
+    fn persisted_ssh_enabled() -> bool {
+        let store = crate::web::props::PropStore::load();
+        store.get("ssh_enabled") == Some("true")
     }
 
     pub fn boot_late() {
         // Some timing or UPX issue used to make Dropbear crash on first start on MIPS so keeping this to be safe.
-        // Diagnostics mode must reach an actual login: pass the USB-only
-        // diagnostics flag so the Yunlian Dropbear init binds usb0 and permits
-        // the image's configured root/blank-password path.
         let diagnostics = Self::diagnostics_active();
-        let gadget_iface = if diagnostics {
-            Self::diagnostic_gadget_iface()
+        let mode = if diagnostics {
+            SshMode::Diagnostics
         } else {
-            String::new()
+            SshMode::from_state(false, Self::persisted_ssh_enabled())
         };
         if let Some(_fork_guard) = SystemUtil::fork_guard() {
-            for _i in 0..10 {
-                let started = if diagnostics {
-                    SystemUtil::run_shell_with_env(
-                        "/etc/init.d/dropbear start",
-                        &[
-                            ("C2A_DIAGNOSTICS", "1"),
-                            (
-                                "C2A_DIAGNOSTICS_IFACE",
-                                if gadget_iface.is_empty() {
-                                    "usb0"
-                                } else {
-                                    gadget_iface.as_str()
-                                },
-                            ),
-                        ],
-                    )
-                } else {
-                    SystemUtil::run_shell("/etc/init.d/dropbear start")
-                };
-                if started.is_ok() {
-                    break;
+            match mode {
+                SshMode::Diagnostics => {
+                    if let Err(err) = Self::restart_diagnostics_dropbear() {
+                        dmesg!("[boot] ERROR: diagnostics Dropbear failed: {err}");
+                    }
                 }
-                SystemUtil::sleep(Duration::from_millis(50));
+                SshMode::Wifi => {
+                    if let Err(err) = Self::start_dropbear_wifi() {
+                        dmesg!("[boot] ERROR: Wi-Fi SSH Dropbear failed: {err}");
+                    }
+                }
+                SshMode::Off => {
+                    dmesg!("[boot] Wi-Fi SSH disabled (default off; enable via WebUI setting ssh_enabled)");
+                }
             }
         }
     }
 
-    fn diagnostic_gadget_iface() -> String<16> {
+    fn diagnostic_gadget_iface() -> Option<String<16>> {
         let path = "/sys/kernel/config/usb_gadget/ncm_gadget/functions/ncm.usb0/ifname";
-        let Ok(raw) = SystemUtil::read_file::<32>(path) else {
-            return String::new();
-        };
+        let raw = SystemUtil::read_file::<32>(path).ok()?;
         let name = raw.trim();
-        if name.is_empty()
-            || name.len() > 15
-            || !name
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.'))
-        {
-            return String::new();
+        if !valid_ssh_iface(name) || !Self::path_exists(&format!(64; "/sys/class/net/{name}").ok()?) {
+            return None;
         }
         let mut out = String::new();
-        if out.push_str(name).is_ok() {
-            out
-        } else {
-            String::new()
-        }
+        out.push_str(name).ok()?;
+        Some(out)
     }
 }
 
@@ -753,38 +924,11 @@ struct SystemBootFlowActions<'a> {
     cfg: CatplayConfig<'a>,
     rust_log_level: Option<&'a str>,
     catplay_tracing: bool,
-    probe: core::cell::RefCell<Option<DiagnosticProbeListener>>,
 }
 
 impl<'a> BootFlowActions for SystemBootFlowActions<'a> {
-    fn start_recovery(&self, kind: RecoveryStartKind) -> RecoveryStartOutcome {
-        match kind {
-            RecoveryStartKind::DiagnosticWindow => {
-                BootUltra::start_diagnostic_window_if_admitted(self.boot)
-            }
-            RecoveryStartKind::Fallback => BootUltra::start_recovery_if_admitted(self.boot),
-        }
-    }
-
-    fn stop_recovery_gadget(&self) -> Result<(), &'static str> {
-        RecoveryGadget::stop_diagnostic_gadget(self.boot, &SystemRecoveryUsbActions)
-    }
-
-    fn start_contact_listener(&self) -> Result<(), &'static str> {
-        let listener = DiagnosticProbeListener::open()?;
-        *self.probe.borrow_mut() = Some(listener);
-        Ok(())
-    }
-
-    fn host_talked(&self) -> bool {
-        self.probe
-            .borrow()
-            .as_ref()
-            .is_some_and(DiagnosticProbeListener::recv_magic)
-    }
-
-    fn stop_contact_listener(&self) {
-        let _ = self.probe.borrow_mut().take();
+    fn start_recovery(&self) -> RecoveryStartOutcome {
+        BootUltra::start_recovery_if_admitted(self.boot)
     }
 
     fn wait(&self, duration: Duration) {
@@ -978,4 +1122,38 @@ mod tests {
             }
         );
     }
+    #[test]
+    fn ssh_mode_defaults_off_and_diagnostics_always_binds_usb_only() {
+        assert_eq!(SshMode::from_state(false, false), SshMode::Off);
+        assert_eq!(SshMode::from_state(false, true), SshMode::Wifi);
+        assert_eq!(SshMode::from_state(true, false), SshMode::Diagnostics);
+        assert_eq!(SshMode::from_state(true, true), SshMode::Diagnostics);
+        assert!(valid_ssh_iface("wlan0"));
+        assert!(valid_ssh_iface("usb1"));
+        for bad in ["", "usb 0", "usb0;reboot", "0123456789abcdef"] {
+            assert!(!valid_ssh_iface(bad), "{bad:?}");
+        }
+        // Host test has no target sysfs ifname: must return None, never guess usb0.
+        assert_eq!(BootUltra::diagnostic_gadget_iface(), None);
+    }
+
+    #[test]
+    fn shared_diagnostics_marker_roundtrips_and_tolerates_missing() {
+        let path = std::format!("/tmp/carlinkit-marker-test-{}", std::process::id());
+        let _ = std::fs::remove_file(&path);
+        assert!(!marker_exists_at(&path));
+        set_marker_at(&path, true);
+        assert!(marker_exists_at(&path));
+        set_marker_at(&path, false);
+        assert!(!marker_exists_at(&path));
+        set_marker_at(&path, false);
+        assert!(!marker_exists_at(&path));
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn persisted_ssh_setting_is_default_false_from_builtin_props() {
+        assert!(!BootUltra::persisted_ssh_enabled());
+    }
+
 }

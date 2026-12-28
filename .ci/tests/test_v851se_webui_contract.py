@@ -262,73 +262,51 @@ class ContractFixtures(unittest.TestCase):
             a.close()
             b.close()
 
-    def test_properties_anonymous_get_and_put_denied(self):
-        for req in (request("GET", "/props"), request("PUT", "/prop/volume", b"23", {"Content-Type": "text/plain"})):
-            self.assertEqual(self.server.handle(req, NOW).status, 403)
+    def test_properties_open_access_without_login_but_host_check_enforced(self):
+        get_resp = self.server.handle(request("GET", "/props"), NOW)
+        self.assertEqual(get_resp.status, 200)
+        self.assertEqual(json.loads(get_resp.body)["volume"]["max"], 100)
+        put_resp = self.server.handle(
+            request("PUT", "/prop/volume", b"23", {"Content-Type": "text/plain; charset=utf-8"}),
+            NOW,
+        )
+        self.assertEqual(put_resp.status, 200)
+        self.assertEqual(put_resp.body, b"23")
+        evil_host = self.server.handle(
+            request("PUT", "/prop/volume", b"23", {"Host": "evil.example", "Content-Type": "text/plain"}),
+            NOW,
+        )
+        self.assertEqual(evil_host.status, 403)
 
-    def authorized(self, method: str, path: str, body: bytes = b"", extra=None):
-        csrf = hmac.new(SECRET, b"catplay-admin-csrf-v1:" + ORIGIN.encode(), hashlib.sha256).hexdigest()
-        headers = {"Origin": ORIGIN, "X-Admin-Token": SECRET.hex(), "X-Csrf-Token": csrf}
-        if extra:
-            headers.update(extra)
-        return request(method, path, body, headers)
-
-    def test_no_transport_security_always_denies_writes(self):
-        self.server.admin_secret = SECRET
-        r = self.server.handle(self.authorized("PUT", "/prop/volume", b"35", {"Content-Type": "text/plain"}), NOW)
-        self.assertEqual(r.status, 403)
-
-    def test_missing_secret_denied(self):
-        self.server.transport_proven_secure = True
-        self.assertEqual(self.server.handle(self.authorized("GET", "/props"), NOW).status, 403)
-
-    def test_short_secret_denied(self):
-        self.server.transport_proven_secure = True
-        self.server.admin_secret = b"12345678"
-        self.assertEqual(self.server.handle(self.authorized("PUT", "/prop/volume", b"20", {"Content-Type": "text/plain"}), NOW).status, 403)
-
-    def test_origin_and_csrf_must_both_match(self):
-        self.server.transport_proven_secure = True
-        self.server.admin_secret = SECRET
-        self.assertEqual(self.server.handle(self.authorized("PUT", "/prop/volume", b"1", {"Origin": "https://evil.example", "Content-Type": "text/plain"}), NOW).status, 403)
-        self.assertEqual(self.server.handle(self.authorized("PUT", "/prop/volume", b"1", {"X-Csrf-Token": "1234", "Content-Type": "text/plain"}), NOW).status, 403)
-        self.assertEqual(self.server.handle(self.authorized("PUT", "/prop/volume", b"1", {"X-Admin-Token": "1234", "Content-Type": "text/plain"}), NOW).status, 403)
-
-    def test_authorized_typed_write_is_pure_no_persistence(self):
-        self.server.transport_proven_secure = True
-        self.server.admin_secret = SECRET
-        r = self.server.handle(self.authorized("PUT", "/prop/volume", b"42", {"Content-Type": "text/plain"}), NOW)
-        self.assertEqual(r.status, 200)
-        self.assertEqual(json.loads(r.body), {"normalized": "42"})
-        self.assertFalse((self.root / "carlinkit-props.tsv").exists())
-
-    def test_authorized_props_read_only_protected(self):
-        self.server.transport_proven_secure = True
-        self.server.admin_secret = SECRET
-        r = self.server.handle(self.authorized("GET", "/props"), NOW)
-        self.assertEqual(r.status, 200)
-        self.assertEqual(json.loads(r.body)["volume"]["max"], 100)
+    def test_open_property_write_accepts_browser_charset_and_rejects_bad_mime(self):
+        for content_type in ("text/plain", "text/plain; charset=utf-8", "TEXT/PLAIN; CHARSET=UTF-8"):
+            r = self.server.handle(
+                request("PUT", "/prop/volume", b"42", {"Content-Type": content_type}), NOW
+            )
+            self.assertEqual(r.status, 200, content_type)
+            self.assertEqual(r.body, b"42")
+        for content_type in (None, "application/json", "text/plain; charset=latin1"):
+            headers = {} if content_type is None else {"Content-Type": content_type}
+            r = self.server.handle(request("PUT", "/prop/volume", b"1", headers), NOW)
+            self.assertEqual(r.status, 415, content_type)
 
     def test_typed_limits_and_name_allowlist(self):
-        self.server.transport_proven_secure = True
-        self.server.admin_secret = SECRET
         invalid = [("volume", b"101"), ("volume", b"-1"), ("volume", b"+1"),
                    ("volume", b"3.5"), ("mode", b"invalid"), ("projection", b"True"),
                    ("label", b"\x00"), ("label", b"a" * 33), ("unknown", b"2")]
         for name, value in invalid:
             with self.subTest(name=name, value=value[:16]):
-                self.assertEqual(self.server.handle(self.authorized("PUT", "/prop/" + name, value, {"Content-Type": "text/plain"}), NOW).status, 400)
+                r = self.server.handle(
+                    request("PUT", "/prop/" + name, value, {"Content-Type": "text/plain"}),
+                    NOW,
+                )
+                self.assertEqual(r.status, 400)
 
     def test_correct_values_are_normalized(self):
         self.assertEqual(normalize_property("projection", b"1", DEFS), "true")
         self.assertEqual(normalize_property("projection", b"0", DEFS), "false")
         self.assertEqual(normalize_property("mode", b"carplay", DEFS), "carplay")
         self.assertEqual(normalize_property("volume", b"42", DEFS), "42")
-
-    def test_write_content_type_required(self):
-        self.server.transport_proven_secure = True
-        self.server.admin_secret = SECRET
-        self.assertEqual(self.server.handle(self.authorized("PUT", "/prop/volume", b"1"), NOW).status, 415)
 
     def test_no_unredacted_error_from_unavailable_status(self):
         self.snapshot.unlink()

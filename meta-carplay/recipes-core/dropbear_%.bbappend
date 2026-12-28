@@ -30,7 +30,7 @@ do_install[vardeps] += "C2A_DROPBEAR_KEY_PREGEN"
 
 # V851SE uses enrolled persistent identity; no factory-shared key is allowed.
 C2A_DROPBEAR_KEY_PREGEN:v851se-yunlian = "0"
-SRC_URI:append:v851se-yunlian = " file://v851se-init"
+SRC_URI:append:v851se-yunlian = " file://v851se-init file://0001-dropbear-fail-closed-interface-bind.patch"
 RDEPENDS:${PN}:append:v851se-yunlian = " c2a-device-identity"
 python __anonymous () {
     if d.getVar('MACHINE') == 'v851se-yunlian':

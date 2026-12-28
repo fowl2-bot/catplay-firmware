@@ -38,7 +38,6 @@ SRC_URI += "\
     file://src/watchdog.rs \
     \
     file://src/boot/boot_flow.rs \
-    file://src/boot/diagnostic_probe.rs \
     file://src/boot/boot_params.rs \
     file://src/boot/boot_persist.rs \
     file://src/boot/persist_config.rs \
@@ -79,6 +78,7 @@ SRC_URI += "\
     file://build.rs \
     file://Cargo.toml \
     file://Cargo.lock \
+    file://props.tsv \
 "
 
 #RUSTFLAGS = "-C link-args=-lc -C target-feature=+crt-static"
@@ -91,3 +91,8 @@ DEPENDS:append:armv5 = "gcc-runtime"
 
 #DEBUG_BUILD = "1"
 inherit c2a-rust-app
+do_install:append() {
+    install -Dm 0644 ${UNPACKDIR}/props.tsv ${D}${sysconfdir}/carlinkit/props.tsv
+}
+
+FILES:${PN} += "${sysconfdir}/carlinkit/props.tsv"

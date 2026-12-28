@@ -2,15 +2,15 @@
 """Offline HTTP/status/security acceptance oracle for the existing firmware WebServer.
 
 NOT firmware, a listener, authentication middleware or production acceptance.
-This host reference models REQUIRED behaviour for a future no_std Rust port.
-Never import this to turn on a device service; legacy firmware PUT remains unsafe.
+This host reference models the explicit open-access local WebUI decision (#991):
+GET /props and PUT /prop/* are available without login (Host header still must
+match the local socket), while higher-level action routes remain fail-closed.
+Never import this to turn on a device service.
 """
 from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, timezone
-import hashlib
-import hmac
 import json
 import os
 from pathlib import Path
@@ -280,18 +280,6 @@ class OfflineServerContract:
     approved_host: str
     approved_origin: str
     properties: Mapping[str, dict]
-    admin_secret: bytes | None = None
-    transport_proven_secure: bool = False
-
-    def admin_authorized(self, req: Request) -> bool:
-        if not (self.transport_proven_secure and self.admin_secret is not None and
-                len(self.admin_secret) >= 32 and req.headers.get("origin") == self.approved_origin):
-            return False
-        token = req.headers.get("x-admin-token", "")
-        csrf = req.headers.get("x-csrf-token", "")
-        expected_csrf = hmac.new(self.admin_secret, b"catplay-admin-csrf-v1:" + self.approved_origin.encode(), hashlib.sha256).hexdigest()
-        return (hmac.compare_digest(token, self.admin_secret.hex()) and
-                hmac.compare_digest(csrf, expected_csrf))
 
     def handle(self, raw_request: bytes, now: datetime) -> Response:
         try:
@@ -309,17 +297,21 @@ class OfflineServerContract:
             except Rejected:
                 return response(503, b'{"error":"unavailable"}')
         if req.path == "/props" or req.path.startswith("/prop/"):
-            if not self.admin_authorized(req):
-                return response(403, b'{"error":"forbidden"}')
+            # Explicit open-access decision (#991): no login/token/Origin
+            # authority on the local WebUI; Host check above still applies.
             if req.path == "/props" and req.method == "GET":
                 return response(200, json.dumps(self.properties, separators=(",", ":"), sort_keys=True).encode())
             if req.path.startswith("/prop/") and req.method == "PUT":
-                if req.headers.get("content-type") != "text/plain":
+                content_type = req.headers.get("content-type", "")
+                base, *params = [part.strip() for part in content_type.split(";")]
+                if base.lower() != "text/plain" or any(
+                    param and param.lower() != "charset=utf-8" for param in params
+                ):
                     return response(415, b'{"error":"unsupported_media_type"}')
                 try:
                     normalized = normalize_property(req.path[6:], req.body, self.properties)
                 except Rejected:
                     return response(400, b'{"error":"invalid_value"}')
-                return response(200, json.dumps({"normalized": normalized}).encode())
+                return response(200, normalized.encode())
             return response(405, b'{"error":"method_not_allowed"}')
         return response(404, b'{"error":"not_found"}')

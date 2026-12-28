@@ -21,12 +21,69 @@ use carlinkit_otalib::{
 use heapless::{CString, String, format};
 use libc::S_IRWXU;
 
+#[cfg(panic = "abort")]
+fn spawn_panic_recovery_helper() {
+    // One attempt per process; the helper inherits C2A_PANIC_RECOVERY so a
+    // panic inside the helper itself cannot recurse forever.
+    let recursive = unsafe { !libc::getenv(c"C2A_PANIC_RECOVERY".as_ptr()).is_null() };
+    if recursive {
+        return;
+    }
+    unsafe {
+        let pid = libc::fork();
+        if pid == 0 {
+            let _ = libc::setpgid(0, 0);
+            let fd = libc::open(c"/dev/null".as_ptr(), libc::O_RDWR);
+            if fd >= 0 {
+                libc::dup2(fd, 0);
+                libc::dup2(fd, 1);
+                libc::dup2(fd, 2);
+                if fd > 2 {
+                    libc::close(fd);
+                }
+            }
+            let envp = [
+                c"HOME=/".as_ptr(),
+                c"PATH=/usr/sbin:/usr/bin:/sbin:/bin".as_ptr(),
+                c"C2A_PANIC_RECOVERY=1".as_ptr(),
+                core::ptr::null(),
+            ];
+            let argv = [
+                c"/usr/bin/carlinkit_otalib".as_ptr(),
+                c"gadget".as_ptr(),
+                core::ptr::null(),
+            ];
+            libc::execve(
+                argv[0],
+                argv.as_ptr() as *const *mut libc::c_char,
+                envp.as_ptr() as *const *mut libc::c_char,
+            );
+            libc::_exit(127);
+        }
+    }
+}
+
 #[panic_handler]
 #[cfg(panic = "abort")]
 fn panic(_info: &core::panic::PanicInfo) -> ! {
     stdout!("Panic: {}\n", _info.message());
+    // panic=abort cannot unwind into a guard; spawn the existing public
+    // recovery gadget path so a boot panic does not skip recovery USB.
+    let first = !PANIC_RECOVERY_ATTEMPTED.swap(true, core::sync::atomic::Ordering::SeqCst);
+    if first {
+        spawn_panic_recovery_helper();
+    }
+    if unsafe { libc::getpid() } == 1 {
+        loop {
+            SystemUtil::sleep(core::time::Duration::from_secs(1));
+        }
+    }
     unsafe { libc::_exit(1) }
 }
+
+#[cfg(panic = "abort")]
+static PANIC_RECOVERY_ATTEMPTED: core::sync::atomic::AtomicBool =
+    core::sync::atomic::AtomicBool::new(false);
 
 const FORCE_TELNET_SPAWN: bool = false;
 
@@ -41,7 +98,7 @@ var hwid/layout/radio - dump HWID, flash layout type or radio ID for bash script
 Carlinkit Mini Ultra commands:
 mini_pack <outfile> <xImage> <rootfs.squashfs> - create OTA binary
 mini_unpack <infile> <outfolder> - split OTA file into sections 
-web [port] [--local-diagnostics] - experimental read-only HTTP server; optional diagnostics binds only CarPlay AP; property reads/writes disabled
+web [port] [--local-diagnostics] - local HTTP server; open-access settings read/write enabled (also boot-started on 8080 for CarPlay/recovery)
 ";
 
 #[unsafe(no_mangle)]
@@ -376,15 +433,34 @@ pub unsafe extern "C" fn main(_argc: i32, _argv: *const *const u8) -> i32 {
             println!("Failed...should not reach here");
         }
         "gadget" => {
+            // Runtime vendor request 0x99 -> g_iphone launches this command.
+            // Mark diagnostics active before tearing down CarPlay so the
+            // boot health monitor sees the handoff and does not fight it.
+            dmesg!("[gadget] runtime recovery requested (vendor request 0x99)");
+            BootUltra::set_diagnostics_active(true);
             let boot = BootPlatform::detect().params();
             let admission = decide_recovery_admission(&boot);
             match RecoveryGadget::start_best_effort_with_admission(admission) {
-                RecoveryStartOutcome::Verified => println!("Recovery gadget started"),
+                RecoveryStartOutcome::Verified => {
+                    match BootUltra::restart_diagnostics_dropbear() {
+                        Ok(()) => {
+                            println!("Recovery gadget started; diagnostics SSH ready");
+                        }
+                        Err(err) => {
+                            dmesg!("[gadget] ERROR: diagnostics Dropbear restart failed: {err}");
+                            println!("Recovery gadget started; diagnostics SSH failed: {err}");
+                        }
+                    }
+                }
                 RecoveryStartOutcome::Skipped(reason) => {
-                    println!("USB recovery not started: {reason:?}")
+                    BootUltra::set_diagnostics_active(false);
+                    dmesg!("[gadget] ERROR: USB recovery skipped: {reason:?}");
+                    println!("USB recovery not started: {reason:?}");
                 }
                 RecoveryStartOutcome::Failed(err) => {
-                    println!("USB recovery start failed: {err}")
+                    BootUltra::set_diagnostics_active(false);
+                    dmesg!("[gadget] ERROR: USB recovery failed: {err}");
+                    println!("USB recovery start failed: {err}");
                 }
             }
         }

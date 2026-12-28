@@ -9,15 +9,16 @@ use alloc::{
 use core::{fmt::Write, mem::MaybeUninit};
 
 pub const PROP_DEFS_PATH: &str = "/etc/carlinkit/props.tsv";
-// Never use a direct-write file in world-writable /tmp. The private parent
-// must be explicitly provisioned as mode 0700, owned by this process's UID.
-// Until provisioning, settings load as defaults and writes fail closed.
-pub const PROP_VALUES_PATH: &str = "/tmp/carlinkit-private/props.tsv";
+// Persisted on verified /persist (created 0700 by boot persist setup) so the
+// WebUI SSH toggle survives reboot. The private parent must be mode 0700,
+// owned by this process's UID; until provisioning, defaults load and writes
+// fail closed.
+pub const PROP_VALUES_PATH: &str = "/persist/c2a_config/props.tsv";
 
-const BUILTIN_PROP_DEFS: &str = ""; // include_str!("../../props.tsv");
+const BUILTIN_PROP_DEFS: &str = include_str!("../../props.tsv");
 
-// Defensive limits for legacy property files, independent of the disabled
-// HTTP administrator path. Never allocate from an untrusted st_size unchecked.
+// Defensive limits for property files on the open-access local WebUI path.
+// Never allocate from an untrusted st_size unchecked.
 const MAX_PROPS_FILE_BYTES: usize = 32 * 1024;
 const MAX_PROPS: usize = 64;
 const MAX_NAME_BYTES: usize = 64;

@@ -1,0 +1,3 @@
+# name	type	spec	value
+# V851SE persisted WebUI setting: Wi-Fi SSH is off by default.
+ssh_enabled	bool	-	false

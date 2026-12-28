@@ -95,10 +95,11 @@ class RadioStartupContract(unittest.TestCase):
         self.assertLess(self.dhcp.index('SystemUtil::write_file(&path, cfg.as_str())'),
                         self.dhcp.index('launch_udhcpd_with_retries('))
         self.assertIn('Err("failed to start udhcpd")', self.dhcp)
-        # Retry stays at the udhcpd layer: boot_ultra still calls
-        # boot_radio exactly once and gates hostapd on its result, rather
-        # than re-running the whole (modprobe) radio sequence.
-        self.assertEqual(self.ultra.count('BootRadio::boot_radio()'), 1)
+        # Retry stays at the udhcpd layer: each supported boot path
+        # (legacy boot_early and the V851SE SystemBootFlowActions) calls
+        # boot_radio once and gates hostapd on its result, rather than
+        # re-running the whole (modprobe) radio sequence.
+        self.assertEqual(self.ultra.count('BootRadio::boot_radio()'), 2)
         self.assertIn('Udhcpd::start(UdhcpdMode::Wlan)', self.radio)
 
     def test_bluetooth_and_ap_readiness_remain_distinct(self):

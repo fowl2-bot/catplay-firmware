@@ -1,3 +1,5 @@
+use core::time::Duration;
+
 use crate::{SystemUtil, dmesg, nostd::SmallFd};
 use heapless::CString;
 
@@ -283,6 +285,133 @@ fn verify_persist_backing() -> PersistBacking {
     classify_persist_backing(&mountinfo, find_persist_mtd().ok(), ubi_mtd_number)
 }
 
+/// Hard bound for the mount/UBI-attach attempt before CarPlay or recovery may
+/// proceed. A wedged kernel attach/mount must not block fallback to recovery
+/// USB while the watchdog is still being fed.
+pub const PERSIST_MOUNT_TIMEOUT: Duration = Duration::from_secs(5);
+
+fn run_bounded_u8(worker: fn() -> u8, timeout: Duration) -> Result<u8, &'static str> {
+    let mut pipe_fds = [0 as libc::c_int; 2];
+    if unsafe { libc::pipe(pipe_fds.as_mut_ptr()) } != 0 {
+        return Err("persist timeout pipe failed");
+    }
+    let pid = unsafe { libc::fork() };
+    if pid < 0 {
+        unsafe {
+            libc::close(pipe_fds[0]);
+            libc::close(pipe_fds[1]);
+        }
+        return Err("persist timeout fork failed");
+    }
+    if pid == 0 {
+        unsafe {
+            libc::close(pipe_fds[0]);
+            let code = worker();
+            let buf = [code];
+            let _ = libc::write(pipe_fds[1], buf.as_ptr().cast(), 1);
+            libc::close(pipe_fds[1]);
+            libc::_exit(0);
+        }
+    }
+    unsafe { libc::close(pipe_fds[1]); }
+    let flags = unsafe { libc::fcntl(pipe_fds[0], libc::F_GETFL, 0) };
+    if flags >= 0 {
+        let _ = unsafe { libc::fcntl(pipe_fds[0], libc::F_SETFL, flags | libc::O_NONBLOCK) };
+    }
+    let deadline_ms = u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX);
+    let start = {
+        let mut ts = core::mem::MaybeUninit::<libc::timespec>::uninit();
+        if unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, ts.as_mut_ptr()) } != 0 {
+            unsafe { libc::close(pipe_fds[0]); }
+            return Err("persist timeout clock failed");
+        }
+        let ts = unsafe { ts.assume_init() };
+        u64::try_from(ts.tv_sec).unwrap_or(0).saturating_mul(1000)
+            .saturating_add(u64::try_from(ts.tv_nsec).unwrap_or(0) / 1_000_000)
+    };
+    let mut result = Err("persist mount timed out");
+    let mut owned = [0u8; 1];
+    loop {
+        let now = {
+            let mut ts = core::mem::MaybeUninit::<libc::timespec>::uninit();
+            if unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, ts.as_mut_ptr()) } != 0 {
+                u64::MAX
+            } else {
+                let ts = unsafe { ts.assume_init() };
+                u64::try_from(ts.tv_sec).unwrap_or(0).saturating_mul(1000)
+                    .saturating_add(u64::try_from(ts.tv_nsec).unwrap_or(0) / 1_000_000)
+            }
+        };
+        let elapsed = now.saturating_sub(start);
+        if elapsed >= deadline_ms {
+            break;
+        }
+        let remaining = deadline_ms - elapsed;
+        let mut pollfd = libc::pollfd {
+            fd: pipe_fds[0],
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        let timeout_i32 = remaining.min(i32::MAX as u64) as libc::c_int;
+        let polled = unsafe { libc::poll(&mut pollfd as *mut _, 1, timeout_i32) };
+        if polled < 0 {
+            let errno = unsafe { *libc::__errno_location() };
+            if errno == libc::EINTR {
+                continue;
+            }
+            break;
+        }
+        if polled == 0 {
+            continue;
+        }
+        let n = unsafe { libc::read(pipe_fds[0], owned.as_mut_ptr().cast(), 1) };
+        if n == 1 {
+            result = Ok(owned[0]);
+        } else if n == 0 {
+            result = Err("persist mount worker exited without result");
+        }
+        break;
+    }
+    unsafe { libc::close(pipe_fds[0]); }
+    if result.is_err() {
+        unsafe {
+            libc::kill(pid, libc::SIGKILL);
+            libc::kill(-pid, libc::SIGKILL);
+        }
+    }
+    // Bounded reap; a D-state child must not block caller boot/recovery.
+    for _ in 0..50 {
+        let mut status: libc::c_int = 0;
+        let r = unsafe { libc::waitpid(pid, &mut status, libc::WNOHANG) };
+        if r == pid || r < 0 {
+            return result;
+        }
+        SystemUtil::sleep(Duration::from_millis(10));
+    }
+    result
+}
+
+fn persist_mount_worker() -> u8 {
+    match mount_persist_with_fallback() {
+        Ok(PersistBacking::Flash) => 1,
+        Ok(PersistBacking::TemporaryTmpfs) => 2,
+        Ok(PersistBacking::Unverified) => 3,
+        Err(_) => 4,
+    }
+}
+
+/// Bounded `/persist` mount attempt. Child shares the mount namespace so a
+/// successful attach/mount remains visible to this process; on timeout the
+/// caller continues unverified and falls back to recovery USB.
+pub fn mount_persist_with_timeout(timeout: Duration) -> Result<PersistBacking, &'static str> {
+    match run_bounded_u8(persist_mount_worker, timeout)? {
+        1 => Ok(PersistBacking::Flash),
+        2 => Ok(PersistBacking::TemporaryTmpfs),
+        3 => Ok(PersistBacking::Unverified),
+        _ => Err("persist mount failed"),
+    }
+}
+
 /// Mount `/persist`, falling back to the temporary `c2a_no_ovl` tmpfs
 /// when the flash mount fails and that flag is present.
 ///
@@ -362,6 +491,10 @@ pub fn mount_persist_overlays() -> bool {
     let _ = SystemUtil::mkdir_if_missing("/persist");
     let source_ok = SystemUtil::mkdir_if_missing("/persist/c2a_bluetooth").is_ok();
     let _ = SystemUtil::mkdir_if_missing("/persist/c2a_config");
+    // PropStore requires exact root-owned 0700 directory for persisted WebUI
+    // settings (/persist/c2a_config/props.tsv); enforce it even if an older
+    // image created the directory with broader mode.
+    let _ = unsafe { libc::chmod(c"/persist/c2a_config".as_ptr(), 0o700) };
     let target_ok = SystemUtil::mkdir_if_missing("/var/lib/bluetooth").is_ok();
     source_ok
         && target_ok
@@ -521,4 +654,24 @@ mod tests {
             .verified_for_remembered_pairing()
         );
     }
+    fn slow_worker() -> u8 {
+        unsafe { libc::sleep(5) };
+        7
+    }
+
+    fn fast_worker() -> u8 {
+        9
+    }
+
+    #[test]
+    fn bounded_worker_enforces_timeout_and_reaps_child() {
+        let start = std::time::Instant::now();
+        assert_eq!(
+            run_bounded_u8(slow_worker, Duration::from_millis(100)),
+            Err("persist mount timed out")
+        );
+        assert!(start.elapsed() < std::time::Duration::from_secs(2));
+        assert_eq!(run_bounded_u8(fast_worker, Duration::from_secs(1)), Ok(9));
+    }
+
 }

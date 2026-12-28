@@ -18,8 +18,10 @@ aes = "0.8.4"
 cbc = "0.1.2"
 crc32fast = { version = "1.5.0", default-features = false }
 heapless = "0.9.1"
-# Offline-tested administrator authorization primitive; never wired to the
-# plaintext manual WebUI listener without reviewed encrypted transport.
+# Open-access decision (#991): the plaintext local WebUI listener is
+# intentionally unauthenticated on the dongle AP and recovery USB; anyone on
+# the AP (default password lovec@ts) can change settings and enable root SSH.
+# Authenticated self-generated UI is deferred. hmac/sha2 remain for that future UI.
 hmac = { version = "0.12.1", default-features = false }
 sha2 = { version = "0.10.9", default-features = false }
 subtle = { version = "2.6.1", default-features = false }

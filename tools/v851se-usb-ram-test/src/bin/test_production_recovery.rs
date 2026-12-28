@@ -93,8 +93,9 @@ fn run() -> Result<(), String> {
     log.line(format_args!("PROD_NCM_IFNAME={ifname}"));
     log_ip_addr_show(&mut log, &ifname);
 
-    // Allow the host to verify DHCP/network reachability (port 19996),
-    // independent of the boot-window magic-probe port.
+    // Allow the host to verify DHCP/network reachability (port 19996)
+    // for the production RecoveryGadget start path. No boot diagnostic
+    // window/magic-probe exists; runtime recovery is vendor request 0x99.
     log.line(format_args!("PROD_READY_FOR_HOST=1"));
     match tcp_greeting(
         "192.168.51.2:19996",

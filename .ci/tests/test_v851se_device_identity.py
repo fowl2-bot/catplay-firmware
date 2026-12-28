@@ -164,10 +164,25 @@ fi''', 'dbus-uuidgen': "tr -d '-' < /proc/sys/kernel/random/uuid"}.items():
 
     def test_recipe_and_all_init_start_paths(self):
         drop=(BASE/'dropbear/v851se-init').read_text()
+        drop_active='\n'.join(
+            line for line in drop.splitlines() if not line.lstrip().startswith('#')
+        )
         dbus=(BASE/'dbus/v851se-init').read_text()
         self.assertNotIn('gen_keys',drop)
-        self.assertEqual(drop.count('check_key || exit 1'),2)
+        # Open-access decision (#991): no key enrollment required on either
+        # interface; persistent host key is used when enrolled, otherwise a
+        # per-boot tmpfs key. Wi-Fi starts only when Rust invokes it from the
+        # persisted WebUI setting; diagnostics binds its supplied USB iface.
+        self.assertNotIn('check_key || exit 1',drop)
         self.assertIn('DROPBEAR_RSAKEY=/persist/c2a_identity_v1/ssh/',drop)
+        self.assertIn('if ! check_key; then',drop)
+        self.assertIn('DROPBEAR_RSAKEY=/tmp/dropbear_diag_host_key',drop)
+        self.assertIn('DROPBEAR_EXTRA_ARGS="-B -l $SSH_IFACE"',drop)
+        self.assertIn('SSH_IFACE="wlan0"',drop)
+        self.assertIn('C2A_DIAGNOSTICS_IFACE',drop)
+        self.assertNotIn('C2A_DIAGNOSTICS_IFACE:-usb0',drop)
+        self.assertNotIn('" -w',drop_active)
+        self.assertNotIn('-w ',drop_active)
         self.assertNotIn('dbus-uuidgen --ensure',dbus)
         self.assertEqual(dbus.count('start_it_up || exit $?'),2)
         self.assertIn('check-dbus || return 1',dbus)

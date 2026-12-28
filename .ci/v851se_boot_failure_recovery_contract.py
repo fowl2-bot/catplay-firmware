@@ -252,7 +252,7 @@ def inspect_recovery_contract(sources: dict[str, str]) -> dict[str, object]:
             "stock_detector": "SquashFS4 rootfs BusyBox reboot efex targets absent RTC sysfs paths + absent 'misc' UBI vol",
             "catplay_detector": "Currently rootless source preflight (C2A_APPEND='quiet', INITRAMFS_IMAGE=''); ota_nand_flasher ignores v851se-yunlian",
             "persistent_attempt_state": "No A/B active root slot or boot-health latch; /persist UBI config only",
-            "recovery_branch": "BootUltra starts forked /dev/watchdog0 feeder at top of boot_early(); Yunlian boot_flow brings up RecoveryGadget diagnostic window first and falls back to recovery USB on every non-CarPlay path",
+            "recovery_branch": "BootUltra starts forked /dev/watchdog0 feeder at top of boot_early(); Yunlian boot_flow starts CarPlay immediately and brings up RecoveryGadget on every non-CarPlay path, with runtime vendor request 0x99 switching to recovery USB",
             "verified_live_on_dongle": False,
         },
         "application": {

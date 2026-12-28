@@ -23,6 +23,22 @@ fn udc_unbind_errno_is_tolerable(errno: libc::c_int) -> bool {
     errno == libc::ENOENT || errno == libc::ENODEV
 }
 
+/// Upper bound for any forked userspace command launched during boot or
+/// recovery. A hung init script must never leave the device with neither
+/// CarPlay nor recovery USB while the watchdog is fed.
+pub const DEFAULT_COMMAND_TIMEOUT: Duration = Duration::from_secs(5);
+
+fn monotonic_ms() -> Option<u64> {
+    let mut ts = core::mem::MaybeUninit::<libc::timespec>::uninit();
+    if unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, ts.as_mut_ptr()) } != 0 {
+        return None;
+    }
+    let ts = unsafe { ts.assume_init() };
+    let secs = u64::try_from(ts.tv_sec).ok()?;
+    let nanos = u64::try_from(ts.tv_nsec).ok()?;
+    secs.checked_mul(1000)?.checked_add(nanos / 1_000_000)
+}
+
 #[cfg(test)]
 mod umount_test_seam {
     use core::cell::Cell;
@@ -131,6 +147,10 @@ impl SystemUtil {
     }
 
     pub fn run_shell(command: &str) -> Result<(), &'static str> {
+        Self::run_shell_timeout(command, DEFAULT_COMMAND_TIMEOUT)
+    }
+
+    pub fn run_shell_timeout(command: &str, timeout: Duration) -> Result<(), &'static str> {
         let mut cmd_c = CString::<256>::new();
         if cmd_c.extend_from_bytes(command.as_bytes()).is_err() {
             return Err("command too long");
@@ -147,6 +167,7 @@ impl SystemUtil {
             }
 
             if pid == 0 {
+                let _ = libc::setpgid(0, 0);
                 let fd = libc::open(devnull.as_ptr(), libc::O_RDWR);
 
                 if fd >= 0 {
@@ -186,17 +207,7 @@ impl SystemUtil {
                 libc::_exit(127);
             }
 
-            let mut status: libc::c_int = 0;
-            if libc::waitpid(pid, &mut status, 0) < 0 {
-                return Err("waitpid failed");
-            }
-
-            if libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 0 {
-                Ok(())
-            } else {
-                // dmesg!("cmd status: {status}");
-                Err("command failed")
-            }
+            Self::wait_child_bounded(pid, timeout)
         }
     }
 
@@ -253,6 +264,7 @@ impl SystemUtil {
             }
 
             if pid == 0 {
+                let _ = libc::setpgid(0, 0);
                 let devnull = c"/dev/null";
                 let fd = libc::open(devnull.as_ptr(), libc::O_RDWR);
                 if fd >= 0 {
@@ -278,15 +290,7 @@ impl SystemUtil {
                 libc::_exit(127);
             }
 
-            let mut status: libc::c_int = 0;
-            if libc::waitpid(pid, &mut status, 0) < 0 {
-                return Err("waitpid failed");
-            }
-            if libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 0 {
-                Ok(())
-            } else {
-                Err("command failed")
-            }
+            SystemUtil::wait_child_bounded(pid, DEFAULT_COMMAND_TIMEOUT)
         }
     }
 
@@ -311,6 +315,7 @@ impl SystemUtil {
             }
 
             if pid == 0 {
+                let _ = libc::setpgid(0, 0);
                 let path = c"PATH=/usr/sbin:/usr/bin:/sbin:/bin";
                 let home = c"HOME=/";
                 let envp = [path.as_ptr(), home.as_ptr(), core::ptr::null()];
@@ -318,16 +323,48 @@ impl SystemUtil {
                 libc::_exit(127);
             }
 
+            SystemUtil::wait_child_bounded(pid, DEFAULT_COMMAND_TIMEOUT)
+        }
+    }
+
+    fn wait_child_bounded(pid: libc::pid_t, timeout: Duration) -> Result<(), &'static str> {
+        let start = monotonic_ms().ok_or("time failed")?;
+        let timeout_ms = u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX);
+        loop {
             let mut status: libc::c_int = 0;
-            if libc::waitpid(pid, &mut status, 0) < 0 {
+            let ret = unsafe { libc::waitpid(pid, &mut status, libc::WNOHANG) };
+            if ret == pid {
+                if libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 0 {
+                    return Ok(());
+                }
+                return Err("command failed");
+            }
+            if ret < 0 {
+                let errno = unsafe { *libc::__errno_location() };
+                if errno == libc::EINTR {
+                    continue;
+                }
                 return Err("waitpid failed");
             }
-
-            if libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 0 {
-                Ok(())
-            } else {
-                Err("command failed")
+            let now = monotonic_ms().ok_or("time failed")?;
+            if now.saturating_sub(start) >= timeout_ms {
+                // Terminate the child (and its process group if setpgid won)
+                // then make a short bounded reap attempt; never wait forever.
+                unsafe {
+                    libc::kill(pid, libc::SIGKILL);
+                    libc::kill(-pid, libc::SIGKILL);
+                }
+                for _ in 0..20 {
+                    let mut status: libc::c_int = 0;
+                    let r = unsafe { libc::waitpid(pid, &mut status, libc::WNOHANG) };
+                    if r == pid || r < 0 {
+                        break;
+                    }
+                    Self::sleep(Duration::from_millis(10));
+                }
+                return Err("command timed out");
             }
+            Self::sleep(Duration::from_millis(10));
         }
     }
 
@@ -500,24 +537,34 @@ impl SystemUtil {
         }
     }
 
-    /// Perform fork; returns true for child and false for parent
+    /// Perform fork; returns true for child and false for parent.
+    /// Fork failure is logged and reported as non-child instead of panicking
+    /// the boot/recovery process.
     pub fn fork() -> bool {
         let pid = unsafe { libc::fork() };
         match pid {
             0 => true,
             n if n > 0 => false,
-            _ => panic!("fork failed"),
+            _ => {
+                println!("fork failed: {}", unsafe { *libc::__errno_location() });
+                false
+            }
         }
     }
 
-    /// Perform fork; returns a guard in child and None in parent.
-    /// Dropping the guard exits the child process to avoid falling back into PID1 boot flow.
+    /// Perform fork; returns a guard in child and None in parent (and on
+    /// failure). Dropping the guard exits the child process to avoid falling
+    /// back into PID1 boot flow. Never panics: a failed optional fork must not
+    /// abort boot and skip recovery.
     pub fn fork_guard() -> Option<ForkGuard> {
         let pid = unsafe { libc::fork() };
         match pid {
             0 => Some(ForkGuard::new(0)),
             n if n > 0 => None,
-            _ => panic!("fork failed"),
+            _ => {
+                println!("fork_guard failed: {}", unsafe { *libc::__errno_location() });
+                None
+            }
         }
     }
 
@@ -554,7 +601,8 @@ impl SystemUtil {
 
 #[cfg(test)]
 mod runtime_startup_environment_tests {
-    use super::{SystemUtil, umount_errno_is_tolerable};
+    use super::{SystemUtil, monotonic_ms, umount_errno_is_tolerable};
+    use core::time::Duration;
 
     #[test]
     fn shell_init_scripts_receive_minimal_path_and_home() {
@@ -706,4 +754,26 @@ mod runtime_startup_environment_tests {
             );
         }
     }
+    #[test]
+    fn run_shell_timeout_bounds_hanging_commands() {
+        let timeout = Duration::from_millis(150);
+        let start = monotonic_ms().unwrap();
+        let result = SystemUtil::run_shell_timeout("sleep 30", timeout);
+        let elapsed = monotonic_ms().unwrap().saturating_sub(start);
+        assert_eq!(result, Err("command timed out"));
+        assert!(elapsed < 3000, "timed-out shell must be bounded: {elapsed}ms");
+    }
+
+    #[test]
+    fn run_shell_timeout_preserves_normal_exit_status() {
+        assert_eq!(
+            SystemUtil::run_shell_timeout("true", Duration::from_secs(2)),
+            Ok(())
+        );
+        assert_eq!(
+            SystemUtil::run_shell_timeout("exit 7", Duration::from_secs(2)),
+            Err("command failed")
+        );
+    }
+
 }

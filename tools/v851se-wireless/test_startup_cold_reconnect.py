@@ -112,12 +112,12 @@ class StartupColdReconnectContract(unittest.TestCase):
         # No separate first-pairing boot branch: both first setup and a
         # saved-phone cold restart load the same /persist/config.txt and run
         # the single BootRadio::boot_radio() path.
-        self.assertEqual(self.ultra.count("mount_persist_with_fallback()"), 1)
+        self.assertEqual(self.ultra.count("mount_persist_with_timeout(PERSIST_MOUNT_TIMEOUT)"), 1)
         self.assertEqual(self.ultra.count("PersistConfig::load_with_status()"), 1)
         self.assertEqual(self.ultra.count("mount_persist_overlays()"), 2)
         self.assertEqual(self.ultra.count("BootRadio::boot_radio()"), 2)
         self.assertLess(
-            self.ultra.index("mount_persist_with_fallback()"),
+            self.ultra.index("mount_persist_with_timeout(PERSIST_MOUNT_TIMEOUT)"),
             self.ultra.index("PersistConfig::load_with_status()"),
         )
         self.assertLess(
@@ -174,7 +174,9 @@ class StartupColdReconnectContract(unittest.TestCase):
         self.assertIn("RecoveryGadget::start_with_admission(admission, actions);", self.ultra)
         self.assertIn("SystemRecoveryUsbActions", self.ultra)
         self.assertIn("recovery_attempted = true;", self.ultra)
-        self.assertIn("Hostapd or CatPlay exited post-start; starting USB recovery", self.ultra)
+        self.assertIn("Self::monitor_carplay_health(&boot);", self.ultra)
+        self.assertIn("CarPlay or hostapd exited post-start", self.ultra)
+        self.assertIn("Self::restart_diagnostics_dropbear()", self.ultra)
         flow = (BOOT / "boot_flow.rs").read_text()
         self.assertIn("RadioFailed", flow)
         self.assertIn("CatplayExited", flow)

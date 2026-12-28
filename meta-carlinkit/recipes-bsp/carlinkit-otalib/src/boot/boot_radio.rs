@@ -1,11 +1,84 @@
 use core::time::Duration;
 
+use heapless::{CString, String, format};
+
 use crate::{
     ModprobeError, Radio, SystemUtil,
     boot::{boot_platform::BootPlatform, udhcpd::{Udhcpd, UdhcpdMode}},
     dmesg,
     modprobe_util::ModprobeUtil,
 };
+
+const AF_BLUETOOTH: libc::c_int = 31;
+const BTPROTO_HCI: libc::c_int = 1;
+const HCIGETDEVINFO: u32 = 0x8004_48d3;
+
+#[repr(C)]
+struct HciDevInfo {
+    dev_id: u16,
+    name: [u8; 8],
+    bdaddr: [u8; 6],
+    flags: u32,
+    dev_type: u8,
+    features: [u8; 8],
+    pkt_type: u32,
+    link_policy: u32,
+    link_mode: u32,
+    acl_mtu: u16,
+    acl_pkts: u16,
+    sco_mtu: u16,
+    sco_pkts: u16,
+    stat: [u32; 10],
+}
+
+fn hci_dev_address(dev_id: u16) -> Result<[u8; 6], &'static str> {
+    let fd = unsafe {
+        libc::socket(
+            AF_BLUETOOTH,
+            libc::SOCK_RAW | libc::SOCK_CLOEXEC,
+            BTPROTO_HCI,
+        )
+    };
+    if fd < 0 {
+        return Err("cannot open Bluetooth HCI socket");
+    }
+    let mut info = unsafe { core::mem::zeroed::<HciDevInfo>() };
+    info.dev_id = dev_id;
+    let ret = unsafe { libc::ioctl(fd, HCIGETDEVINFO as _, &mut info as *mut HciDevInfo) };
+    unsafe { libc::close(fd) };
+    if ret < 0 {
+        return Err("HCIGETDEVINFO failed");
+    }
+    if info.bdaddr.iter().all(|&b| b == 0) {
+        return Err("HCI adapter address is zero");
+    }
+    Ok(info.bdaddr)
+}
+
+fn format_bdaddr(addr: [u8; 6]) -> Result<String<17>, &'static str> {
+    format!(
+        17;
+        "{:02X}:{:02X}:{:02X}:{:02X}:{:02X}:{:02X}",
+        addr[5], addr[4], addr[3], addr[2], addr[1], addr[0]
+    )
+    .map_err(|_| "Bluetooth address formatting failed")
+}
+
+fn bluez_main_conf(name: &str) -> Result<String<256>, &'static str> {
+    format!(
+        256;
+        "[General]\nName = {name}\nAlwaysPairable = true\nDiscoverableTimeout = 0\nFastConnectable = true\nJustWorksRepairing = always\n\n[Policy]\nAutoEnable = true\n"
+    )
+    .map_err(|_| "BlueZ main.conf too long")
+}
+
+fn bluez_adapter_settings(name: &str) -> Result<String<192>, &'static str> {
+    format!(
+        192;
+        "[General]\nDiscoverable=true\nDiscoverableTimeout=0\nAlias={name}\n"
+    )
+    .map_err(|_| "BlueZ adapter settings too long")
+}
 
 #[derive(Debug)]
 pub enum RadioError {
@@ -49,12 +122,15 @@ impl BootRadio {
         }
     }
 
-    pub fn fork_bluez() {
+    pub fn fork_bluez(name: &str) {
         // BlueZ depends on /persist and the system D-Bus, both expected to
         // become ready during radio startup. Keep that wait off the boot
         // thread so AP/DHCP setup is not blocked by a slow D-Bus service.
         if let Some(_fork_guard) = SystemUtil::fork_guard() {
             dmesg!("[boot] Waiting for D-Bus before starting BlueZ");
+            if let Err(err) = Self::prepare_bluez_adapter(name) {
+                dmesg!("[boot] BlueZ adapter preconfigure failed: {err}");
+            }
             if let Err(err) = start_bluez_when_bus_ready(
                 10,
                 || SystemUtil::path_exists("/run/dbus/system_bus_socket"),
@@ -66,7 +142,29 @@ impl BootRadio {
         }
     }
 
-    pub fn boot_radio() -> Result<Radio, RadioError> {
+    fn prepare_bluez_adapter(name: &str) -> Result<(), &'static str> {
+        SystemUtil::wait_file("/sys/class/bluetooth/hci0", 10)?;
+        let mac = format_bdaddr(hci_dev_address(0)?)?;
+        let dir = format!(64; "/var/lib/bluetooth/{mac}")
+            .map_err(|_| "Bluetooth adapter path too long")?;
+        let settings_path = format!(96; "{dir}/settings")
+            .map_err(|_| "Bluetooth settings path too long")?;
+        let settings = bluez_adapter_settings(name)?;
+        SystemUtil::mkdir_if_missing("/var/lib/bluetooth")?;
+        SystemUtil::mkdir_if_missing(dir.as_str())?;
+        SystemUtil::write_file(settings_path.as_str(), settings.as_str())?;
+        let mut c_path = CString::<128>::new();
+        c_path
+            .extend_from_bytes(settings_path.as_bytes())
+            .map_err(|_| "Bluetooth settings path too long")?;
+        unsafe {
+            libc::chmod(c_path.as_ptr(), 0o600);
+        }
+        dmesg!("[boot] Preconfigured BlueZ adapter {mac} discoverable alias {name}");
+        Ok(())
+    }
+
+    pub fn boot_radio(bluetooth_name: &str) -> Result<Radio, RadioError> {
         let mut radio = Radio::detect();
         if radio == Radio::Offline {
             dmesg!("[boot] Polling for radio chip...");
@@ -82,7 +180,7 @@ impl BootRadio {
             _ => false,
         };
 
-        Self::fork_bluez();
+        Self::fork_bluez(bluetooth_name);
 
         if allow_early_bt_patching {
             // This only works if hci_uart is compiled as a module
@@ -167,10 +265,11 @@ impl BootRadio {
         let _ = SystemUtil::exec("/sbin/ip", &["link", "set", "lo", "up"]);
     }
 
-    pub fn patch_bluez_config() {
+    pub fn patch_bluez_config(name: &str) {
         let _ = SystemUtil::unlink_if_exists("/etc/bluetooth/main.conf");
-        let cfg = "[General]\nFastConnectable = true\nJustWorksRepairing = always\n";
-        let _ = SystemUtil::write_file("/etc/bluetooth/main.conf", cfg);
+        if let Ok(cfg) = bluez_main_conf(name) {
+            let _ = SystemUtil::write_file("/etc/bluetooth/main.conf", cfg.as_str());
+        }
     }
 }
 
@@ -337,5 +436,29 @@ mod runtime_bluez_boot_tests {
         assert_eq!((starts.get(), delays.get()), (0, 1));
         assert_eq!(start_bluez_when_bus_ready(1, || Err("stat failed"), || Ok(()), || {}),
             Err("could not check D-Bus socket"));
+    }
+}
+
+#[cfg(test)]
+mod bluez_provisioning_tests {
+    use super::{bluez_adapter_settings, bluez_main_conf, format_bdaddr};
+
+    #[test]
+    fn formats_hci_bdaddr_in_bluez_storage_order() {
+        let mac = format_bdaddr([0x00, 0xdb, 0x44, 0x5b, 0x02, 0x00]).unwrap();
+        assert_eq!(mac.as_str(), "00:02:5B:44:DB:00");
+    }
+
+    #[test]
+    fn bluez_config_enables_named_pairable_discoverable_adapter() {
+        let conf = bluez_main_conf("CatDongle").unwrap();
+        assert!(conf.contains("Name = CatDongle"));
+        assert!(conf.contains("AlwaysPairable = true"));
+        assert!(conf.contains("DiscoverableTimeout = 0"));
+        assert!(conf.contains("[Policy]\nAutoEnable = true"));
+        let settings = bluez_adapter_settings("CatDongle").unwrap();
+        assert!(settings.contains("Discoverable=true"));
+        assert!(settings.contains("DiscoverableTimeout=0"));
+        assert!(settings.contains("Alias=CatDongle"));
     }
 }

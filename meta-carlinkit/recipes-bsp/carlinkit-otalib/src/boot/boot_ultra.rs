@@ -503,7 +503,7 @@ impl BootUltra {
         }
 
         if let Some(_fork_guard) = SystemUtil::fork_guard() {
-            BootRadio::patch_bluez_config();
+            BootRadio::patch_bluez_config(name);
             BootRadio::boot_radio_early();
             return;
         }
@@ -680,7 +680,7 @@ impl BootUltra {
         let mut p2p_started = false;
 
         let mut radio = None;
-        match BootRadio::boot_radio() {
+        match BootRadio::boot_radio(name) {
             Ok(v) => {
                 radio.replace(v);
             }
@@ -1407,7 +1407,7 @@ impl<'a> BootFlowActions for SystemBootFlowActions<'a> {
     }
 
     fn start_radio(&self) -> Result<(), &'static str> {
-        let radio = match BootRadio::boot_radio() {
+        let radio = match BootRadio::boot_radio(self.cfg.name) {
             Ok(radio) => radio,
             Err(err) => {
                 dmesg!("[boot] Failed to setup radio: {err:?}");

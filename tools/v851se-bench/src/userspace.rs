@@ -1,6 +1,6 @@
 //! Safe userspace-on-running-Stage-N1 runner for #991.
 //!
-//! This runner does not enter FEL, does not reboot the dongle, does not touch
+//! This runner does not enter FEL, does not initiate a normal reboot, does not touch
 //! NAND/MTD/UBI, does not mount `/persist`, does not load modules and never
 //! writes the USB gadget/UDC/role-switch. It stages the pinned base image
 //! rootfs archive into a tmpfs, checks pinned image bytes, streams the
@@ -136,6 +136,11 @@ const GATE_END: &str = "US_GATE_END";
 const SAMPLE_DONE: &str = "SAMPLE_DONE";
 const PROOF_DONE: &str = "PROOF_DONE";
 const LOG_DONE: &str = "LOG_DONE";
+const DEADMAN_ARMED: &str = "DEADMAN_ARMED";
+const DEADMAN_RENEWED: &str = "DEADMAN_RENEWED";
+const DEADMAN_CANCELLED: &str = "DEADMAN_CANCELLED";
+const DEADMAN_TIMEOUT_SECS: u64 = 75;
+const CONFIG_SHA256: &str = "d438e0297adc140fcfee0460716dd05f22e53ff9c7ac4f2717564362618daab3";
 
 /// Pinned rootfs file hashes checked on device after extraction.
 pub const VERIFY_FILES_A: &[(&str, &str)] = &[
@@ -167,6 +172,26 @@ pub const VERIFY_FILES_B: &[(&str, &str)] = &[
     ),
 ];
 
+/// Init scripts and libraries actually read/executed inside the chroot.
+pub const VERIFY_FILES_C: &[(&str, &str)] = &[
+    (
+        "etc/init.d/catplay",
+        "4cf4f83f68806997570904bff3ff32c048db9a01a9c0379574c90f9f07ade760",
+    ),
+    (
+        "etc/init.d/functions",
+        "4e26d6877f072bb225c46dd8359554b4c3c6d2b6a1251b12b029b16d96ea4b73",
+    ),
+    (
+        "usr/lib/libdbus-1.so.3",
+        "43664d51b21eb2398ff91c6f05931c822119130191424387722afc2aa83a5db7",
+    ),
+    (
+        "usr/lib/libunwind.so.1",
+        "735dda091631960c650d30277138f403ec563aa45d271931a36166c8cc071edf",
+    ),
+];
+
 /// Pinned final hashes checked on device after the current-pin overlay.
 pub const VERIFY_OVERLAY_FILES_A: &[(&str, &str)] = &[(
     "usr/bin/catplay_c2a",
@@ -195,6 +220,48 @@ pub const VERIFY_OVERLAY_FILES_B: &[(&str, &str)] = &[
     ),
 ];
 
+/// Trusted-code, chroot-only execution model. This is deliberately NOT a
+/// sandbox or containment boundary: the payload runs as root in the initial
+/// user namespace with full capabilities. Only run our own reviewed/pinned code.
+pub const TRUST_MODEL_NOTICE: &str = "trust_model=trusted-code-chroot-NOT-containment (root payload, full caps; own pinned code only; no sandbox)";
+
+macro_rules! pid_resolve {
+    () => {
+        r#"P=; for q in /proc/[0-9]*; do [ "$(readlink $q/root 2>/dev/null)" = /mnt/c2a-root ] && [ "$(tr "\0" "\n" 2>/dev/null < $q/cmdline | head -1)" = /usr/bin/catplay_c2a ] && P=${q#/proc/}; done"#
+    };
+}
+
+/// Exact PID-resolution shell snippet (also exercised directly by tests).
+pub const PID_RESOLVE_SHELL: &str = pid_resolve!();
+
+macro_rules! recv_status_tail {
+    () => {
+        r#"R=0; for f in nc gz tar; do x=$(cat $B.$f.rc 2>/dev/null); [ "$x" = 0 ] || R=1; done; echo $R > $B.done"#
+    };
+}
+
+/// Exact per-stage receiver rc aggregation tail (tested directly).
+pub const RECEIVER_STATUS_TAIL: &str = recv_status_tail!();
+
+macro_rules! deadman_script {
+    () => {
+        r#"M=${C2A_DM_M:-75}; B=${C2A_DM_DIR:-/tmp}; R=${C2A_DM_ROOT:-/mnt/c2a-root}; F=$B/c2a-d; echo $$ > $F.pid; read T < $F.tok; L=; while [ ! -f $F.stop ]; do sleep 1; read N < $F.tok; if [ "$N" != "$T" ]; then T=$N; L=; else L="$L."; fi; [ ${#L} -ge $M ] && break; done; [ -f $F.stop ] && exit 0; echo FIRE >> $F.log; for i in 1 2 3 4 5 6 7 8 9 10; do for p in /proc/[0-9]*; do tr "\0" "\n" 2>/dev/null < $p/environ | grep -q "^C2A_RECV=" && kill -9 ${p#/proc/} 2>/dev/null; [ "$(readlink $p/root 2>/dev/null)" = "$R" ] && kill -9 ${p#/proc/} 2>/dev/null; done; umount $R/proc 2>/dev/null; umount $R/sys 2>/dev/null; umount $R/dev 2>/dev/null; umount $R 2>/dev/null; grep -q " $R" /proc/mounts || break; sleep 1; done; if grep -q " $R" /proc/mounts; then echo REMAINS >> $F.log; ${C2A_DM_REBOOT:-busybox reboot}; else echo GONE >> $F.log; fi"#
+    };
+}
+
+/// Exact device-side deadman body (tested directly with shortened timeout).
+pub const DEADMAN_SCRIPT_BODY: &str = deadman_script!();
+
+macro_rules! arm_deadman_line {
+    () => {
+        concat!(
+            r#"SH B=${C2A_DM_DIR:-/tmp}; rm -f $B/c2a-d.stop $B/c2a-d.log $B/c2a-d.pid; echo a > $B/c2a-d.tok; busybox setsid busybox sh -c '"#,
+            deadman_script!(),
+            r#"' </dev/null >/dev/null 2>&1 & echo DEADMAN_ARMED"#
+        )
+    };
+}
+
 /// Closed set of device commands for the safe userspace runner.
 ///
 /// All lines are checked at compile time for the l3b_init line protocol and
@@ -202,11 +269,14 @@ pub const VERIFY_OVERLAY_FILES_B: &[(&str, &str)] = &[
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UserCommand {
     Gate,
+    ArmDeadman,
     MountRootfs,
     StartReceiver,
     WaitReceiver,
+    RenewDeadman,
     VerifyRootfsA,
     VerifyRootfsB,
+    VerifyRootfsC,
     StartOverlayReceiver,
     WaitOverlayReceiver,
     VerifyOverlayA,
@@ -214,6 +284,7 @@ pub enum UserCommand {
     SetupVirtual,
     MknodDevices,
     WriteConfig,
+    VerifyConfig,
     ChrootProbe,
     PreAppMem,
     StartCatplay,
@@ -221,9 +292,12 @@ pub enum UserCommand {
     ProofCatplay,
     ReadLog,
     StopCatplay,
+    KillReceivers,
     KillChroot,
     CheckChrootGone,
+    CheckProcessesGone,
     UnmountRootfs,
+    DisarmDeadman,
 }
 
 impl UserCommand {
@@ -232,14 +306,20 @@ impl UserCommand {
             Self::Gate => {
                 r#"SH echo US_GATE_BEGIN; echo "UNAME=$(uname -r)"; echo "CMDLINE=$(cat /proc/cmdline)"; echo "COMPAT=$(tr '\0' ';' < /proc/device-tree/compatible)"; set -- $(grep '^MemAvailable:' /proc/meminfo); echo "MEMAVAIL=$2"; echo "CFG=$(gunzip -c /proc/config.gz 2>/dev/null | sha256sum | cut -d' ' -f1)"; echo "GADGETS=$(ls /sys/kernel/config/usb_gadget 2>/dev/null | tr '\n' ',')"; echo "UDC=$(cat /sys/class/udc/*/state 2>/dev/null)"; echo "ROLE=$(cat /sys/class/usb_role/*/role 2>/dev/null)"; echo "NETS=$(ls /sys/class/net 2>/dev/null | tr '\n' ',')"; echo "I2C=$(ls /sys/bus/i2c/devices 2>/dev/null | tr '\n' ',')"; echo "SDIO=$(ls /sys/bus/sdio/devices 2>/dev/null | tr '\n' ',')"; echo "BT=$(ls /sys/class/bluetooth 2>/dev/null | tr '\n' ',')"; echo "ROOTMOUNTS=$(grep -c ' /mnt/c2a-root' /proc/mounts 2>/dev/null)"; echo US_GATE_END"#
             }
+            Self::ArmDeadman => arm_deadman_line!(),
             Self::MountRootfs => {
                 r#"SH mkdir -p /mnt/c2a-root && mount -t tmpfs -o size=20m,mode=0755 tmpfs /mnt/c2a-root && echo MOUNT_OK"#
             }
-            Self::StartReceiver => {
-                r#"SH rm -f /tmp/c2a-rootfs.done /tmp/c2a-rootfs.log; (busybox timeout -s TERM -k 5 60 busybox nc -l -s 10.42.0.2 -p 9002 </dev/null | gunzip | tar -x -C /mnt/c2a-root; echo $? > /tmp/c2a-rootfs.done) >/tmp/c2a-rootfs.log 2>&1 & echo RECV_STARTED"#
-            }
+            Self::StartReceiver => concat!(
+                r#"SH B=/tmp/c2a-rootfs; rm -f $B.done $B.nc.rc $B.gz.rc $B.tar.rc $B.log; (export C2A_RECV=rootfs; (busybox timeout -s TERM -k 5 60 busybox nc -l -s 10.42.0.2 -p 9002 </dev/null; echo $? > $B.nc.rc) | (gunzip; echo $? > $B.gz.rc) | (tar -x -C /mnt/c2a-root; echo $? > $B.tar.rc); "#,
+                recv_status_tail!(),
+                r#") >$B.log 2>&1 & echo RECV_STARTED"#
+            ),
             Self::WaitReceiver => {
-                r#"SH if busybox timeout 20 busybox sh -c 'while [ ! -f /tmp/c2a-rootfs.done ]; do sleep 1; done'; then echo "RECV_DONE=$(cat /tmp/c2a-rootfs.done)"; else echo RECV_TIMEOUT; fi"#
+                r#"SH if busybox timeout 20 busybox sh -c 'while [ ! -f /tmp/c2a-rootfs.done ]; do sleep 1; done'; then echo "RECV_NC=$(cat /tmp/c2a-rootfs.nc.rc 2>/dev/null) RECV_GZ=$(cat /tmp/c2a-rootfs.gz.rc 2>/dev/null) RECV_TAR=$(cat /tmp/c2a-rootfs.tar.rc 2>/dev/null)"; echo "RECV_DONE=$(cat /tmp/c2a-rootfs.done)"; else echo RECV_TIMEOUT; fi"#
+            }
+            Self::RenewDeadman => {
+                r#"SH B=${C2A_DM_DIR:-/tmp}; read T 2>/dev/null < $B/c2a-d.tok; echo "${T}a" > $B/c2a-d.tok; echo DEADMAN_RENEWED"#
             }
             Self::VerifyRootfsA => {
                 r#"SH cd /mnt/c2a-root && [ "$(sha256sum bin/busybox)" = "39d33f0a4ef6aa8228014f31cdc5880efec1c785ac1d5afb89d23074cd48a978  bin/busybox" ] && [ "$(sha256sum usr/lib/libc.so)" = "fa3f951dd9a3055e447d517b2ac2609101dab8fcb5459f1b68b2027d93caca64  usr/lib/libc.so" ] && [ "$(sha256sum usr/bin/carlinkit_otalib)" = "51c62f79ef1c11219603bd86034eb7cd1e31be3b38b1c3379b0f3fdfae7bf18f  usr/bin/carlinkit_otalib" ] && echo ROOTFS_A_OK"#
@@ -247,8 +327,11 @@ impl UserCommand {
             Self::VerifyRootfsB => {
                 r#"SH cd /mnt/c2a-root && [ "$(sha256sum usr/libexec/bluetooth/bluetoothd)" = "b24266808976220450e5a847928f964c93466a158d20ed6ccee5a0d680a75327  usr/libexec/bluetooth/bluetoothd" ] && [ "$(sha256sum lib/modules/7.2.13-c2a/kernel/drivers/bluetooth/hci_uart.ko)" = "bdacfeba42a6e8aa85a2957d4f49bbbb286f7cac26d883eabce63f5f02ad7fd8  lib/modules/7.2.13-c2a/kernel/drivers/bluetooth/hci_uart.ko" ] && [ "$(sha256sum lib/modules/7.2.13-c2a/updates/aic8800_fdrv/aic8800_fdrv.ko)" = "64d8b5a20f1dabffde2548029c8b3c4f9c0f820700352830246d9b327e3153fa  lib/modules/7.2.13-c2a/updates/aic8800_fdrv/aic8800_fdrv.ko" ] && echo ROOTFS_B_OK"#
             }
+            Self::VerifyRootfsC => {
+                r#"SH cd /mnt/c2a-root && [ "$(sha256sum etc/init.d/catplay)" = "4cf4f83f68806997570904bff3ff32c048db9a01a9c0379574c90f9f07ade760  etc/init.d/catplay" ] && [ "$(sha256sum etc/init.d/functions)" = "4e26d6877f072bb225c46dd8359554b4c3c6d2b6a1251b12b029b16d96ea4b73  etc/init.d/functions" ] && [ "$(sha256sum usr/lib/libdbus-1.so.3)" = "43664d51b21eb2398ff91c6f05931c822119130191424387722afc2aa83a5db7  usr/lib/libdbus-1.so.3" ] && [ "$(sha256sum usr/lib/libunwind.so.1)" = "735dda091631960c650d30277138f403ec563aa45d271931a36166c8cc071edf  usr/lib/libunwind.so.1" ] && [ "$(readlink lib/ld-musl-armhf.so.1)" = "../usr/lib/libc.so" ] && echo ROOTFS_C_OK"#
+            }
             Self::StartOverlayReceiver => {
-                r#"SH rm -f /tmp/c2a-ov.done /tmp/c2a-ov.log; (for f in usr/bin/catplay_c2a lib/modules/7.2.13-c2a/updates/g_iphone.ko lib/modules/7.2.13-c2a/updates/iap2_char.ko lib/modules/7.2.13-c2a/updates/iap2_hid.ko lib/modules/7.2.13-c2a/updates/iap2_scan.ko lib/modules/7.2.13-c2a/updates/iap2_usb_bulk.ko; do busybox timeout -s TERM -k 5 30 busybox nc -l -s 10.42.0.2 -p 9002 </dev/null > /mnt/c2a-root/$f || { echo 1 > /tmp/c2a-ov.done; exit 1; }; done; chmod 0755 /mnt/c2a-root/usr/bin/catplay_c2a; echo $? > /tmp/c2a-ov.done) >/tmp/c2a-ov.log 2>&1 & echo OV_STARTED"#
+                r#"SH B=/tmp/c2a-ov; rm -f $B.done $B.log; (export C2A_RECV=overlay; for f in usr/bin/catplay_c2a lib/modules/7.2.13-c2a/updates/g_iphone.ko lib/modules/7.2.13-c2a/updates/iap2_char.ko lib/modules/7.2.13-c2a/updates/iap2_hid.ko lib/modules/7.2.13-c2a/updates/iap2_scan.ko lib/modules/7.2.13-c2a/updates/iap2_usb_bulk.ko; do busybox timeout -s TERM -k 5 30 busybox nc -l -s 10.42.0.2 -p 9002 </dev/null > /mnt/c2a-root/$f; RC=$?; [ $RC = 0 ] || { echo $RC > $B.done; exit 1; }; done; chmod 0755 /mnt/c2a-root/usr/bin/catplay_c2a; echo 0 > $B.done) >$B.log 2>&1 & echo OV_STARTED"#
             }
             Self::WaitOverlayReceiver => {
                 r#"SH if busybox timeout 20 busybox sh -c 'while [ ! -f /tmp/c2a-ov.done ]; do sleep 1; done'; then echo "OV_DONE=$(cat /tmp/c2a-ov.done)"; else echo OV_TIMEOUT; fi"#
@@ -268,6 +351,9 @@ impl UserCommand {
             Self::WriteConfig => {
                 r#"SH printf 'debug = true\npersist_dir = "/run/catplay-state"\n\n[bluetooth]\nenabled = false\ndevice = "hci0"\nname = "CatPlay-userspace-ram"\n\n[gadget]\nenabled = false\npinned = false\nudc_car = "musb-hdrc.2.auto"\n\n[mfi]\nselftest = false\n\n[mfi.client]\nremote = "127.0.0.1:1"\n\n[mfi.server]\nenabled = false\nbind = "127.0.0.1:9000"\n\n[wifi]\nenabled = false\ndevice = "wlan0"\n\n[wifi_network]\nssid = "CatPlay-userspace-ram"\npassword = ""\nwpa = true\n' > /mnt/c2a-root/etc/catplay/catplay.conf && echo CONFIG_OK"#
             }
+            Self::VerifyConfig => {
+                r#"SH C=/mnt/c2a-root/etc/catplay/catplay.conf; [ "$(sha256sum "$C" | cut -d" " -f1)" = "d438e0297adc140fcfee0460716dd05f22e53ff9c7ac4f2717564362618daab3" ] && [ "$(sed -n '/^\[gadget\]$/{n;p;}' "$C")" = "enabled = false" ] && [ "$(sed -n '/^\[mfi\]$/{n;p;}' "$C")" = "selftest = false" ] && [ "$(sed -n '/^\[mfi.client\]$/{n;p;}' "$C")" = "remote = \"127.0.0.1:1\"" ] && grep -qx 'remote = "127.0.0.1:1"' "$C" && grep -qx 'selftest = false' "$C" && grep -qx 'persist_dir = "/run/catplay-state"' "$C" && ! ls /mnt/c2a-root/dev/i2c* >/dev/null 2>&1 && echo CONFIG_VERIFIED"#
+            }
             Self::ChrootProbe => {
                 r#"SH LD_LIBRARY_PATH=/mnt/c2a-root/usr/lib /mnt/c2a-root/usr/lib/libc.so /mnt/c2a-root/bin/busybox chroot /mnt/c2a-root /bin/uname -r && echo CHROOT_OK"#
             }
@@ -277,26 +363,41 @@ impl UserCommand {
             Self::StartCatplay => {
                 r#"SH LD_LIBRARY_PATH=/mnt/c2a-root/usr/lib /mnt/c2a-root/usr/lib/libc.so /mnt/c2a-root/bin/busybox chroot /mnt/c2a-root /etc/init.d/catplay start; RC=$?; echo "INIT_RC=$RC"; echo START_DONE"#
             }
-            Self::SampleCatplay => {
-                r#"SH P=$(cat /mnt/c2a-root/run/catplay.pid 2>/dev/null); echo "PID=$P"; grep -E '^(State|VmRSS|VmHWM|Threads):' /proc/$P/status 2>/dev/null | tr '\n' ' '; echo; set -- $(grep '^MemAvailable:' /proc/meminfo); echo "MEMAVAIL=$2"; echo "LOG_BYTES=$(wc -c < /mnt/c2a-root/var/volatile/log/catplay.log 2>/dev/null)"; echo "ALIVE=$([ -n "$P" ] && [ -d /proc/$P ] && echo yes || echo no)"; echo SAMPLE_DONE"#
-            }
-            Self::ProofCatplay => {
-                r#"SH P=$(cat /mnt/c2a-root/run/catplay.pid 2>/dev/null); echo "PID=$P"; grep -E 'catplay_c2a|libc.so|libdbus|libunwind' /proc/$P/maps 2>/dev/null | cut -c1-200; ls -l /proc/$P/fd 2>/dev/null | grep -E ' /dev/|i2c' | head -20; echo "I2C_FDS=$(ls -l /proc/$P/fd 2>/dev/null | grep -c /dev/i2c)"; echo PROOF_DONE"#
-            }
+            Self::SampleCatplay => concat!(
+                r#"SH W=$(cat /mnt/c2a-root/run/catplay.pid 2>/dev/null); "#,
+                pid_resolve!(),
+                r#"; echo "WRAPPER=$W"; echo "PID=$P"; grep -E '^(State|VmRSS|VmHWM|Threads):' /proc/$P/status 2>/dev/null | tr '\n' ' '; echo; set -- $(grep '^MemAvailable:' /proc/meminfo); echo "MEMAVAIL=$2"; echo "LOG_BYTES=$(wc -c < /mnt/c2a-root/var/volatile/log/catplay.log 2>/dev/null)"; echo "ALIVE=$([ -n "$P" ] && [ -d /proc/$P ] && echo yes || echo no)"; echo SAMPLE_DONE"#
+            ),
+            Self::ProofCatplay => concat!(
+                r#"SH W=$(cat /mnt/c2a-root/run/catplay.pid 2>/dev/null); "#,
+                pid_resolve!(),
+                r#"; echo "WRAPPER=$W"; echo "PID=$P"; grep -E 'catplay_c2a|libc.so|libdbus|libunwind' /proc/$P/maps 2>/dev/null | cut -c1-200; ls -l /proc/$P/fd 2>/dev/null | grep -E ' /dev/|i2c' | head -20; echo "I2C_FDS=$(ls -l /proc/$P/fd 2>/dev/null | grep -c /dev/i2c)"; echo PROOF_DONE"#
+            ),
             Self::ReadLog => {
                 r#"SH cat /mnt/c2a-root/var/volatile/log/catplay.log 2>/dev/null; echo LOG_DONE"#
             }
-            Self::StopCatplay => {
-                r#"SH LD_LIBRARY_PATH=/mnt/c2a-root/usr/lib /mnt/c2a-root/usr/lib/libc.so /mnt/c2a-root/bin/busybox chroot /mnt/c2a-root /etc/init.d/catplay stop; echo STOP_DONE"#
+            Self::StopCatplay => concat!(
+                r#"SH LD_LIBRARY_PATH=/mnt/c2a-root/usr/lib /mnt/c2a-root/usr/lib/libc.so /mnt/c2a-root/bin/busybox chroot /mnt/c2a-root /etc/init.d/catplay stop; W=$(cat /mnt/c2a-root/run/catplay.pid 2>/dev/null); "#,
+                pid_resolve!(),
+                r#"; [ -n "$P" ] && kill -TERM $P 2>/dev/null; [ -n "$W" ] && kill -TERM $W 2>/dev/null; sleep 1; [ -n "$P" ] && kill -KILL $P 2>/dev/null; [ -n "$W" ] && kill -KILL $W 2>/dev/null; echo STOP_DONE"#
+            ),
+            Self::KillReceivers => {
+                r#"SH for p in /proc/[0-9]*; do tr "\0" "\n" 2>/dev/null < $p/environ | grep -q "^C2A_RECV=" && kill -9 ${p#/proc/} 2>/dev/null; done; echo KILL_RECEIVERS_DONE"#
             }
             Self::KillChroot => {
-                r#"SH for d in /proc/[0-9]*; do [ "$(readlink $d/root 2>/dev/null)" = "/mnt/c2a-root" ] && kill -KILL ${d#/proc/} 2>/dev/null; done; echo KILL_CHROOT_DONE"#
+                r#"SH for p in /proc/[0-9]*; do [ "$(readlink $p/root 2>/dev/null)" = "/mnt/c2a-root" ] && kill -9 ${p#/proc/} 2>/dev/null; done; echo KILL_CHROOT_DONE"#
             }
             Self::CheckChrootGone => {
-                r#"SH for d in /proc/[0-9]*; do [ "$(readlink $d/root 2>/dev/null)" = "/mnt/c2a-root" ] && echo "ALIVE=${d#/proc/}"; done; echo CHROOT_GONE_CHECK"#
+                r#"SH for p in /proc/[0-9]*; do [ "$(readlink $p/root 2>/dev/null)" = "/mnt/c2a-root" ] && echo "ALIVE=${p#/proc/}"; done; echo CHROOT_GONE_CHECK"#
+            }
+            Self::CheckProcessesGone => {
+                r#"SH C=; R=; for p in /proc/[0-9]*; do [ "$(readlink $p/root 2>/dev/null)" = "/mnt/c2a-root" ] && C="$C ${p#/proc/}"; tr "\0" "\n" 2>/dev/null < $p/environ | grep -q "^C2A_RECV=" && R="$R ${p#/proc/}"; done; [ -n "$C" ] && echo "CHROOT_ALIVE=$C"; [ -n "$R" ] && echo "RECV_ALIVE=$R"; [ -z "$C$R" ] && echo PROCS_GONE; echo PROCS_CHECK_DONE"#
             }
             Self::UnmountRootfs => {
-                r#"SH umount /mnt/c2a-root/proc 2>/dev/null; umount /mnt/c2a-root/sys 2>/dev/null; umount /mnt/c2a-root/dev 2>/dev/null; umount /mnt/c2a-root 2>/dev/null; if grep -q ' /mnt/c2a-root' /proc/mounts; then echo MOUNT_REMAINS; else echo CLEAN_MOUNT_GONE; fi"#
+                r#"SH for i in 1 2 3 4 5; do umount /mnt/c2a-root/proc 2>/dev/null; umount /mnt/c2a-root/sys 2>/dev/null; umount /mnt/c2a-root/dev 2>/dev/null; umount /mnt/c2a-root 2>/dev/null; grep -q ' /mnt/c2a-root' /proc/mounts || break; sleep 1; done; if grep -q ' /mnt/c2a-root' /proc/mounts; then echo MOUNT_REMAINS; else echo CLEAN_MOUNT_GONE; fi"#
+            }
+            Self::DisarmDeadman => {
+                r#"SH B=${C2A_DM_DIR:-/tmp}; echo stop > $B/c2a-d.stop; P=$(cat $B/c2a-d.pid 2>/dev/null); [ -n "$P" ] && kill -TERM $P 2>/dev/null; echo DEADMAN_CANCELLED"#
             }
         }
     }
@@ -304,11 +405,14 @@ impl UserCommand {
     pub const fn label(self) -> &'static str {
         match self {
             Self::Gate => "gate",
+            Self::ArmDeadman => "arm-deadman",
             Self::MountRootfs => "mount-rootfs",
             Self::StartReceiver => "start-receiver",
             Self::WaitReceiver => "wait-receiver",
+            Self::RenewDeadman => "renew-deadman",
             Self::VerifyRootfsA => "verify-rootfs-a",
             Self::VerifyRootfsB => "verify-rootfs-b",
+            Self::VerifyRootfsC => "verify-rootfs-c",
             Self::StartOverlayReceiver => "start-overlay-receiver",
             Self::WaitOverlayReceiver => "wait-overlay-receiver",
             Self::VerifyOverlayA => "verify-overlay-a",
@@ -316,6 +420,7 @@ impl UserCommand {
             Self::SetupVirtual => "setup-virtual",
             Self::MknodDevices => "mknod-devices",
             Self::WriteConfig => "write-config",
+            Self::VerifyConfig => "verify-config",
             Self::ChrootProbe => "chroot-probe",
             Self::PreAppMem => "preapp-mem",
             Self::StartCatplay => "start-catplay",
@@ -323,19 +428,25 @@ impl UserCommand {
             Self::ProofCatplay => "proof-catplay",
             Self::ReadLog => "read-log",
             Self::StopCatplay => "stop-catplay",
+            Self::KillReceivers => "kill-receivers",
             Self::KillChroot => "kill-chroot",
             Self::CheckChrootGone => "check-chroot-gone",
+            Self::CheckProcessesGone => "check-processes-gone",
             Self::UnmountRootfs => "unmount-rootfs",
+            Self::DisarmDeadman => "disarm-deadman",
         }
     }
 
     pub const ALL: &'static [Self] = &[
         Self::Gate,
+        Self::ArmDeadman,
         Self::MountRootfs,
+        Self::RenewDeadman,
         Self::StartReceiver,
         Self::WaitReceiver,
         Self::VerifyRootfsA,
         Self::VerifyRootfsB,
+        Self::VerifyRootfsC,
         Self::StartOverlayReceiver,
         Self::WaitOverlayReceiver,
         Self::VerifyOverlayA,
@@ -343,6 +454,7 @@ impl UserCommand {
         Self::SetupVirtual,
         Self::MknodDevices,
         Self::WriteConfig,
+        Self::VerifyConfig,
         Self::ChrootProbe,
         Self::PreAppMem,
         Self::StartCatplay,
@@ -350,9 +462,12 @@ impl UserCommand {
         Self::ProofCatplay,
         Self::ReadLog,
         Self::StopCatplay,
+        Self::KillReceivers,
         Self::KillChroot,
         Self::CheckChrootGone,
+        Self::CheckProcessesGone,
         Self::UnmountRootfs,
+        Self::DisarmDeadman,
     ];
 }
 
@@ -416,7 +531,6 @@ const FORBIDDEN_TOKENS: &[&[u8]] = &[
     b"modprobe",
     b"insmod",
     b"rmmod",
-    b"reboot",
 ];
 
 const _: () = {
@@ -440,8 +554,80 @@ const _: () = {
             );
             j += 1;
         }
+        if let UserCommand::ArmDeadman = cmd {
+            assert!(
+                bytes_contains(line.as_bytes(), b"${C2A_DM_REBOOT:-busybox reboot}"),
+                "deadman last-resort reboot fallback must be present"
+            );
+        } else {
+            assert!(
+                !bytes_contains(line.as_bytes(), b"reboot")
+                    && !bytes_contains(line.as_bytes(), b"REBOOT"),
+                "reboot only allowed inside ArmDeadman last-resort fallback"
+            );
+        }
         i += 1;
     }
+    assert!(bytes_contains(
+        UserCommand::ArmDeadman.wire_line().as_bytes(),
+        b"setsid"
+    ));
+    assert!(bytes_contains(
+        UserCommand::ArmDeadman.wire_line().as_bytes(),
+        b"C2A_RECV="
+    ));
+    assert!(bytes_contains(
+        UserCommand::ArmDeadman.wire_line().as_bytes(),
+        b"readlink $p/root"
+    ));
+    assert!(bytes_contains(
+        UserCommand::ArmDeadman.wire_line().as_bytes(),
+        b"GONE >> $F.log"
+    ));
+    assert!(bytes_contains(
+        UserCommand::StartReceiver.wire_line().as_bytes(),
+        b"C2A_RECV=rootfs"
+    ));
+    assert!(bytes_contains(
+        UserCommand::StartReceiver.wire_line().as_bytes(),
+        b"$B.gz.rc"
+    ));
+    assert!(bytes_contains(
+        UserCommand::StartReceiver.wire_line().as_bytes(),
+        b"for f in nc gz tar"
+    ));
+    assert!(bytes_contains(
+        UserCommand::VerifyConfig.wire_line().as_bytes(),
+        b"/dev/i2c*"
+    ));
+    assert!(bytes_contains(
+        UserCommand::VerifyConfig.wire_line().as_bytes(),
+        b"127.0.0.1:1"
+    ));
+    assert!(bytes_contains(
+        UserCommand::VerifyConfig.wire_line().as_bytes(),
+        b"selftest = false"
+    ));
+    assert!(bytes_contains(
+        UserCommand::VerifyConfig.wire_line().as_bytes(),
+        b"enabled = false"
+    ));
+    assert!(bytes_contains(
+        UserCommand::SampleCatplay.wire_line().as_bytes(),
+        b"/usr/bin/catplay_c2a"
+    ));
+    assert!(bytes_contains(
+        UserCommand::ProofCatplay.wire_line().as_bytes(),
+        b"/usr/bin/catplay_c2a"
+    ));
+    assert!(bytes_contains(
+        UserCommand::StopCatplay.wire_line().as_bytes(),
+        b"/usr/bin/catplay_c2a"
+    ));
+    assert!(bytes_contains(
+        UserCommand::VerifyConfig.wire_line().as_bytes(),
+        CONFIG_SHA256.as_bytes()
+    ));
     // The only image init script executed inside the chroot is catplay.
     assert!(bytes_contains(
         UserCommand::StartCatplay.wire_line().as_bytes(),
@@ -732,6 +918,7 @@ impl SampleReport {
 #[derive(Debug, Clone)]
 pub struct ProofReport {
     pub raw: String,
+    pub pid: Option<u32>,
     pub i2c_fds: u64,
     pub has_catplay: bool,
     pub has_libc: bool,
@@ -758,8 +945,13 @@ impl ProofReport {
             .trim()
             .parse::<u64>()
             .map_err(|e| format!("invalid I2C_FDS: {e}"))?;
+        let pid = extract_field(&sh.body, "PID")
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty())
+            .and_then(|s| s.parse::<u32>().ok());
         Ok(Self {
             raw: sh.body.clone(),
+            pid,
             i2c_fds,
             has_catplay: sh.body.contains("catplay_c2a"),
             has_libc: sh.body.contains("libc.so"),
@@ -858,6 +1050,7 @@ pub struct UserspaceOutcome {
     pub gate_before: Option<GateSnapshot>,
     pub gate_after: Option<GateSnapshot>,
     pub status_unchanged: Option<bool>,
+    pub deadman_armed_after: bool,
 }
 
 impl UserspaceOutcome {
@@ -887,6 +1080,7 @@ struct UserspaceState {
     mount_attempted: bool,
     virtual_mounts_attempted: bool,
     chroot_procs_started: bool,
+    deadman_armed: bool,
     ncm_addr_added: bool,
     ncm_brought_up: bool,
     cleanup_attempted: bool,
@@ -1025,6 +1219,38 @@ impl<'a, 't> UserspaceGuard<'a, 't> {
         )
     }
 
+    fn renew_deadman(&mut self, transcript_name: &str) -> Result<(), UserspaceError> {
+        if !self.state.deadman_armed {
+            return Ok(());
+        }
+        let sh = send_fast_command(
+            self.transports,
+            self.transcripts,
+            UserCommand::RenewDeadman,
+            transcript_name,
+            false,
+        )?;
+        if sh.rc != 0
+            || sh.timed_out
+            || sh.truncated
+            || !sh.body.lines().any(|l| l.trim() == DEADMAN_RENEWED)
+        {
+            return Err(UserspaceError::new(
+                "renew-deadman",
+                format!(
+                    "deadman renew failed: rc={} timed_out={} body={:?}",
+                    sh.rc, sh.timed_out, sh.body
+                ),
+            ));
+        }
+        self.transcripts.log_event(
+            self.transports.host.unix_ms(),
+            "deadman-renew",
+            DEADMAN_RENEWED,
+        );
+        Ok(())
+    }
+
     fn finish(&mut self) {
         if self.finished {
             return;
@@ -1034,59 +1260,178 @@ impl<'a, 't> UserspaceGuard<'a, 't> {
         let mut cleanup_errors: Vec<String> = Vec::new();
         let needs_device_cleanup = self.state.mount_attempted
             || self.state.virtual_mounts_attempted
-            || self.state.chroot_procs_started;
+            || self.state.chroot_procs_started
+            || self.state.deadman_armed;
+        let mut unmount_ok = false;
+
         if needs_device_cleanup {
             self.state.cleanup_attempted = true;
-            match send_line(
-                self.transports,
-                self.transcripts,
-                UserCommand::KillChroot,
-                "cleanup-kill.transcript",
-                SERIAL_LINE_DRAIN,
-                CLEANUP_CMD_TIMEOUT,
-                true,
-            ) {
-                Ok(sh)
-                    if !sh.timed_out && !sh.truncated && sh.body.contains("KILL_CHROOT_DONE") => {}
-                Ok(sh) => cleanup_errors.push(format!(
-                    "kill-chroot cleanup unexpected response rc={} timed_out={}",
-                    sh.rc, sh.timed_out
-                )),
-                Err(e) => cleanup_errors.push(format!("kill-chroot cleanup failed: {e}")),
+
+            // Best-effort lease extension so the deadman does not race cleanup.
+            if self.state.deadman_armed {
+                let _ = send_line(
+                    self.transports,
+                    self.transcripts,
+                    UserCommand::RenewDeadman,
+                    "cleanup-deadman-renew.transcript",
+                    SERIAL_LINE_DRAIN,
+                    Duration::from_secs(5),
+                    true,
+                );
             }
-            let unmount_ok = match send_line(
-                self.transports,
-                self.transcripts,
-                UserCommand::UnmountRootfs,
-                "cleanup-unmount.transcript",
-                SERIAL_LINE_DRAIN,
-                CLEANUP_CMD_TIMEOUT,
-                true,
-            ) {
-                Ok(sh) => {
-                    let gone = !sh.timed_out
-                        && !sh.truncated
-                        && sh.rc == 0
-                        && sh.body.lines().any(|l| l.trim() == "CLEAN_MOUNT_GONE")
-                        && !sh.body.lines().any(|l| l.trim() == "MOUNT_REMAINS");
-                    if !gone {
-                        cleanup_errors.push(format!(
-                            "unmount left {ROOTFS_MOUNT} mounted or malformed (rc={} timed_out={} body={:?})",
-                            sh.rc, sh.timed_out, sh.body
-                        ));
+
+            // Kill receivers (nc/gunzip/tar) and chroot processes, poll until
+            // gone, retry unmount with rechecks; leave the deadman armed until
+            // mount gone is confirmed by the post-cleanup gate.
+            let mut last_cycle_errors: Vec<String> = Vec::new();
+            for cycle in 0..2 {
+                let mut cycle_errors: Vec<String> = Vec::new();
+
+                match send_line(
+                    self.transports,
+                    self.transcripts,
+                    UserCommand::KillReceivers,
+                    &format!("cleanup-kill-receivers-{cycle}.transcript"),
+                    SERIAL_LINE_DRAIN,
+                    CLEANUP_CMD_TIMEOUT,
+                    true,
+                ) {
+                    Ok(sh)
+                        if !sh.timed_out
+                            && !sh.truncated
+                            && sh.body.contains("KILL_RECEIVERS_DONE") => {}
+                    Ok(sh) => cycle_errors.push(format!(
+                        "kill-receivers cycle {cycle} unexpected response rc={} timed_out={}",
+                        sh.rc, sh.timed_out
+                    )),
+                    Err(e) => cycle_errors.push(format!("kill-receivers cycle {cycle} failed: {e}")),
+                }
+
+                match send_line(
+                    self.transports,
+                    self.transcripts,
+                    UserCommand::KillChroot,
+                    &format!("cleanup-kill-chroot-{cycle}.transcript"),
+                    SERIAL_LINE_DRAIN,
+                    CLEANUP_CMD_TIMEOUT,
+                    true,
+                ) {
+                    Ok(sh)
+                        if !sh.timed_out
+                            && !sh.truncated
+                            && sh.body.contains("KILL_CHROOT_DONE") => {}
+                    Ok(sh) => cycle_errors.push(format!(
+                        "kill-chroot cycle {cycle} unexpected response rc={} timed_out={}",
+                        sh.rc, sh.timed_out
+                    )),
+                    Err(e) => cycle_errors.push(format!("kill-chroot cycle {cycle} failed: {e}")),
+                }
+
+                let mut procs_gone = false;
+                let mut last_proc_body = String::new();
+                for poll in 0..5 {
+                    match send_line(
+                        self.transports,
+                        self.transcripts,
+                        UserCommand::CheckProcessesGone,
+                        "cleanup-check-processes.transcript",
+                        SERIAL_LINE_DRAIN,
+                        Duration::from_secs(5),
+                        true,
+                    ) {
+                        Ok(sh) if !sh.timed_out && !sh.truncated && sh.rc == 0 => {
+                            let alive = sh.body.lines().any(|l| {
+                                let t = l.trim();
+                                t.starts_with("CHROOT_ALIVE=") || t.starts_with("RECV_ALIVE=")
+                            });
+                            last_proc_body = sh.body.clone();
+                            if !alive && sh.body.lines().any(|l| l.trim() == "PROCS_GONE") {
+                                procs_gone = true;
+                                break;
+                            }
+                        }
+                        Ok(sh) => {
+                            last_proc_body = sh.body.clone();
+                            if poll == 4 {
+                                cycle_errors.push(format!(
+                                    "check-processes-gone unexpected rc={} timed_out={}",
+                                    sh.rc, sh.timed_out
+                                ));
+                            }
+                        }
+                        Err(e) => {
+                            cycle_errors.push(format!("check-processes-gone failed: {e}"));
+                            break;
+                        }
                     }
-                    gone
+                    if poll < 4 {
+                        let _ = self
+                            .transports
+                            .host
+                            .sleep(Duration::from_millis(200), true);
+                    }
                 }
-                Err(e) => {
-                    cleanup_errors.push(format!("unmount cleanup failed: {e}"));
-                    false
+                if !procs_gone {
+                    cycle_errors.push(format!(
+                        "processes remain after kill/poll cycle {cycle}: {:?}",
+                        last_proc_body.trim()
+                    ));
                 }
-            };
-            if unmount_ok {
-                self.transcripts.log_event(
-                    self.transports.host.unix_ms(),
-                    "cleanup-unmount",
-                    "CLEAN_MOUNT_GONE",
+
+                let mut cycle_unmounted = false;
+                match send_line(
+                    self.transports,
+                    self.transcripts,
+                    UserCommand::UnmountRootfs,
+                    "cleanup-unmount.transcript",
+                    SERIAL_LINE_DRAIN,
+                    CLEANUP_CMD_TIMEOUT,
+                    true,
+                ) {
+                    Ok(sh) => {
+                        let gone = !sh.timed_out
+                            && !sh.truncated
+                            && sh.rc == 0
+                            && sh.body.lines().any(|l| l.trim() == "CLEAN_MOUNT_GONE")
+                            && !sh.body.lines().any(|l| l.trim() == "MOUNT_REMAINS");
+                        if gone {
+                            cycle_unmounted = true;
+                        } else {
+                            cycle_errors.push(format!(
+                                "unmount left {ROOTFS_MOUNT} mounted or malformed cycle {cycle} (rc={} timed_out={} body={:?})",
+                                sh.rc, sh.timed_out, sh.body
+                            ));
+                        }
+                    }
+                    Err(e) => cycle_errors.push(format!("unmount cycle {cycle} failed: {e}")),
+                }
+
+                if procs_gone && cycle_unmounted {
+                    unmount_ok = true;
+                    last_cycle_errors.clear();
+                    self.transcripts.log_event(
+                        self.transports.host.unix_ms(),
+                        "cleanup-unmount",
+                        "CLEAN_MOUNT_GONE",
+                    );
+                    break;
+                }
+                last_cycle_errors = cycle_errors;
+                if cycle == 0 {
+                    let _ = self
+                        .transports
+                        .host
+                        .sleep(Duration::from_millis(500), true);
+                }
+            }
+            if !unmount_ok {
+                if last_cycle_errors.is_empty() {
+                    cleanup_errors.push(format!("cleanup did not confirm {ROOTFS_MOUNT} gone"));
+                } else {
+                    cleanup_errors.extend(last_cycle_errors);
+                }
+                cleanup_errors.push(
+                    "deadman remains armed because mount-gone was not confirmed".to_owned(),
                 );
             }
         }
@@ -1164,6 +1509,42 @@ impl<'a, 't> UserspaceGuard<'a, 't> {
                 Err(e) => {
                     self.state.status_unchanged = Some(false);
                     cleanup_errors.push(format!("post-cleanup STATUS failed: {e}"));
+                }
+            }
+
+            let mount_gone_confirmed = unmount_ok
+                && self
+                    .state
+                    .gate_after
+                    .as_ref()
+                    .is_some_and(|after| after.root_mounts == 0);
+            if self.state.deadman_armed && mount_gone_confirmed {
+                match send_line(
+                    self.transports,
+                    self.transcripts,
+                    UserCommand::DisarmDeadman,
+                    "cleanup-disarm-deadman.transcript",
+                    SERIAL_LINE_DRAIN,
+                    CLEANUP_CMD_TIMEOUT,
+                    true,
+                ) {
+                    Ok(sh)
+                        if !sh.timed_out
+                            && !sh.truncated
+                            && sh.body.lines().any(|l| l.trim() == DEADMAN_CANCELLED) =>
+                    {
+                        self.state.deadman_armed = false;
+                        self.transcripts.log_event(
+                            self.transports.host.unix_ms(),
+                            "cleanup-deadman",
+                            DEADMAN_CANCELLED,
+                        );
+                    }
+                    Ok(sh) => cleanup_errors.push(format!(
+                        "disarm-deadman unexpected response rc={} timed_out={} body={:?}",
+                        sh.rc, sh.timed_out, sh.body
+                    )),
+                    Err(e) => cleanup_errors.push(format!("disarm-deadman failed: {e}")),
                 }
             }
         }
@@ -1533,6 +1914,30 @@ fn run_flow(
         )
         .map_err(|e| UserspaceError::new("gate-before", e.to_string()))?;
 
+    // Arm the device-side deadman BEFORE mounting/staging anything. It stays
+    // armed (setsid/detached, ~75s unchanged-lease timeout) until mount-gone is
+    // confirmed by cleanup and the post-cleanup gate.
+    guard.state.deadman_armed = true;
+    let arm_sh = guard.run_cmd(UserCommand::ArmDeadman, "deadman-arm.transcript")?;
+    if arm_sh.rc != 0
+        || arm_sh.timed_out
+        || arm_sh.truncated
+        || !arm_sh.body.lines().any(|l| l.trim() == DEADMAN_ARMED)
+    {
+        return Err(UserspaceError::new(
+            "arm-deadman",
+            format!(
+                "device deadman did not arm: rc={} timed_out={} body={:?}",
+                arm_sh.rc, arm_sh.timed_out, arm_sh.body
+            ),
+        ));
+    }
+    guard.transcripts.log_event(
+        guard.transports.host.unix_ms(),
+        "arm-deadman",
+        &format!("{DEADMAN_ARMED} timeout={DEADMAN_TIMEOUT_SECS}s setsid"),
+    );
+
     // Mount tmpfs rootfs directory.
     guard.state.mount_attempted = true;
     let mount_sh = guard.run_cmd(UserCommand::MountRootfs, "mount-rootfs.transcript")?;
@@ -1554,6 +1959,7 @@ fn run_flow(
         "mount-rootfs",
         &format!("MOUNT_OK at {ROOTFS_MOUNT}"),
     );
+    guard.renew_deadman("deadman-renew-mount.transcript")?;
 
     // Configure host NCM transiently, mirroring the proven app-smoke staging path.
     if !snap.is_up {
@@ -1589,6 +1995,7 @@ fn run_flow(
             route.trim()
         ),
     );
+    guard.renew_deadman("deadman-renew-recv.transcript")?;
 
     // Start receiver, stream pinned rootfs archive, wait for extraction marker.
     let recv_sh = guard.run_cmd(UserCommand::StartReceiver, "start-receiver.transcript")?;
@@ -1621,6 +2028,7 @@ fn run_flow(
         "send-rootfs",
         &format!("sent {bytes_sent} bytes to {NCM_DEVICE_IP}:9002"),
     );
+    guard.renew_deadman("deadman-renew-rootfs-sent.transcript")?;
     let wait_sh = send_receiver_done_check(guard.transports, guard.transcripts)?;
     let wait_done = wait_sh
         .body
@@ -1645,6 +2053,7 @@ fn run_flow(
         "wait-receiver",
         "RECV_DONE=0",
     );
+    guard.renew_deadman("deadman-renew-rootfs-done.transcript")?;
 
     // Verify pinned base image bytes before overlaying or executing anything.
     for (cmd, transcript, marker) in [
@@ -1657,6 +2066,11 @@ fn run_flow(
             UserCommand::VerifyRootfsB,
             "verify-rootfs-b.transcript",
             "ROOTFS_B_OK",
+        ),
+        (
+            UserCommand::VerifyRootfsC,
+            "verify-rootfs-c.transcript",
+            "ROOTFS_C_OK",
         ),
     ] {
         let sh = guard.run_cmd(cmd, transcript)?;
@@ -1677,6 +2091,8 @@ fn run_flow(
             .transcripts
             .log_event(guard.transports.host.unix_ms(), cmd.label(), marker);
     }
+
+    guard.renew_deadman("deadman-renew-overlay-pre.transcript")?;
 
     // Stream the current-pin compiled runtime/module overlay over NCM.
     let ov_recv_sh = guard.run_cmd(
@@ -1723,6 +2139,7 @@ fn run_flow(
             ),
         );
     }
+    guard.renew_deadman("deadman-renew-overlay-sent.transcript")?;
     let ov_wait_sh = send_line(
         guard.transports,
         guard.transcripts,
@@ -1750,6 +2167,7 @@ fn run_flow(
         "wait-overlay-receiver",
         "OV_DONE=0",
     );
+    guard.renew_deadman("deadman-renew-overlay-done.transcript")?;
     for (cmd, transcript, marker) in [
         (
             UserCommand::VerifyOverlayA,
@@ -1825,6 +2243,29 @@ fn run_flow(
             ),
         ));
     }
+    guard.renew_deadman("deadman-renew-verify-config.transcript")?;
+    let cfg_verify_sh = guard.run_cmd(UserCommand::VerifyConfig, "verify-config.transcript")?;
+    if cfg_verify_sh.rc != 0
+        || cfg_verify_sh.timed_out
+        || cfg_verify_sh.truncated
+        || !cfg_verify_sh
+            .body
+            .lines()
+            .any(|l| l.trim() == "CONFIG_VERIFIED")
+    {
+        return Err(UserspaceError::new(
+            "verify-config",
+            format!(
+                "on-device config/i2c-node check failed closed: rc={} body={:?}",
+                cfg_verify_sh.rc, cfg_verify_sh.body
+            ),
+        ));
+    }
+    guard.transcripts.log_event(
+        guard.transports.host.unix_ms(),
+        "verify-config",
+        "CONFIG_VERIFIED (loopback MFi, selftest off, gadget disabled, no /dev/i2c*)",
+    );
     let probe_sh = guard.run_cmd(UserCommand::ChrootProbe, "chroot-probe.transcript")?;
     if probe_sh.rc != 0
         || probe_sh.timed_out
@@ -1840,6 +2281,8 @@ fn run_flow(
             ),
         ));
     }
+
+    guard.renew_deadman("deadman-renew-preapp.transcript")?;
 
     // Memory gate after staging/setup, before starting CatPlay.
     let preapp_sh = guard.run_cmd(UserCommand::PreAppMem, "preapp-mem.transcript")?;
@@ -1904,6 +2347,8 @@ fn run_flow(
         ));
     }
 
+    guard.renew_deadman("deadman-renew-start.transcript")?;
+
     // Observe the app for the bounded window with per-second samples.
     let mut failures: Vec<String> = Vec::new();
     let mut samples_text = String::new();
@@ -1925,6 +2370,9 @@ fn run_flow(
 
     let mut index = 0u64;
     while index < cfg.window_secs {
+        if index.is_multiple_of(5) {
+            guard.renew_deadman(&format!("deadman-renew-sample-{index}.transcript"))?;
+        }
         let transcript = format!("sample-{index}.transcript");
         let sh = send_fast_command(
             guard.transports,
@@ -2011,6 +2459,7 @@ fn run_flow(
     }
 
     // Stop the app cleanly, then kill any remaining chrooted processes.
+    guard.renew_deadman("deadman-renew-stop.transcript")?;
     if let Err(e) = guard.run_cmd(UserCommand::StopCatplay, "stop-catplay.transcript") {
         failures.push(format!("catplay stop command failed: {e}"));
     }
@@ -2149,6 +2598,7 @@ pub fn execute_userspace(
                 gate_before: None,
                 gate_after: None,
                 status_unchanged: None,
+                deadman_armed_after: false,
             };
         }
     };
@@ -2194,6 +2644,7 @@ pub fn execute_userspace(
         gate_before: guard.state.gate_before.clone(),
         gate_after: guard.state.gate_after.clone(),
         status_unchanged: guard.state.status_unchanged,
+        deadman_armed_after: guard.state.deadman_armed,
     };
 
     let summary = format_summary(&outcome);
@@ -2242,11 +2693,12 @@ fn format_summary(outcome: &UserspaceOutcome) -> String {
         s.push_str(&format!("error={e}\n"));
     }
     s.push_str(&format!(
-        "cleanup_attempted={}\ncleanup_verified={}\nncm_cleaned_ok={:?}\nstatus_unchanged={:?}\n",
+        "cleanup_attempted={}\ncleanup_verified={}\nncm_cleaned_ok={:?}\nstatus_unchanged={:?}\ndeadman_armed_after={}\n",
         outcome.cleanup_attempted,
         outcome.cleanup_verified,
         outcome.ncm_cleaned_ok,
-        outcome.status_unchanged
+        outcome.status_unchanged,
+        outcome.deadman_armed_after
     ));
     if let Some(ref ce) = outcome.cleanup_error {
         s.push_str(&format!("cleanup_error={ce}\n"));
@@ -2261,7 +2713,7 @@ pub fn format_dry_run(cfg: &UserspaceConfig) -> String {
         "# v851se-userspace-bench --dry-run (NO device, serial, network, USB or RTC actions)\n",
     );
     out.push_str(&format!(
-        "protocol_limits: max_line_bytes={} sh_timeout_s={} sh_output_cap_bytes={}\n",
+        "{TRUST_MODEL_NOTICE}\nprotocol_limits: max_line_bytes={} sh_timeout_s={} sh_output_cap_bytes={}\n",
         crate::pins::DEVICE_LINE_MAX_BYTES,
         crate::pins::DEVICE_SH_TIMEOUT_SECS,
         crate::pins::DEVICE_SH_OUTPUT_CAP_BYTES
@@ -2298,20 +2750,21 @@ pub fn format_dry_run(cfg: &UserspaceConfig) -> String {
     out.push_str("\n## Ordered actions\n");
     out.push_str(
         "0. Host preflight: verify rootfs SHA-256/size; require host NCM interface with no IPv4; require USB composite 1d6b:0104 x1, no FEL, Stage-N1 serial path; serial STATUS must confirm Stage-N1 zero_nand=0, UDC configured, Linux 7.2.13-c2a.\n\
-1. Device read-only gate: kernel release, /proc/cmdline, DT compatible catplay,v851se-yunlian, decompressed /proc/config.gz SHA-256, MemAvailable, only catplay_diag gadget, UDC configured, role=device, nets/I2C/SDIO/BT snapshot, no existing /mnt/c2a-root mounts.\n\
-2. Mount tmpfs (size=20m) at /mnt/c2a-root, add 10.42.0.1/24 on enx0256851e0001, stream pinned base rootfs archive over NCM TCP 10.42.0.2:9002, wait for extraction rc=0, verify pinned base file hashes; then stream the 6 current-pin overlay files in order (catplay_c2a + g_iphone/iap2 modules), wait rc=0, and verify final current-pin hashes.\n\
-3. Prepare chroot: /proc ro, /sys ro, private tmpfs /dev with null/zero/full/random/urandom/tty/console/ptmx only; write safe catplay.conf (no gadget, no radio, no MFi selftest/server, persist_dir=/run/catplay-state); probe chroot with image /bin/uname; re-check MemAvailable >= floor and management USB unchanged.\n\
-4. Start only /etc/init.d/catplay inside the chroot; sample status/MemAvailable/log size each second; capture proof maps/fds at 5s; stop and kill all processes whose /proc/<pid>/root is /mnt/c2a-root; read log.\n\
-5. Always cleanup on every exit path: kill chrooted processes, unmount /mnt/c2a-root/proc,/sys,/dev and /mnt/c2a-root, restore host NCM interface, re-run read-only gate and serial STATUS; require Stage-N1 state unchanged or exit 90.\n\
-6. Never performed: REBOOT_FEL/FEL/xfel, reboot, RTC S3, NAND/MTD/UBI access, /persist mount/use, module load, gadget/UDC/role-switch writes, c2a-overlay-init, carlinkit-init/carlinkit_otalib, dbus-1 identity, Bluetooth/hostapd/wpa_supplicant, Dropbear.\n"
+1. Device read-only gate: kernel release, /proc/cmdline, DT compatible catplay,v851se-yunlian, decompressed /proc/config.gz SHA-256, MemAvailable, only catplay_diag gadget, UDC configured, role=device, nets/I2C/SDIO/BT snapshot, no existing /mnt/c2a-root mounts. Arm the setsid-detached device deadman (~75s unchanged lease; renewed between stages) BEFORE mounting/staging.\n\
+2. Mount tmpfs (size=20m) at /mnt/c2a-root, add 10.42.0.1/24 on enx0256851e0001, stream pinned base rootfs archive over NCM TCP 10.42.0.2:9002 with per-stage nc/gunzip/tar status capture (no masked gzip errors); verify pinned base hashes incl. /etc/init.d/catplay, /etc/init.d/functions and runtime libs before any execution; then stream the 6 current-pin overlay files in order (catplay_c2a + g_iphone/iap2 modules), wait rc=0, and verify final current-pin hashes.\n\
+3. Prepare chroot: /proc ro, /sys ro, private tmpfs /dev with null/zero/full/random/urandom/tty/console/ptmx only; write safe catplay.conf (no gadget, no radio, no MFi selftest/server, persist_dir=/run/catplay-state); on-device verify exact config hash/fields (loopback MFi, selftest=false, gadget disabled) and no /dev/i2c* node in the chroot (fail closed); probe chroot with image /bin/uname; re-check MemAvailable >= floor and management USB unchanged.\n\
+4. Start only /etc/init.d/catplay inside the chroot; resolve the real catplay_c2a process (not the /bin/sh pidfile wrapper) for samples/proof/stop; sample status/MemAvailable/log size each second; capture proof maps/fds at 5s; stop/kill chroot processes; read log.\n\
+5. Always cleanup on every exit path: kill background nc/gunzip/tar receivers by C2A_RECV env marker AND kill chrooted processes, poll until gone, retry/poll unmount of /mnt/c2a-root/proc,/sys,/dev and /mnt/c2a-root (device retries + host recheck cycles), restore host NCM interface, re-run read-only gate and serial STATUS; disarm the deadman only after mount-gone is confirmed; require Stage-N1 state unchanged or exit 90. If host/serial dies, the device deadman kills receivers/chroot processes, unmounts with retries, and only as a last resort after failed unmount retries reboots to NAND Stage-N1.\n\
+6. Trust model: TRUSTED-CODE execution in a chroot, NOT containment/sandbox. catplay runs as root in the initial user namespace with full capabilities; /proc/1/root and mknod/mount syscalls are not blocked. Run only our own pinned review code.\n\
+7. Never performed: REBOOT_FEL/FEL/xfel, normal reboot, RTC S3, NAND/MTD/UBI access, /persist mount/use, module load, gadget/UDC/role-switch writes, c2a-overlay-init, carlinkit-init/carlinkit_otalib, dbus-1 identity, Bluetooth/hostapd/wpa_supplicant, Dropbear.\n"
     );
-    out.push_str("\n## Exact device commands (all bounded by l3b_init 1023-byte line limit)\n");
+    out.push_str("\n## Exact device commands (full wire lines incl. required l3b_init 'SH ' prefix; all <=1023 bytes)\n");
     for (idx, cmd) in UserCommand::ALL.iter().enumerate() {
         let line = cmd.wire_line();
         out.push_str(&format!("{:02}. [{} B] {}\n", idx + 1, line.len(), line));
     }
     out.push_str(&format!(
-        "\nwindow_secs: {}\nsample_interval_s: 1\nchecksum_note: base rootfs archive and all 6 current-pin overlay source files are SHA-256/size verified locally before sending; base and final overlay file hashes are re-checked on device after staging.\n",
+        "\nwindow_secs: {}\nsample_interval_s: 1\npinned_catplay_config_sha256: {CONFIG_SHA256}\nchecksum_note: base rootfs archive and all 6 current-pin overlay source files are SHA-256/size verified locally before sending; base (incl. init scripts/libs), config and final overlay file hashes are re-checked on device before start. Wire commands are sent WITH their 'SH ' prefix as shown above.\n",
         cfg.window_secs
     ));
     out

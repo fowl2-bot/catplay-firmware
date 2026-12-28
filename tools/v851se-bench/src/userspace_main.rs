@@ -3,7 +3,7 @@
 //! Runs the current image's safe userspace subset from a tmpfs + chroot on the
 //! already-running Stage-N1 kernel. It stages the deployed base rootfs archive
 //! and overlays the compiled current-pin `catplay_c2a` plus `g_iphone` modules.
-//! Never enters FEL, reboots, touches NAND/MTD/UBI or `/persist`, loads modules,
+//! Never enters FEL, initiates a normal reboot, touches NAND/MTD/UBI or `/persist`, loads modules,
 //! or writes the USB gadget.
 
 use std::env;
@@ -15,7 +15,7 @@ use v851se_bench::signals::install_signal_handlers;
 use v851se_bench::transport::{RealHostOps, RealSerialTransport, RealStageSender};
 use v851se_bench::userspace::{
     execute_userspace, format_dry_run, UserspaceConfig, UserspaceTransports, DEFAULT_WINDOW_SECS,
-    MAX_WINDOW_SECS, MIN_WINDOW_SECS, ROOTFS_ARCHIVE_DEFAULT_PATH,
+    MAX_WINDOW_SECS, MIN_WINDOW_SECS, ROOTFS_ARCHIVE_DEFAULT_PATH, TRUST_MODEL_NOTICE,
 };
 
 struct CliArgs {
@@ -31,10 +31,19 @@ fn usage() -> &'static str {
 
 Runs the current image's safe userspace subset (base rootfs + current-pin
 catplay/module overlay, rooted in tmpfs + chroot) on the already-running
-Stage-N1 7.2.13-c2a system. Does not enter FEL, reboot, touch NAND/MTD/UBI or
+Stage-N1 7.2.13-c2a system. Does not enter FEL, initiate a normal reboot, touch NAND/MTD/UBI or
 /persist, load modules, or change the USB gadget.
 
-Must run as root (e.g. via systemd-run) unless --dry-run is set.
+THREAT MODEL: TRUSTED-CODE execution in a chroot, NOT containment/sandbox.
+catplay runs as root in the initial user namespace with full capabilities;
+only run our own reviewed/pinned code. An always-armed device-side deadman
+(setsid, ~75s lease) kills receivers/chroot processes and unmounts with
+retries if the host dies; reboot to NAND Stage-N1 is only the last resort if
+unmount still fails.
+
+Must run as root via: sudo systemd-run --unit=v851se-userspace-991
+--property=Type=oneshot --wait --pipe <this-binary> --out-dir <DIR> ...
+unless --dry-run is set. Device wire lines include the l3b_init 'SH ' prefix.
 
 Options:
   --dry-run                    Print exact action plan without touching any device
@@ -150,6 +159,8 @@ fn main() -> ExitCode {
         return ExitCode::from(1);
     }
 
+    let _ = writeln!(io::stdout(), "{TRUST_MODEL_NOTICE}");
+
     let mut serial = RealSerialTransport;
     let mut host = RealHostOps;
     let mut stage_sender = RealStageSender;
@@ -199,6 +210,14 @@ fn main() -> ExitCode {
             let _ = writeln!(io::stderr(), "STAGE_N1_STATUS_CHANGED");
         }
         None => {}
+    }
+    if outcome.deadman_armed_after {
+        let _ = writeln!(
+            io::stderr(),
+            "DEADMAN_STILL_ARMED: mount-gone was not confirmed; device deadman will clean up"
+        );
+    } else if outcome.cleanup_attempted {
+        let _ = writeln!(io::stdout(), "DEADMAN_DISARMED_AFTER_MOUNT_GONE");
     }
 
     let code = outcome.exit_code().clamp(0, 255) as u8;

@@ -15,10 +15,12 @@ use v851se_bench::transport::{
     StageSender, TransportError,
 };
 use v851se_bench::userspace::{
-    execute_userspace, format_dry_run, GateSnapshot, SampleReport, UserCommand, UserspaceConfig,
-    UserspaceTransports, CATPLAY_PIN_COMMIT, EXPECTED_CONFIG_SHA256, EXPECTED_KERNEL_RELEASE,
-    OVERLAY_FILES, ROOTFS_ARCHIVE_SHA256, ROOTFS_ARCHIVE_SIZE, VERIFY_FILES_A, VERIFY_FILES_B,
-    VERIFY_OVERLAY_FILES_A, VERIFY_OVERLAY_FILES_B,
+    execute_userspace, format_dry_run, GateSnapshot, ProofReport, SampleReport, UserCommand,
+    UserspaceConfig, UserspaceTransports, CATPLAY_PIN_COMMIT, DEADMAN_SCRIPT_BODY,
+    EXPECTED_CONFIG_SHA256, EXPECTED_KERNEL_RELEASE, OVERLAY_FILES, PID_RESOLVE_SHELL,
+    RECEIVER_STATUS_TAIL, ROOTFS_ARCHIVE_SHA256, ROOTFS_ARCHIVE_SIZE, TRUST_MODEL_NOTICE,
+    VERIFY_FILES_A, VERIFY_FILES_B, VERIFY_FILES_C, VERIFY_OVERLAY_FILES_A,
+    VERIFY_OVERLAY_FILES_B,
 };
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -40,6 +42,8 @@ struct FakeDevice {
     mount_mounted: bool,
     virtual_mounted: bool,
     chroot_alive: bool,
+    receivers_alive: bool,
+    deadman_armed: bool,
     sample_index: usize,
     status_calls: usize,
 
@@ -50,6 +54,7 @@ struct FakeDevice {
     receiver_fail: bool,
     overlay_receiver_fail: bool,
     verify_fail: bool,
+    config_verify_bad: bool,
     overlay_verify_fail: bool,
     preapp_mem_kb: u64,
     init_rc: i32,
@@ -58,6 +63,8 @@ struct FakeDevice {
     log_text: String,
     proof_i2c: u64,
     cleanup_unmount_bad: bool,
+    unmount_transient_fail: usize,
+    process_kill_fail: bool,
     status_after_bad: bool,
 }
 
@@ -68,6 +75,8 @@ impl FakeDevice {
             mount_mounted: false,
             virtual_mounted: false,
             chroot_alive: false,
+            receivers_alive: false,
+            deadman_armed: false,
             sample_index: 0,
             status_calls: 0,
             bad_gate_before: false,
@@ -76,6 +85,7 @@ impl FakeDevice {
             receiver_fail: false,
             overlay_receiver_fail: false,
             verify_fail: false,
+            config_verify_bad: false,
             overlay_verify_fail: false,
             preapp_mem_kb: 32_000,
             init_rc: 0,
@@ -84,6 +94,8 @@ impl FakeDevice {
             log_text: GOOD_LOG.to_owned(),
             proof_i2c: 0,
             cleanup_unmount_bad: false,
+            unmount_transient_fail: 0,
+            process_kill_fail: false,
             status_after_bad: false,
         }
     }
@@ -114,6 +126,17 @@ impl FakeDevice {
     fn handle_line(&mut self, cmd: UserCommand) -> Result<String, TransportError> {
         Ok(match cmd {
             UserCommand::Gate => self.gate_body(),
+            UserCommand::ArmDeadman => {
+                self.deadman_armed = true;
+                "SH_BEGIN\nDEADMAN_ARMED\nSH_END rc=0\n".to_owned()
+            }
+            UserCommand::RenewDeadman => {
+                "SH_BEGIN\nDEADMAN_RENEWED\nSH_END rc=0\n".to_owned()
+            }
+            UserCommand::DisarmDeadman => {
+                self.deadman_armed = false;
+                "SH_BEGIN\nDEADMAN_CANCELLED\nSH_END rc=0\n".to_owned()
+            }
             UserCommand::MountRootfs => {
                 if self.mount_fail {
                     "SH_BEGIN\nSH_END rc=1\n".to_owned()
@@ -122,12 +145,16 @@ impl FakeDevice {
                     "SH_BEGIN\nMOUNT_OK\nSH_END rc=0\n".to_owned()
                 }
             }
-            UserCommand::StartReceiver => "SH_BEGIN\nRECV_STARTED\nSH_END rc=0\n".to_owned(),
+            UserCommand::StartReceiver => {
+                self.receivers_alive = true;
+                "SH_BEGIN\nRECV_STARTED\nSH_END rc=0\n".to_owned()
+            }
             UserCommand::WaitReceiver => {
                 if self.receiver_fail {
                     "SH_BEGIN\nRECV_TIMEOUT\nSH_END rc=1\n".to_owned()
                 } else {
-                    "SH_BEGIN\nRECV_DONE=0\nSH_END rc=0\n".to_owned()
+                    self.receivers_alive = false;
+                    "SH_BEGIN\nRECV_NC=0 RECV_GZ=0 RECV_TAR=0\nRECV_DONE=0\nSH_END rc=0\n".to_owned()
                 }
             }
             UserCommand::VerifyRootfsA => {
@@ -144,13 +171,22 @@ impl FakeDevice {
                     "SH_BEGIN\nROOTFS_B_OK\nSH_END rc=0\n".to_owned()
                 }
             }
+            UserCommand::VerifyRootfsC => {
+                if self.verify_fail {
+                    "SH_BEGIN\nSH_END rc=1\n".to_owned()
+                } else {
+                    "SH_BEGIN\nROOTFS_C_OK\nSH_END rc=0\n".to_owned()
+                }
+            }
             UserCommand::StartOverlayReceiver => {
+                self.receivers_alive = true;
                 "SH_BEGIN\nOV_STARTED\nSH_END rc=0\n".to_owned()
             }
             UserCommand::WaitOverlayReceiver => {
                 if self.receiver_fail || self.overlay_receiver_fail {
                     "SH_BEGIN\nOV_DONE=1\nSH_END rc=0\n".to_owned()
                 } else {
+                    self.receivers_alive = false;
                     "SH_BEGIN\nOV_DONE=0\nSH_END rc=0\n".to_owned()
                 }
             }
@@ -174,6 +210,13 @@ impl FakeDevice {
             }
             UserCommand::MknodDevices => "SH_BEGIN\nDEV_OK\nSH_END rc=0\n".to_owned(),
             UserCommand::WriteConfig => "SH_BEGIN\nCONFIG_OK\nSH_END rc=0\n".to_owned(),
+            UserCommand::VerifyConfig => {
+                if self.config_verify_bad {
+                    "SH_BEGIN\nSH_END rc=1\n".to_owned()
+                } else {
+                    "SH_BEGIN\nCONFIG_VERIFIED\nSH_END rc=0\n".to_owned()
+                }
+            }
             UserCommand::ChrootProbe => {
                 format!("SH_BEGIN\n{EXPECTED_KERNEL_RELEASE}\nCHROOT_OK\nSH_END rc=0\n")
             }
@@ -203,7 +246,7 @@ impl FakeDevice {
                     ""
                 };
                 format!(
-                    "SH_BEGIN\nPID={pid}\n{status}\nMEMAVAIL={}\nLOG_BYTES={}\nALIVE={}\nSAMPLE_DONE\nSH_END rc=0\n",
+                    "SH_BEGIN\nWRAPPER=456\nPID={pid}\n{status}\nMEMAVAIL={}\nLOG_BYTES={}\nALIVE={}\nSAMPLE_DONE\nSH_END rc=0\n",
                     self.sample_mem_kb,
                     self.log_text.len(),
                     if alive { "yes" } else { "no" }
@@ -211,7 +254,7 @@ impl FakeDevice {
             }
             UserCommand::ProofCatplay => {
                 format!(
-                    "SH_BEGIN\nPID=123\n00400000-0047c000 r--p 00000000 00:3f 1 /usr/bin/catplay_c2a\n00480000-00500000 r--p 00000000 00:3f 2 /usr/lib/libc.so\n00500000-00520000 r--p 00000000 00:3f 3 /usr/lib/libdbus-1.so.3\n00530000-00550000 r--p 00000000 00:3f 4 /usr/lib/libunwind.so.1\nI2C_FDS={}\nPROOF_DONE\nSH_END rc=0\n",
+                    "SH_BEGIN\nWRAPPER=456\nPID=123\n00400000-0047c000 r--p 00000000 00:3f 1 /usr/bin/catplay_c2a\n00480000-00500000 r--p 00000000 00:3f 2 /usr/lib/libc.so\n00500000-00520000 r--p 00000000 00:3f 3 /usr/lib/libdbus-1.so.3\n00530000-00550000 r--p 00000000 00:3f 4 /usr/lib/libunwind.so.1\nI2C_FDS={}\nPROOF_DONE\nSH_END rc=0\n",
                     self.proof_i2c
                 )
             }
@@ -219,9 +262,20 @@ impl FakeDevice {
                 "SH_BEGIN\n{}\nLOG_DONE\nSH_END rc=0\n",
                 self.log_text.trim_end_matches('\n')
             ),
-            UserCommand::StopCatplay => "SH_BEGIN\nSTOP_DONE\nSH_END rc=0\n".to_owned(),
-            UserCommand::KillChroot => {
+            UserCommand::StopCatplay => {
                 self.chroot_alive = false;
+                "SH_BEGIN\nSTOP_DONE\nSH_END rc=0\n".to_owned()
+            }
+            UserCommand::KillReceivers => {
+                if !self.process_kill_fail {
+                    self.receivers_alive = false;
+                }
+                "SH_BEGIN\nKILL_RECEIVERS_DONE\nSH_END rc=0\n".to_owned()
+            }
+            UserCommand::KillChroot => {
+                if !self.process_kill_fail {
+                    self.chroot_alive = false;
+                }
                 "SH_BEGIN\nKILL_CHROOT_DONE\nSH_END rc=0\n".to_owned()
             }
             UserCommand::CheckChrootGone => {
@@ -231,8 +285,25 @@ impl FakeDevice {
                     "SH_BEGIN\nCHROOT_GONE_CHECK\nSH_END rc=0\n".to_owned()
                 }
             }
+            UserCommand::CheckProcessesGone => {
+                let mut body = String::from("SH_BEGIN\n");
+                if self.chroot_alive {
+                    body.push_str("CHROOT_ALIVE= 123\n");
+                }
+                if self.receivers_alive {
+                    body.push_str("RECV_ALIVE= 789\n");
+                }
+                if !self.chroot_alive && !self.receivers_alive {
+                    body.push_str("PROCS_GONE\n");
+                }
+                body.push_str("PROCS_CHECK_DONE\nSH_END rc=0\n");
+                body
+            }
             UserCommand::UnmountRootfs => {
                 if self.cleanup_unmount_bad {
+                    "SH_BEGIN\nMOUNT_REMAINS\nSH_END rc=0\n".to_owned()
+                } else if self.unmount_transient_fail > 0 {
+                    self.unmount_transient_fail -= 1;
                     "SH_BEGIN\nMOUNT_REMAINS\nSH_END rc=0\n".to_owned()
                 } else {
                     self.mount_mounted = false;
@@ -875,6 +946,11 @@ fn pinned_files_and_commands_cover_evidence_and_dry_run_is_safe() {
         assert!(verify_b.contains(path), "missing {path}");
         assert!(verify_b.contains(hash), "missing {hash}");
     }
+    let verify_c = UserCommand::VerifyRootfsC.wire_line();
+    for (path, hash) in VERIFY_FILES_C {
+        assert!(verify_c.contains(path), "missing {path}");
+        assert!(verify_c.contains(hash), "missing {hash}");
+    }
     let overlay_a = UserCommand::VerifyOverlayA.wire_line();
     for (path, hash) in VERIFY_OVERLAY_FILES_A {
         assert!(overlay_a.contains(path), "missing {path}");
@@ -922,6 +998,10 @@ fn pinned_files_and_commands_cover_evidence_and_dry_run_is_safe() {
         window_secs: 12,
     };
     let plan = format_dry_run(&cfg);
+    assert!(plan.contains(TRUST_MODEL_NOTICE));
+    assert!(plan.contains("NOT containment"));
+    assert!(plan.contains("incl. required l3b_init 'SH ' prefix"));
+    assert!(plan.contains("Arm the setsid-detached"));
     assert!(plan.contains(ROOTFS_ARCHIVE_SHA256));
     assert!(plan.contains(&ROOTFS_ARCHIVE_SIZE.to_string()));
     assert!(plan.contains(CATPLAY_PIN_COMMIT));
@@ -940,6 +1020,44 @@ fn pinned_files_and_commands_cover_evidence_and_dry_run_is_safe() {
         assert!(cmd.wire_line().len() <= 1023);
         assert!(cmd.wire_line().starts_with("SH "));
     }
+    let arm = UserCommand::ArmDeadman.wire_line();
+    assert!(arm.contains("setsid"));
+    assert!(arm.contains("DEADMAN_ARMED"));
+    assert!(UserCommand::RenewDeadman
+        .wire_line()
+        .contains("DEADMAN_RENEWED"));
+    assert!(UserCommand::DisarmDeadman
+        .wire_line()
+        .contains("DEADMAN_CANCELLED"));
+    let recv = UserCommand::StartReceiver.wire_line();
+    assert!(recv.contains("C2A_RECV=rootfs"));
+    assert!(recv.contains("echo $? > $B.nc.rc"));
+    assert!(recv.contains("echo $? > $B.gz.rc"));
+    assert!(recv.contains("echo $? > $B.tar.rc"));
+    assert!(recv.contains("for f in nc gz tar"));
+    assert!(recv.contains("x=$(cat $B.$f.rc 2>/dev/null)"));
+    let cfgv = UserCommand::VerifyConfig.wire_line();
+    assert!(cfgv.contains("127.0.0.1:1"));
+    assert!(cfgv.contains("selftest = false"));
+    assert!(cfgv.contains("enabled = false"));
+    assert!(cfgv.contains("/dev/i2c*"));
+    let sample = UserCommand::SampleCatplay.wire_line();
+    let proof = UserCommand::ProofCatplay.wire_line();
+    let stop = UserCommand::StopCatplay.wire_line();
+    for line in [sample, proof, stop] {
+        assert!(line.contains("/usr/bin/catplay_c2a"));
+        assert!(line.contains("readlink $q/root"));
+        assert!(line.contains("head -1"));
+    }
+    assert!(stop.contains("kill -TERM $P"));
+    assert!(stop.contains("kill -KILL $P"));
+    assert!(UserCommand::KillReceivers
+        .wire_line()
+        .contains("C2A_RECV="));
+    assert!(UserCommand::UnmountRootfs
+        .wire_line()
+        .contains("for i in 1 2 3 4 5"));
+
     let forbidden = [
         "REBOOT_FEL",
         "/proc/mtd",
@@ -988,4 +1106,380 @@ fn gate_and_sample_parsers_reject_bad_input() {
     bad = "SH_BEGIN\nPID=123\nState: S (sleeping) VmHWM: 100 kB VmRSS: 90 kB Threads: 2 \nMEMAVAIL=30000\nLOG_BYTES=12\nALIVE=maybe\nSAMPLE_DONE\nSH_END rc=0\n";
     let sh = v851se_bench::protocol::parse_sh_response(bad.as_bytes()).unwrap();
     assert!(SampleReport::parse(&sh).is_err());
+}
+
+#[test]
+fn deadman_armed_before_mount_and_disarmed_only_after_mount_gone_gate() {
+    let h = Harness::new(FakeDevice::new());
+    let outcome = h.run("deadman-order", 5);
+    assert_eq!(outcome.exit_code(), 0, "{outcome:?}");
+    assert!(outcome.cleanup_verified);
+    assert!(!outcome.deadman_armed_after);
+    assert!(!h.device.borrow().deadman_armed);
+    let commands = h.commands.borrow();
+    let arm = commands
+        .iter()
+        .position(|c| c == "line:arm-deadman")
+        .unwrap();
+    let mount = commands
+        .iter()
+        .position(|c| c == "line:mount-rootfs")
+        .unwrap();
+    let receiver = commands
+        .iter()
+        .position(|c| c == "line:start-receiver")
+        .unwrap();
+    let renew = commands
+        .iter()
+        .position(|c| c == "line:renew-deadman")
+        .unwrap();
+    let last_gate = commands.iter().rposition(|c| c == "line:gate").unwrap();
+    let last_unmount = commands
+        .iter()
+        .rposition(|c| c == "line:unmount-rootfs")
+        .unwrap();
+    let disarm = commands
+        .iter()
+        .position(|c| c == "line:disarm-deadman")
+        .unwrap();
+    assert!(arm < mount && mount < renew && renew < receiver);
+    assert!(last_gate < disarm && last_unmount < disarm);
+    assert!(commands
+        .iter()
+        .any(|c| c == "line:kill-receivers"));
+    assert!(commands
+        .iter()
+        .any(|c| c == "line:check-processes-gone"));
+    assert!(commands.iter().any(|c| c == "line:verify-config"));
+    let verify_c = commands
+        .iter()
+        .position(|c| c == "line:verify-rootfs-c")
+        .unwrap();
+    let setup = commands
+        .iter()
+        .position(|c| c == "line:setup-virtual")
+        .unwrap();
+    let start = commands
+        .iter()
+        .position(|c| c == "line:start-catplay")
+        .unwrap();
+    let verify_cfg = commands
+        .iter()
+        .position(|c| c == "line:verify-config")
+        .unwrap();
+    assert!(verify_c < setup && setup < verify_cfg && verify_cfg < start);
+}
+
+#[test]
+fn config_verify_failure_fails_closed_before_start_and_cleans_up() {
+    let mut d = FakeDevice::new();
+    d.config_verify_bad = true;
+    let h = Harness::new(d);
+    let outcome = h.run("verify-config-bad", 5);
+    assert_eq!(outcome.exit_code(), 1);
+    let err = outcome.error.as_ref().expect("error");
+    assert_eq!(err.step, "verify-config");
+    assert_eq!(h.device.borrow().sample_index, 0);
+    assert!(outcome.cleanup_verified, "{:?}", outcome.cleanup_error);
+    assert!(!outcome.deadman_armed_after);
+    let commands = h.commands.borrow();
+    assert!(commands.iter().any(|c| c == "line:verify-config"));
+    assert!(!commands.iter().any(|c| c == "line:start-catplay"));
+    assert!(commands.iter().any(|c| c == "line:disarm-deadman"));
+}
+
+#[test]
+fn receiver_failure_kills_receivers_polls_unmount_and_disarms() {
+    let mut d = FakeDevice::new();
+    d.receiver_fail = true;
+    let h = Harness::new(d);
+    let outcome = h.run("receiver-cleanup", 5);
+    assert_eq!(outcome.exit_code(), 1);
+    assert!(outcome.cleanup_verified, "{:?}", outcome.cleanup_error);
+    assert!(!outcome.deadman_armed_after);
+    assert!(!h.device.borrow().receivers_alive);
+    let commands = h.commands.borrow();
+    assert!(commands.iter().any(|c| c == "line:kill-receivers"));
+    assert!(commands.iter().any(|c| c == "line:kill-chroot"));
+    assert!(commands.iter().any(|c| c == "line:check-processes-gone"));
+    assert!(commands.iter().any(|c| c == "line:unmount-rootfs"));
+    assert!(commands.iter().any(|c| c == "line:disarm-deadman"));
+}
+
+#[test]
+fn unmount_failure_keeps_deadman_armed_and_retries_poll_before_exit_90() {
+    let mut d = FakeDevice::new();
+    d.cleanup_unmount_bad = true;
+    let h = Harness::new(d);
+    let outcome = h.run("deadman-armed-fail", 5);
+    assert_eq!(outcome.exit_code(), 90);
+    assert!(!outcome.cleanup_verified);
+    assert!(outcome.deadman_armed_after);
+    assert!(h.device.borrow().deadman_armed);
+    let commands = h.commands.borrow();
+    assert!(!commands.iter().any(|c| c == "line:disarm-deadman"));
+    assert!(
+        commands
+            .iter()
+            .filter(|c| *c == "line:unmount-rootfs")
+            .count()
+            >= 2
+    );
+    assert!(
+        commands
+            .iter()
+            .filter(|c| *c == "line:check-processes-gone")
+            .count()
+            >= 2
+    );
+    assert!(outcome
+        .cleanup_error
+        .as_deref()
+        .unwrap_or("")
+        .contains("deadman remains armed"));
+}
+
+#[test]
+fn transient_unmount_failure_is_rechecked_and_then_verified() {
+    let mut d = FakeDevice::new();
+    d.unmount_transient_fail = 1;
+    let h = Harness::new(d);
+    let outcome = h.run("unmount-retry-ok", 5);
+    assert_eq!(outcome.exit_code(), 0, "{outcome:?}");
+    assert!(outcome.cleanup_verified, "{:?}", outcome.cleanup_error);
+    assert!(!outcome.deadman_armed_after);
+    let commands = h.commands.borrow();
+    assert!(
+        commands
+            .iter()
+            .filter(|c| *c == "line:unmount-rootfs")
+            .count()
+            >= 2
+    );
+    assert!(commands.iter().any(|c| c == "line:disarm-deadman"));
+}
+
+#[test]
+fn persistent_process_left_fails_cleanup_closed_and_keeps_deadman_armed() {
+    let mut d = FakeDevice::new();
+    d.receiver_fail = true;
+    d.process_kill_fail = true;
+    let h = Harness::new(d);
+    let outcome = h.run("proc-left", 5);
+    assert_eq!(outcome.exit_code(), 90);
+    assert!(!outcome.cleanup_verified);
+    assert!(outcome.deadman_armed_after);
+    assert!(outcome
+        .cleanup_error
+        .as_deref()
+        .unwrap_or("")
+        .contains("processes remain"));
+    let commands = h.commands.borrow();
+    assert!(!commands.iter().any(|c| c == "line:disarm-deadman"));
+}
+
+#[test]
+fn proof_and_sample_reports_use_resolved_catplay_pid_not_wrapper() {
+    let sample = "SH_BEGIN\nWRAPPER=456\nPID=123\nState: S (sleeping) VmHWM: 100 kB VmRSS: 90 kB Threads: 2 \nMEMAVAIL=30000\nLOG_BYTES=12\nALIVE=yes\nSAMPLE_DONE\nSH_END rc=0\n";
+    let sh = v851se_bench::protocol::parse_sh_response(sample.as_bytes()).unwrap();
+    let report = SampleReport::parse(&sh).unwrap();
+    assert_eq!(report.pid, Some(123));
+    let proof = "SH_BEGIN\nWRAPPER=456\nPID=123\n00400000-0047c000 r--p 00000000 00:3f 1 /usr/bin/catplay_c2a\n00480000-00500000 r--p 00000000 00:3f 2 /usr/lib/libc.so\n00500000-00520000 r--p 00000000 00:3f 3 /usr/lib/libdbus-1.so.3\n00530000-00550000 r--p 00000000 00:3f 4 /usr/lib/libunwind.so.1\nI2C_FDS=0\nPROOF_DONE\nSH_END rc=0\n";
+    let sh = v851se_bench::protocol::parse_sh_response(proof.as_bytes()).unwrap();
+    let p = ProofReport::parse(&sh).unwrap();
+    assert_eq!(p.pid, Some(123));
+    assert!(p.has_catplay && p.has_libc && p.has_libdbus && p.has_libunwind);
+    let stop = UserCommand::StopCatplay.wire_line();
+    assert!(stop.contains("/etc/init.d/catplay stop"));
+    assert!(stop.contains("P=${q#/proc/}"));
+    assert!(stop.contains("kill -TERM $P"));
+    assert!(stop.contains("kill -KILL $P"));
+}
+
+#[test]
+fn deadman_script_fires_on_host_loss_kills_receiver_and_survives_hangup() {
+    use std::os::unix::process::CommandExt;
+    use std::process::{Command, Stdio};
+
+    let dir = unique_out_dir("deadman-shell");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("c2a-d.tok"), "a").unwrap();
+    let fake_root = dir.join("no-mounts-here");
+
+    let mut dummy = Command::new("sleep")
+        .arg("30")
+        .env("C2A_RECV", "deadman-test")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let dummy_pid = dummy.id();
+
+    let script = DEADMAN_SCRIPT_BODY.to_owned();
+    let mut launcher = Command::new("sh");
+    launcher
+        .arg("-c")
+        .arg("setsid sh -c \"$1\" </dev/null >/dev/null 2>&1 & wait")
+        .arg("sh")
+        .arg(&script)
+        .env("C2A_DM_DIR", &dir)
+        .env("C2A_DM_M", "2")
+        .env("C2A_DM_ROOT", &fake_root)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    // SAFETY: setpgid is async-signal-safe; isolate the launcher's process group
+    // so we can deliver SIGHUP to it without touching the test runner or the
+    // setsid-detached deadman.
+    unsafe {
+        launcher.pre_exec(|| {
+            if libc::setpgid(0, 0) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    let mut launcher = launcher.spawn().unwrap();
+    let launcher_pgid = launcher.id() as libc::pid_t;
+    std::thread::sleep(Duration::from_millis(700));
+    // Simulate hangup/loss of the control session.
+    // SAFETY: kill has no memory preconditions; negative pid targets our launcher pgroup.
+    unsafe {
+        libc::kill(-launcher_pgid, libc::SIGHUP);
+    }
+    let _ = launcher.kill();
+    let _ = launcher.wait();
+
+    let log = dir.join("c2a-d.log");
+    let deadline = Instant::now() + Duration::from_secs(8);
+    let mut contents = String::new();
+    while Instant::now() < deadline {
+        if let Ok(text) = std::fs::read_to_string(&log) {
+            contents = text;
+            if contents.contains("GONE") {
+                break;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert!(contents.contains("FIRE"), "deadman log={contents:?}");
+    assert!(contents.contains("GONE"), "deadman log={contents:?}");
+    assert!(!contents.contains("REMAINS"), "deadman log={contents:?}");
+
+    let mut dummy_dead = false;
+    for _ in 0..30 {
+        if let Ok(Some(_)) = dummy.try_wait() {
+            dummy_dead = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    if !dummy_dead {
+        let _ = dummy.kill();
+    }
+    let _ = dummy.wait();
+    assert!(
+        dummy_dead,
+        "marked receiver pid {dummy_pid} was not killed by detached deadman"
+    );
+
+    // A cancel token before the timeout must keep it from firing.
+    let dir2 = unique_out_dir("deadman-cancel");
+    std::fs::create_dir_all(&dir2).unwrap();
+    std::fs::write(dir2.join("c2a-d.tok"), "a").unwrap();
+    let script2 = DEADMAN_SCRIPT_BODY.to_owned();
+    let mut cancelled = Command::new("sh")
+        .arg("-c")
+        .arg(&script2)
+        .env("C2A_DM_DIR", &dir2)
+        .env("C2A_DM_M", "2")
+        .env("C2A_DM_ROOT", &fake_root)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    std::fs::write(dir2.join("c2a-d.stop"), "stop").unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut exited = false;
+    while Instant::now() < deadline {
+        if let Ok(Some(_)) = cancelled.try_wait() {
+            exited = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    if !exited {
+        let _ = cancelled.kill();
+    }
+    let _ = cancelled.wait();
+    assert!(exited, "cancelled deadman did not exit");
+    let log2 = std::fs::read_to_string(dir2.join("c2a-d.log")).unwrap_or_default();
+    assert!(!log2.contains("FIRE"), "cancelled deadman fired: {log2:?}");
+}
+
+
+#[test]
+fn pid_resolver_selects_real_catplay_descendant_not_shell_wrapper() {
+    use std::process::Command;
+    let dir = unique_out_dir("pid-resolve");
+    let proc_dir = dir.join("proc");
+    std::fs::create_dir_all(&proc_dir).unwrap();
+    let make_proc = |name: &str, root_target: &str, cmdline: &[u8]| {
+        let p = proc_dir.join(name);
+        std::fs::create_dir_all(&p).unwrap();
+        std::os::unix::fs::symlink(root_target, p.join("root")).unwrap();
+        std::fs::write(p.join("cmdline"), cmdline).unwrap();
+    };
+    // Wrapper shell holds the pidfile PID but its argv[0] is /bin/sh.
+    make_proc(
+        "456",
+        "/mnt/c2a-root",
+        b"/bin/sh\0-c\0/usr/bin/catplay_c2a >> /var/log/catplay.log 2>&1\0",
+    );
+    // Real catplay process inside the chroot.
+    make_proc("123", "/mnt/c2a-root", b"/usr/bin/catplay_c2a\0");
+    // Same cmdline outside the chroot must not match.
+    make_proc("999", "/", b"/usr/bin/catplay_c2a\0");
+    let snippet = PID_RESOLVE_SHELL.replace("/proc", proc_dir.to_str().unwrap());
+    let out = Command::new("sh")
+        .arg("-c")
+        .arg(format!("{snippet}; echo PID=$P"))
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "stderr={:?}", out.stderr);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("PID=123"), "stdout={stdout:?}");
+    assert_eq!(PID_RESOLVE_SHELL.matches("/proc").count(), 2);
+}
+
+#[test]
+fn receiver_status_tail_does_not_mask_gzip_failure() {
+    use std::process::Command;
+    let dir = unique_out_dir("recv-tail");
+    std::fs::create_dir_all(&dir).unwrap();
+    let set = |nc: &str, gz: &str, tar: &str| {
+        std::fs::write(dir.join("c2a-rootfs.nc.rc"), nc).unwrap();
+        std::fs::write(dir.join("c2a-rootfs.gz.rc"), gz).unwrap();
+        std::fs::write(dir.join("c2a-rootfs.tar.rc"), tar).unwrap();
+    };
+    let run = || {
+        let script = format!("B={}; {RECEIVER_STATUS_TAIL}", dir.join("c2a-rootfs").display());
+        let out = Command::new("sh").arg("-c").arg(script).output().unwrap();
+        assert!(out.status.success(), "stderr={:?}", out.stderr);
+        std::fs::read_to_string(dir.join("c2a-rootfs.done"))
+            .unwrap()
+            .trim()
+            .to_owned()
+    };
+    set("0", "1", "0");
+    assert_eq!(run(), "1", "gzip failure must not be masked by tar rc=0");
+    set("0", "0", "0");
+    assert_eq!(run(), "0");
+    set("124", "0", "0");
+    assert_eq!(run(), "1", "nc timeout must not be masked");
+    set("0", "0", "2");
+    assert_eq!(run(), "1", "tar failure must be reported");
 }

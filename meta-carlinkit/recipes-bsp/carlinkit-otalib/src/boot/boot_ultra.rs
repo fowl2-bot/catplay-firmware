@@ -561,11 +561,29 @@ mod tests {
             self.bump();
             Ok(())
         }
-        fn path_exists(&self, _path: &str) -> Result<bool, &'static str> {
+        fn unbind_udc(&self, _path: &str) -> Result<(), &'static str> {
             self.bump();
-            Ok(false)
+            Ok(())
+        }
+        fn read_file(&self, _path: &str) -> Result<heapless::String<64>, &'static str> {
+            self.bump();
+            let mut out = heapless::String::new();
+            out.push_str("usb0\n").map_err(|_| "fixture ifname too long")?;
+            Ok(out)
+        }
+        fn path_exists(&self, path: &str) -> Result<bool, &'static str> {
+            self.bump();
+            Ok(path == "/usr/sbin/udhcpd")
         }
         fn path_umount(&self, _path: &str) -> Result<(), &'static str> {
+            self.bump();
+            Ok(())
+        }
+        fn path_unlink(&self, _path: &str) -> Result<(), &'static str> {
+            self.bump();
+            Ok(())
+        }
+        fn path_rmdir(&self, _path: &str) -> Result<(), &'static str> {
             self.bump();
             Ok(())
         }
@@ -576,7 +594,7 @@ mod tests {
         fn sleep(&self, _duration: Duration) {
             self.bump();
         }
-        fn start_udhcpd(&self) -> Result<(), &'static str> {
+        fn start_udhcpd(&self, _iface: &str) -> Result<(), &'static str> {
             self.bump();
             Ok(())
         }

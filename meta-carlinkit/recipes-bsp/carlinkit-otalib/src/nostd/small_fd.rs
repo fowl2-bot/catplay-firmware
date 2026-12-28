@@ -51,6 +51,16 @@ impl SmallFd {
         }
     }
 
+    /// Opens an existing file write-only. Returns `Ok(None)` when the path
+    /// does not exist (ENOENT) without creating it.
+    pub fn open_writeonly_if_exists(path: &str) -> Result<Option<Self>, &'static str> {
+        match Self::open_with_flags(path, libc::O_WRONLY) {
+            Ok(fd) => Ok(Some(fd)),
+            Err(_) if Self::errno() == libc::ENOENT => Ok(None),
+            Err(err) => Err(err),
+        }
+    }
+
     pub fn create(path: &str) -> Result<Self, &'static str> {
         Self::open_with_flags(path, libc::O_RDWR | libc::O_CREAT)
     }

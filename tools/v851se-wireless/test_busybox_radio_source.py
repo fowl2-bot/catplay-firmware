@@ -39,11 +39,12 @@ class BusyBoxRadioSourceTest(unittest.TestCase):
         self.assertRegex(ip, r"APPLET_NOEXEC\(ip\s*,\s*ip\s*,\s*BB_DIR_SBIN")
         self.assertIn("APPLET(udhcpd, BB_DIR_USR_SBIN", dhcp)
 
-    def test_recipe_requests_ip_and_link_address_applets(self):
+    def test_recipe_requests_ip_dhcpd_and_link_address_applets(self):
         cfg = (ROOT / "meta-carplay/recipes-core/busybox/busybox-more.cfg").read_text()
         self.assertRegex(cfg, r"(?m)^CONFIG_IP=y$")
         self.assertRegex(cfg, r"(?m)^CONFIG_FEATURE_IP_ADDRESS=y$")
         self.assertRegex(cfg, r"(?m)^CONFIG_FEATURE_IP_LINK=y$")
+        self.assertRegex(cfg, r"(?m)^CONFIG_UDHCPD=y$")
         self.assertNotRegex(cfg, r"(?m)^CONFIG_UDHCPD=n$")
 
 

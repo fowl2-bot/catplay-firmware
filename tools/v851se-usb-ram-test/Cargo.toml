@@ -1,0 +1,36 @@
+[package]
+name = "v851se-usb-ram-test"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+description = "Serial diagnostic and RAM-only USB admission test harness for V851SE Yunlian Stage-N1 (#991)."
+publish = false
+
+[lib]
+name = "v851se_usb_ram_test"
+path = "src/lib.rs"
+
+[[bin]]
+name = "v851se-usb-ram-test"
+path = "src/main.rs"
+
+[[bin]]
+name = "insmod_params"
+path = "src/bin/insmod_params.rs"
+
+[[bin]]
+name = "test-recovery-gadget"
+path = "src/bin/test_recovery_gadget.rs"
+
+[[bin]]
+name = "test-g-iphone"
+path = "src/bin/test_g_iphone.rs"
+
+[lints.rust]
+unsafe_code = "deny"
+missing_docs = "warn"
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"

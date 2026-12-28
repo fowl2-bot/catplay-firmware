@@ -18,7 +18,7 @@ Device profile: soldered FORESEE **F35SQA001G** SPI-NAND — 2048 B main +
 | `pack_boot0_nand.py` | Packs a validated `eGON.BT0` SPL into the Boot0 window (blocks 0..7) |
 | `plan_and_flash_nand.py` | Bad-block-aware MTD write planner (dry-run by default) |
 | `restore_factory_nand.py` | Factory restore from a verified dual-pass raw backup |
-| `test_phase3_flasher.py` | 43 offline unit tests incl. synthetic 128 MiB raw NAND simulator |
+| `test_phase3_flasher.py` | 46 offline unit tests incl. synthetic 128 MiB raw NAND simulator |
 
 ## Partition layout (fixed)
 
@@ -103,9 +103,15 @@ read-back-verified restore plan over `mtd0`, `mtd1`, `mtd3`, `mtd4`,
 Write semantics: `boot0` uses **fixed** block placement (copies at exact
 blocks, bad blocks skipped); data partitions use **stream** placement
 (data flows into the partition's good blocks, shifting past bad blocks,
-matching `nandwrite`/`nanddump --omitbad` compaction). Every step is
-verified by a per-block read-back comparison plus a compacted SHA-256
-check, and execution halts loudly on the first mismatch.
+matching `nandwrite`/`nanddump --omitbad` compaction). Full-partition raw
+restore (factory `restore_factory_nand.py` uboot/post_secure slices) uses
+**preserve** placement: block *i* stays at physical block *i* and a known
+factory bad block is skipped without shifting later blocks, so a 728-block
+mtd5 raw backup fits the 727 good blocks (e.g. skip local 676 / global 972).
+Every step is verified by a per-block read-back comparison plus a compacted
+SHA-256 check, and execution halts loudly on the first mismatch. Generic
+target-script emission refuses preserve steps; use the target
+`v851se_mtd_ubi_tool --mode preserve` commands for those.
 
 ## Tests
 
@@ -113,7 +119,7 @@ check, and execution halts loudly on the first mismatch.
 python3 -m unittest discover -s /data/workspace/catplay-nand-bringup/phase3-flasher -v
 ```
 
-43 tests, fully offline. They cover: pack round-trips with the synthetic
+46 tests, fully offline. They cover: pack round-trips with the synthetic
 SPL *and* the real `sunxi-spl-nand-5sfel.bin` through
 `verify_boot0_raw_layout()`; every `secure_storage` bypass vector
 (labels `secure_storage`/`mtd2`, blocks 32..39, raw writes at/over

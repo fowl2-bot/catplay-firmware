@@ -27,19 +27,18 @@ use crate::{
     dmesg,
     imx::boot::ImxBootUtil,
     telnet::TelnetServer,
-    watchdog::{BOOT_READY_PATH, Watchdog},
+    watchdog::{
+        SupervisorAction, SupervisorState, SUPERVISOR_TICK, Watchdog, monotonic_ms,
+    },
 };
 use heapless::{String, format};
 
 static DIAGNOSTICS_ACTIVE: AtomicBool = AtomicBool::new(false);
 
-/// Shared across the independently spawned runtime `gadget` helper, health
-/// monitor, web server and boot_late: a present file means USB diagnostics /
+/// Shared across the independently spawned runtime `gadget` helper, watchdog
+/// supervisor, web server and boot_late: a present file means USB diagnostics /
 /// recovery owns the device and Dropbear must bind the recovery USB iface.
 pub const DIAGNOSTICS_MARKER_PATH: &str = "/tmp/carlinkit_diagnostics_active";
-pub const RECOVERY_REBOOT_GUARD_PATH: &str = "/persist/c2a_config/recovery_reboot_guard";
-pub const RECOVERY_START_ATTEMPTS: usize = 3;
-pub const RECOVERY_RETRY_DELAY: Duration = Duration::from_millis(500);
 pub const WEB_PORT: u16 = 8080;
 pub const WIFI_SSH_IFACE: &str = "wlan0";
 
@@ -231,11 +230,6 @@ impl BootUltra {
     }
 
     pub fn boot_early() {
-        // Clear any stale ready marker before the watchdog starts its boot
-        // deadline window; boot_late/recovery success writes it again.
-        let _ = SystemUtil::unlink_if_exists(BOOT_READY_PATH);
-        Watchdog::start_best_effort();
-
         let boot = match BootPlatform::detect() {
             v @ BootPlatform::Imx => {
                 dmesg!("[boot] Platform: IMX6");
@@ -274,6 +268,10 @@ impl BootUltra {
                 v.params()
             }
         };
+
+        // One supervisor owns /dev/watchdog0 feeding from here through normal
+        // operation and recovery transitions (health-based, no ready marker).
+        Self::start_supervisor_best_effort(&boot);
 
         let target = boot.target;
 
@@ -459,38 +457,13 @@ impl BootUltra {
             );
             if outcome.is_carplay_running() {
                 Self::set_diagnostics_active(false);
-                // Bind web UI once; parent/child isolation keeps CarPlay and
-                // recovery independent of a web server crash or bind failure.
-                Self::start_web_best_effort();
-                // Continuous post-start health monitor: any later CatPlay or
-                // hostapd death transitions to recovery USB (never one-shot).
-                match SystemUtil::fork_guard_checked() {
-                    Ok(Some(_fork_guard)) => Self::monitor_carplay_health(&boot),
-                    Ok(None) => {}
-                    Err(errno) => {
-                        dmesg!(
-                            "[boot] ERROR: health-monitor fork failed ({errno}); switching to recovery USB"
-                        );
-                        let _ = Self::perform_runtime_switch(&boot, false);
-                    }
-                }
             } else {
                 Self::set_diagnostics_active(true);
                 dmesg!("[boot] Boot flow ended in USB recovery/diagnostics: {outcome:?}");
-                Self::start_web_best_effort();
-                let recovery_ok = match &outcome {
-                    BootFlowOutcome::Diagnostics { recovery, .. } => recovery.is_verified(),
-                    BootFlowOutcome::CarPlayRunning => true,
-                };
-                if !recovery_ok {
-                    // Bounded retries already ran inside SystemBootFlowActions;
-                    // request a guarded reboot and keep retrying in background.
-                    let _ = Self::request_guarded_reboot();
-                    if !Self::spawn_recovery_retry_worker(&boot) {
-                        dmesg!("[boot] ERROR: recovery retry worker could not be forked");
-                    }
-                }
             }
+            // Bind web UI once; parent/child isolation keeps CarPlay and
+            // recovery independent of a web server crash or bind failure.
+            Self::start_web_best_effort();
             return;
         }
 
@@ -740,10 +713,6 @@ impl BootUltra {
         DIAGNOSTICS_ACTIVE.load(Ordering::Relaxed) || marker_exists_at(DIAGNOSTICS_MARKER_PATH)
     }
 
-    pub fn mark_boot_ready() {
-        let _ = SystemUtil::write_file(BOOT_READY_PATH, "1\n");
-    }
-
     fn recovery_gadget_ready() -> bool {
         let path = "/sys/kernel/config/usb_gadget/ncm_gadget/UDC";
         SystemUtil::read_file::<64>(path)
@@ -751,179 +720,153 @@ impl BootUltra {
             .unwrap_or(false)
     }
 
-    fn create_guarded_reboot_marker_at(path: &str) -> bool {
-        if marker_exists_at(path) {
-            return false;
-        }
-        SystemUtil::write_file(path, "1\n").is_ok()
+    fn hostapd_process_alive() -> bool {
+        SystemUtil::run_shell("ps | grep hostapd | grep -v grep").is_ok()
     }
 
-    fn request_guarded_reboot() -> bool {
-        if !Self::create_guarded_reboot_marker_at(RECOVERY_REBOOT_GUARD_PATH) {
-            dmesg!(
-                "[boot] ERROR: recovery reboot guard already present; refusing reboot loop and keeping retries alive"
-            );
-            return false;
-        }
-        dmesg!("[boot] ERROR: cannot restore CarPlay or recovery; requesting one guarded reboot");
-        unsafe {
-            libc::sync();
-        }
-        let rc = unsafe {
-            libc::syscall(
-                libc::SYS_reboot,
-                libc::LINUX_REBOOT_MAGIC1,
-                libc::LINUX_REBOOT_MAGIC2,
-                libc::LINUX_REBOOT_CMD_RESTART,
-                core::ptr::null::<libc::c_void>(),
-            )
-        };
-        if rc != 0 {
-            dmesg!("[boot] ERROR: guarded reboot syscall failed");
-            return false;
-        }
-        true
-    }
-
-    fn retry_recovery_outcome<F, W>(
-        attempts: usize,
-        mut attempt: F,
-        mut wait: W,
-    ) -> RecoveryStartOutcome
-    where
-        F: FnMut() -> RecoveryStartOutcome,
-        W: FnMut(usize),
-    {
-        let attempts = attempts.max(1);
-        let mut last = RecoveryStartOutcome::Failed("recovery not attempted");
-        for index in 0..attempts {
-            last = attempt();
-            if last.is_verified() {
-                return last;
-            }
-            dmesg!(
-                "[boot] recovery attempt {}/{} failed: {last:?}",
-                index + 1,
-                attempts
-            );
-            if index + 1 < attempts {
-                wait(index);
-            }
-        }
-        last
-    }
-
-    pub fn start_recovery_with_retries(boot: &Boot<'_>) -> RecoveryStartOutcome {
-        Self::retry_recovery_outcome(
-            RECOVERY_START_ATTEMPTS,
-            || Self::start_recovery_if_admitted(boot),
-            |_| SystemUtil::sleep(RECOVERY_RETRY_DELAY),
+    fn port_22_listening() -> bool {
+        SystemUtil::run_shell(
+            "for f in /proc/net/tcp /proc/net/tcp6; do [ -r \"$f\" ] && \
+             awk 'FNR>1 && $2 ~ /:0016$/ && $4 == \"0A\" { found=1 } \
+                  END { exit(found?0:1) }' \"$f\" && exit 0; \
+             done; exit 1",
         )
+        .is_ok()
     }
 
-    fn restore_carplay_after_recovery_failure() -> bool {
-        if Self::catplay_process_alive() {
+    fn dropbear_listening() -> bool {
+        Self::dropbear_process_alive() && Self::port_22_listening()
+    }
+
+    /// Recovery counts as verified only when its gadget is bound and the
+    /// diagnostics SSH listener is actually alive on port 22.
+    fn recovery_verified() -> bool {
+        Self::diagnostics_active()
+            && Self::recovery_gadget_ready()
+            && Self::dropbear_listening()
+    }
+
+    /// Single health definition for the watchdog supervisor.
+    fn supervisor_healthy() -> bool {
+        if Self::recovery_verified() {
             return true;
         }
-        let _ = SystemUtil::run_shell("/etc/init.d/catplay start");
-        for _ in 0..20 {
-            if Self::catplay_process_alive() {
-                return true;
-            }
-            SystemUtil::sleep(Duration::from_millis(100));
-        }
-        Self::catplay_process_alive()
+        Self::catplay_process_alive() && Self::hostapd_process_alive()
     }
 
-    /// Runtime/late switch helper used by `gadget` and the health monitor.
-    /// Retries recovery boundedly; on failure restores CarPlay when allowed or
-    /// requests one guarded reboot, never leaving an unmonitored dead state.
-    pub fn perform_runtime_switch(boot: &Boot<'_>, allow_restore_carplay: bool) -> bool {
-        Self::set_diagnostics_active(true);
-        let outcome = Self::start_recovery_with_retries(boot);
-        if outcome.is_verified() {
-            Self::set_diagnostics_active(true);
-            if let Err(err) = Self::restart_diagnostics_dropbear() {
-                dmesg!("[boot] ERROR: recovery Dropbear restart failed: {err}");
-            }
-            Self::mark_boot_ready();
-            return true;
-        }
-        dmesg!("[boot] ERROR: recovery failed after bounded retries: {outcome:?}");
-        if allow_restore_carplay && Self::restore_carplay_after_recovery_failure() {
-            dmesg!("[boot] CarPlay restored after failed recovery switch");
-            Self::set_diagnostics_active(false);
-            return false;
-        }
-        Self::set_diagnostics_active(false);
-        let _ = Self::request_guarded_reboot();
-        false
-    }
-
-    fn spawn_recovery_retry_worker(boot: &Boot<'_>) -> bool {
-        match SystemUtil::fork_guard_checked() {
-            Ok(Some(_fork_guard)) => {
-                loop {
-                    let outcome = Self::start_recovery_with_retries(boot);
-                    if outcome.is_verified() {
-                        Self::set_diagnostics_active(true);
-                        if let Err(err) = Self::restart_diagnostics_dropbear() {
-                            dmesg!("[boot] ERROR: recovery retry Dropbear failed: {err}");
-                        }
-                        Self::mark_boot_ready();
-                        return true;
-                    }
-                    SystemUtil::sleep(Duration::from_secs(5));
+    fn start_supervisor_best_effort(boot: &Boot<'_>) {
+        match Watchdog::open() {
+            Ok(watchdog) => {
+                dmesg!("[watchdog] Opened /dev/watchdog0; starting supervisor");
+                match watchdog.spawn_child(move |wd| Self::run_supervisor(wd, boot)) {
+                    Ok(pid) => dmesg!("[supervisor] started pid={pid}"),
+                    Err(err) => dmesg!("<4>[watchdog] WARN: {err}"),
                 }
             }
-            Ok(None) => true,
-            Err(errno) => {
-                dmesg!("[boot] ERROR: recovery retry worker fork failed: {errno}");
+            Err(_) => {
+                let errno = unsafe { *libc::__errno_location() };
+                dmesg!("<4>[watchdog] WARN: cannot open /dev/watchdog0 (errno={errno})");
+            }
+        }
+    }
+
+    fn spawn_recovery_attempt_child(boot: &Boot<'_>) -> Result<libc::pid_t, &'static str> {
+        let pid = unsafe { libc::fork() };
+        if pid < 0 {
+            return Err("failed to fork recovery attempt");
+        }
+        if pid == 0 {
+            let verified = Self::attempt_recovery_once(boot);
+            dmesg!("[supervisor] one recovery attempt finished: verified={verified}");
+            unsafe { libc::_exit(0) };
+        }
+        Ok(pid)
+    }
+
+    /// Attempt recovery USB once (bounded): start the gadget if not already
+    /// bound, then start/retry diagnostics SSH until it is actually listening.
+    fn attempt_recovery_once(boot: &Boot<'_>) -> bool {
+        Self::set_diagnostics_active(true);
+        if !Self::recovery_gadget_ready() {
+            let outcome = Self::start_recovery_if_admitted(boot);
+            if !outcome.is_verified() {
+                Self::set_diagnostics_active(false);
+                return false;
+            }
+        }
+        match Self::restart_diagnostics_dropbear() {
+            Ok(()) => true,
+            Err(err) => {
+                dmesg!("[boot] ERROR: recovery USB up but diagnostics SSH not listening: {err}");
                 false
             }
         }
     }
 
-    fn monitor_carplay_health(boot: &Boot<'_>) {
-        let mut hostapd_misses = 0u8;
+    /// Runtime 0x99 entrypoint: one bounded recovery attempt, no restore path,
+    /// no persistent guard and no watchdog ready marker.
+    pub fn perform_runtime_recovery(boot: &Boot<'_>) -> bool {
+        Self::attempt_recovery_once(boot)
+    }
+
+    fn run_supervisor(watchdog: &Watchdog, boot: &Boot<'_>) -> ! {
+        let mut state = SupervisorState::new(monotonic_ms());
+        let mut recovery_child: Option<libc::pid_t> = None;
         loop {
-            if Self::diagnostics_active() {
-                if Self::recovery_gadget_ready() {
-                    dmesg!("[boot] Verified recovery active; CarPlay health monitor exiting");
-                    return;
+            let now = monotonic_ms();
+            let healthy = Self::supervisor_healthy();
+            match state.step(now, healthy) {
+                SupervisorAction::Feed => {
+                    if let Err(err) = watchdog.feed() {
+                        dmesg!("<4>[watchdog] WARN: {err}");
+                    }
                 }
-                // Runtime switch in progress (or failed attempt with marker
-                // still set): do not exit; wait and re-check without fighting.
-                SystemUtil::sleep(Duration::from_millis(500));
-                continue;
-            }
-            let catplay_alive = Self::catplay_process_alive();
-            let hostapd_alive = SystemUtil::run_shell("ps | grep hostapd | grep -v grep").is_ok();
-            if hostapd_alive {
-                hostapd_misses = 0;
-            } else {
-                hostapd_misses = hostapd_misses.saturating_add(1);
-            }
-            if !catplay_alive || hostapd_misses >= 2 {
-                dmesg!(
-                    "[boot] CarPlay or hostapd exited post-start (catplay_alive={catplay_alive}, hostapd_misses={hostapd_misses}); attempting recovery"
-                );
-                let recovered = Self::perform_runtime_switch(boot, true);
-                if recovered {
-                    return;
+                SupervisorAction::AttemptRecovery => {
+                    match Self::spawn_recovery_attempt_child(boot) {
+                        Ok(pid) => {
+                            dmesg!("[supervisor] unhealthy after grace; one recovery attempt pid={pid}");
+                            recovery_child = Some(pid);
+                            if let Err(err) = watchdog.feed() {
+                                dmesg!("<4>[watchdog] WARN: {err}");
+                            }
+                        }
+                        Err(err) => {
+                            dmesg!("[supervisor] ERROR: recovery attempt fork failed: {err}");
+                            let _ = state.recovery_attempt_failed();
+                        }
+                    }
                 }
-                if Self::catplay_process_alive() {
-                    dmesg!("[boot] CarPlay restored; health monitor continues");
-                    hostapd_misses = 0;
-                    SystemUtil::sleep(Duration::from_secs(2));
-                    continue;
+                SupervisorAction::StopFeeding => {
+                    if let Some(pid) = recovery_child.take() {
+                        unsafe {
+                            libc::kill(pid, libc::SIGKILL);
+                            libc::waitpid(pid, core::ptr::null_mut(), 0);
+                        }
+                    }
+                    dmesg!(
+                        "[supervisor] ERROR: unhealthy and recovery not verified; stopping watchdog feeds (fd kept open, no magic close)"
+                    );
+                    // Never write the magic close byte; CONFIG_WATCHDOG_NOWAYOUT=y
+                    // leaves the hardware watchdog armed to reset the SoC.
+                    loop {
+                        SystemUtil::sleep(Duration::from_secs(3600));
+                    }
                 }
-                // Not restored (guarded reboot requested or blocked): keep
-                // monitor alive, retry recovery after a bounded delay.
-                SystemUtil::sleep(Duration::from_secs(5));
-                continue;
             }
-            SystemUtil::sleep(Duration::from_secs(1));
+            if let Some(pid) = recovery_child {
+                let mut status: libc::c_int = 0;
+                let ret = unsafe { libc::waitpid(pid, &mut status, libc::WNOHANG) };
+                if ret == pid || ret < 0 {
+                    recovery_child = None;
+                    if !Self::supervisor_healthy() {
+                        dmesg!(
+                            "[supervisor] recovery attempt exited without verified recovery; stopping feeds"
+                        );
+                        let _ = state.recovery_attempt_failed();
+                    }
+                }
+            }
+            SystemUtil::sleep(SUPERVISOR_TICK);
         }
     }
 
@@ -961,33 +904,40 @@ impl BootUltra {
 
     fn stop_dropbear() {
         let _ = SystemUtil::run_shell("/etc/init.d/dropbear stop");
-        for _ in 0..10 {
-            if !Self::dropbear_process_alive() {
+        for _ in 0..20 {
+            if !Self::dropbear_process_alive() && !Self::port_22_listening() {
                 return;
             }
             SystemUtil::sleep(Duration::from_millis(50));
         }
-        if Self::dropbear_process_alive() {
-            let _ = SystemUtil::run_shell("killall dropbear");
-            SystemUtil::sleep(Duration::from_millis(100));
+        let _ = SystemUtil::run_shell("killall dropbear");
+        for _ in 0..20 {
+            if !Self::dropbear_process_alive() && !Self::port_22_listening() {
+                return;
+            }
+            SystemUtil::sleep(Duration::from_millis(50));
         }
     }
 
-    fn wait_dropbear_alive() -> bool {
-        for _ in 0..20 {
-            if Self::dropbear_process_alive() {
+    fn wait_dropbear_listening() -> bool {
+        for _ in 0..10 {
+            if Self::dropbear_listening() {
                 return true;
             }
             SystemUtil::sleep(Duration::from_millis(50));
         }
-        false
+        Self::dropbear_listening()
     }
 
     fn start_dropbear_mode(mode: SshMode, iface: &str) -> Result<(), &'static str> {
-        if !Self::interface_exists(iface) {
-            return Err("SSH bind interface unavailable");
+        if mode == SshMode::Off {
+            return Ok(());
         }
         for _ in 0..10 {
+            if !Self::interface_exists(iface) {
+                SystemUtil::sleep(Duration::from_millis(100));
+                continue;
+            }
             let result = match mode {
                 SshMode::Diagnostics => SystemUtil::run_shell_with_env(
                     "/etc/init.d/dropbear start",
@@ -1006,15 +956,17 @@ impl BootUltra {
                 ),
                 SshMode::Off => return Ok(()),
             };
-            if result.is_ok() {
-                if Self::wait_dropbear_alive() {
-                    return Ok(());
-                }
-                return Err("Dropbear exited after start (check interface bind)");
+            if result.is_ok() && Self::wait_dropbear_listening() {
+                return Ok(());
             }
-            SystemUtil::sleep(Duration::from_millis(50));
+            // Start may report success while Dropbear exits (e.g. interface
+            // not ready/bind failure); stop leftovers and retry bounded.
+            if result.is_ok() {
+                Self::stop_dropbear();
+            }
+            SystemUtil::sleep(Duration::from_millis(100));
         }
-        Err("failed to start Dropbear")
+        Err("Dropbear failed to become listening after bounded retries")
     }
 
     pub fn start_dropbear_wifi() -> Result<(), &'static str> {
@@ -1029,7 +981,15 @@ impl BootUltra {
     }
 
     pub fn restart_diagnostics_dropbear() -> Result<(), &'static str> {
-        let Some(iface) = Self::diagnostic_gadget_iface() else {
+        let mut iface = None;
+        for _ in 0..20 {
+            if let Some(found) = Self::diagnostic_gadget_iface() {
+                iface = Some(found);
+                break;
+            }
+            SystemUtil::sleep(Duration::from_millis(100));
+        }
+        let Some(iface) = iface else {
             dmesg!("[boot] ERROR: diagnostics gadget interface unavailable; refusing unbound Dropbear");
             return Err("diagnostics gadget interface unavailable");
         };
@@ -1088,19 +1048,13 @@ impl BootUltra {
             }
         };
         match SystemUtil::fork_guard_checked() {
-            Ok(Some(_fork_guard)) => {
-                start_policy(mode);
-                Self::mark_boot_ready();
-            }
-            Ok(None) => {
-                Self::mark_boot_ready();
-            }
+            Ok(Some(_fork_guard)) => start_policy(mode),
+            Ok(None) => {}
             Err(errno) => {
                 dmesg!(
                     "[boot] WARN: Dropbear helper fork failed ({errno}); applying SSH policy inline"
                 );
                 start_policy(mode);
-                Self::mark_boot_ready();
             }
         }
     }
@@ -1127,7 +1081,7 @@ struct SystemBootFlowActions<'a> {
 
 impl<'a> BootFlowActions for SystemBootFlowActions<'a> {
     fn start_recovery(&self) -> RecoveryStartOutcome {
-        BootUltra::start_recovery_with_retries(self.boot)
+        BootUltra::start_recovery_if_admitted(self.boot)
     }
 
     fn wait(&self, duration: Duration) {
@@ -1291,10 +1245,6 @@ mod tests {
             self.bump();
             Ok(())
         }
-        fn catplay_running(&self) -> bool {
-            self.bump();
-            true
-        }
     }
 
     #[test]
@@ -1364,52 +1314,5 @@ mod tests {
         assert!(BootUltra::ssh_enabled_from_value(Some("garbage")));
     }
 
-    #[test]
-    fn recovery_retry_is_bounded_and_stops_when_verified() {
-        let outcomes = core::cell::RefCell::new(std::collections::VecDeque::from([
-            RecoveryStartOutcome::Failed("transient"),
-            RecoveryStartOutcome::Failed("again"),
-            RecoveryStartOutcome::Verified,
-        ]));
-        let calls = core::cell::Cell::new(0usize);
-        let waits = core::cell::Cell::new(0usize);
-        let result = BootUltra::retry_recovery_outcome(
-            3,
-            || {
-                calls.set(calls.get() + 1);
-                outcomes
-                    .borrow_mut()
-                    .pop_front()
-                    .unwrap_or(RecoveryStartOutcome::Failed("exhausted"))
-            },
-            |_| waits.set(waits.get() + 1),
-        );
-        assert_eq!(result, RecoveryStartOutcome::Verified);
-        assert_eq!(calls.get(), 3);
-        assert_eq!(waits.get(), 2);
-
-        let calls = core::cell::Cell::new(0usize);
-        let waits = core::cell::Cell::new(0usize);
-        let result = BootUltra::retry_recovery_outcome(
-            3,
-            || {
-                calls.set(calls.get() + 1);
-                RecoveryStartOutcome::Failed("permanent")
-            },
-            |_| waits.set(waits.get() + 1),
-        );
-        assert_eq!(result, RecoveryStartOutcome::Failed("permanent"));
-        assert_eq!(calls.get(), 3);
-        assert_eq!(waits.get(), 2);
-    }
-
-    #[test]
-    fn guarded_reboot_marker_is_one_shot() {
-        let path = std::format!("/tmp/carlinkit-reboot-guard-test-{}", std::process::id());
-        let _ = std::fs::remove_file(&path);
-        assert!(BootUltra::create_guarded_reboot_marker_at(&path));
-        assert!(!BootUltra::create_guarded_reboot_marker_at(&path));
-        let _ = std::fs::remove_file(&path);
-    }
 
 }

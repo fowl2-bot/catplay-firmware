@@ -194,8 +194,8 @@ class BootHealthContractTests(unittest.TestCase):
                              "OFFLINE_BLOCKED_NOT_LIVE_READY")
             mutations=(
                 ("linux","CONFIG_WATCHDOG_OPEN_TIMEOUT=0"),
-                ("watchdog","now.saturating_sub(start) >= deadline_ms"),
-                ("boot","Watchdog::start_best_effort();"),
+                ("watchdog","const SUPERVISION_GRACE_MS: u64 = 120_000;"),
+                ("boot","Self::start_supervisor_best_effort(&boot);"),
                 ("boot","let outcome = Self::run_yunlian_boot_flow("),
                 ("boot","udc_state_present(udc)"),
                 ("platform","conditions.board_identity_verified"),

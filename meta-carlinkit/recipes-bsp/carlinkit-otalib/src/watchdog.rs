@@ -2,23 +2,135 @@ use core::time::Duration;
 
 use crate::{SystemUtil, dmesg, nostd::SmallFd};
 
-/// Written by boot_late (or a successful panic/runtime recovery helper) once
-/// the boot has reached a usable state. A hung pre-ready boot stops feeding
-/// the hardware watchdog after BOOT_DEADLINE and resets instead of stalling
-/// forever with the watchdog fed.
-pub const BOOT_READY_PATH: &str = "/tmp/carlinkit_boot_ready";
-pub const BOOT_DEADLINE: Duration = Duration::from_secs(60);
-const FEED_INTERVAL: Duration = Duration::from_secs(1);
+/// Generous boot / mode-transition grace for the single watchdog supervisor.
+///
+/// Evidence: a cold V851SE NAND boot reached host USB at ~11.6 s uptime
+/// (`tools/v851se-nand-bringup/phase3-flasher/out/evidence/gp2-cold-boot.log`).
+/// The bounded healthy boot path can legitimately spend: 5 s persist mount,
+/// 5 s CatPlay start command, 1 s startup grace, 5+10 s radio detect/wlan0
+/// wait, and repeated 5 s hostapd/udhcpd command timeouts (~25-45 s worst
+/// case). 120 s gives wide margin over both observed and bounded worst-case
+/// healthy boot, and remains finite so a hung boot/recovery still resets.
+pub const SUPERVISION_GRACE: Duration = Duration::from_secs(120);
+const SUPERVISION_GRACE_MS: u64 = 120_000;
+/// Supervisor tick/feed interval; the watchdog hardware timeout is <=16 s
+/// (SUNXI_WDT WDT_MAX_TIMEOUT) so 1 s feeds leave ample margin while healthy.
+pub const SUPERVISOR_TICK: Duration = Duration::from_secs(1);
 
-fn monotonic_ms() -> Option<u64> {
+pub(crate) fn monotonic_ms() -> u64 {
     let mut ts = core::mem::MaybeUninit::<libc::timespec>::uninit();
     if unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, ts.as_mut_ptr()) } != 0 {
-        return None;
+        return 0;
     }
     let ts = unsafe { ts.assume_init() };
-    let secs = u64::try_from(ts.tv_sec).ok()?;
-    let nanos = u64::try_from(ts.tv_nsec).ok()?;
-    secs.checked_mul(1000)?.checked_add(nanos / 1_000_000)
+    let secs = match u64::try_from(ts.tv_sec) {
+        Ok(v) => v,
+        Err(_) => return 0,
+    };
+    let nanos = match u64::try_from(ts.tv_nsec) {
+        Ok(v) => v,
+        Err(_) => return 0,
+    };
+    secs.checked_mul(1000)
+        .and_then(|ms| ms.checked_add(nanos / 1_000_000))
+        .unwrap_or(u64::MAX)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SupervisorPhase {
+    /// Booting or transitioning mode: feed up to the grace deadline.
+    BootOrTransition,
+    /// CarPlay+hostapd or verified recovery USB is healthy.
+    Healthy,
+    /// Unhealthy after grace: one bounded recovery attempt, feeding while it runs.
+    RecoveryAttempt,
+    /// Unhealthy and recovery failed/timed out: stop feeding so the watchdog resets.
+    Stopped,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SupervisorAction {
+    Feed,
+    AttemptRecovery,
+    StopFeeding,
+}
+
+/// Pure supervision state machine. One instance owns the decision to feed the
+/// hardware watchdog; it never revives from `Stopped` (hardware reset follows).
+pub struct SupervisorState {
+    phase: SupervisorPhase,
+    deadline_ms: u64,
+    recovery_attempted: bool,
+}
+
+impl SupervisorState {
+    pub fn new(now_ms: u64) -> Self {
+        Self {
+            phase: SupervisorPhase::BootOrTransition,
+            deadline_ms: now_ms.saturating_add(SUPERVISION_GRACE_MS),
+            recovery_attempted: false,
+        }
+    }
+
+    pub fn phase(&self) -> SupervisorPhase {
+        self.phase
+    }
+
+    /// Evaluate observable health at `now_ms`.
+    ///
+    /// - Healthy at any time before a deadline cancels the grace and feeds.
+    /// - Unhealthy at a boot/transition deadline triggers one bounded recovery
+    ///   attempt (feed while it runs); no verification before its deadline or
+    ///   an explicit failed recovery exits to `Stopped`.
+    /// - `Stopped` always returns `StopFeeding`, even if health reappears.
+    pub fn step(&mut self, now_ms: u64, healthy: bool) -> SupervisorAction {
+        if self.phase == SupervisorPhase::Stopped {
+            return SupervisorAction::StopFeeding;
+        }
+        if healthy {
+            self.phase = SupervisorPhase::Healthy;
+            self.recovery_attempted = false;
+            return SupervisorAction::Feed;
+        }
+        match self.phase {
+            SupervisorPhase::Healthy => {
+                self.phase = SupervisorPhase::BootOrTransition;
+                self.deadline_ms = now_ms.saturating_add(SUPERVISION_GRACE_MS);
+                SupervisorAction::Feed
+            }
+            SupervisorPhase::BootOrTransition => {
+                if now_ms < self.deadline_ms {
+                    SupervisorAction::Feed
+                } else if !self.recovery_attempted {
+                    self.recovery_attempted = true;
+                    self.phase = SupervisorPhase::RecoveryAttempt;
+                    self.deadline_ms = now_ms.saturating_add(SUPERVISION_GRACE_MS);
+                    SupervisorAction::AttemptRecovery
+                } else {
+                    self.phase = SupervisorPhase::Stopped;
+                    SupervisorAction::StopFeeding
+                }
+            }
+            SupervisorPhase::RecoveryAttempt => {
+                if now_ms < self.deadline_ms {
+                    SupervisorAction::Feed
+                } else {
+                    self.phase = SupervisorPhase::Stopped;
+                    SupervisorAction::StopFeeding
+                }
+            }
+            SupervisorPhase::Stopped => SupervisorAction::StopFeeding,
+        }
+    }
+
+    /// Called when the single recovery attempt exits without verified health.
+    pub fn recovery_attempt_failed(&mut self) -> SupervisorAction {
+        if self.phase == SupervisorPhase::Healthy {
+            return SupervisorAction::Feed;
+        }
+        self.phase = SupervisorPhase::Stopped;
+        SupervisorAction::StopFeeding
+    }
 }
 
 pub struct Watchdog {
@@ -31,7 +143,9 @@ impl Watchdog {
     }
 
     pub fn feed(&self) -> Result<(), &'static str> {
-        // Any nonempty write feeds the Linux watchdog. Avoid the magic-close byte 'V'.
+        // Any nonempty write feeds the Linux watchdog. Never send the magic
+        // close byte 'V': CONFIG_WATCHDOG_NOWAYOUT=y means stopping feeds (or
+        // a plain close) leaves the watchdog armed to reset the SoC.
         loop {
             match self.fd.write(b"\0") {
                 Ok(1) => return Ok(()),
@@ -41,191 +155,109 @@ impl Watchdog {
         }
     }
 
-    /// Feed immediately, then transfer ownership to a child feeding once per
-    /// second. The child stops feeding after BOOT_DEADLINE unless BOOT_READY_PATH
-    /// exists, so a hung finit_module/mount/boot panic cannot be masked forever.
-    pub fn run_forked(self) -> Result<libc::pid_t, &'static str> {
-        self.run_forked_with(BOOT_DEADLINE, BOOT_READY_PATH, FEED_INTERVAL)
-    }
-
-    fn run_forked_with(
-        self,
-        deadline: Duration,
-        ready_path: &str,
-        feed_interval: Duration,
-    ) -> Result<libc::pid_t, &'static str> {
+    /// Feed once, then fork a detached supervisor child that receives the open
+    /// watchdog descriptor. The parent drops its copy and continues boot.
+    pub fn spawn_child<F>(self, child_main: F) -> Result<libc::pid_t, &'static str>
+    where
+        F: FnOnce(&Watchdog) -> !,
+    {
         if let Err(err) = self.feed() {
             dmesg!("<4>[watchdog] WARN: {err}");
         }
-
         let pid = unsafe { libc::fork() };
         if pid < 0 {
-            return Err("failed to fork watchdog feeder");
+            return Err("failed to fork watchdog supervisor");
         }
         if pid == 0 {
-            let start = monotonic_ms().unwrap_or(0);
-            let deadline_ms = u64::try_from(deadline.as_millis()).unwrap_or(u64::MAX);
-            loop {
-                SystemUtil::sleep(feed_interval);
-                // Re-check every tick: a PID1 panic/runtime recovery removes the
-                // ready marker to fall back to watchdog reset if reboot fails.
-                let ready = SystemUtil::path_exists(ready_path).unwrap_or(false);
-                if !ready {
-                    let now = monotonic_ms().unwrap_or(u64::MAX);
-                    if now.saturating_sub(start) >= deadline_ms {
-                        dmesg!(
-                            "<4>[watchdog] ERROR: boot deadline exceeded without ready marker; stopping feeds to force reset"
-                        );
-                        // Keep the descriptor open without feeding; the watchdog
-                        // expires and resets the SoC. Do not exit (avoid magic-close).
-                        loop {
-                            SystemUtil::sleep(Duration::from_secs(3600));
-                        }
-                    }
-                }
-                if let Err(err) = self.feed() {
-                    dmesg!("<4>[watchdog] WARN: {err}");
-                }
-            }
+            child_main(&self);
         }
-
-        // The child retains the open file; close the parent's copy before later forks.
+        // Parent closes its copy; the supervisor child retains the open fd.
         Ok(pid)
-    }
-
-    pub fn start_best_effort() {
-        match Self::open() {
-            Ok(watchdog) => {
-                dmesg!("[watchdog] Opened /dev/watchdog0");
-                if let Err(err) = watchdog.run_forked() {
-                    dmesg!("<4>[watchdog] WARN: {err}");
-                }
-            }
-            Err(_) => {
-                let errno = unsafe { *libc::__errno_location() };
-                dmesg!("<4>[watchdog] WARN: cannot open /dev/watchdog0 (errno={errno})");
-            }
-        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::nostd::FdGuard;
 
-    struct FeederGuard(libc::pid_t);
-
-    impl Drop for FeederGuard {
-        fn drop(&mut self) {
-            unsafe {
-                libc::kill(self.0, libc::SIGKILL);
-                libc::waitpid(self.0, core::ptr::null_mut(), 0);
-            }
-        }
-    }
-
-    fn pipe_watchdog() -> (FdGuard, Watchdog) {
-        let mut pipe = [-1; 2];
-        assert_eq!(unsafe { libc::pipe(pipe.as_mut_ptr()) }, 0);
-        let reader = FdGuard::new(pipe[0]);
-        let writer = FdGuard::new(pipe[1]);
-        let path = heapless::format!(64; "/proc/self/fd/{}", writer.fd).unwrap();
-        let watchdog = Watchdog {
-            fd: SmallFd::open_writeonly(&path).unwrap(),
-        };
-        drop(writer);
-        (reader, watchdog)
-    }
-
-    fn read_byte_timeout(fd: libc::c_int, timeout_ms: i32) -> Option<u8> {
-        let mut pollfd = libc::pollfd {
-            fd,
-            events: libc::POLLIN,
-            revents: 0,
-        };
-        if unsafe { libc::poll(&mut pollfd, 1, timeout_ms) } != 1 {
-            return None;
-        }
-        let mut byte = 255u8;
-        let n = unsafe { libc::read(fd, (&mut byte as *mut u8).cast(), 1) };
-        (n == 1).then_some(byte)
-    }
+    const G: u64 = SUPERVISION_GRACE_MS;
+    const TICK: u64 = 1_000;
 
     #[test]
-    fn feeds_immediately_and_continues_in_child() {
-        let (reader, watchdog) = pipe_watchdog();
-        let child = FeederGuard(watchdog.run_forked().unwrap());
-        assert!(child.0 > 0);
-
-        for timeout in [0, 3000, 3000] {
-            assert_eq!(read_byte_timeout(reader.fd, timeout), Some(0));
+    fn boot_feeds_during_grace_and_healthy_before_expiry_counts() {
+        let mut s = SupervisorState::new(0);
+        assert_eq!(s.phase(), SupervisorPhase::BootOrTransition);
+        for now in (0..G).step_by(TICK as usize) {
+            assert_eq!(s.step(now, false), SupervisorAction::Feed, "now={now}");
+        }
+        // Becoming healthy one tick before expiry counts and stays healthy.
+        assert_eq!(s.step(G - TICK, true), SupervisorAction::Feed);
+        assert_eq!(s.phase(), SupervisorPhase::Healthy);
+        // Healthy remains fed long past deadlines (recovery session never reset).
+        for now in [G, G * 2, G * 10] {
+            assert_eq!(s.step(now, true), SupervisorAction::Feed);
         }
     }
 
     #[test]
-    fn stops_feeding_after_boot_deadline_without_ready_marker() {
-        let (reader, watchdog) = pipe_watchdog();
-        let ready = std::format!("/tmp/carlinkit-watchdog-not-ready-{}", std::process::id());
-        let _ = std::fs::remove_file(&ready);
-        let child = FeederGuard(
-            watchdog
-                .run_forked_with(Duration::from_millis(120), &ready, Duration::from_millis(25))
-                .unwrap(),
-        );
-        // Drain initial and pre-deadline feeds.
-        std::thread::sleep(Duration::from_millis(250));
-        let mut buf = [0u8; 64];
-        loop {
-            let mut pollfd = libc::pollfd { fd: reader.fd, events: libc::POLLIN, revents: 0 };
-            if unsafe { libc::poll(&mut pollfd, 1, 0) } != 1 { break; }
-            let n = unsafe { libc::read(reader.fd, buf.as_mut_ptr().cast(), buf.len()) };
-            if n <= 0 { break; }
-        }
-        assert_eq!(read_byte_timeout(reader.fd, 300), None, "must stop feeding after deadline");
-        drop(child);
+    fn healthy_loss_gets_transition_grace_and_can_become_healthy_again() {
+        let mut s = SupervisorState::new(0);
+        assert_eq!(s.step(1_000, true), SupervisorAction::Feed);
+        assert_eq!(s.phase(), SupervisorPhase::Healthy);
+        // 0x99-style transition: health drops, grace starts at loss time.
+        let lost = 5_000;
+        assert_eq!(s.step(lost, false), SupervisorAction::Feed);
+        assert_eq!(s.phase(), SupervisorPhase::BootOrTransition);
+        assert_eq!(s.step(lost + G - TICK, false), SupervisorAction::Feed);
+        // Recovery verifies / health returns before expiry.
+        assert_eq!(s.step(lost + G - TICK, true), SupervisorAction::Feed);
+        assert_eq!(s.phase(), SupervisorPhase::Healthy);
+        assert_eq!(s.step(lost + G + 50_000, true), SupervisorAction::Feed);
     }
 
     #[test]
-    fn continues_feeding_after_deadline_when_boot_ready_marker_exists() {
-        let (reader, watchdog) = pipe_watchdog();
-        let ready = std::format!("/tmp/carlinkit-watchdog-ready-{}", std::process::id());
-        std::fs::write(&ready, "1\n").unwrap();
-        let child = FeederGuard(
-            watchdog
-                .run_forked_with(Duration::from_millis(80), &ready, Duration::from_millis(25))
-                .unwrap(),
-        );
-        assert_eq!(read_byte_timeout(reader.fd, 300), Some(0));
-        std::thread::sleep(Duration::from_millis(150));
-        assert_eq!(read_byte_timeout(reader.fd, 300), Some(0), "ready boot must keep feeding");
-        drop(child);
-        let _ = std::fs::remove_file(&ready);
-    }
-    #[test]
-    fn stops_feeding_when_ready_marker_is_removed_after_boot() {
-        let (reader, watchdog) = pipe_watchdog();
-        let ready = std::format!("/tmp/carlinkit-watchdog-removed-{}", std::process::id());
-        std::fs::write(&ready, "1\n").unwrap();
-        let child = FeederGuard(
-            watchdog
-                .run_forked_with(Duration::from_millis(120), &ready, Duration::from_millis(25))
-                .unwrap(),
-        );
-        assert_eq!(read_byte_timeout(reader.fd, 300), Some(0));
-        std::thread::sleep(Duration::from_millis(180));
-        // Remove readiness (as PID1 panic does); past the boot deadline the
-        // feeder must stop even though it was ready earlier.
-        let _ = std::fs::remove_file(&ready);
-        let mut buf = [0u8; 64];
-        loop {
-            let mut pollfd = libc::pollfd { fd: reader.fd, events: libc::POLLIN, revents: 0 };
-            if unsafe { libc::poll(&mut pollfd, 1, 0) } != 1 { break; }
-            let n = unsafe { libc::read(reader.fd, buf.as_mut_ptr().cast(), buf.len()) };
-            if n <= 0 { break; }
-        }
-        assert_eq!(read_byte_timeout(reader.fd, 300), None, "ready marker removal must stop feeds");
-        drop(child);
+    fn expiry_unhealthy_attempts_recovery_once_then_feeds_while_it_runs() {
+        let mut s = SupervisorState::new(0);
+        assert_eq!(s.step(G, false), SupervisorAction::AttemptRecovery);
+        assert_eq!(s.phase(), SupervisorPhase::RecoveryAttempt);
+        // While the bounded recovery attempt runs, feeds continue up to its deadline.
+        assert_eq!(s.step(G + 1, false), SupervisorAction::Feed);
+        assert_eq!(s.step(G + G - TICK, false), SupervisorAction::Feed);
+        // Verified recovery at any time before attempt deadline counts as healthy.
+        assert_eq!(s.step(G + G - TICK, true), SupervisorAction::Feed);
+        assert_eq!(s.phase(), SupervisorPhase::Healthy);
+        assert_eq!(s.step(G * 50, true), SupervisorAction::Feed);
     }
 
+    #[test]
+    fn recovery_attempt_failure_or_timeout_stops_feeding_permanently() {
+        let mut s = SupervisorState::new(0);
+        assert_eq!(s.step(G, false), SupervisorAction::AttemptRecovery);
+        assert_eq!(s.recovery_attempt_failed(), SupervisorAction::StopFeeding);
+        assert_eq!(s.phase(), SupervisorPhase::Stopped);
+        // Once stopped, even apparent health cannot resume feeding before reset.
+        assert_eq!(s.step(G + 1, true), SupervisorAction::StopFeeding);
+        assert_eq!(s.step(G + 100_000, true), SupervisorAction::StopFeeding);
+
+        let mut timed_out = SupervisorState::new(0);
+        assert_eq!(timed_out.step(0, false), SupervisorAction::Feed);
+        assert_eq!(timed_out.step(G, false), SupervisorAction::AttemptRecovery);
+        assert_eq!(timed_out.step(G + G, false), SupervisorAction::StopFeeding);
+        assert_eq!(timed_out.phase(), SupervisorPhase::Stopped);
+        assert_eq!(timed_out.step(G + G + TICK, false), SupervisorAction::StopFeeding);
+    }
+
+    #[test]
+    fn unhealthy_episode_allows_one_attempt_and_resets_after_healthy_recovery() {
+        let mut s = SupervisorState::new(0);
+        // First unhealthy episode: attempt once, then healthy recovery.
+        assert_eq!(s.step(G, false), SupervisorAction::AttemptRecovery);
+        assert_eq!(s.step(G + 1_000, true), SupervisorAction::Feed);
+        // A later independent unhealthy transition gets its own one attempt.
+        let lost = G + 2_000;
+        assert_eq!(s.step(lost, false), SupervisorAction::Feed);
+        assert_eq!(s.step(lost + G, false), SupervisorAction::AttemptRecovery);
+        assert_eq!(s.step(lost + G + 1_000, true), SupervisorAction::Feed);
+        assert_eq!(s.phase(), SupervisorPhase::Healthy);
+    }
 }

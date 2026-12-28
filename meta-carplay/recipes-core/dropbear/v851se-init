@@ -81,7 +81,7 @@ fi
 
 start_dropbear() {
     start-stop-daemon -S -p "$PIDFILE" -x "$DAEMON" -- \
-        -r "$DROPBEAR_RSAKEY" -p "$DROPBEAR_PORT" -B -l "$SSH_IFACE"
+        -P "$PIDFILE" -r "$DROPBEAR_RSAKEY" -p "$DROPBEAR_PORT" -B -l "$SSH_IFACE"
 }
 
 case "$1" in

@@ -98,17 +98,15 @@ class UsbAdmissionFeedbackContracts(unittest.TestCase):
         cleanup = prod.split("fn cleanup_failed_switch", 1)[1].split("fn remove_g_iphone", 1)[0]
         self.assertIn("Self::stop_recovery_udhcpd(actions);", cleanup)
         self.assertIn("Self::teardown_configfs(actions)", cleanup)
-        self.assertIn("Self::restore_carplay_best_effort(udc, role_switch, actions)", cleanup)
         self.assertGreaterEqual(prod.count("Self::cleanup_failed_switch("), 5)
-        # Runtime failure rollback restores g_iphone/CarPlay best effort, uses
-        # the /24 recovery network, and stops only recovery DHCP (never AP DHCP).
+        # Restore-CarPlay rollback path is deleted (supervisor retries or resets).
+        self.assertNotIn("restore_carplay", prod)
+        self.assertNotIn("IPHONE_CREATE_PATH", prod)
+        self.assertNotIn("/etc/init.d/catplay start", prod)
+        # Uses the /24 recovery network and stops only recovery DHCP (never AP DHCP).
         self.assertIn("ip addr replace 192.168.51.2/24", prod)
         self.assertIn("udhcpd /tmp/udhcpd.recov.conf", prod)
         self.assertNotIn("killall udhcpd", prod)
-        self.assertIn("Self::write_file(Self::IPHONE_CREATE_PATH", prod.replace("actions.write_file", "Self::write_file"))
-        self.assertIn('actions.write_file("/sys/class/iphone/default/udc", udc)', prod)
-        self.assertIn('actions.write_file("/sys/class/iphone/default/bind", "1")', prod)
-        self.assertIn('actions.run_shell("/etc/init.d/catplay start")', prod)
         self.assertIn("Self::remove_g_iphone(actions)", prod)
         self.assertNotIn("stop_diagnostic_gadget", prod)
         self.assertNotIn("prepare_diagnostic_cleanup", prod)
@@ -126,30 +124,79 @@ class UsbAdmissionFeedbackContracts(unittest.TestCase):
             "if boot.platform == BootPlatform::V851SeYunlian && target == BootTarget::CatPlay {",
             boot,
         )
-        self.assertIn("Self::monitor_carplay_health(&boot)", boot)
+        self.assertIn("Self::start_supervisor_best_effort(&boot)", boot)
         self.assertIn("SystemUtil::fork_guard_checked()", boot)
-        switch_fn = boot.split("pub fn perform_runtime_switch", 1)[1].split(
-            "fn spawn_recovery_retry_worker", 1
+        self.assertIn("pub fn perform_runtime_recovery", boot)
+        rec = boot.split("fn attempt_recovery_once", 1)[1].split(
+            "pub fn perform_runtime_recovery", 1
         )[0]
-        self.assertLess(
-            switch_fn.index("Self::set_diagnostics_active(true);"),
-            switch_fn.index("Self::start_recovery_with_retries(boot)"),
-        )
-        self.assertIn("Self::restore_carplay_after_recovery_failure()", switch_fn)
-        self.assertIn("Self::request_guarded_reboot()", switch_fn)
-        self.assertIn("Self::mark_boot_ready()", switch_fn)
-        self.assertIn("Self::restart_diagnostics_dropbear()", switch_fn)
-        monitor = boot.split("fn monitor_carplay_health", 1)[1].split("pub fn start_web_best_effort", 1)[0]
-        self.assertIn("loop {", monitor)
-        self.assertNotIn("for _ in 0..1 ", monitor)
-        self.assertIn("Self::perform_runtime_switch(boot, true)", monitor)
-        self.assertIn("Self::recovery_gadget_ready()", monitor)
-        self.assertNotIn("Self::set_diagnostics_active(true);", monitor)
-        # Late/runtime recovery needs no 10s blind sleep before detection.
-        self.assertNotIn("Duration::from_secs(10)", monitor)
+        self.assertIn("Self::set_diagnostics_active(true);", rec)
+        self.assertIn("Self::start_recovery_if_admitted(boot)", rec)
+        self.assertIn("Self::restart_diagnostics_dropbear()", rec)
+        self.assertNotIn("monitor_carplay_health", boot)
+        self.assertNotIn("spawn_recovery_retry_worker", boot)
+        self.assertNotIn("request_guarded_reboot", boot)
+        self.assertNotIn("perform_runtime_switch", boot)
         gadget_arm = main.split('"gadget" => {', 1)[1].split('"ultraboot"', 1)[0]
-        self.assertIn("BootUltra::perform_runtime_switch(&boot, true)", gadget_arm)
+        self.assertIn("BootUltra::perform_runtime_recovery(&boot)", gadget_arm)
         self.assertNotIn("RecoveryGadget::start_best_effort_with_admission", gadget_arm)
+
+    def test_supervisor_owns_watchdog_and_recovery_requires_listening_ssh(self):
+        boot = (BOOT / "boot_ultra.rs").read_text()
+        watchdog = (OTALIB / "src/watchdog.rs").read_text()
+        main = (OTALIB / "src/main.rs").read_text()
+        self.assertIn("pub struct SupervisorState", watchdog)
+        self.assertIn("const SUPERVISION_GRACE_MS: u64 = 120_000;", watchdog)
+        self.assertIn("pub fn step(&mut self, now_ms: u64, healthy: bool)", watchdog)
+        self.assertIn("SupervisorAction::AttemptRecovery", watchdog)
+        self.assertIn("SupervisorAction::StopFeeding", watchdog)
+        self.assertIn("pub fn spawn_child<F>", watchdog)
+        # Hard reset path: nowayout configured, never magic-close, keep fd open.
+        defconfig = (ROOT / "meta-sunxi/recipes-kernel/linux-sunxi/files/v851s_defconfig").read_text()
+        self.assertIn("CONFIG_WATCHDOG_NOWAYOUT=y", defconfig)
+        self.assertIn("CONFIG_WATCHDOG_HANDLE_BOOT_ENABLED=y", defconfig)
+        self.assertNotIn('write(b"V")', watchdog)
+        self.assertIn(r'write(b"\0")', watchdog)
+        self.assertIn("fd kept open, no magic close", boot)
+        # Single health definition + recovery verification includes real listener.
+        health = boot.split("fn recovery_verified() -> bool", 1)[1].split(
+            "fn start_supervisor_best_effort", 1
+        )[0]
+        for token in (
+            "Self::diagnostics_active()",
+            "Self::recovery_gadget_ready()",
+            "Self::dropbear_listening()",
+            "Self::catplay_process_alive() && Self::hostapd_process_alive()",
+        ):
+            self.assertIn(token, health)
+        self.assertIn("fn port_22_listening() -> bool", boot)
+        self.assertIn("/proc/net/tcp6", boot)
+        # Dropbear start retries bounded and requires listening, not just PID.
+        start = boot.split("fn start_dropbear_mode", 1)[1].split(
+            "pub fn start_dropbear_wifi", 1
+        )[0]
+        self.assertIn("for _ in 0..10 {", start)
+        self.assertIn("Self::wait_dropbear_listening()", start)
+        self.assertIn("Self::stop_dropbear();", start)
+        self.assertNotIn("return Err(\"Dropbear exited after start", start)
+        self.assertIn("fn wait_dropbear_listening", boot)
+        # Deleted supervision machinery: no ready marker/guard/retry worker/restore.
+        for forbidden in (
+            "BOOT_READY_PATH",
+            "mark_boot_ready",
+            "RECOVERY_REBOOT_GUARD",
+            "recovery_reboot_guard",
+            "spawn_recovery_retry_worker",
+            "request_guarded_reboot",
+            "restore_carplay_after_recovery_failure",
+        ):
+            self.assertNotIn(forbidden, boot)
+            self.assertNotIn(forbidden, main)
+        self.assertNotIn("BOOT_READY_PATH", watchdog)
+        # Patch carries required QA header and init passes explicit pidfile.
+        patch = (DROPBEAR_DIR / "0001-dropbear-fail-closed-interface-bind.patch").read_text()
+        self.assertIn("Upstream-Status: Inappropriate", patch)
+        self.assertIn('-P "$PIDFILE"', (DROPBEAR_DIR / "v851se-init").read_text())
 
     def test_bounded_waits_and_panic_or_fork_failure_cannot_skip_recovery(self):
         system = (OTALIB / "src/system_util.rs").read_text()
@@ -177,7 +224,7 @@ class UsbAdmissionFeedbackContracts(unittest.TestCase):
         self.assertIn('c"/usr/bin/carlinkit_otalib"', main)
         self.assertIn('c"gadget"', main)
         self.assertIn("PANIC_RECOVERY_ATTEMPTED", main)
-        self.assertIn("BOOT_READY_PATH", main)
+        self.assertNotIn("BOOT_READY_PATH", main)
         self.assertIn("libc::SYS_reboot", main)
 
     def test_open_access_webui_persisted_ssh_toggle_and_interface_binding(self):
@@ -209,7 +256,7 @@ class UsbAdmissionFeedbackContracts(unittest.TestCase):
         self.assertNotIn("authority.authorizes(req)", web)
         self.assertIn("pub fn start_web_best_effort()", boot)
         self.assertIn("WebServer::new(WEB_PORT)", boot)
-        self.assertGreaterEqual(boot.count("Self::start_web_best_effort();"), 2)
+        self.assertGreaterEqual(boot.count("Self::start_web_best_effort();"), 1)
         self.assertIn("SshMode::from_state(false, Self::persisted_ssh_enabled())", boot)
         self.assertIn("fn persisted_ssh_enabled()", boot)
         self.assertIn("pub(crate) fn ssh_enabled_from_value(value: Option<&str>) -> bool", boot)

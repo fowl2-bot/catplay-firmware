@@ -12,7 +12,6 @@ use carlinkit_otalib::{
     nostd::{SmallFd, argv_to_heapless, sanitize_filename},
     println, sign_wic, stdout,
     telnet::TelnetServer,
-    watchdog::BOOT_READY_PATH,
     web::WebServer,
 };
 use heapless::{CString, String, format};
@@ -75,9 +74,8 @@ fn panic(_info: &core::panic::PanicInfo) -> ! {
     let recursive = unsafe { !libc::getenv(c"C2A_PANIC_RECOVERY".as_ptr()).is_null() };
     if first && !recursive {
         if pid == 1 {
-            // PID1 panic: stop feeding the watchdog and request a reboot so a
-            // dead init cannot spin forever with health masked.
-            let _ = SystemUtil::unlink_if_exists(BOOT_READY_PATH);
+            // PID1 panic: request a reboot; the health supervisor stops
+            // feeding if CarPlay/recovery never becomes healthy.
             unsafe {
                 libc::sync();
                 libc::syscall(
@@ -455,18 +453,15 @@ pub unsafe extern "C" fn main(_argc: i32, _argv: *const *const u8) -> i32 {
         }
         "gadget" => {
             // Runtime vendor request 0x99 -> g_iphone launches this command.
-            // perform_runtime_switch marks diagnostics active before tearing
-            // down CarPlay, retries recovery boundedly, and restores CarPlay or
-            // requests one guarded reboot on failure while the health monitor
-            // remains alive.
+            // One bounded recovery attempt only; the watchdog supervisor owns
+            // health/reset if recovery/SSH does not verify.
             dmesg!("[gadget] runtime recovery requested (vendor request 0x99)");
             let boot = BootPlatform::detect().params();
-            let recovered = BootUltra::perform_runtime_switch(&boot, true);
-            if recovered {
-                println!("Recovery gadget started; diagnostics SSH ready");
+            if BootUltra::perform_runtime_recovery(&boot) {
+                println!("Recovery gadget started; diagnostics SSH listening");
             } else {
-                dmesg!("[gadget] ERROR: runtime recovery failed; fallback attempted");
-                println!("Recovery gadget failed; fallback attempted");
+                dmesg!("[gadget] ERROR: runtime recovery attempt did not verify");
+                println!("Recovery gadget failed to verify");
             }
         }
         "ultraboot" => {

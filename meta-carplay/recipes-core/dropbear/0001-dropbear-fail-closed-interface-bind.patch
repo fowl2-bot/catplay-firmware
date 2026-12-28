@@ -7,6 +7,8 @@ root/blank-password SSH on interfaces other than the selected AP or
 recovery USB gadget. Close the socket and continue without binding it
 so the server fails to start when the interface bind cannot be applied.
 
+Upstream-Status: Inappropriate [C2A V851SE fail-closed SSH interface bind policy]
+
 ---
  src/netio.c | 5 ++++-
  1 file changed, 4 insertions(+), 1 deletion(-)

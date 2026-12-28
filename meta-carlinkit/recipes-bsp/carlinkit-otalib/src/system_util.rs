@@ -523,12 +523,12 @@ impl SystemUtil {
         Self::proc_cmdline_first_basename_is(cmdline, "hostapd")
     }
 
-    /// Scan `/proc/<pid>/comm` and the live state; returns live matching PIDs.
-    /// Read/open failures for `/proc` fail closed rather than reporting none.
-    pub fn proc_pids_for_comm(
+    /// Scan `/proc/<pid>/comm` and the live state; invokes `visit` for each
+    /// live matching PID. Read/open failures for `/proc` fail closed.
+    fn proc_visit_comm(
         proc_root: &str,
         comm: &str,
-        out: &mut [libc::pid_t],
+        mut visit: impl FnMut(libc::pid_t),
     ) -> Result<usize, &'static str> {
         let mut c_root = CString::<256>::new();
         c_root
@@ -580,16 +580,75 @@ impl SystemUtil {
                     return Err("cannot read proc stat");
                 }
             }
+            visit(pid);
+            count += 1;
+        }
+        unsafe { libc::closedir(dir) };
+        Ok(count)
+    }
+
+    pub fn proc_count_comm(proc_root: &str, comm: &str) -> Result<usize, &'static str> {
+        Self::proc_visit_comm(proc_root, comm, |_| {})
+    }
+
+    pub fn proc_signal_comm(
+        proc_root: &str,
+        comm: &str,
+        signal: libc::c_int,
+    ) -> Result<usize, &'static str> {
+        Self::proc_visit_comm(proc_root, comm, |pid| unsafe {
+            libc::kill(pid, signal);
+        })
+    }
+
+    /// Scan `/proc/<pid>/comm` and the live state; returns live matching PIDs.
+    /// Returns an error when more than `out.len()` live matches exist.
+    pub fn proc_pids_for_comm(
+        proc_root: &str,
+        comm: &str,
+        out: &mut [libc::pid_t],
+    ) -> Result<usize, &'static str> {
+        let mut count = 0usize;
+        let total = Self::proc_visit_comm(proc_root, comm, |pid| {
             if count < out.len() {
                 out[count] = pid;
             }
             count += 1;
-        }
-        unsafe { libc::closedir(dir) };
-        if count > out.len() {
+        })?;
+        if total > out.len() {
             return Err("too many matching processes");
         }
-        Ok(count)
+        Ok(total)
+    }
+
+    fn proc_net_listen_inode(
+        line: &str,
+        port_hex: &str,
+    ) -> Result<Option<u64>, &'static str> {
+        let mut local = "";
+        let mut state = "";
+        let mut inode = "";
+        let mut field_idx = 0usize;
+        for field in line.split_ascii_whitespace() {
+            match field_idx {
+                1 => local = field,
+                3 => state = field,
+                9 => inode = field,
+                _ => {}
+            }
+            field_idx += 1;
+        }
+        if field_idx < 10 {
+            return Ok(None);
+        }
+        let Some((_, port)) = local.rsplit_once(':') else {
+            return Ok(None);
+        };
+        if !port.eq_ignore_ascii_case(port_hex) || state != "0A" {
+            return Ok(None);
+        }
+        let inode: u64 = inode.parse().map_err(|_| "invalid socket inode")?;
+        Ok(Some(inode))
     }
 
     /// Parse LISTEN socket inodes for one local port from `/proc/net/tcp{,6}`.
@@ -603,33 +662,12 @@ impl SystemUtil {
             if line_idx == 0 || line.trim().is_empty() {
                 continue;
             }
-            let mut local = "";
-            let mut state = "";
-            let mut inode = "";
-            let mut field_idx = 0usize;
-            for field in line.split_ascii_whitespace() {
-                match field_idx {
-                    1 => local = field,
-                    3 => state = field,
-                    9 => inode = field,
-                    _ => {}
+            if let Some(inode) = Self::proc_net_listen_inode(line, port_hex)? {
+                if count < out.len() {
+                    out[count] = inode;
                 }
-                field_idx += 1;
+                count += 1;
             }
-            if field_idx < 10 {
-                continue;
-            }
-            let Some((_, port)) = local.rsplit_once(':') else {
-                continue;
-            };
-            if !port.eq_ignore_ascii_case(port_hex) || state != "0A" {
-                continue;
-            }
-            let inode: u64 = inode.parse().map_err(|_| "invalid socket inode")?;
-            if count < out.len() {
-                out[count] = inode;
-            }
-            count += 1;
         }
         if count > out.len() {
             return Err("too many listener inodes");
@@ -637,11 +675,85 @@ impl SystemUtil {
         Ok(count)
     }
 
-    /// Does a `/proc/<pid>/fd` directory contain one of the socket inodes?
-    pub fn proc_dir_has_socket_inode(
+    /// Stream `/proc/net/tcp{,6}` line-by-line with carry-over so large tables
+    /// never silently drop the whole listener list.
+    pub fn proc_net_listen_inodes_file(
+        path: &str,
+        port_hex: &str,
+        out: &mut [u64],
+    ) -> Result<usize, &'static str> {
+        let fd = SmallFd::open_readonly(path)?;
+        let mut chunk = [0u8; 512];
+        let mut carry = [0u8; 512];
+        let mut carry_len = 0usize;
+        let mut first_line = true;
+        let mut count = 0usize;
+        let mut process_line = |line_bytes: &[u8], first: &mut bool| -> Result<(), &'static str> {
+            let line = core::str::from_utf8(line_bytes).map_err(|_| "invalid proc net line")?;
+            if *first {
+                *first = false;
+                return Ok(());
+            }
+            if line.trim().is_empty() {
+                return Ok(());
+            }
+            if let Some(inode) = Self::proc_net_listen_inode(line, port_hex)? {
+                if count < out.len() {
+                    out[count] = inode;
+                }
+                count += 1;
+            }
+            Ok(())
+        };
+        loop {
+            let n = fd.read(&mut chunk)?;
+            if n == 0 {
+                break;
+            }
+            let mut start = 0usize;
+            for idx in 0..n {
+                if chunk[idx] != b'\n' {
+                    continue;
+                }
+                let segment = &chunk[start..idx];
+                if carry_len + segment.len() > carry.len() {
+                    return Err("proc net line too long");
+                }
+                carry[carry_len..carry_len + segment.len()].copy_from_slice(segment);
+                let line_len = carry_len + segment.len();
+                process_line(&carry[..line_len], &mut first_line)?;
+                carry_len = 0;
+                start = idx + 1;
+            }
+            let remainder = &chunk[start..n];
+            if carry_len + remainder.len() > carry.len() {
+                return Err("proc net line too long");
+            }
+            carry[carry_len..carry_len + remainder.len()].copy_from_slice(remainder);
+            carry_len += remainder.len();
+        }
+        if carry_len > 0 {
+            process_line(&carry[..carry_len], &mut first_line)?;
+        }
+        if count > out.len() {
+            return Err("too many listener inodes");
+        }
+        Ok(count)
+    }
+
+    /// Does a `/proc/<pid>/fd` directory own every given socket inode?
+    /// Extra fds to the same socket are fine; any missing inode fails closed.
+    pub fn proc_dir_owns_socket_inodes(
         dir_path: &str,
         inodes: &[u64],
     ) -> Result<bool, &'static str> {
+        if inodes.is_empty() {
+            return Ok(false);
+        }
+        if inodes.len() > 16 {
+            return Err("too many listener inodes");
+        }
+        let mut seen = [false; 16];
         let mut c_dir = CString::<256>::new();
         c_dir
             .extend_from_bytes(dir_path.as_bytes())
@@ -650,7 +762,6 @@ impl SystemUtil {
         if dir.is_null() {
             return Err("cannot open fd dir");
         }
-        let mut found = false;
         loop {
             let entry = unsafe { libc::readdir(dir) };
             if entry.is_null() {
@@ -688,14 +799,13 @@ impl SystemUtil {
                 && let Some(digits) = rest.strip_suffix(b"]")
                 && let Ok(text) = core::str::from_utf8(digits)
                 && let Ok(inode) = text.parse::<u64>()
-                && inodes.contains(&inode)
+                && let Some(idx) = inodes.iter().position(|value| *value == inode)
             {
-                found = true;
-                break;
+                seen[idx] = true;
             }
         }
         unsafe { libc::closedir(dir) };
-        Ok(found)
+        Ok(inodes.iter().enumerate().all(|(idx, _)| seen[idx]))
     }
 
     pub fn unlink_if_exists(path: &str) -> Result<(), &'static str> {
@@ -991,10 +1101,61 @@ mod runtime_startup_environment_tests {
         std::fs::create_dir(&base).unwrap();
         std::os::unix::fs::symlink("socket:[1111]", format!("{base}/3")).unwrap();
         std::os::unix::fs::symlink("pipe:[4242]", format!("{base}/4")).unwrap();
-        assert_eq!(SystemUtil::proc_dir_has_socket_inode(&base, &[4242]), Ok(false));
+        assert_eq!(SystemUtil::proc_dir_owns_socket_inodes(&base, &[4242]), Ok(false));
         std::os::unix::fs::symlink("socket:[4242]", format!("{base}/5")).unwrap();
-        assert_eq!(SystemUtil::proc_dir_has_socket_inode(&base, &[4242]), Ok(true));
+        assert_eq!(SystemUtil::proc_dir_owns_socket_inodes(&base, &[4242]), Ok(true));
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn proc_listener_table_streams_large_files_with_listener_last() {
+        let path = format!("/tmp/carlinkit-net-tcp-{}", std::process::id());
+        let mut table = String::from(
+            "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n",
+        );
+        for i in 0..60u32 {
+            table.push_str(&format!(
+                "{i:4}: 00000000:{:04X} 00000000:0000 0A 00000000:00000000 00:00000000 00000000 0 0 {} 1 0 100 0 0 10 0\n",
+                20000 + (i % 1000),
+                1000 + i
+            ));
+        }
+        table.push_str("  99: 00000000:0016 00000000:0000 0A 00000000:00000000 00:00000000 00000000 0 0 4242 1 0 100 0 0 10 0\n");
+        assert!(table.len() > 2048, "table must exceed old fixed buffer: {}", table.len());
+        std::fs::write(&path, table).unwrap();
+        let mut inodes = [0u64; 4];
+        assert_eq!(
+            SystemUtil::proc_net_listen_inodes_file(&path, "0016", &mut inodes),
+            Ok(1)
+        );
+        assert_eq!(inodes[0], 4242);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn proc_count_handles_more_than_eight_and_all_inode_ownership() {
+        let base = format!("/tmp/carlinkit-proc-many-{}", std::process::id());
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir(&base).unwrap();
+        for pid in 1000..1012 {
+            let dir = format!("{base}/{pid}");
+            std::fs::create_dir(&dir).unwrap();
+            std::fs::write(format!("{dir}/comm"), "dropbear\n").unwrap();
+            std::fs::write(format!("{dir}/stat"), format!("{pid} (dropbear) S 1 1 1 0 -1\n")).unwrap();
+        }
+        assert_eq!(SystemUtil::proc_count_comm(&base, "dropbear"), Ok(12));
+        let mut small = [0i32; 8];
+        assert!(SystemUtil::proc_pids_for_comm(&base, "dropbear", &mut small).is_err());
+        let _ = std::fs::remove_dir_all(&base);
+
+        let fd_base = format!("/tmp/carlinkit-fd-all-{}", std::process::id());
+        let _ = std::fs::remove_dir_all(&fd_base);
+        std::fs::create_dir(&fd_base).unwrap();
+        std::os::unix::fs::symlink("socket:[11]", format!("{fd_base}/3")).unwrap();
+        std::os::unix::fs::symlink("socket:[22]", format!("{fd_base}/4")).unwrap();
+        assert_eq!(SystemUtil::proc_dir_owns_socket_inodes(&fd_base, &[11, 22]), Ok(true));
+        assert_eq!(SystemUtil::proc_dir_owns_socket_inodes(&fd_base, &[11, 33]), Ok(false));
+        let _ = std::fs::remove_dir_all(&fd_base);
     }
 
     #[test]

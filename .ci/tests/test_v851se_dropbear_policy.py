@@ -142,7 +142,7 @@ class DropbearInitBehaviourTests(unittest.TestCase):
         self.assertEqual(len(calls), 1)
         self.assertIn("-B -l wlan0", calls[0])
         self.assertIn(str(self.persist_key), calls[0])
-        self.assertNotIn("-w", calls[0])
+        self.assertNotIn(" -w ", " " + calls[0] + " ")
 
         proc, calls = self.run_init(
             "start",

@@ -19,6 +19,16 @@ use crate::{
 /// but exits immediately (bad config, missing dependency, MFI/selftest failure).
 pub const CATPLAY_STARTUP_GRACE: Duration = Duration::from_millis(1000);
 
+/// Total config/DT g_iphone start delay is clamped well below the 120 s
+/// supervisor boot grace so supervisor recovery cannot race a sleeping boot.
+pub const MAX_G_IPHONE_START_DELAY_SECS: u64 = 30;
+
+pub fn clamp_g_iphone_start_delay(persist_delay: Option<u32>, boot_delay: u32) -> u64 {
+    u64::from(persist_delay.unwrap_or(0))
+        .saturating_add(u64::from(boot_delay))
+        .min(MAX_G_IPHONE_START_DELAY_SECS)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DiagnosticsReason {
     ExplicitRecoveryTarget,
@@ -176,8 +186,11 @@ pub fn run_boot_flow<A: BootFlowActions>(
         }
     };
 
-    if input.g_iphone_start_delay > 0 {
-        actions.wait(Duration::from_secs(input.g_iphone_start_delay));
+    let g_iphone_delay = input
+        .g_iphone_start_delay
+        .min(MAX_G_IPHONE_START_DELAY_SECS);
+    if g_iphone_delay > 0 {
+        actions.wait(Duration::from_secs(g_iphone_delay));
     }
 
     if let Err(err) = actions.load_g_iphone(params.as_str()) {
@@ -584,4 +597,25 @@ mod tests {
         let events = actions.events.borrow();
         assert_eq!(events.as_slice(), &[std::string::String::from("start_recovery")]);
     }
+    #[test]
+    fn gphone_delay_is_clamped_well_below_supervision_grace() {
+        assert_eq!(clamp_g_iphone_start_delay(Some(300), 300), MAX_G_IPHONE_START_DELAY_SECS);
+        assert_eq!(clamp_g_iphone_start_delay(Some(u32::MAX), u32::MAX), MAX_G_IPHONE_START_DELAY_SECS);
+        assert_eq!(clamp_g_iphone_start_delay(Some(5), 3), 8);
+        assert_eq!(clamp_g_iphone_start_delay(None, 0), 0);
+
+        let boot = yunlian_boot();
+        let config = PersistConfig::default();
+        let actions = FakeActions::carplay_ok();
+        let mut input = base_input(&boot, &config);
+        input.g_iphone_start_delay = 300;
+        let outcome = run_boot_flow(&input, &actions);
+        assert_eq!(outcome, BootFlowOutcome::CarPlayRunning);
+        assert_eq!(
+            actions.waited_ms.get(),
+            MAX_G_IPHONE_START_DELAY_SECS * 1000
+                + CATPLAY_STARTUP_GRACE.as_millis() as u64
+        );
+    }
+
 }

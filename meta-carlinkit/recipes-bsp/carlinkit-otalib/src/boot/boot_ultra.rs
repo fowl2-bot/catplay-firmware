@@ -45,13 +45,13 @@ pub const WIFI_SSH_IFACE: &str = "wlan0";
 const TRANSITION_LOCK_PATH: &str = "/tmp/carlinkit_ssh_recovery.lock";
 const DROPBEAR_PIDFILE_PATH: &str = "/var/run/dropbear.pid";
 const CATPLAY_PIDFILE_PATH: &str = "/var/run/catplay.pid";
-const DROPBEAR_START_ATTEMPTS: usize = 3;
-const DROPBEAR_START_TIMEOUT: Duration = Duration::from_secs(20);
+const DROPBEAR_START_ATTEMPTS: usize = 2;
+const DROPBEAR_START_TIMEOUT: Duration = Duration::from_secs(12);
 const DROPBEAR_STOP_WAIT_STEPS: usize = 20;
 const DROPBEAR_STOP_WAIT_MS: u64 = 25;
-const DROPBEAR_LISTEN_POLLS: usize = 10;
+const DROPBEAR_LISTEN_POLLS: usize = 20;
 const DROPBEAR_LISTEN_POLL_MS: u64 = 50;
-const DROPBEAR_IFACE_POLLS: usize = 20;
+const DROPBEAR_IFACE_POLLS: usize = 10;
 const DROPBEAR_IFACE_POLL_MS: u64 = 100;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -204,23 +204,28 @@ impl BootUltra {
         text.trim().parse::<i32>().ok().filter(|pid| *pid > 1)
     }
 
-    fn pidfile_process_matches(
+    fn pidfile_process_matches_in(
+        proc_root: &str,
         path: &str,
         pred: impl Fn(&[u8]) -> bool,
     ) -> Option<libc::pid_t> {
         let pid = Self::pidfile_pid(path)?;
-        if SystemUtil::proc_pid_is_live("/proc", pid) != Some(true) {
+        if SystemUtil::proc_pid_is_live(proc_root, pid) != Some(true) {
             return None;
         }
-        if !SystemUtil::proc_pid_cmdline_matches("/proc", pid, pred) {
+        if !SystemUtil::proc_pid_cmdline_matches(proc_root, pid, pred) {
             return None;
         }
         Some(pid)
     }
 
     fn catplay_process_alive() -> bool {
-        Self::pidfile_process_matches(CATPLAY_PIDFILE_PATH, SystemUtil::proc_cmdline_is_catplay)
-            .is_some()
+        Self::pidfile_process_matches_in(
+            "/proc",
+            CATPLAY_PIDFILE_PATH,
+            SystemUtil::proc_cmdline_is_catplay,
+        )
+        .is_some()
     }
 
     fn run_yunlian_boot_flow(
@@ -352,8 +357,17 @@ impl BootUltra {
         if let Some(issue) = boot_params.mmc_issue() {
             dmesg!("[boot] DT boot-params/mmc-async-probe: {issue}");
         }
-        let g_iphone_start_delay = u64::from(persist_config.g_iphone_start_delay.unwrap_or(0))
-            + u64::from(boot_params.boot_delay);
+        let requested_delay = u64::from(persist_config.g_iphone_start_delay.unwrap_or(0))
+            .saturating_add(u64::from(boot_params.boot_delay));
+        let g_iphone_start_delay = crate::boot::boot_flow::clamp_g_iphone_start_delay(
+            persist_config.g_iphone_start_delay,
+            boot_params.boot_delay,
+        );
+        if requested_delay > g_iphone_start_delay {
+            dmesg!(
+                "[boot] g_iphone/boot start delay {requested_delay}s clamped to {g_iphone_start_delay}s for supervision grace"
+            );
+        }
 
         let ssid = persist_config.wifi_ssid("_AP");
         let ssid_p2p = persist_config.wifi_ssid("_P2P");
@@ -773,51 +787,66 @@ impl BootUltra {
         false
     }
 
-    fn port_22_listening_by_pid(pid: libc::pid_t) -> bool {
-        let mut inodes = [0u64; 16];
+    fn collect_port22_listen_inodes(
+        proc_root: &str,
+        inodes: &mut [u64],
+    ) -> Result<usize, &'static str> {
         let mut count = 0usize;
-        let mut buf = [0u8; 2048];
-        for path in ["/proc/net/tcp", "/proc/net/tcp6"] {
-            let Ok(n) = SystemUtil::read_file_bytes(path, &mut buf) else {
-                continue;
-            };
-            let Ok(text) = core::str::from_utf8(&buf[..n]) else {
-                return false;
-            };
-            match SystemUtil::proc_net_listen_inodes(text, "0016", &mut inodes[count..]) {
-                Ok(found) => count += found,
-                Err(_) => return false,
-            }
+        let tcp = format!(128; "{proc_root}/net/tcp").map_err(|_| "proc path too long")?;
+        let found = SystemUtil::proc_net_listen_inodes_file(
+            tcp.as_str(),
+            "0016",
+            &mut inodes[count..],
+        )?;
+        count += found;
+        let tcp6 = format!(128; "{proc_root}/net/tcp6").map_err(|_| "proc path too long")?;
+        if SystemUtil::path_exists(tcp6.as_str()).unwrap_or(false) {
+            let found = SystemUtil::proc_net_listen_inodes_file(
+                tcp6.as_str(),
+                "0016",
+                &mut inodes[count..],
+            )?;
+            count += found;
         }
+        Ok(count)
+    }
+
+    fn port_22_listening_by_pid_in(proc_root: &str, pid: libc::pid_t) -> bool {
+        let mut inodes = [0u64; 16];
+        let Ok(count) = Self::collect_port22_listen_inodes(proc_root, &mut inodes) else {
+            return false;
+        };
         if count == 0 {
             return false;
         }
-        let Ok(fd_path) = format!(64; "/proc/{pid}/fd") else {
+        let Ok(fd_path) = format!(128; "{proc_root}/{pid}/fd") else {
             return false;
         };
-        SystemUtil::proc_dir_has_socket_inode(fd_path.as_str(), &inodes[..count]).unwrap_or(false)
+        SystemUtil::proc_dir_owns_socket_inodes(fd_path.as_str(), &inodes[..count])
+            .unwrap_or(false)
     }
 
-    fn dropbear_pid_bound_to(iface: &str) -> Option<libc::pid_t> {
-        Self::pidfile_process_matches(DROPBEAR_PIDFILE_PATH, |cmdline| {
+    fn dropbear_pid_bound_to_in(
+        proc_root: &str,
+        pidfile: &str,
+        iface: &str,
+    ) -> Option<libc::pid_t> {
+        Self::pidfile_process_matches_in(proc_root, pidfile, |cmdline| {
             SystemUtil::proc_cmdline_is_dropbear(cmdline, iface)
         })
     }
 
-    /// One live Dropbear only, bound to `iface` via cmdline, owning the
-    /// :0016 LISTEN socket inode. Rejects wlan0/stale/zombie/reused PIDs.
+    /// Pidfile PID is live, has the expected dropbear -l <iface> cmdline, and
+    /// owns every :22 LISTEN socket inode. Session child processes are allowed.
+    fn dropbear_ready_in(proc_root: &str, pidfile: &str, iface: &str) -> bool {
+        let Some(pid) = Self::dropbear_pid_bound_to_in(proc_root, pidfile, iface) else {
+            return false;
+        };
+        Self::port_22_listening_by_pid_in(proc_root, pid)
+    }
+
     fn dropbear_ready_for_iface(iface: &str) -> bool {
-        let Some(pid) = Self::dropbear_pid_bound_to(iface) else {
-            return false;
-        };
-        let mut pids = [0i32; 8];
-        let Ok(count) = SystemUtil::proc_pids_for_comm("/proc", "dropbear", &mut pids) else {
-            return false;
-        };
-        if count != 1 || pids[0] != pid {
-            return false;
-        }
-        Self::port_22_listening_by_pid(pid)
+        Self::dropbear_ready_in("/proc", DROPBEAR_PIDFILE_PATH, iface)
     }
 
     /// Recovery counts as verified only when diagnostics mode owns a bound
@@ -1034,33 +1063,23 @@ impl BootUltra {
     }
 
     fn stop_dropbear_locked() -> Result<(), &'static str> {
-        let mut pids = [0i32; 8];
-        let first = SystemUtil::proc_pids_for_comm("/proc", "dropbear", &mut pids)?;
+        let first = SystemUtil::proc_count_comm("/proc", "dropbear")?;
         if first == 0 {
             let _ = SystemUtil::unlink_if_exists(DROPBEAR_PIDFILE_PATH);
             return Ok(());
         }
-        for &pid in &pids[..first] {
-            unsafe {
-                libc::kill(pid, libc::SIGTERM);
-            }
-        }
+        SystemUtil::proc_signal_comm("/proc", "dropbear", libc::SIGTERM)?;
         for _ in 0..DROPBEAR_STOP_WAIT_STEPS {
-            let count = SystemUtil::proc_pids_for_comm("/proc", "dropbear", &mut pids)?;
+            let count = SystemUtil::proc_count_comm("/proc", "dropbear")?;
             if count == 0 {
                 let _ = SystemUtil::unlink_if_exists(DROPBEAR_PIDFILE_PATH);
                 return Ok(());
             }
             SystemUtil::sleep(Duration::from_millis(DROPBEAR_STOP_WAIT_MS));
         }
-        let count = SystemUtil::proc_pids_for_comm("/proc", "dropbear", &mut pids)?;
-        for &pid in &pids[..count] {
-            unsafe {
-                libc::kill(pid, libc::SIGKILL);
-            }
-        }
+        SystemUtil::proc_signal_comm("/proc", "dropbear", libc::SIGKILL)?;
         for _ in 0..DROPBEAR_STOP_WAIT_STEPS {
-            let count = SystemUtil::proc_pids_for_comm("/proc", "dropbear", &mut pids)?;
+            let count = SystemUtil::proc_count_comm("/proc", "dropbear")?;
             if count == 0 {
                 let _ = SystemUtil::unlink_if_exists(DROPBEAR_PIDFILE_PATH);
                 return Ok(());
@@ -1507,6 +1526,58 @@ mod tests {
     }
 
     #[test]
+    fn dropbear_ready_accepts_session_children_and_rejects_other_listener() {
+        let base = std::format!("/tmp/carlinkit-dropbear-proc-{}", std::process::id());
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(std::format!("{base}/net")).unwrap();
+        let mut table = std::string::String::from(
+            "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n",
+        );
+        for i in 0..60u32 {
+            table.push_str(&std::format!(
+                "{i:4}: 00000000:{:04X} 00000000:0000 0A 00000000:00000000 00:00000000 00000000 0 0 {} 1 0 100 0 0 10 0\n",
+                20000 + i,
+                5000 + i
+            ));
+        }
+        table.push_str("  99: 00000000:0016 00000000:0000 0A 00000000:00000000 00:00000000 00000000 0 0 4242 1 0 100 0 0 10 0\n");
+        std::fs::write(std::format!("{base}/net/tcp"), &table).unwrap();
+        let listener = std::format!("{base}/555");
+        std::fs::create_dir_all(std::format!("{listener}/fd")).unwrap();
+        std::fs::write(std::format!("{listener}/comm"), "dropbear\n").unwrap();
+        std::fs::write(std::format!("{listener}/stat"), "555 (dropbear) S 1 1 1 0 -1\n").unwrap();
+        std::fs::write(
+            std::format!("{listener}/cmdline"),
+            b"/usr/sbin/dropbear\0-P\0/var/run/dropbear.pid\0-r\0/key\0-p\022\0-B\0-l\0usb1\0",
+        )
+        .unwrap();
+        std::os::unix::fs::symlink("socket:[4242]", std::format!("{listener}/fd/5")).unwrap();
+        // Active SSH session child: extra live dropbear process, no listener fd.
+        let session = std::format!("{base}/556");
+        std::fs::create_dir_all(&session).unwrap();
+        std::fs::write(std::format!("{session}/comm"), "dropbear\n").unwrap();
+        std::fs::write(std::format!("{session}/stat"), "556 (dropbear) S 555 1 1 0 -1\n").unwrap();
+        std::fs::write(std::format!("{session}/cmdline"), b"/usr/sbin/dropbear\0").unwrap();
+        let pidfile = std::format!("{base}/dropbear.pid");
+        std::fs::write(&pidfile, "555\n").unwrap();
+
+        assert!(BootUltra::dropbear_ready_in(&base, pidfile.as_str(), "usb1"));
+        assert!(!BootUltra::dropbear_ready_in(&base, pidfile.as_str(), "wlan0"));
+
+        // Another process owning a :22 LISTEN socket fails closed.
+        let rogue = std::format!("{base}/777");
+        std::fs::create_dir_all(std::format!("{rogue}/fd")).unwrap();
+        std::fs::write(std::format!("{rogue}/comm"), "dropbear\n").unwrap();
+        std::fs::write(std::format!("{rogue}/stat"), "777 (dropbear) S 1 1 1 0 -1\n").unwrap();
+        std::fs::write(std::format!("{rogue}/cmdline"), b"/usr/sbin/dropbear\0").unwrap();
+        std::os::unix::fs::symlink("socket:[7777]", std::format!("{rogue}/fd/6")).unwrap();
+        table.push_str(" 100: 00000000:0016 00000000:0000 0A 00000000:00000000 00:00000000 00000000 0 0 7777 1 0 100 0 0 10 0\n");
+        std::fs::write(std::format!("{base}/net/tcp"), &table).unwrap();
+        assert!(!BootUltra::dropbear_ready_in(&base, pidfile.as_str(), "usb1"));
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
     fn recovery_boot_rejects_tmpfs_ssh_setting_write() {
         assert!(BootUltra::recovery_blocks_ssh_config_write(
             true,
@@ -1531,15 +1602,27 @@ mod tests {
     }
 
     #[test]
-    fn dropbear_recovery_retry_worst_case_fits_supervision_grace() {
-        let iface = Duration::from_millis(DROPBEAR_IFACE_POLL_MS as u64) * DROPBEAR_IFACE_POLLS as u32;
+    fn recovery_start_plus_dropbear_retry_worst_case_fits_supervision_grace() {
+        // Bounded start_recovery_if_admitted() path:
+        // stop recovery DHCP (1 shell), configfs mkdirs (4), stop CatPlay (3),
+        // network setup (2), udhcpd retries (3 x (exec+alive+settle) + delays),
+        // g_iphone removal sleep 1s + 0.2s stop sleep; 5s per shell/exec worst.
+        let five = crate::system_util::DEFAULT_COMMAND_TIMEOUT;
+        let recovery_start = five * 10
+            + (five * 2 + Duration::from_millis(250)) * 3
+            + Duration::from_millis(1000)
+            + Duration::from_millis(500) * 2
+            + Duration::from_millis(200);
+
+        let iface = Duration::from_millis(DROPBEAR_IFACE_POLL_MS) * DROPBEAR_IFACE_POLLS as u32;
         let stop = Duration::from_millis(DROPBEAR_STOP_WAIT_MS) * DROPBEAR_STOP_WAIT_STEPS as u32 * 2;
         let listen = Duration::from_millis(DROPBEAR_LISTEN_POLL_MS) * DROPBEAR_LISTEN_POLLS as u32;
         let attempt = DROPBEAR_START_TIMEOUT + listen + stop + Duration::from_millis(100);
-        let worst = iface + stop + attempt * DROPBEAR_START_ATTEMPTS as u32;
+        let ssh = iface + stop + attempt * DROPBEAR_START_ATTEMPTS as u32;
+        let worst = recovery_start + ssh;
         assert!(
             worst < crate::watchdog::SUPERVISION_GRACE,
-            "worst={worst:?} grace={:?}",
+            "recovery_start={recovery_start:?} ssh={ssh:?} worst={worst:?} grace={:?}",
             crate::watchdog::SUPERVISION_GRACE
         );
     }

@@ -181,12 +181,15 @@ class UsbAdmissionFeedbackContracts(unittest.TestCase):
             "Self::catplay_process_alive() && Self::hostapd_process_alive()",
         ):
             self.assertIn(token, health)
-        self.assertIn("fn port_22_listening_by_pid(pid: libc::pid_t) -> bool", boot)
+        self.assertIn("fn port_22_listening_by_pid_in(proc_root: &str, pid: libc::pid_t) -> bool", boot)
         self.assertIn("fn dropbear_ready_for_iface(iface: &str) -> bool", boot)
-        self.assertIn("/proc/net/tcp6", boot)
-        self.assertIn("SystemUtil::proc_net_listen_inodes", boot)
-        self.assertIn("SystemUtil::proc_dir_has_socket_inode", boot)
-        self.assertIn("SystemUtil::proc_pids_for_comm(\"/proc\", \"dropbear\", &mut pids)", boot)
+        self.assertIn("fn dropbear_ready_in(proc_root: &str, pidfile: &str, iface: &str) -> bool", boot)
+        self.assertIn("/net/tcp6", boot)
+        self.assertIn("SystemUtil::proc_net_listen_inodes_file", boot)
+        self.assertIn("SystemUtil::proc_dir_owns_socket_inodes", boot)
+        self.assertIn("SystemUtil::proc_count_comm(\"/proc\", \"dropbear\")", boot)
+        self.assertIn("SystemUtil::proc_signal_comm(\"/proc\", \"dropbear\"", boot)
+        self.assertNotIn("count != 1", boot)
         self.assertIn("SystemUtil::proc_cmdline_is_dropbear", boot)
         self.assertIn("SystemUtil::proc_cmdline_is_catplay", boot)
         self.assertIn("SystemUtil::proc_cmdline_is_hostapd", boot)
@@ -201,9 +204,13 @@ class UsbAdmissionFeedbackContracts(unittest.TestCase):
         self.assertIn("let Some(now) = monotonic_ms() else", boot)
         self.assertIn("Self::stop_feeding_forever(recovery_child.take())", boot)
         # Dropbear retry worst-case stays under the 120s supervision bound.
-        self.assertIn("const DROPBEAR_START_ATTEMPTS: usize = 3;", boot)
-        self.assertIn("const DROPBEAR_START_TIMEOUT: Duration = Duration::from_secs(20);", boot)
-        self.assertIn("dropbear_recovery_retry_worst_case_fits_supervision_grace", boot)
+        self.assertIn("const DROPBEAR_START_ATTEMPTS: usize = 2;", boot)
+        self.assertIn("const DROPBEAR_START_TIMEOUT: Duration = Duration::from_secs(12);", boot)
+        self.assertIn("recovery_start_plus_dropbear_retry_worst_case_fits_supervision_grace", boot)
+        self.assertIn("dropbear_ready_accepts_session_children_and_rejects_other_listener", boot)
+        self.assertIn("MAX_G_IPHONE_START_DELAY_SECS: u64 = 30", (BOOT / "boot_flow.rs").read_text())
+        self.assertIn("clamp_g_iphone_start_delay", boot)
+        self.assertIn("gphone_delay_is_clamped_well_below_supervision_grace", (BOOT / "boot_flow.rs").read_text())
         # Dropbear start retries bounded and requires listening, not just PID.
         start = boot.split("fn start_dropbear_mode_locked", 1)[1].split(
             "fn start_dropbear_wifi_locked", 1

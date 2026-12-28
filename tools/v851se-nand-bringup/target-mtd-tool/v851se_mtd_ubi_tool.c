@@ -592,9 +592,10 @@ static void msg_line2(const char *a, const char *b)
 static const char usage_text[] =
     "Usage: v851se_mtd_ubi_tool --list-mtd\n"
     "       v851se_mtd_ubi_tool --write-mtd --dev /dev/mtdN --expect-name NAME\n"
-    "         --expect-size BYTES --input PATH [--mode stream|fixed|preserve] [--dry-run]\n"
+    "         --expect-size BYTES --input PATH|- [--mode stream|fixed|preserve]\n"
+    "         [--input-offset BYTES] [--input-size BYTES] [--dry-run]\n"
     "       v851se_mtd_ubi_tool --preflight --target DEV NAME SIZE MODE INPUT\n"
-    "         [--target ...]\n"
+    "         [OFFSET SIZE] [--target ...]\n"
     "       v851se_mtd_ubi_tool --ubi-init --dev /dev/mtdN --expect-name ubi\n"
     "         --expect-size 95420416 --rootfs-mib R --persist-mib P [--dry-run]\n"
     "\n"
@@ -792,6 +793,8 @@ enum { MODE_NONE = 0, MODE_LIST, MODE_WRITE, MODE_UBI_INIT, MODE_HELP };
 #define SEEN_MODE    0x10u
 #define SEEN_ROOTFS  0x20u
 #define SEEN_PERSIST 0x40u
+#define SEEN_INPUT_OFFSET 0x80u
+#define SEEN_INPUT_SIZE   0x100u
 
 struct cli {
     int mode;
@@ -802,9 +805,13 @@ struct cli {
     uint32_t expect_size;
     uint32_t rootfs_mib;
     uint32_t persist_mib;
+    uint32_t input_offset;
+    uint32_t input_size;
     int dry_run;
     int fixed;
     int preserve;
+    int input_offset_set;
+    int input_size_set;
 };
 
 static int parse_cli(int argc, char **argv, struct cli *c)
@@ -874,6 +881,20 @@ static int parse_cli(int argc, char **argv, struct cli *c)
                 return -1;
             seen |= SEEN_MODE;
             c->write_mode = val;
+        } else if (c_streq(a, "--input-offset")) {
+            if (seen & SEEN_INPUT_OFFSET)
+                return -1;
+            seen |= SEEN_INPUT_OFFSET;
+            if (parse_u32(val, &c->input_offset))
+                return -1;
+            c->input_offset_set = 1;
+        } else if (c_streq(a, "--input-size")) {
+            if (seen & SEEN_INPUT_SIZE)
+                return -1;
+            seen |= SEEN_INPUT_SIZE;
+            if (parse_u32(val, &c->input_size))
+                return -1;
+            c->input_size_set = 1;
         } else if (c_streq(a, "--rootfs-mib")) {
             if (seen & SEEN_ROOTFS)
                 return -1;
@@ -901,7 +922,8 @@ static int parse_cli(int argc, char **argv, struct cli *c)
         if ((seen & (SEEN_DEV | SEEN_NAME | SEEN_SIZE | SEEN_INPUT)) !=
             (SEEN_DEV | SEEN_NAME | SEEN_SIZE | SEEN_INPUT))
             return -1;
-        if (seen & ~(SEEN_DEV | SEEN_NAME | SEEN_SIZE | SEEN_INPUT | SEEN_MODE))
+        if (seen & ~(SEEN_DEV | SEEN_NAME | SEEN_SIZE | SEEN_INPUT | SEEN_MODE |
+                     SEEN_INPUT_OFFSET | SEEN_INPUT_SIZE))
             return -1;
         if (c->write_mode) {
             if (c_streq(c->write_mode, "fixed"))
@@ -911,6 +933,8 @@ static int parse_cli(int argc, char **argv, struct cli *c)
             else if (!c_streq(c->write_mode, "stream"))
                 return -1;
         }
+        if (c->input_offset_set && !c->preserve)
+            return -1;
         return 0;
     }
     if (c->mode == MODE_UBI_INIT) {
@@ -1279,6 +1303,12 @@ static uint8_t s_block_written[PLANNER_BLOCK_LIMIT];
 static uint8_t s_chunk_buf[131072];
 static uint8_t s_page_buf[2048];
 
+static void close_input_fd(long fd)
+{
+    if (fd > 0)
+        sys_close(fd);
+}
+
 /* Validate every guard, input, geometry and capacity rule for one target
  * without opening the MTD read-write or erasing anything.  On success
  * returns EXIT_OK with in_fd and t->ro_fd open; caller closes both. */
@@ -1300,19 +1330,38 @@ static int validate_write_target(const struct cli *c, struct target *t,
     if (grc != EXIT_OK)
         return grc;
 
-    in_fd = sys_open(c->input, O_RDONLY);
-    if (in_fd < 0) {
-        ap_str(reason, 0, rcap, "cannot open --input ");
-        ap_str(reason, c_strlen(reason), rcap, c->input);
-        goto fail;
+    {
+        int input_stdin = c_streq(c->input, "-");
+        if (input_stdin) {
+            if (!c->input_size_set || c->input_size == 0) {
+                ap_str(reason, 0, rcap,
+                       "--input - requires explicit --input-size BYTES");
+                goto fail;
+            }
+            in_fd = 0;
+            input_size = c->input_size;
+        } else {
+            in_fd = sys_open(c->input, O_RDONLY);
+            if (in_fd < 0) {
+                ap_str(reason, 0, rcap, "cannot open --input ");
+                ap_str(reason, c_strlen(reason), rcap, c->input);
+                goto fail;
+            }
+            sz = sys_lseek(in_fd, 0, SEEK_END);
+            if (sz <= 0 || (uint64_t)sz > 0xffffffffull ||
+                sys_lseek(in_fd, 0, SEEK_SET) != 0) {
+                ap_str(reason, 0, rcap,
+                       "cannot determine --input size (or input is empty)");
+                goto fail;
+            }
+            if (c->input_size_set && (uint32_t)sz != c->input_size) {
+                ap_str(reason, 0, rcap,
+                       "--input-size does not match --input file size");
+                goto fail;
+            }
+            input_size = c->input_size_set ? c->input_size : (uint32_t)sz;
+        }
     }
-    sz = sys_lseek(in_fd, 0, SEEK_END);
-    if (sz <= 0 || sys_lseek(in_fd, 0, SEEK_SET) != 0) {
-        ap_str(reason, 0, rcap,
-               "cannot determine --input size (or input is empty)");
-        goto fail;
-    }
-    input_size = (uint32_t)sz;
 
     part_blocks = 0;
     while (part_blocks < PLANNER_BLOCK_LIMIT) {
@@ -1331,15 +1380,38 @@ static int validate_write_target(const struct cli *c, struct target *t,
         ap_u32(reason, c_strlen(reason), rcap, input_size);
         goto fail;
     }
-    if (c->preserve && input_size != t->size) {
-        ap_str(reason, 0, rcap,
-               "preserve mode requires a full-partition image matching partition size ");
-        ap_u32(reason, c_strlen(reason), rcap, t->size);
-        ap_str(reason, c_strlen(reason), rcap, " bytes, got ");
-        ap_u32(reason, c_strlen(reason), rcap, input_size);
-        goto fail;
-    }
-    if ((uint64_t)input_size > (uint64_t)t->size) {
+    if (c->preserve) {
+        if (!c->input_offset_set && !c->input_size_set &&
+            input_size != t->size) {
+            ap_str(reason, 0, rcap,
+                   "preserve mode requires a full-partition image matching partition size ");
+            ap_u32(reason, c_strlen(reason), rcap, t->size);
+            ap_str(reason, c_strlen(reason), rcap, " bytes, got ");
+            ap_u32(reason, c_strlen(reason), rcap, input_size);
+            ap_str(reason, c_strlen(reason), rcap,
+                   " (or explicit --input-offset/--input-size slice)");
+            goto fail;
+        }
+        if ((c->input_offset % t->erasesize) != 0 ||
+            (input_size % t->erasesize) != 0 || input_size == 0) {
+            ap_str(reason, 0, rcap,
+                   "preserve slice requires --input-offset and --input-size aligned to erase block size ");
+            ap_u32(reason, c_strlen(reason), rcap, t->erasesize);
+            goto fail;
+        }
+        if ((uint64_t)c->input_offset > (uint64_t)t->size ||
+            (uint64_t)input_size >
+                (uint64_t)t->size - (uint64_t)c->input_offset) {
+            ap_str(reason, 0, rcap,
+                   "preserve slice exceeds partition: offset=");
+            ap_u32(reason, c_strlen(reason), rcap, c->input_offset);
+            ap_str(reason, c_strlen(reason), rcap, " size=");
+            ap_u32(reason, c_strlen(reason), rcap, input_size);
+            ap_str(reason, c_strlen(reason), rcap, " partition=");
+            ap_u32(reason, c_strlen(reason), rcap, t->size);
+            goto fail;
+        }
+    } else if ((uint64_t)input_size > (uint64_t)t->size) {
         ap_str(reason, 0, rcap, "input (");
         ap_u32(reason, c_strlen(reason), rcap, input_size);
         ap_str(reason, c_strlen(reason), rcap,
@@ -1376,14 +1448,24 @@ static int validate_write_target(const struct cli *c, struct target *t,
         s_chunk_skip[k] = 0;
 
     if (c->fixed || c->preserve) {
-        /* identity block mapping: chunk k -> physical block k, no shift */
+        /* identity block mapping: chunk k -> physical block base+k, no shift.
+         * A slice offset only selects the starting physical block; bytes
+         * belonging to a bad block inside the slice are consumed and skipped. */
+        uint32_t base_block = c->preserve ?
+            (c->input_offset / t->erasesize) : 0;
         for (k = 0; k < chunks; k++) {
-            if (s_block_bad[k]) {
+            uint32_t block = base_block + k;
+            if (block >= part_blocks) {
+                ap_str(reason, 0, rcap,
+                       "preserve slice exceeds partition blocks");
+                goto fail;
+            }
+            if (s_block_bad[block]) {
                 s_chunk_skip[k] = 1;
                 continue;
             }
-            s_chunk_block[k] = k;
-            s_block_written[k] = 1;
+            s_chunk_block[k] = block;
+            s_block_written[block] = 1;
         }
     } else {
         /* stream: pack chunks into successive good blocks, then erase every
@@ -1414,8 +1496,7 @@ static int validate_write_target(const struct cli *c, struct target *t,
     return EXIT_OK;
 
 fail:
-    if (in_fd >= 0)
-        sys_close(in_fd);
+    close_input_fd(in_fd);
     if (t->ro_fd >= 0)
         sys_close(t->ro_fd);
     t->ro_fd = -1;
@@ -1473,6 +1554,8 @@ static int cmd_write_mtd(const struct cli *c)
         jb_raw(&j, ",");
         jb_u32_field(&j, "input_size", input_size);
         jb_raw(&j, ",");
+        jb_u32_field(&j, "input_offset", c->preserve ? c->input_offset : 0);
+        jb_raw(&j, ",");
         jb_str_field(&j, "write_mode",
                      c->fixed ? "fixed" : (c->preserve ? "preserve" : "stream"));
         jb_raw(&j, ",");
@@ -1493,7 +1576,7 @@ static int cmd_write_mtd(const struct cli *c)
         }
         jb_raw(&j, "}\n");
         jb_flush(&j);
-        sys_close(in_fd);
+        close_input_fd(in_fd);
         sys_close(t.ro_fd);
         return EXIT_OK;
     }
@@ -1504,29 +1587,31 @@ static int cmd_write_mtd(const struct cli *c)
         ap_str(reason, 0, sizeof reason, "cannot open ");
         ap_str(reason, c_strlen(reason), sizeof reason, c->dev);
         ap_str(reason, c_strlen(reason), sizeof reason, " read-write");
-        sys_close(in_fd);
+        close_input_fd(in_fd);
         sys_close(t.ro_fd);
         return report_guard("write-mtd", c, EXIT_ERROR, reason);
     }
 
     for (k = 0; k < chunks; k++) {
         uint32_t block, clen, extent, off;
-        if (s_chunk_skip[k])
-            continue;
-        block = s_chunk_block[k];
         clen = input_size - k * t.erasesize;
         if (clen > t.erasesize)
             clen = t.erasesize;
-        extent = (clen + t.writesize - 1) & ~(t.writesize - 1);
 
-        if (sys_lseek(in_fd, (long)((uint64_t)k * t.erasesize), SEEK_SET) < 0 ||
-            read_exact(in_fd, s_chunk_buf, clen) != 0) {
+        /* Consume the input stream in order, including the bytes carried by
+         * a skipped bad block, so stdin/slice restore needs no seeking. */
+        if (read_exact(in_fd, s_chunk_buf, clen) != 0) {
             sys_close(rw_fd);
-            sys_close(in_fd);
+            close_input_fd(in_fd);
             sys_close(t.ro_fd);
             return report_guard("write-mtd", c, EXIT_ERROR,
                                 "short read from --input");
         }
+        if (s_chunk_skip[k])
+            continue;
+
+        block = s_chunk_block[k];
+        extent = (clen + t.writesize - 1) & ~(t.writesize - 1);
         memset(s_chunk_buf + clen, 0xFF, extent - clen);
 
         if (block_is_bad(rw_fd, block, t.erasesize) != 0) {
@@ -1535,7 +1620,7 @@ static int cmd_write_mtd(const struct cli *c)
             ap_u32(reason, c_strlen(reason), sizeof reason, block);
             ap_str(reason, c_strlen(reason), sizeof reason, ")");
             sys_close(rw_fd);
-            sys_close(in_fd);
+            close_input_fd(in_fd);
             sys_close(t.ro_fd);
             return report_guard("write-mtd", c, EXIT_ERROR, reason);
         }
@@ -1543,13 +1628,13 @@ static int cmd_write_mtd(const struct cli *c)
             ap_str(reason, 0, sizeof reason, "MEMERASE failed on block ");
             ap_u32(reason, c_strlen(reason), sizeof reason, block);
             sys_close(rw_fd);
-            sys_close(in_fd);
+            close_input_fd(in_fd);
             sys_close(t.ro_fd);
             return report_guard("write-mtd", c, EXIT_ERROR, reason);
         }
         if (sys_lseek(rw_fd, (long)((uint64_t)block * t.erasesize), SEEK_SET) < 0) {
             sys_close(rw_fd);
-            sys_close(in_fd);
+            close_input_fd(in_fd);
             sys_close(t.ro_fd);
             return report_guard("write-mtd", c, EXIT_ERROR,
                                 "lseek on flash device failed");
@@ -1559,9 +1644,44 @@ static int cmd_write_mtd(const struct cli *c)
                 ap_str(reason, 0, sizeof reason, "flash write failed on block ");
                 ap_u32(reason, c_strlen(reason), sizeof reason, block);
                 sys_close(rw_fd);
-                sys_close(in_fd);
+                close_input_fd(in_fd);
                 sys_close(t.ro_fd);
                 return report_guard("write-mtd", c, EXIT_ERROR, reason);
+            }
+        }
+
+        /* Read back every written good block now, while this exact chunk is
+         * still available in the 128 KiB buffer (streaming input support). */
+        if (sys_lseek(rw_fd, (long)((uint64_t)block * t.erasesize), SEEK_SET) < 0) {
+            sys_close(rw_fd);
+            close_input_fd(in_fd);
+            sys_close(t.ro_fd);
+            return report_guard("write-mtd", c, EXIT_ERROR,
+                                "lseek on flash device failed");
+        }
+        for (off = 0; off < extent; off += t.writesize) {
+            if (read_exact(rw_fd, s_page_buf, t.writesize) != 0) {
+                ap_str(reason, 0, sizeof reason, "read-back failed on block ");
+                ap_u32(reason, c_strlen(reason), sizeof reason, block);
+                sys_close(rw_fd);
+                close_input_fd(in_fd);
+                sys_close(t.ro_fd);
+                return report_guard("write-mtd", c, EXIT_ERROR, reason);
+            }
+            if (memcmp(s_page_buf, s_chunk_buf + off, t.writesize) != 0) {
+                ap_str(reason, 0, sizeof reason,
+                       "read-back mismatch on block ");
+                ap_u32(reason, c_strlen(reason), sizeof reason, block);
+                ap_str(reason, c_strlen(reason), sizeof reason,
+                       " at page offset ");
+                ap_u32(reason, c_strlen(reason), sizeof reason, off);
+                emit_status("write-mtd", c->dev, t.index, "verify_failed",
+                            reason);
+                msg_line2("VERIFY FAILED: ", reason);
+                sys_close(rw_fd);
+                close_input_fd(in_fd);
+                sys_close(t.ro_fd);
+                return EXIT_VERIFY_FAILED;
             }
         }
         bytes_written += extent;
@@ -1580,7 +1700,7 @@ static int cmd_write_mtd(const struct cli *c)
                 ap_u32(reason, c_strlen(reason), sizeof reason, k);
                 ap_str(reason, c_strlen(reason), sizeof reason, ")");
                 sys_close(rw_fd);
-                sys_close(in_fd);
+                close_input_fd(in_fd);
                 sys_close(t.ro_fd);
                 return report_guard("write-mtd", c, EXIT_ERROR, reason);
             }
@@ -1589,7 +1709,7 @@ static int cmd_write_mtd(const struct cli *c)
                        "MEMERASE failed on trailing block ");
                 ap_u32(reason, c_strlen(reason), sizeof reason, k);
                 sys_close(rw_fd);
-                sys_close(in_fd);
+                close_input_fd(in_fd);
                 sys_close(t.ro_fd);
                 return report_guard("write-mtd", c, EXIT_ERROR, reason);
             }
@@ -1597,63 +1717,8 @@ static int cmd_write_mtd(const struct cli *c)
         }
     }
 
-    /* read back every written good block and verify byte-for-byte */
-    for (k = 0; k < chunks; k++) {
-        uint32_t block, clen, extent, off;
-        if (s_chunk_skip[k])
-            continue;
-        block = s_chunk_block[k];
-        clen = input_size - k * t.erasesize;
-        if (clen > t.erasesize)
-            clen = t.erasesize;
-        extent = (clen + t.writesize - 1) & ~(t.writesize - 1);
-
-        if (sys_lseek(in_fd, (long)((uint64_t)k * t.erasesize), SEEK_SET) < 0 ||
-            read_exact(in_fd, s_chunk_buf, clen) != 0) {
-            sys_close(rw_fd);
-            sys_close(in_fd);
-            sys_close(t.ro_fd);
-            return report_guard("write-mtd", c, EXIT_ERROR,
-                                "cannot re-read --input during verify");
-        }
-        memset(s_chunk_buf + clen, 0xFF, extent - clen);
-
-        if (sys_lseek(rw_fd, (long)((uint64_t)block * t.erasesize), SEEK_SET) < 0) {
-            sys_close(rw_fd);
-            sys_close(in_fd);
-            sys_close(t.ro_fd);
-            return report_guard("write-mtd", c, EXIT_ERROR,
-                                "lseek on flash device failed");
-        }
-        for (off = 0; off < extent; off += t.writesize) {
-            if (read_exact(rw_fd, s_page_buf, t.writesize) != 0) {
-                ap_str(reason, 0, sizeof reason, "read-back failed on block ");
-                ap_u32(reason, c_strlen(reason), sizeof reason, block);
-                sys_close(rw_fd);
-                sys_close(in_fd);
-                sys_close(t.ro_fd);
-                return report_guard("write-mtd", c, EXIT_ERROR, reason);
-            }
-            if (memcmp(s_page_buf, s_chunk_buf + off, t.writesize) != 0) {
-                ap_str(reason, 0, sizeof reason,
-                       "read-back mismatch on block ");
-                ap_u32(reason, c_strlen(reason), sizeof reason, block);
-                ap_str(reason, c_strlen(reason), sizeof reason,
-                       " at page offset ");
-                ap_u32(reason, c_strlen(reason), sizeof reason, off);
-                emit_status("write-mtd", c->dev, t.index, "verify_failed",
-                            reason);
-                msg_line2("VERIFY FAILED: ", reason);
-                sys_close(rw_fd);
-                sys_close(in_fd);
-                sys_close(t.ro_fd);
-                return EXIT_VERIFY_FAILED;
-            }
-        }
-    }
-
     sys_close(rw_fd);
-    sys_close(in_fd);
+    close_input_fd(in_fd);
     sys_close(t.ro_fd);
 
     {
@@ -1676,6 +1741,8 @@ static int cmd_write_mtd(const struct cli *c)
         jb_str_field(&j, "input", c->input);
         jb_raw(&j, ",");
         jb_u32_field(&j, "input_size", input_size);
+        jb_raw(&j, ",");
+        jb_u32_field(&j, "input_offset", c->preserve ? c->input_offset : 0);
         jb_raw(&j, ",");
         jb_str_field(&j, "write_mode",
                      c->fixed ? "fixed" : (c->preserve ? "preserve" : "stream"));
@@ -1711,7 +1778,7 @@ static int cmd_preflight(int argc, char **argv)
         uint32_t size;
         const char *input;
         const char *mode;
-        uint32_t input_size, chunks, bad_skipped, trailing_blocks;
+        uint32_t input_size, input_offset, chunks, bad_skipped, trailing_blocks;
     } results[PREFLIGHT_MAX_TARGETS];
     int count = 0, i = 2;
     char reason[224];
@@ -1743,6 +1810,19 @@ static int cmd_preflight(int argc, char **argv)
             return EXIT_USAGE;
         c.input = argv[i + 5];
         i += 6;
+        if (i < argc && !c_streq(argv[i], "--target")) {
+            if (i + 1 >= argc ||
+                parse_u32(argv[i], &c.input_offset) ||
+                parse_u32(argv[i + 1], &c.input_size))
+                return EXIT_USAGE;
+            c.input_offset_set = 1;
+            c.input_size_set = 1;
+            i += 2;
+            if (i < argc && !c_streq(argv[i], "--target"))
+                return EXIT_USAGE;
+        }
+        if (c.input_offset_set && !c.preserve)
+            return EXIT_USAGE;
 
         grc = validate_write_target(&c, &t, &in_fd, &input_size, &part_blocks,
                                     &chunks, &bad_skipped, &trailing_blocks,
@@ -1750,7 +1830,7 @@ static int cmd_preflight(int argc, char **argv)
         (void)part_blocks;
         if (grc != EXIT_OK)
             return report_guard("preflight", &c, grc, reason);
-        sys_close(in_fd);
+        close_input_fd(in_fd);
         sys_close(t.ro_fd);
 
         results[count].dev = c.dev;
@@ -1765,6 +1845,7 @@ static int cmd_preflight(int argc, char **argv)
         results[count].input = c.input;
         results[count].mode = c.write_mode;
         results[count].input_size = input_size;
+        results[count].input_offset = c.preserve ? c.input_offset : 0;
         results[count].chunks = chunks;
         results[count].bad_skipped = bad_skipped;
         results[count].trailing_blocks = trailing_blocks;
@@ -1795,6 +1876,8 @@ static int cmd_preflight(int argc, char **argv)
             jb_str_field(&j, "input", results[i].input);
             jb_raw(&j, ",");
             jb_u32_field(&j, "input_size", results[i].input_size);
+            jb_raw(&j, ",");
+            jb_u32_field(&j, "input_offset", results[i].input_offset);
             jb_raw(&j, ",");
             jb_str_field(&j, "write_mode", results[i].mode);
             jb_raw(&j, ",");

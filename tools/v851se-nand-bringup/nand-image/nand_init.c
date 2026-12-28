@@ -416,6 +416,40 @@ static void say_console(const char *msg)
     tx_failed = 0;
 }
 
+/*
+ * CATPLAY_RAM_FLASHER only: U-Boot proper's FEL guard arms the 16 s sun20i
+ * watchdog and sets RTC GP2 before handoff. The RAM flasher PID 1 owns the
+ * device while it is the active environment, so feed /dev/watchdog0 from the
+ * healthy PID 1 loop (including while an SH child runs). GP2 is deliberately
+ * left armed: if PID 1 or the kernel hangs, the watchdog reset re-enters the
+ * installed GP2-only Boot0 FEL path. Never open the watchdog in normal
+ * Stage-N1 boot; product userspace owns it there.
+ */
+#if CATPLAY_RAM_FLASHER && !defined(HOST_TEST)
+static long g_flasher_wdt_fd = -1;
+static int g_flasher_wdt_fail_logged;
+
+static void flasher_watchdog_feed(void)
+{
+    static const char token = '1';
+    if (g_flasher_wdt_fd < 0) {
+        g_flasher_wdt_fd = sys_open("/dev/watchdog0", O_WRONLY | O_CLOEXEC, 0);
+        if (g_flasher_wdt_fd < 0)
+            g_flasher_wdt_fd = sys_open("/dev/watchdog", O_WRONLY | O_CLOEXEC, 0);
+        if (g_flasher_wdt_fd < 0) {
+            if (!g_flasher_wdt_fail_logged) {
+                g_flasher_wdt_fail_logged = 1;
+                say_console("RAM flasher: cannot open /dev/watchdog0; 16s U-Boot WDT will reset to FEL\n");
+            }
+            return;
+        }
+    }
+    (void)sys_write((int)g_flasher_wdt_fd, &token, 1);
+}
+#else
+static void flasher_watchdog_feed(void) {}
+#endif
+
 static void mkdir_ignore_exists(const char *rel)
 {
     char path[256];
@@ -1299,10 +1333,15 @@ static void handle_sh_command(int out_fd, char *cmd)
     const size_t cap = 262144u;
     unsigned int elapsed_ms = 0;
     unsigned int burst = 0;
+    unsigned int wd_tick = 0;
     int last_nl = 1;
     int truncated = 0;
 
     while (elapsed_ms < 30000u) {
+        if (++wd_tick >= 20u) {
+            wd_tick = 0;
+            flasher_watchdog_feed();
+        }
         long n = sys_read(pfd[0], buf, sizeof(buf));
         if (n > 0) {
             if (++burst >= 64u) {
@@ -1470,7 +1509,17 @@ static void run_diag_pid1(void)
     int want_reboot_fel = 0;
 
     say_console("CATPLAY STAGE-N1 INIT: mounting virtual filesystems for COM4 diagnostics\n");
-    if (mount_virtual_filesystems() < 0 || setup_usb_gadget(udc_name, sizeof(udc_name)) < 0) {
+    if (mount_virtual_filesystems() < 0) {
+        say_console("CATPLAY L3B INIT: mount or gadget setup failed; sleeping safely\n");
+#ifdef HOST_TEST
+        return;
+#else
+        for (;;)
+            sys_sleep_ms(1000);
+#endif
+    }
+    flasher_watchdog_feed();
+    if (setup_usb_gadget(udc_name, sizeof(udc_name)) < 0) {
         say_console("CATPLAY L3B INIT: mount or gadget setup failed; sleeping safely\n");
 #ifdef HOST_TEST
         return;
@@ -1497,6 +1546,7 @@ static void run_diag_pid1(void)
 
     unsigned int tick = 0;
     unsigned int hb_ticks = 0;
+    unsigned int wd_ticks = 0;
 #ifdef HOST_TEST
     unsigned int max_loops = 0;
     const char *env_max = getenv("CATPLAY_DIAG_MAX_LOOPS");
@@ -1512,6 +1562,10 @@ static void run_diag_pid1(void)
             break;
 #endif
         reap_children();
+        if (++wd_ticks >= 10u) {
+            wd_ticks = 0;
+            flasher_watchdog_feed();
+        }
 
         if (tty_fd >= 0 && tx_failed) {
             sys_close(tty_fd);

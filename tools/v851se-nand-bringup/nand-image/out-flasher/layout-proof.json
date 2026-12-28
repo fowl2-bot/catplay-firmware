@@ -84,12 +84,12 @@
         [
           "fit-initrd-load",
           1087373312,
-          1087577065
+          1087577340
         ],
         [
           "relocated-initrd",
           1090314240,
-          1090517993
+          1090518268
         ],
         [
           "relocated-fdt-with-padding",
@@ -116,7 +116,7 @@
         [
           "relocated-initrd",
           1090314240,
-          1090517993
+          1090518268
         ],
         [
           "relocated-fdt-with-padding",
@@ -143,7 +143,7 @@
         [
           "relocated-initrd",
           1090314240,
-          1090517993
+          1090518268
         ],
         [
           "relocated-fdt-with-padding",
@@ -160,7 +160,7 @@
     "fit": [
       "fit-input",
       1090519040,
-      1099125924
+      1099126196
     ],
     "hashes": 3
   }

@@ -407,6 +407,155 @@ fn fel_reload(xfel: &str, pinned_dir: &str) -> Result<(), String> {
     Ok(())
 }
 
+const PINNED_XFEL_SHA256: &str =
+    "bfd0b9ba29dff879695223dd38a19afec0cb5ad0c051d67efc5f9db23669bd12";
+const PINNED_FLASHER_HELPER_SHA256: &str =
+    "7555b3b7a1204218d4146ae15a4ee400ebf4adabfc488360e0e431110f7cae0d";
+const PINNED_FLASHER_UBOOT_SHA256: &str =
+    "93b0b6d974fcd3c9cb870a62cf6666522538b9ea7b9a3ad07b129d32377e58ce";
+const PINNED_FLASHER_FIT_SHA256: &str =
+    "4b28ee9d5f7f6262cb5c1a26e2f0ee8a494b2cf47d9a64ecf641bec916e0d7c6";
+
+fn sha256_of(path: &Path) -> Result<String, String> {
+    let path_str = path
+        .to_str()
+        .ok_or_else(|| format!("non-UTF-8 path: {}", path.display()))?;
+    let out = run_checked_output("sha256sum", &["--", path_str])?;
+    out.split_whitespace()
+        .next()
+        .map(ToString::to_string)
+        .ok_or_else(|| format!("unexpected sha256sum output for {path_str}: {out:?}"))
+}
+
+fn flasher_boot(
+    xfel: &str,
+    helper: &str,
+    proper: &str,
+    fit: &str,
+    out_dir: &str,
+) -> Result<(), String> {
+    use std::os::unix::fs::PermissionsExt;
+
+    verify_sha256(Path::new(xfel), PINNED_XFEL_SHA256)?;
+    verify_sha256(Path::new(helper), PINNED_FLASHER_HELPER_SHA256)?;
+    verify_sha256(Path::new(proper), PINNED_FLASHER_UBOOT_SHA256)?;
+    verify_sha256(Path::new(fit), PINNED_FLASHER_FIT_SHA256)?;
+
+    let out = Path::new(out_dir);
+    std::fs::create_dir_all(out).map_err(|e| format!("cannot create {out_dir}: {e}"))?;
+    let _ = std::fs::set_permissions(out, std::fs::Permissions::from_mode(0o700));
+
+    // Volatile FEL uEnv import: override bootcmd so U-Boot boots the flasher
+    // FIT from RAM and never executes catplay_ab_boot / reads NAND.
+    let uenv_bytes = b"bootcmd=setenv bootargs rdinit=/init; setenv bootdelay 0; setenv bootm_low 40000000; setenv bootm_size 02000000; setenv bootm_mapsize 02000000; setenv initrd_high 42000000; setenv fdt_high 42000000; setenv verify yes; bootm 0x41000000";
+    let uenv_path = out.join("uEnv.txt");
+    std::fs::write(&uenv_path, uenv_bytes)
+        .map_err(|e| format!("cannot write {}: {e}", uenv_path.display()))?;
+
+    let mut header = [0u8; 96];
+    header[0x14..0x18].copy_from_slice(b"SPL\x03");
+    header[0x18..0x1c].copy_from_slice(&0x40e0_0000u32.to_le_bytes());
+    header[0x1c..0x20].copy_from_slice(&(uenv_bytes.len() as u32).to_le_bytes());
+    header[0x24..0x28].copy_from_slice(&64u32.to_le_bytes());
+    let header_path = out.join("fel-header.bin");
+    std::fs::write(&header_path, header)
+        .map_err(|e| format!("cannot write {}: {e}", header_path.display()))?;
+
+    let helper_size = std::fs::metadata(helper)
+        .map_err(|e| format!("cannot stat {helper}: {e}"))?
+        .len();
+    let fit_size = std::fs::metadata(fit)
+        .map_err(|e| format!("cannot stat {fit}: {e}"))?
+        .len();
+    let proper_size = std::fs::metadata(proper)
+        .map_err(|e| format!("cannot stat {proper}: {e}"))?
+        .len();
+    if helper_size != 0xc000 {
+        return Err(format!("helper SPL must be 0xc000 bytes, got {helper_size}"));
+    }
+
+    let uenv_sha = sha256_of(&uenv_path)?;
+    let header_sha = sha256_of(&header_path)?;
+    println!(
+        "FLASHER_ARTIFACTS_OK helper={PINNED_FLASHER_HELPER_SHA256} proper={PINNED_FLASHER_UBOOT_SHA256} fit={PINNED_FLASHER_FIT_SHA256} uenv_sha={uenv_sha} header_sha={header_sha}"
+    );
+
+    let helper_str = helper.to_string();
+    let proper_str = proper.to_string();
+    let fit_str = fit.to_string();
+    let helper_rb = out.join("rb-helper.bin");
+    let handoff_rb = out.join("rb-handoff.bin");
+    let uenv_rb = out.join("rb-uEnv.bin");
+    let header_rb = out.join("rb-header.bin");
+    let fit_rb = out.join("rb-fit.bin");
+    let proper_rb = out.join("rb-proper.bin");
+    for p in [&helper_rb, &handoff_rb, &uenv_rb, &header_rb, &fit_rb, &proper_rb] {
+        let _ = std::fs::remove_file(p);
+    }
+
+    wait_usb("1f3a:efe8", Duration::from_secs(20))?;
+    let ver1 = xfel_check_version(xfel)?;
+    println!("FEL_VERSION_1 {ver1}");
+
+    let _ = run_checked_output(xfel, &["write", "0x28000", &helper_str])?;
+    let helper_rb_str = helper_rb.to_string_lossy().into_owned();
+    let _ = run_checked_output(xfel, &["read", "0x28000", "0xc000", &helper_rb_str])?;
+    verify_sha256(&helper_rb, PINNED_FLASHER_HELPER_SHA256)?;
+    println!("READBACK_OK helper={PINNED_FLASHER_HELPER_SHA256}");
+    let _ = run_checked_output(xfel, &["exec", "0x28000"])?;
+    thread::sleep(Duration::from_secs(1));
+    let ver2 = xfel_check_version(xfel)?;
+    println!("FEL_SPL_RETURNED {ver2}");
+    for offset in (0u32..0x60).step_by(4) {
+        let addr = 0x40f0_0000u32 + offset;
+        let expected = cpramv01_expected_word(offset);
+        let actual = xfel_read32(xfel, addr)?;
+        if actual != expected {
+            return Err(format!(
+                "CPRAMv01 handoff mismatch at 0x{addr:08x}: got 0x{actual:08x}, expected 0x{expected:08x}"
+            ));
+        }
+    }
+    println!("FEL_HANDOFF_OK CPRAMv01");
+
+    let uenv_str = uenv_path.to_string_lossy().into_owned();
+    let header_str = header_path.to_string_lossy().into_owned();
+    let uenv_len_hex = format!("0x{:x}", uenv_bytes.len());
+    let _ = run_checked_output(xfel, &["write", "0x40e00000", &uenv_str])?;
+    let uenv_rb_str = uenv_rb.to_string_lossy().into_owned();
+    let _ = run_checked_output(xfel, &["read", "0x40e00000", &uenv_len_hex, &uenv_rb_str])?;
+    if sha256_of(&uenv_rb)? != uenv_sha {
+        return Err("uEnv readback hash mismatch".to_string());
+    }
+    println!("READBACK_OK uEnv sha256={uenv_sha} len={}", uenv_bytes.len());
+    let _ = run_checked_output(xfel, &["write", "0x20000", &header_str])?;
+    let header_rb_str = header_rb.to_string_lossy().into_owned();
+    let _ = run_checked_output(xfel, &["read", "0x20000", "0x60", &header_rb_str])?;
+    verify_sha256(&header_rb, &header_sha)?;
+    println!("READBACK_OK header sha256={header_sha} len=96");
+
+    let _ = run_checked_output(xfel, &["write", "0x41000000", &fit_str])?;
+    let fit_len_hex = format!("0x{fit_size:x}");
+    let fit_rb_str = fit_rb.to_string_lossy().into_owned();
+    let _ = run_checked_output(xfel, &["read", "0x41000000", &fit_len_hex, &fit_rb_str])?;
+    verify_sha256(&fit_rb, PINNED_FLASHER_FIT_SHA256)?;
+    println!("READBACK_OK flasher_fit={PINNED_FLASHER_FIT_SHA256} len={fit_size}");
+
+    let _ = run_checked_output(xfel, &["write", "0x42000000", &proper_str])?;
+    let proper_len_hex = format!("0x{proper_size:x}");
+    let proper_rb_str = proper_rb.to_string_lossy().into_owned();
+    let _ = run_checked_output(
+        xfel,
+        &["read", "0x42000000", &proper_len_hex, &proper_rb_str],
+    )?;
+    verify_sha256(&proper_rb, PINNED_FLASHER_UBOOT_SHA256)?;
+    println!("READBACK_OK proper={PINNED_FLASHER_UBOOT_SHA256} len={proper_size}");
+
+    let _ = run_checked_output(xfel, &["exec", "0x42000000"])?;
+    println!("FLASHER_BOOT_DISPATCHED proper=0x42000000 fit=0x41000000");
+    Ok(())
+}
+
 fn usage() -> &'static str {
     "usage:
   v851se-usb-ram-test cmd <tty> [--timeout SECS] <CMD...>
@@ -416,6 +565,7 @@ fn usage() -> &'static str {
   v851se-usb-ram-test wait-acm-gone <tty> [--timeout SECS]
   v851se-usb-ram-test wait-usb <vid:pid> [--timeout SECS]
   v851se-usb-ram-test fel-reload <xfel-bin> <pinned-dir>
+  v851se-usb-ram-test flasher-boot <xfel-bin> <helper-spl> <proper> <flasher-fit> <out-dir>
   v851se-usb-ram-test check-vermagic <vermagic> <running-release>"
 }
 
@@ -437,6 +587,13 @@ fn run() -> Result<ExitCode, String> {
             return Err(usage().to_string());
         }
         fel_reload(&args[1], &args[2])?;
+        return Ok(ExitCode::SUCCESS);
+    }
+    if sub == "flasher-boot" {
+        if args.len() != 6 {
+            return Err(usage().to_string());
+        }
+        flasher_boot(&args[1], &args[2], &args[3], &args[4], &args[5])?;
         return Ok(ExitCode::SUCCESS);
     }
     let Some(target) = args.get(1) else {

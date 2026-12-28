@@ -20,6 +20,36 @@ cargo run --offline --bin v851se-usb-ram-test -- probe /dev/ttyACM0
 The serial CLI still uses the target's existing Stage-N1 `SH` command for
 one-off read-only probing. It does not upload or add shell scripts.
 
+### Pinned jlap-build RAM-flasher launch
+
+`v851se-usb-ram-test flasher-boot` is the pinned jlap-build RAM-only launch
+procedure for the rebuilt Stage-N1 RAM flasher. It verifies the exact hashes
+of the files actually staged on jlap-build before USB traffic:
+
+- xfel v1.4.0 `bfd0b9ba...bd12`
+- helper SPL `7555b3b7...ae0d` (49,152 B)
+- U-Boot proper `93b0b6d9...58ce` (221,472 B)
+- RAM-flasher FIT `4b28ee9d...d7c6` (8,607,156 B, from exact-head
+  `tools/v851se-nand-bringup/nand-image/nand_init.c` with
+  `-DCATPLAY_RAM_FLASHER=1`)
+
+It generates volatile uEnv/header files, uploads helper SPL, uEnv, synthetic
+FEL header, flasher FIT at `0x41000000`, and proper at `0x42000000`, verifies
+every readback hash, checks the CPRAMv01 handoff, then executes proper once.
+The uEnv overrides `bootcmd` with `bootm 0x41000000` so U-Boot does not execute
+`catplay_ab_boot` or read NAND. The flasher PID 1 feeds `/dev/watchdog0` while
+healthy but leaves RTC GP2 armed; cleanup sends `REBOOT_FEL` and `xfel reset`
+returns installed Stage-N1 without any NAND write.
+
+```sh
+v851se-usb-ram-test flasher-boot \
+  /home/fowl/cedrus-835-compile/xfel-pinned/xfel \
+  <artifact>/flasher/helper-spl.bin \
+  <artifact>/proof/u-boot-proper.bin \
+  <artifact>/flasher/stage-n1-ram-flasher.fit \
+  <evidence-dir>
+```
+
 ## Device-side Rust binaries
 
 The original `device-scripts/` shell scripts and C `insmod_params` helper were

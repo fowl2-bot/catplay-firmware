@@ -46,9 +46,11 @@ sacred region.
 v851se_mtd_ubi_tool --list-mtd
 
 v851se_mtd_ubi_tool --write-mtd --dev /dev/mtdN --expect-name NAME \
-    --expect-size BYTES --input PATH [--mode stream|fixed|preserve] [--dry-run]
+    --expect-size BYTES --input PATH|- [--mode stream|fixed|preserve] \
+    [--input-offset BYTES] [--input-size BYTES] [--dry-run]
 
-v851se_mtd_ubi_tool --preflight --target DEV NAME SIZE MODE INPUT [--target ...]
+v851se_mtd_ubi_tool --preflight --target DEV NAME SIZE MODE INPUT \
+    [OFFSET SIZE] [--target ...]
 
 v851se_mtd_ubi_tool --ubi-init --dev /dev/mtdN --expect-name ubi \
     --expect-size 95420416 --rootfs-mib R --persist-mib P [--dry-run]
@@ -67,13 +69,21 @@ v851se_mtd_ubi_tool --ubi-init --dev /dev/mtdN --expect-name ubi \
 * `--write-mtd --mode fixed` (1 MiB packed boot0) — input block *i* goes to
   physical block *i*; a bad slot is skipped **without shifting** later
   copies (what the BROM expects), then verified byte-for-byte.
-* `--write-mtd --mode preserve` (full-partition raw restore, e.g. 91 MiB
-  mtd5 backup) — requires input size == partition size; block *i* stays at
-  physical block *i* and a known factory bad block is skipped without
-  shifting later blocks (so 728-block mtd5 image fits 727 good blocks).
-* `--preflight --target ...` — validates every target's guard, input size,
-  mode, bad-block map and capacity with read-only opens only; all targets
-  must pass before any write is attempted.
+* `--write-mtd --mode preserve` (full-partition or slice/streaming raw
+  restore, e.g. 91 MiB mtd5 backup) — input block *k* stays at physical
+  block *k* (or `(input_offset / erasesize) + k` for a slice) and a known
+  factory bad block is skipped without shifting later blocks. Without
+  `--input-offset`/`--input-size`, the input must equal the full partition
+  size. With `--mode preserve --input-offset BYTES --input-size BYTES`, the
+  input is a block-aligned slice; `--input - --input-size BYTES` streams
+  the slice from stdin without any local copy. Input is consumed in order,
+  each good block is erased/written/read back immediately, and bytes for a
+  bad block are consumed and discarded (so a 64 MiB dongle can restore the
+  95,420,416 B mtd5 raw backup in 16 MiB slices or streamed slices).
+* `--preflight --target ... [OFFSET SIZE]` — validates every target's guard,
+  input size, optional preserve slice offset/size, mode, bad-block map and
+  capacity with read-only opens only; all targets must pass before any write
+  is attempted.
 * `--ubi-init` — checks `name=="ubi"` (Stage-N1 live NAND layout), `size==95420416` and that R+P fits
   within 713 usable 126,976-byte LEBs (≤ 86 MiB); erases all good PEBs;
   attaches via `/dev/ubi_ctrl` `UBI_IOCATT` (`mtd_num=N`,
@@ -107,7 +117,7 @@ on stdout; refusals also print `REFUSED: ...` on stderr.
 ./build.sh
 ```
 
-1. Builds and runs the host unit tests (`-DHOST_TEST`, 180 checks): a mock
+1. Builds and runs the host unit tests (`-DHOST_TEST`, 1,021 checks): a mock
    `/sys/class/mtd` tree, mocked `MEMGETINFO`/`MEMERASE`/`MEMGETBADBLOCK`/
    `UBI_IOCATT`/`UBI_IOCMKVOL` ioctls and a synthetic 128 MiB backing flash
    with kernel-accurate semantics (MEMERASE needs an O_RDWR fd, refuses bad
@@ -115,6 +125,10 @@ on stdout; refusals also print `REFUSED: ...` on stderr.
    writes with bad-block skipping, read-back mismatch failure, `--ubi-init`
    (vid_hdr_offset 2048, disable_fm 1, volume ids/names/sizes) and every
    secure_storage refusal vector, including zero-erase `--dry-run` proofs.
+   Preserve tests cover slice offsets, stdin streaming, mtd5 local bad block
+   676 / global 972, and a full 95,420,416 B mtd5 identity restore whose 727
+   good blocks match the input byte-for-byte while the bad block stays
+   untouched.
 2. Cross-compiles `out/v851se_mtd_ubi_tool` with the freestanding ARMv7
    flags (`-Os -nostdlib -nostartfiles -static -no-pie -Wl,-e,_start`).
 3. Verifies the ELF with the toolchain readelf/objdump: ELF32, ARM,

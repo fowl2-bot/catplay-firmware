@@ -37,14 +37,17 @@ class DropbearInitBehaviourTests(unittest.TestCase):
             "exit 0\n"
         )
         self.stub_start.chmod(0o755)
+        self.key_log = self.root / "dropbearkey.log"
         self.stub_key = self.bin / "dropbearkey"
         self.stub_key.write_text(
             "#!/bin/sh\n"
+            f'printf "%s\\n" "$*" >> "{self.key_log}"\n'
             'mode=""\n'
+            'type=""\n'
             'out=""\n'
             'while [ $# -gt 0 ]; do\n'
             '  case "$1" in\n'
-            '    -t) mode="gen"; shift;;\n'
+            '    -t) mode="gen"; shift; type="$1"; shift;;\n'
             '    -y) mode="verify"; shift;;\n'
             '    -f) shift; out="$1"; shift;;\n'
             '    *) shift;;\n'
@@ -57,9 +60,11 @@ class DropbearInitBehaviourTests(unittest.TestCase):
             "fi\n"
             'if [ "${FAIL_KEYGEN:-0}" = "1" ]; then\n'
             '  printf "partial" > "$out"\n'
+            '  printf "partial-pub\\n" > "${out}.pub"\n'
             "  exit 1\n"
             "fi\n"
             'printf "per-boot-key\\n" > "$out"\n'
+            'printf "%s public\\n" "$type" > "${out}.pub"\n'
             "exit 0\n"
         )
         self.stub_key.chmod(0o755)
@@ -192,6 +197,35 @@ class DropbearInitBehaviourTests(unittest.TestCase):
         self.assertEqual(len(calls), 1)
         self.assertEqual(self.fallback_key.read_bytes(), b"per-boot-key\n")
         self.assertFalse(list(self.fallback_key.parent.glob("dropbear_diag_host_key.tmp.*")))
+        key_calls = self.key_log.read_text().splitlines()
+        self.assertTrue(
+            any("-t ed25519 -f " in line for line in key_calls),
+            key_calls,
+        )
+        self.assertFalse(any("-t rsa " in line for line in key_calls), key_calls)
+
+    def test_stale_keygen_temps_and_orphaned_pub_are_removed(self):
+        stale = [
+            self.fallback_key.parent / "dropbear_diag_host_key.tmp.12345",
+            self.fallback_key.parent / "dropbear_diag_host_key.tmp.12345.pub",
+            self.fallback_key.parent / "dropbear_diag_host_key.tmp.999.tmp54321",
+        ]
+        for path in stale:
+            path.write_text("stale")
+        self.persist_key.unlink()
+        proc, calls = self.run_init(
+            "start",
+            {"C2A_SSH_OWNER": "carlinkit_otalib", "C2A_SSH_MODE": "wifi", "KEY_OK": "0"},
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(self.fallback_key.read_bytes(), b"per-boot-key\n")
+        for path in stale:
+            self.assertFalse(path.exists(), path)
+        self.assertEqual(
+            list(self.fallback_key.parent.glob("dropbear_diag_host_key.tmp.*")),
+            [],
+        )
 
     def test_failed_atomic_keygen_leaves_no_partial_final_key(self):
         proc, calls = self.run_init(
@@ -207,6 +241,12 @@ class DropbearInitBehaviourTests(unittest.TestCase):
         self.assertEqual(calls, [])
         self.assertFalse(self.fallback_key.exists())
         self.assertFalse(list(self.fallback_key.parent.glob("dropbear_diag_host_key.tmp.*")))
+        key_calls = self.key_log.read_text().splitlines()
+        self.assertTrue(
+            any("-t ed25519 -f " in line for line in key_calls),
+            key_calls,
+        )
+        self.assertFalse(any("-t rsa " in line for line in key_calls), key_calls)
 
     def test_restart_requires_owner_and_stop_is_allowed(self):
         proc, calls = self.run_init("restart", {})

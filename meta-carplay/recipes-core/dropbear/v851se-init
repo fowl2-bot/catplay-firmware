@@ -71,27 +71,33 @@ check_key() {
 
 ensure_host_key() {
     key="$DROPBEAR_RSAKEY"
+    # Drop any stale private/public temp files from a killed earlier keygen.
+    rm -f "${key}.tmp."*
     if [ -s "$key" ] && dropbearkey -y -f "$key" >/dev/null 2>&1; then
         return 0
     fi
     tmp="${key}.tmp.$$"
-    rm -f "$tmp"
-    if ! dropbearkey -t rsa -f "$tmp" >/dev/null 2>&1; then
-        rm -f "$tmp"
+    rm -f "$tmp" "${tmp}.pub"
+    # Packaged Dropbear builds with DROPBEAR_ED25519=1; ed25519 generation is
+    # near-instant so it cannot race the bounded Dropbear start timeout.
+    if ! dropbearkey -t ed25519 -f "$tmp" >/dev/null 2>&1; then
+        rm -f "$tmp" "${tmp}.pub"
         return 1
     fi
     if ! chmod 600 "$tmp"; then
-        rm -f "$tmp"
+        rm -f "$tmp" "${tmp}.pub"
         return 1
     fi
     if ! dropbearkey -y -f "$tmp" >/dev/null 2>&1; then
-        rm -f "$tmp"
+        rm -f "$tmp" "${tmp}.pub"
         return 1
     fi
     if ! mv -f "$tmp" "$key"; then
-        rm -f "$tmp"
+        rm -f "$tmp" "${tmp}.pub"
         return 1
     fi
+    # dropbearkey also writes <tmp>.pub; never leave an orphan behind.
+    rm -f "${tmp}.pub"
     chmod 600 "$key" || return 1
     return 0
 }

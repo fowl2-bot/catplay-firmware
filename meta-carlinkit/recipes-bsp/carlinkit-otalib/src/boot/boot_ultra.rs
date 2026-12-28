@@ -507,10 +507,8 @@ impl BootUltra {
                 channel,
                 g_iphone_start_delay,
             );
-            if outcome.is_carplay_running() {
-                Self::set_diagnostics_active(false);
-            } else {
-                Self::set_diagnostics_active(true);
+            let _ = Self::apply_boot_flow_diagnostics(outcome, Self::recovery_verified);
+            if !outcome.is_carplay_running() {
                 dmesg!("[boot] Boot flow ended in USB recovery/diagnostics: {outcome:?}");
             }
             // Bind web UI once; parent/child isolation keeps CarPlay and
@@ -762,6 +760,47 @@ impl BootUltra {
         set_marker_at(DIAGNOSTICS_MARKER_PATH, active);
     }
 
+    /// Decide whether a completed boot flow should set or clear diagnostics.
+    /// A verified recovery always wins over a stale CarPlay boot-flow outcome.
+    fn boot_flow_diagnostics_action(
+        outcome: BootFlowOutcome,
+        recovery_verified: bool,
+    ) -> Option<bool> {
+        if outcome.is_carplay_running() {
+            if recovery_verified { None } else { Some(false) }
+        } else {
+            Some(true)
+        }
+    }
+
+    /// Serialize the boot-flow diagnostics decision with 0x99/supervisor
+    /// recovery transitions so a slow boot cannot clear an in-flight or
+    /// already verified recovery marker outside the single transition lock.
+    fn apply_boot_flow_diagnostics(
+        outcome: BootFlowOutcome,
+        recovery_verified: impl FnOnce() -> bool,
+    ) -> Option<bool> {
+        match Self::acquire_transition_lock() {
+            Ok(_lock) => {
+                let verified_recovery = outcome.is_carplay_running() && recovery_verified();
+                let action = Self::boot_flow_diagnostics_action(outcome, verified_recovery);
+                match action {
+                    Some(active) => Self::set_diagnostics_active(active),
+                    None => dmesg!(
+                        "[boot] CarPlay boot flow finished while verified recovery owns diagnostics; preserving recovery marker"
+                    ),
+                }
+                action
+            }
+            Err(err) => {
+                dmesg!(
+                    "[boot] ERROR: diagnostics transition lock unavailable: {err}; preserving current diagnostics state"
+                );
+                None
+            }
+        }
+    }
+
     pub fn diagnostics_active() -> bool {
         DIAGNOSTICS_ACTIVE.load(Ordering::Relaxed) || marker_exists_at(DIAGNOSTICS_MARKER_PATH)
     }
@@ -874,7 +913,9 @@ impl BootUltra {
         match Watchdog::open() {
             Ok(watchdog) => {
                 dmesg!("[watchdog] Opened /dev/watchdog0; starting supervisor");
-                match watchdog.spawn_child(move |wd| Self::run_supervisor(wd, boot)) {
+                match watchdog.spawn_child(move |wd| -> core::convert::Infallible {
+                    match Self::run_supervisor(wd, boot) {}
+                }) {
                     Ok(pid) => dmesg!("[supervisor] started pid={pid}"),
                     Err(err) => dmesg!("<4>[watchdog] WARN: {err}"),
                 }
@@ -1507,8 +1548,11 @@ mod tests {
         let _ = std::fs::remove_file(&path);
     }
 
+    static TRANSITION_LOCK_TEST_SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     #[test]
     fn transition_lock_serializes_concurrent_owners() {
+        let _serial = TRANSITION_LOCK_TEST_SERIAL.lock().unwrap();
         let lock = BootUltra::acquire_transition_lock().expect("first lock");
         let (tx, rx) = std::sync::mpsc::channel();
         let handle = std::thread::spawn(move || {
@@ -1575,6 +1619,54 @@ mod tests {
         std::fs::write(std::format!("{base}/net/tcp"), &table).unwrap();
         assert!(!BootUltra::dropbear_ready_in(&base, pidfile.as_str(), "usb1"));
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn boot_early_diagnostics_reconcile_is_locked_and_preserves_verified_recovery() {
+        use crate::boot::boot_flow::DiagnosticsReason;
+        use crate::boot::recovery_gadget::RecoveryStartOutcome;
+
+        let carplay = BootFlowOutcome::CarPlayRunning;
+        let diagnostics = BootFlowOutcome::Diagnostics {
+            reason: DiagnosticsReason::ExplicitRecoveryTarget,
+            recovery: RecoveryStartOutcome::Verified,
+        };
+        assert_eq!(
+            BootUltra::boot_flow_diagnostics_action(carplay, true),
+            None
+        );
+        assert_eq!(
+            BootUltra::boot_flow_diagnostics_action(carplay, false),
+            Some(false)
+        );
+        assert_eq!(
+            BootUltra::boot_flow_diagnostics_action(diagnostics, true),
+            Some(true)
+        );
+        assert_eq!(
+            BootUltra::boot_flow_diagnostics_action(diagnostics, false),
+            Some(true)
+        );
+
+        let _serial = TRANSITION_LOCK_TEST_SERIAL.lock().unwrap();
+        let lock = BootUltra::acquire_transition_lock().expect("first lock");
+        let (tx, rx) = std::sync::mpsc::channel();
+        let handle = std::thread::spawn(move || {
+            let action = BootUltra::apply_boot_flow_diagnostics(carplay, || true);
+            tx.send(action).unwrap();
+        });
+        assert!(
+            rx.recv_timeout(std::time::Duration::from_millis(120)).is_err(),
+            "boot-flow diagnostics update must wait for an in-flight recovery transition"
+        );
+        drop(lock);
+        assert_eq!(
+            rx.recv_timeout(std::time::Duration::from_secs(2))
+                .expect("diagnostics update completes after lock release"),
+            None,
+            "verified recovery marker must be preserved"
+        );
+        handle.join().unwrap();
     }
 
     #[test]

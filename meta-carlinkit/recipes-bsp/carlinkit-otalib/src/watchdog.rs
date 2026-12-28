@@ -152,7 +152,7 @@ impl Watchdog {
     /// watchdog descriptor. The parent drops its copy and continues boot.
     pub fn spawn_child<F>(self, child_main: F) -> Result<libc::pid_t, &'static str>
     where
-        F: FnOnce(&Watchdog) -> !,
+        F: FnOnce(&Watchdog) -> core::convert::Infallible,
     {
         if let Err(err) = self.feed() {
             dmesg!("<4>[watchdog] WARN: {err}");
@@ -162,7 +162,7 @@ impl Watchdog {
             return Err("failed to fork watchdog supervisor");
         }
         if pid == 0 {
-            child_main(&self);
+            match child_main(&self) {}
         }
         // Parent closes its copy; the supervisor child retains the open fd.
         Ok(pid)

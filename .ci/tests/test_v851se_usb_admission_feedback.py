@@ -163,6 +163,9 @@ class UsbAdmissionFeedbackContracts(unittest.TestCase):
         self.assertIn("SupervisorAction::AttemptRecovery", watchdog)
         self.assertIn("SupervisorAction::StopFeeding", watchdog)
         self.assertIn("pub fn spawn_child<F>", watchdog)
+        self.assertIn("F: FnOnce(&Watchdog) -> core::convert::Infallible", watchdog)
+        self.assertIn("match child_main(&self) {}", watchdog)
+        self.assertIn("match Self::run_supervisor(wd, boot) {}", boot)
         # Hard reset path: nowayout configured, never magic-close, keep fd open.
         defconfig = (ROOT / "meta-sunxi/recipes-kernel/linux-sunxi/files/v851s_defconfig").read_text()
         self.assertIn("CONFIG_WATCHDOG_NOWAYOUT=y", defconfig)
@@ -260,11 +263,26 @@ class UsbAdmissionFeedbackContracts(unittest.TestCase):
             "fn start_dropbear_wifi_locked", 1
         )[0]
         self.assertGreaterEqual(start_mode.count("Self::diagnostics_active()"), 2)
-        # Atomic diagnostic host key: temp + verify + rename, no truncate-in-place.
+        # Atomic diagnostic host key: ed25519 temp + verify + rename, no truncate-in-place.
         self.assertIn('tmp="${key}.tmp.$$"', dropbear)
+        self.assertIn('dropbearkey -t ed25519 -f "$tmp"', dropbear)
         self.assertIn('dropbearkey -y -f "$tmp"', dropbear)
         self.assertIn('mv -f "$tmp" "$key"', dropbear)
         self.assertIn('rm -f "$tmp"', dropbear)
+        self.assertIn('rm -f "${tmp}.pub"', dropbear)
+        self.assertIn('rm -f "${key}.tmp."*', dropbear)
+        # Slow-boot diagnostics decision is serialized and never clears verified recovery.
+        reconcile = boot.split("fn apply_boot_flow_diagnostics(", 1)[1].split(
+            "pub fn diagnostics_active", 1
+        )[0]
+        self.assertIn("Self::acquire_transition_lock()", reconcile)
+        self.assertIn("Self::recovery_verified()", boot)
+        self.assertLess(
+            reconcile.index("Self::acquire_transition_lock()"),
+            reconcile.index("Self::set_diagnostics_active(active)"),
+        )
+        self.assertIn("boot_flow_diagnostics_action(carplay, true)", boot)
+        self.assertIn("boot_early_diagnostics_reconcile_is_locked_and_preserves_verified_recovery", boot)
         # Catplay pidfile belongs to the actual binary, not /bin/sh -c.
         self.assertIn('exec $catplay_bin', catplay)
         # Recovery boot writes are not falsely acknowledged as persisted.

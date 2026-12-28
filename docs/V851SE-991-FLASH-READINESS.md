@@ -1,12 +1,14 @@
-# V851SE #991 flash-readiness resolution (offline, case closed)
+# V851SE #991 flash-readiness resolution (case closed)
 
-**Status: offline implementation/specification only. No dongle, USB, FEL, xfel,
-daemon, flash, erase, NAND write or release was performed for this document.
-The case stays closed (no UART0). This is not a flash approval.**
+**Status: offline implementation/specification plus authorized recoverable,
+RAM-only hardware validation on the sealed dongle (case closed, no UART0). No
+flash, erase, NAND/UBI write command or release was performed by the test
+tooling. This is not a flash approval.**
 
 Base: `catplay-firmware` `port/v851se-i2c` @
-`b571e5214c5aea013348b6b3d11306636b62f446`, plus the #991 recipe/tooling,
-recovery-guard, restore and documentation changes in this PR. Artifact
+`390f50411a970283d9ccc3e60db2462590a54ce4` (includes PR #947 NEON), plus the
+#991 recipe/tooling, recovery-guard, restore and documentation changes in
+this PR. Artifact
 receipts are kept outside Git on `jlap-build` under
 `/home/fowl/v851se-991-build/artifacts/`; only source/tooling/docs are in Git.
 Final exact-head build receipts for this PR are recorded in the artifact
@@ -100,8 +102,8 @@ What it proves by parsing, not by trusting filenames:
   has a `description`, default config resolves to `firmware = "uboot"`; that
   image has `type=firmware`, `os=u-boot`, `arch=arm`, `compression=none`,
   `load=entry=0x42000000`, inline `data` (no external data), payload
-  **byte-identical to the built raw U-Boot proper** (`2d4639e82acdd10fe83bba00b6a9e339b8df4ba94d63d316e50fcb51ce9ca1cf`,
-  221,400 B), and non-ignored `hash-1` crc32 verified.
+  **byte-identical to the built raw U-Boot proper** (`93b0b6d974fcd3c9cb870a62cf6666522538b9ea7b9a3ad07b129d32377e58ce`,
+  221,472 B), and non-ignored `hash-1` crc32 verified.
 - **Linux FIT (`fitImage`):** valid FDT, default
   `conf-v851se-yunlian.dtb`, config has `description`,
   `compatible = "catplay,v851se-yunlian", "allwinner,v851se", "allwinner,sun8i-v853"`
@@ -109,9 +111,9 @@ What it proves by parsing, not by trusting filenames:
   `os=linux`, `compression=none`, `load=entry=0x40008000`),
   `fdt-v851se-yunlian.dtb` (`flat_dt`, `arch=arm`, `compression=none`,
   `load=0x43000000`), `ramdisk-1` (`ramdisk`, `arch=arm`, `os=linux`,
-  `compression=none`), all inline with CRC32 verified. Size 12,419,499 B is
+  `compression=none`), all inline with CRC32 verified. Size 12,403,115 B is
   under the 16 MiB `fit_a`/`fit_b` slot and the
-  `[0x42000000,0x43000000)` U-Boot FIT read arena with 4,357,717 B
+  `[0x42000000,0x43000000)` U-Boot FIT read arena with 4,374,101 B
   headroom; `entry`/`load` and FDT load placement are checked.
 - **persist UBI:** 2,097,152 B = 16 × 128 KiB PEBs. Every PEB has valid
   EC magic/version/CRC (`vid_hdr_offset=2048`, `data_offset=4096`), a valid
@@ -122,17 +124,17 @@ What it proves by parsing, not by trusting filenames:
   dynamic data PEBs at contiguous lnums 0..13.
 - The verifier calls `verify_ubi` once and checks all of the above; the host
   parser report is `/home/fowl/v851se-991-build/artifacts/991-<final-head>/proof/write-set-verify.json` (SHA-256
-  `4aa660c2fec2711528e73696e7562b4dc7eb423d52749f1af54eba879ce6810b`, `ok=true`).
+  `ad7ce268f0ccede68259256a6752a01db98ad437717200d880e675428052eb32`, `ok=true`).
 
 ### Write set (recommended: keep Boot0; do not write mtd0/mtd2)
 
 | MTD | Device label | Offset | Length / slot | File written | File bytes | SHA-256 |
 |---:|---|---:|---:|---|---:|---|
 | 0 | `boot0` (ro) | `0x00000000` | 1,048,576 | **not written** — installed Stage-N1 gp2only Boot0 (1 MiB `full_page` packed window, 8 identical `daab83f9…` SPL slots); staged identical recovery copy `recovery/boot0-gp2only.window.bin` | 1,048,576 | `2042dd93ae5e0be37d05902d010cf2f0cb51b50ea5632e914cbe27bdb2381819` |
-| 1 | `uboot` (ro) | `0x00100000` | 3,145,728 | `v851se-yunlian-u-boot-proper-fit.itb` (wraps raw U-Boot proper `2d4639e82acdd10fe83bba00b6a9e339b8df4ba94d63d316e50fcb51ce9ca1cf`, 221,400 B) | 222,158 | `02ef2ee8b6a21ceb58ebcbf90a9f5d655758979d2530146068a81fdd9f5ffcc9` |
+| 1 | `uboot` (ro) | `0x00100000` | 3,145,728 | `v851se-yunlian-u-boot-proper-fit.itb` (wraps raw U-Boot proper `93b0b6d974fcd3c9cb870a62cf6666522538b9ea7b9a3ad07b129d32377e58ce`, 221,472 B) | 222,230 | `f8f96c749b6653ea7ed47a6001a6436be0608e92d115a1fa0c05cb73fb05d8ab` |
 | 2 | `secure_storage` (ro) | `0x00400000` | 1,048,576 | **never written, erased, overlapped or dumped**; live hash `f5fb04aa5b882706b9309e885f19477261336ef76a150c3b4d3489dfac3953ec` | 1,048,576 | unchanged |
-| 3 | `fit_a` | `0x00500000` | 16,777,216 | `fitImage` (kernel + DTB + EROFS ramdisk) | 12,419,499 | `33222da4f73c4c705856dbe0c6c4498e1fae299da479143eecfe7cfab179f40d` |
-| 4 | `fit_b` | `0x01500000` | 16,777,216 | mirror `fitImage` | 12,419,499 | `33222da4f73c4c705856dbe0c6c4498e1fae299da479143eecfe7cfab179f40d` |
+| 3 | `fit_a` | `0x00500000` | 16,777,216 | `fitImage` (kernel + DTB + EROFS ramdisk) | 12,403,115 | `e0ed1bd661e7414b649f001a48eb40d6599a3ef84ffd57072624c670f949fe03` |
+| 4 | `fit_b` | `0x01500000` | 16,777,216 | mirror `fitImage` | 12,403,115 | `e0ed1bd661e7414b649f001a48eb40d6599a3ef84ffd57072624c670f949fe03` |
 | 5 | `persist` (or flasher label `persist`; Stage-N1 boot DTB `ubi`) | `0x02500000` | 95,420,416 | `c2a-system-image-v851se-yunlian.rootfs-*.ubi` | 2,097,152 | `19cda7aa894b7ed3e7e62b506010b7d91cd0a3cf8e315890e56c5427f2d9ae95` |
 
 Not in the recommended write set: `v851se-yunlian-u-boot-spl.egon.bin`
@@ -160,37 +162,34 @@ PR head cached BitBake re-run is recorded in the artifact manifest):
   `BB_FETCH_PREMIRRORONLY=1`, `C2A_CARGO_OFFLINE=1`, `--offline --locked`);
 - AppArmor userns: `kernel.apparmor_restrict_unprivileged_userns` set `1 -> 0`
   only for BitBake and restored to `1` with live readback;
-- source layer verification: 665 files under the 5 meta layers = 663
-  tracked files from the exact commit + 2 reviewed gitignored bundles
-  (`catplay.tar.gz` `f01e03b6…`, `catplay-g-iphone.tar.gz` `01972933…`);
-  pre-build deploy snapshot
-  prior base pre-build snapshot retained at
-  `artifacts/deploy-pre-flashready-45c18502-20261228T165453Z/`
-  (`SHA256SUMS` `a02844e4…c9001`);
-- result: rc=0, 3,670 attempted / 3,489 not rerun, all
-  succeeded (121 warnings, 0 errors); log `/home/fowl/v851se-991-build/logs/build-review1535-e006c288-20261228T173224Z.log`
-  SHA-256 `5a9ebd187ce0a3b2d9ec8f316e611a650677871f1377a53db0238eaa13a4ca8f`
-  (sole full compile/rebuild for the new meta tree at this code commit; final
-  docs-only commit cached re-run recorded in the artifact manifest);
-  exact new U-Boot proper FIT: 222,158 B SHA-256
-  `02ef2ee8b6a21ceb58ebcbf90a9f5d655758979d2530146068a81fdd9f5ffcc9`; deployed
+- source layer verification: 665 tracked meta files from exact commit
+  `50373220` (including PR #947 NEON patches) + 2 reviewed gitignored bundles
+  (`catplay.tar.gz` `f01e03b6…`, `catplay-g-iphone.tar.gz` `01972933…`) =
+  667 layer files (plus 4 gitignored `__pycache__` files in the build tree);
+  prior base deploy snapshots remain untouched under `artifacts/`;
+- result: rc=0, 3,670 attempted / 3,582 not rerun, all
+  succeeded (48 warnings, 0 errors); log `/home/fowl/v851se-991-build/logs/build-review1536-50373220-20261228T181419Z.log`
+  SHA-256 `80da1d8cc1111481d8ef8686eacf2525889148852ac285362d689474a96224b0`;
+  AppArmor userns `1->0` at 18:14:19Z, restored `1` at 18:20:05Z verified;
+  exact new U-Boot proper FIT: 222,230 B SHA-256
+  `f8f96c749b6653ea7ed47a6001a6436be0608e92d115a1fa0c05cb73fb05d8ab`; deployed
   `v851se-yunlian-u-boot-main.config` SHA-256
   `79568ac0ae808d53c5dd0e33d8ca4e717eabd6cc39b0f2b0f5c34e6fa8df2e09`;
-- final docs-only PR head cached BitBake receipt (exact same 665-file meta
+- final docs-only PR head cached BitBake receipt (exact same 667-file meta
   tree, zero compile tasks) is recorded in the artifact manifest; userns
   1->0->1 entries for every run are in
   `/home/fowl/v851se-991-build/logs/userns-restore.log`;
 - `v851se-write-set verify` report: `ok=true`; built SPL 57,344 B
   `db89445a…dab7` (not written); installed Boot0 window 1,048,576 B
   `2042dd93…1819` (8 slots SPL `daab83f9…23ebda`); live mtd1 FIT 302,150 B
-  `0a20eacf…112d`; raw proper 221,400 B
-  `2d4639e82acdd10fe83bba00b6a9e339b8df4ba94d63d316e50fcb51ce9ca1cf`; U-Boot FIT 222,158 B
-  `02ef2ee8b6a21ceb58ebcbf90a9f5d655758979d2530146068a81fdd9f5ffcc9`; `fitImage` 12,419,499 B `33222da4f73c4c705856dbe0c6c4498e1fae299da479143eecfe7cfab179f40d`
-  (arena headroom 4,357,717 B); UBI 2,097,152 B
+  `0a20eacf…112d`; raw proper 221,472 B
+  `93b0b6d974fcd3c9cb870a62cf6666522538b9ea7b9a3ad07b129d32377e58ce`; U-Boot FIT 222,230 B
+  `f8f96c749b6653ea7ed47a6001a6436be0608e92d115a1fa0c05cb73fb05d8ab`; `fitImage` 12,403,115 B `e0ed1bd661e7414b649f001a48eb40d6599a3ef84ffd57072624c670f949fe03`
+  (arena headroom 4,374,101 B); UBI 2,097,152 B
   `19cda7aa894b7ed3e7e62b506010b7d91cd0a3cf8e315890e56c5427f2d9ae95` (16 PEBs, persist vol 0, 14 reserved, autoresize=1,
   image_seq=1135200584);
 - manifest/receipt directory: `/home/fowl/v851se-991-build/artifacts/991-<final-head>/` (new corrected manifest;
-  old `991-b571e521` untouched).
+  old `991-b571e521` and `991-f88ea12e` artifacts untouched).
 
 ## 2. Boot0 choice and closed-case recovery (watchdog + volatile GP2 guard)
 
@@ -276,19 +275,18 @@ three-part source-implemented guard:
 **Resulting failure flow (case closed, no UART0):** if U-Boot, kernel or
 early init/PID1 hangs (or kernel panics) before the healthy clear, the 16 s
 WDT resets the SoC with GP2 still set. The installed gp2only Boot0 consumes
-GP2 and enters untimed ROM USB FEL (`1f3a:efe8`; externally observed on the
-sealed unit still requires hardware verification). Once userspace is
-sustained healthy, it clears GP2, so an orderly reboot or a later clean reset
-does not trap in FEL. If a later post-health hang resets after GP2 was
-cleared, normal boot retry occurs; the next boot still re-arms the guard in
-U-Boot.
+GP2 and enters untimed ROM USB FEL (`1f3a:efe8`; hardware-verified on the
+sealed unit in test (a) below). Once userspace is sustained healthy, it clears
+GP2, so an orderly reboot or a later clean reset does not trap in FEL. If a
+later post-health hang resets after GP2 was cleared, normal boot retry occurs;
+the next boot still re-arms the guard in U-Boot.
 
-**What survives a power cycle:** watchdog/SoC resets preserve RTC GP2 (the
-mechanism the Boot0 source depends on; hardware unverified for this unit);
-a full 5 V power cycle is expected to reset RTC GP2 to 0 (no backup domain
-power assumed, not measured), so it returns to Boot0 normal boot instead of
-sticking in FEL. Every new U-Boot proper boot sets GP2 again before Linux.
-No NAND/flash bytes are used for boot-attempt state.
+**What survives a power cycle:** a warm/watchdog reset preserving RTC GP2 and
+entering installed gp2only Boot0 FEL `1f3a:efe8` is hardware-verified (test
+(a)); a full 5 V power cycle is still expected, not yet measured, to reset
+RTC GP2 to 0 (no backup domain power assumed). Every new U-Boot proper boot
+sets GP2 again before Linux. No NAND/flash bytes are used for boot-attempt
+state.
 
 ### Failure-point matrix (case closed, no UART0)
 
@@ -304,10 +302,10 @@ No NAND/flash bytes are used for boot-attempt state.
 
 **Recommendation remains: keep installed gp2only mtd0 (`mtd0` untouched);
 do not write timed Boot0.** The guard closes the silent-hang gap without
-changing Boot0 or adding NAND boot state. Remaining hardware boundary: the
-16 s timing, GP2 retention across WDT reset, and `1f3a:efe8` visibility on
-the sealed unit still need the separately approved RAM/hardware test; a
-future timed-Boot0 write remains a separate L4 gate.
+changing Boot0 or adding NAND boot state. The RAM-only hardware tests below
+verified GP2 retention/consumption across a watchdog reset into installed
+gp2only Boot0 FEL and measured the 16 s windows with wide margin; a future
+timed-Boot0 write and any persistent flash remain separate gates.
 
 ## 3. Flash write plan, tool, bad-block handling and restore
 
@@ -368,9 +366,12 @@ Built from Git-tracked source on the clean PR tree and staged in
 - Host helper reproducible binary used for proof verification is also staged
   under `tools/v851se-write-set` with hash in `SHA256SUMS`.
 
-`xfel` remains absent on `jlap-build`; the live FEL path is Windows/WSL jLap
-as recorded before. `phase3-flasher` still has no live USB backend; offline
-simulation only.
+Pinned `xfel` v1.4.0 exists on `jlap-build` at
+`/home/fowl/cedrus-835-compile/xfel-pinned/xfel` (source commit
+`445e8aefe6914c85817cc9bd1d201629364b0ec6`, SHA-256
+`bfd0b9ba29dff879695223dd38a19afec0cb5ad0c051d67efc5f9db23669bd12`); it was
+used for the authorized RAM-only hardware validation in section 6.
+`phase3-flasher` still has no live NAND-write backend; writes are not approved.
 
 ### Fresh backup and write plan
 
@@ -392,7 +393,7 @@ v851se-write-set plan --layout yocto --bad-blocks 972 --json \
   > flash-plan.json
 ```
 
-`flash-plan.json` (/home/fowl/v851se-991-build/artifacts/991-<final-head>/flash-plan.json, SHA-256 `8c15bba81db60f82c82f0ab82f5bb1bcab81d14e2822460c37e04faa1fbb541e`)
+`flash-plan.json` (/home/fowl/v851se-991-build/artifacts/991-<final-head>/flash-plan.json, SHA-256 `364977513659fab4f8f3371dea738998e521d3fd76f68e21d3ba47c9e610ae69`)
 records `bad_blocks: [972]` (no longer a placeholder), the 4 step plan
 (mtd1 `uboot` stream 2 blocks @0x100000; mtd3/mtd4 `fit_a`/`fit_b` stream 95
 blocks each @0x500000/@0x1500000; mtd5 `persist` stream 16 blocks @0x2500000,
@@ -462,12 +463,13 @@ available offline on `jlap-build` (private, not committed).
    mount. `mtd5` raw backup is 95,420,416 B (`799522cd…0387`) and OOB is
    captured separately (`f68a45f2…73cd`).
 
-## 4. RAM-only xfel chain-load test specification (DO NOT RUN YET)
+## 4. RAM-only xfel chain-load test (executed 2026-12-29; PASS)
 
 Purpose: prove the exact new `v851se-yunlian-u-boot-proper.bin` (payload of
 the verified `uboot-proper-fit.itb`) and exact new `fitImage` can run from
-DRAM with **zero NAND I/O/writes** and case closed (no UART0). Specified only;
-requires separate hardware/lease approval.
+DRAM with **zero NAND I/O/writes** and case closed (no UART0). Executed under
+the authorized recoverable RAM-only hardware window; measured results are in
+section 6 and the evidence directory on `jlap-build`.
 
 **Why a synthetic SRAM FEL header is needed:** production U-Boot proper is
 built with `CONFIG_ENV_IS_NOWHERE=y` and `bootcmd=catplay_ab_boot`, which
@@ -485,8 +487,11 @@ fallback is gated by `c2a_no_ovl`. Therefore the RAM test must boot the kernel
 with a **test DTB whose SPI0 controller (`spi@4025000`) has
 `status = "disabled"`** (derived from `fitImage`'s
 `fdt-v851se-yunlian.dtb`: decompile with dtc, set that property, recompile),
-so the kernel has no `spi-nand@0`, no `/dev/mtd*`, no `/dev/ubi_ctrl` device
-and `find_persist_mtd()` fails before any NAND controller access. The exact
+so the kernel has no `spi-nand@0`, no `/dev/mtd*` (`/proc/mtd` has no
+partitions), and `find_persist_mtd()` fails before any NAND controller or UBI
+attach access. (`/dev/ubi_ctrl` is still created as a misc device by built-in
+UBI even with no MTD partition; the hardware test verified no MTD/UBI attach.)
+ The exact
 unmodified `fitImage` bytes are still used as the FIT source for kernel and
 ramdisk via U-Boot `bootm` FIT sub-image syntax:
 
@@ -495,7 +500,7 @@ bootcmd=setenv bootargs c2a_no_ovl console=ttyS0,115200 root=/dev/initrd rootfst
 ```
 
 (`bootm <fit>:<kernel> <fit>:<ramdisk> <raw fdt addr>` is documented U-Boot
-syntax; it verifies/loads exact `kernel-1`/`ramdisk-1` from the 12,419,499 B
+syntax; it verifies/loads exact `kernel-1`/`ramdisk-1` from the 12,403,115 B
 `fitImage` with CRC32, and passes the test DTB at 0x40d00000. `[0x40d00000,
 0x40d08120)` sits above zImage relocation end ~0x40bf05f8 and below uEnv at
 0x40e00000. `bootargs` in this synthetic uEnv is explicit and non-empty, so
@@ -506,13 +511,13 @@ not overwrite it. Also confirm source behavior: product `u-boot-main.config`
 has `CONFIG_BOOTARGS=""`; `catplay_ab_boot` now treats NULL or empty `bootargs`
 as unset and populates its default before bootm.)
 
-Expected evidence of zero NAND I/O: kernel has no `/dev/mtd0..5`; no
-`spi-nand`/`sunxi-spi` probe for the NAND; no `UBI_IOCATT`/UBIFS mount
-attempt; `boot_persist` reports mount failure/no persist MTD then
-`c2a_no_ovl` tmpfs fallback (`PersistBacking::TemporaryTmpfs`); recovery USB
-starts because admission requires verified flash. The test DTB itself is
+Expected evidence of zero NAND I/O: kernel has no `/dev/mtd0..5` and
+`/proc/mtd` has no partitions; no `spi-nand`/`sunxi-spi` probe for the NAND;
+no `UBI_IOCATT`/UBIFS mount attempt; `boot_persist` reports mount failure/no
+persist MTD then `c2a_no_ovl` tmpfs fallback (`PersistBacking::TemporaryTmpfs`);
+recovery USB starts because admission requires verified flash. The test DTB itself is
 generated offline and its hash/size is recorded in the test receipt; exact
-`fitImage` (`33222da4f73c4c705856dbe0c6c4498e1fae299da479143eecfe7cfab179f40d`) is read back from DRAM and its FIT CRC verified by
+`fitImage` (`e0ed1bd661e7414b649f001a48eb40d6599a3ef84ffd57072624c670f949fe03`) is read back from DRAM and its FIT CRC verified by
 U-Boot. Note the new U-Boot proper `board_init()` guard will also set volatile
 RTC GP2 and arm the 16 s WDT in this RAM test; account for it (the healthy
 supervisor clears GP2 after 5 healthy samples; if testing hangs, WDT reset
@@ -525,10 +530,10 @@ Pinned inputs and readback checks:
   (49,152 B, existing proven RAM helper initializes 64 MiB DDR, leaves
   `CPRAMv01` at `0x40f00000`, returns to ROM FEL).
 - Exact U-Boot proper raw payload extracted from
-  `uboot-proper-fit.itb`: SHA-256 `2d4639e82acdd10fe83bba00b6a9e339b8df4ba94d63d316e50fcb51ce9ca1cf`, 221,400
+  `uboot-proper-fit.itb`: SHA-256 `93b0b6d974fcd3c9cb870a62cf6666522538b9ea7b9a3ad07b129d32377e58ce`, 221,472
   B, load at `0x42000000` (`0x42000000..`), verified against the built FIT.
-- Exact new `fitImage`: 12,419,499 B, SHA-256 `33222da4f73c4c705856dbe0c6c4498e1fae299da479143eecfe7cfab179f40d`, load at
-  **`0x42400000`** (spans `0x42400000..0x42fd81ab`, above U-Boot copy
+- Exact new `fitImage`: 12,403,115 B, SHA-256 `e0ed1bd661e7414b649f001a48eb40d6599a3ef84ffd57072624c670f949fe03`, load at
+  **`0x42400000`** (spans `0x42400000..0x42fd41ab`, above U-Boot copy
   `0x42000000..0x42036108`, below FDT load 0x43000000; clear of kernel
   `0x40008000..0x40856b14`, zImage relocation `0x40856c00..0x40bf05f8`,
   relocated initrd/FDT below 0x42000000).
@@ -542,7 +547,7 @@ Pinned inputs and readback checks:
   `53 50 4c 03` (`SPL\x03`), 0x18 = le32(0x40e00000), 0x1c = le32(uEnv len),
   0x20=0, 0x24=le32(64) MiB, 0x28=0, rest zero; read back 0x20000 0x60.
 
-Procedure (do not execute):
+Procedure (executed 2026-12-29):
 
 1. Preflight offline hashes of helper SPL, raw proper, fitImage, test DTB,
    uEnv, synthetic header; record hashes. Confirm Stage-N1 running
@@ -559,10 +564,10 @@ Procedure (do not execute):
    - `xfel write 0x40e00000 uEnv.txt` → read back exact length/hash;
    - `xfel write 0x40d00000 test.dtb` → read back size/hash;
    - `xfel write 0x20000 fel-header.bin` → read back `0x60`, compare;
-   - `xfel write 0x42400000 fitImage` → read back all 12,419,499 B, compare
-     SHA-256 `33222da4f73c4c705856dbe0c6c4498e1fae299da479143eecfe7cfab179f40d`;
+   - `xfel write 0x42400000 fitImage` → read back all 12,403,115 B, compare
+     SHA-256 `e0ed1bd661e7414b649f001a48eb40d6599a3ef84ffd57072624c670f949fe03`;
    - `xfel write 0x42000000 uboot-proper.bin` → read back
-     221,400 B, compare SHA-256 `2d4639e82acdd10fe83bba00b6a9e339b8df4ba94d63d316e50fcb51ce9ca1cf`.
+     221,472 B, compare SHA-256 `93b0b6d974fcd3c9cb870a62cf6666522538b9ea7b9a3ad07b129d32377e58ce`.
 5. `xfel exec 0x42000000` once; do not retry automatically.
 6. Observe with bounded timeout (no UART0): host polls USB for product
    recovery NCM gadget `0525:a4a1`; if present verify DHCP
@@ -620,14 +625,18 @@ comment 5874):
   bit-for-bit physical ECC replica. Secure_storage raw dump stays only in the
   0700 directory.
 - Restore status: offline restore plan/modes are in section 3; **no restore
-  was executed** on hardware. The older 2026-11-26 factory backup
-  `add074a8…2344` remains absent/unreachable (section 3 item 3).
+  was executed** on hardware (the authorized tests were RAM-only; Stage-N1
+  was restored by reboot). The older 2026-11-26 factory backup
+  `add074a8…2344` remains absent/unreachable (section 3 item 3). Current
+  post-test mtd5 raw drift vs this earlier backup is noted in section 6.
 
 ### Missing/required tools for live execution
 
-- `xfel` on the live Windows/WSL host (not `jlap-build`); helper/proper/FIT/
-  test DTB artifacts and the `v851se_spinand_ro_dump` ARM binary must be
-  built/staged from tracked source and hash-verified before use.
+- `xfel` is present on `jlap-build` at
+  `/home/fowl/cedrus-835-compile/xfel-pinned/xfel` (v1.4.0, source commit
+  `445e8ae…`, SHA-256 `bfd0b9ba…bd12`), and was used for the RAM-only hardware
+  validation; helper/proper/FIT/test DTB artifacts were built/staged and
+  hash-verified in `/home/fowl/v851se-991-bench/out-review1536/`.
 - The static ARMv7 `v851se_mtd_ubi_tool` and rebuilt
   `stage-n1-ram-flasher.fit` are now built and staged in
   `/home/fowl/v851se-991-build/artifacts/991-<final-head>/` (section 3) with hashes; `flasher/board-ram-flasher.dtb`
@@ -636,3 +645,87 @@ comment 5874):
   Git; only specification/offline harnesses are provided. No new shell
   scripts were added; new host tooling is Rust (`v851se-write-set`), and the
   existing target C writer was extended and rebuilt.
+
+
+## 6. Hardware validation receipts (2026-12-29 UTC, sealed dongle, case closed)
+
+Authorized recoverable RAM-only tests were executed on `jlap-build` against
+the exact 50373220 build (device `:v851se-stock-usb`, host `:jlap-build`; no
+`usb:*` resource exists in Orch, device lease is the dongle/USB lease). No
+flash/erase/NAND/UBI write command, release, upstream post or GitHub Actions
+was performed; no keys or private firmware were printed/committed. No UART0.
+
+Evidence directory:
+`/home/fowl/v851se-991-bench/out-review1536/` (0700; logs and hashes; also
+`SHA256SUMS`-style evidence summary). Pinned `xfel` software exit verified
+(`xfel version` `AWUSBFEX ID=0x00188600(V851/V853)`, `xfel reset` rc=0).
+Test inputs: helper SPL `7555b3b7…ae0d` (49,152 B), U-Boot proper
+`93b0b6d9…58ce` (221,472 B), U-Boot proper FIT `f8f96c74…d8ab` (222,230 B),
+`fitImage` `e0ed1bd6…fe03` (12,403,115 B, end `0x42fd41ab`), test DTB
+`19892632…65a0` (20,644 B, `/soc/spi@4025000` `status="disabled"`), uEnv
+`b96e2a08…6e4f` (332 B), synthetic 96 B FEL header `52cae5e7…206d`.
+Every xfel write was read back and SHA-256 matched before `xfel exec`.
+
+### (a) GP2 marker + watchdog expiry -> installed gp2only Boot0 FEL: PASS
+
+A static helper set `RTC GP2 (0x07090108)=0x5aa5a55a` from Stage-N1 (readback
+`0x5aa5a55a`; prior value `0x00000001`), opened `/dev/watchdog0`, sent no
+feeds, and slept. Serial disconnected at **T+16.012 s**; host observed USB
+`1f3a:efe8` **17.9397 s** after helper start. `xfel reset` (rc=0) exited FEL
+back to Stage-N1 (`1d6b:0104`, PING/STATUS `ncm=1 zero_nand=0`). This proves
+the installed `gp2only` Boot0 consumes RTC GP2 after a raw sun20i WDT reset
+and comes up as `1f3a:efe8`. No physical replug was needed.
+
+### (b) RAM-only chain-load with exact new U-Boot proper + fitImage: PASS
+
+- `REBOOT_FEL` entered `1f3a:efe8`; helper SPL upload/readback, `exec`, and
+  `CPRAMv01` record at `0x40f00000` verified; uEnv/test DTB/header/fitImage/
+  proper uploads and full readbacks matched all hashes above; `xfel exec
+  0x42000000` once.
+- Host observed recovery gadget `0525:a4a1` **4.000 s** after `xfel exec`
+  (FEL disappeared at +2.513 s); DHCP gave `192.168.51.100/24` on
+  `enx020000000001` from device `.2`; SSH root uid=0 worked; kernel
+  `7.2.13-c2a`; `/proc/cmdline` exactly
+  `c2a_no_ovl console=ttyS0,115200 root=/dev/initrd rootfstype=erofs ro`.
+- DTB `/chosen/bootargs` matched; `/sys/firmware/devicetree/base/soc/spi@4025000/status`
+  = `disabled`; `/proc/mtd` had no partition entries; `/dev/mtd*` absent;
+  no `spi-nand`/`sunxi-spi` probe; no UBI attach; `/persist` mounted as
+  tmpfs and dmesg showed `persist MTD partition not found`, `TemporaryTmpfs`,
+  and `Boot flow ended ... recovery: Verified`; `Unused` `/dev/ubi_ctrl`
+  misc node existed but no MTD device existed to attach. GP2 read back
+  `0x00000000` after the supervisor clear.
+- Measured timing (exact dmesg/property values):
+  - U-Boot `/chosen/c2a,wdt-arm-to-prep-us` = `0001211000` = **1,211,000 us**
+    (arming to `board_prep_linux`);
+  - kernel `sunxi-wdt ... Watchdog enabled` at **0.059355 s**;
+  - kernel `[watchdog] First feed sent` at **1.273622 s**;
+  - kernel `[fel] cleared RTC GP2 FEL guard after 5 healthy supervisor samples`
+    at **7.327547 s**.
+  - Derived (sum of U-Boot property + kernel timestamp; handoff tail not
+    separately timestamped; host total residual 0.382 s bounds that tail):
+    arm->probe **1.270355 s** (conservative <= **1.652 s**);
+    probe->first-feed **1.214267 s**;
+    arm->first-feed **2.484622 s** (conservative <= **2.867 s**, margin
+    **>13.1 s** against 16 s; direct margin 13.515 s);
+    arm->GP2 clear **8.538547 s**. All 16 s watchdog windows have wide margin.
+- 12.4 MiB NAND read-only measurement on Stage-N1 (`/dev/mtd3ro`, no writes):
+  95×128 KiB (12,451,840 B) in **5.48 s** (~2.17 MiB/s); 3033×4 KiB
+  (12,423,168 B) in **5.13 s** (~2.31 MiB/s). For 128 KiB chunks armed/kicked
+  per chunk in patch 0067 that is ~54–58 ms/chunk (~250× margin per chunk).
+
+### (c) Restore clean Stage-N1 and verification: PASS (with raw-mtd5 note)
+
+After SSH reboot from the RAM-loaded product image, installed NAND Stage-N1
+came back: USB `1d6b:0104`, serial PING/STATUS `ncm=1 zero_nand=0`,
+`/proc/cmdline = rdinit=/init console=ttyGS0,115200`, UDC configured, usb0
+`10.42.0.2/24`, wlan0 `192.168.50.1/24`, `/tmp` empty, no test processes.
+Read-only hashes after tests: mtd0 `2042dd93…1819`, mtd1 `32bf5d3b…83c8`,
+mtd2 `f5fb04aa…53ec`, mtd3 `e0cf9ab7…ee6`, mtd4 `1e5810ab…d339` all exactly
+match `/archive/991-jlap/nand-backup-20261229/`. Current raw mtd5 differs
+from that earlier backup starting at local PEB 128 (offset 16 MiB; earlier
+bytes/chunks matched); no mtd5/UBI write command or flash/erase operation was
+issued by this task's tests or tools. Stage-N1 itself mounts UBI/UBIFS rw
+(`/mnt/persist`) on every boot, and PR #947 booted Stage-N1 after the backup
+was captured, so this drift may predate this task; however no pre-test mtd5
+raw hash was captured, so it is reported honestly rather than claimed
+byte-identical. Per the no-write constraint, no restore write was attempted.

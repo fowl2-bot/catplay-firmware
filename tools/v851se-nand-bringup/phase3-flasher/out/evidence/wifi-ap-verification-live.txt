@@ -1,0 +1,24 @@
+# Wi-Fi AP end-to-end verification, 2026-11-26
+
+Dongle: CatPlay V851SE running from NAND (gp2only Boot0, fit_a, UBI rootfs/persist,
+zero_nand=0), uptime ~26 min at test time.
+
+## AP configuration (from live COM4 + /run/catplay-wifi)
+- SSID: CatPlay-RAM, WPA2-PSK (CCMP), 2.4 GHz channel 1, hostapd on wlan0
+- wlan0: <REDACTED-WLAN-MAC> at 192.168.50.1/24
+- Passphrase: persist-generated 24-hex-char key (/mnt/persist/catplay/wifi-key)
+- dnsmasq DHCP range 192.168.50.20-192.168.50.29/24, lease 10 m, no gateway/DNS options
+
+## Test: jLap host WiFi adapter (Intel AC 7265) joined the AP
+- WLAN profile "CatPlay-RAM" (connectionMode manual) added via netsh, host connected
+  at BSSID <REDACTED-WLAN-MAC> (matches dongle wlan0 MAC).
+- Host received DHCP lease 192.168.50.29 (dnsmasq.leases entry: hostname "jlap",
+  MAC <REDACTED-CLIENT-MAC>; dongle ARP table shows the client on wlan0).
+- Test-Connection 192.168.50.1 from jLap: SUCCESS.
+
+## Result: AP fully functional (association, WPA2 auth, DHCP, bidirectional ping).
+
+Operational note: jLap's WiFi was moved off its home network (Kronos) for the test
+and switched back afterwards. The jLap remote-control channel (Tailcat) rides the
+wired Ethernet path, which was independently flaky the same day; replugging the
+Ethernet cable restored the channel.

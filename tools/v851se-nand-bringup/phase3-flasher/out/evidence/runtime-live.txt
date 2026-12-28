@@ -1,0 +1,13 @@
+ubi0:rootfs on /mnt/rootfs type ubifs (ro,nosuid,nodev,relatime,assert=read-only,ubi=0,vol=0)
+ubi0:persist on /mnt/persist type ubifs (rw,nosuid,nodev,relatime,assert=read-only,ubi=0,vol=1)
+overlay on /mnt/runtime type overlay (rw,nosuid,nodev,relatime,lowerdir=/mnt/rootfs,upperdir=/mnt/persist/upper,workdir=/mnt/persist/work)
+3: wlan0: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500 qdisc mq state UP qlen 1000
+    link/ether <REDACTED-WLAN-MAC> brd ff:ff:ff:ff:ff:ff
+    inet 192.168.50.1/24 scope global wlan0
+       valid_lft forever preferred_lft forever
+    inet6 fe80::4ea3:8fff:feda:db00/64 scope link 
+       valid_lft forever preferred_lft forever
+CATPLAY_PROCESS_RUNNING
+HOMEKIT_STATE_PERSISTED
+MFI_SELFTEST_PASSED
+BLUETOOTH_HCI_RESET_TIMEOUT

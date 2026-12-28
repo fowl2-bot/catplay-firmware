@@ -1,0 +1,11 @@
+OK rebooting to fel
+START
+usbipd: info: Using WSL distribution 'Ubuntu-20.04' to attach; the device will be available in all WSL 2 distributions.
+usbipd: info: Detected networking mode 'nat'.
+usbipd: info: Using IP address <REDACTED-HOST-IP> to reach the host.
+VERSION rc=0 AWUSBFEX ID=0x00188600(V851/V853) dflag=0x44 dlength=0x08 scratchpad=0x00040400
+GP2 0x00000000
+FEL_HELD
+RESET rc=0 
+DONE
+2-4    1d6b:0104  USB Serial Device (COM4), UsbNcm Host Device                  Not shared

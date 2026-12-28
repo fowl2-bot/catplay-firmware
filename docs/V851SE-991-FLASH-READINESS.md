@@ -237,8 +237,22 @@ three-part source-implemented guard:
    `sunxi_fel_set()` (RTC GP2 = `0x5aa5a55a`, readback-checked) and
    `sunxi_fel_boot_watchdog()` (sun20i WDT 16 s maximum hardware encoding).
    With the guard enabled `catplay_ab_boot` does **not** stop the WDT for fit
-   slot reads; it re-arms the 16 s WDT before each slot attempt and before
-   `bootm`, so a hang anywhere in U-Boot proper after `board_init()` resets.
+   slot reads; it re-arms the 16 s WDT before each slot attempt, before each
+   bounded 128 KiB (`0x20000`) `mtd read` chunk, and before `bootm`, so neither
+   the ~12.4 MiB FIT read nor a hang anywhere in U-Boot proper after
+   `board_init()` can silently starve the 16 s window. If the GP2 write fails
+   in `board_init()`, the guard fails closed through `sunxi_fel_recover()`
+   rather than continuing unprotected. `board_init()` records the arming
+   timestamp just before `sunxi_fel_boot_watchdog()`; `board_prep_linux()`
+   writes the elapsed microseconds to the `/chosen` DT property
+   `c2a,wdt-arm-to-prep-us` (readable at
+   `/sys/firmware/devicetree/base/chosen/c2a,wdt-arm-to-prep-us`), giving
+   low-cost arm-to-handoff timing evidence in both NAND and RAM-only boots.
+   The userspace supervisor logs `[watchdog] First feed sent` to `/dev/kmsg`
+   immediately after the first successful feed (kernel-timestamped alongside
+   the existing `sunxi-wdt` probe `Watchdog enabled` and `[fel] cleared`
+   messages), so arm->probe, probe->first-feed, and arm->GP2-clear can be
+   measured without UART0.
    `catplay_ab_boot` also treats an empty `bootargs` env entry as unset and
    populates `console=ttyS0,115200 root=/dev/initrd rootfstype=erofs ro`
    (`u-boot-main.config` has `CONFIG_BOOTARGS=""`).
@@ -481,7 +495,7 @@ bootcmd=setenv bootargs c2a_no_ovl console=ttyS0,115200 root=/dev/initrd rootfst
 ```
 
 (`bootm <fit>:<kernel> <fit>:<ramdisk> <raw fdt addr>` is documented U-Boot
-syntax; it verifies/loads exact `kernel-1`/`ramdisk-1` from the 12,419,515 B
+syntax; it verifies/loads exact `kernel-1`/`ramdisk-1` from the 12,419,499 B
 `fitImage` with CRC32, and passes the test DTB at 0x40d00000. `[0x40d00000,
 0x40d08120)` sits above zImage relocation end ~0x40bf05f8 and below uEnv at
 0x40e00000. `bootargs` in this synthetic uEnv is explicit and non-empty, so
@@ -514,7 +528,7 @@ Pinned inputs and readback checks:
   `uboot-proper-fit.itb`: SHA-256 `2d4639e82acdd10fe83bba00b6a9e339b8df4ba94d63d316e50fcb51ce9ca1cf`, 221,400
   B, load at `0x42000000` (`0x42000000..`), verified against the built FIT.
 - Exact new `fitImage`: 12,419,499 B, SHA-256 `33222da4f73c4c705856dbe0c6c4498e1fae299da479143eecfe7cfab179f40d`, load at
-  **`0x42400000`** (spans `0x42400000..0x42fd81bb`, above U-Boot copy
+  **`0x42400000`** (spans `0x42400000..0x42fd81ab`, above U-Boot copy
   `0x42000000..0x42036108`, below FDT load 0x43000000; clear of kernel
   `0x40008000..0x40856b14`, zImage relocation `0x40856c00..0x40bf05f8`,
   relocated initrd/FDT below 0x42000000).

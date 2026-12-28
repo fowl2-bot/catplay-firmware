@@ -5,7 +5,12 @@ and keep the 16 s sun20i watchdog armed instead of stopping it for fit slot
 reads. A silent hang in U-Boot, kernel or early init then resets into the
 installed gp2only Boot0/SPL, which consumes GP2 and enters untimed USB FEL.
 The healthy userspace supervisor clears GP2 only after sustained health.
-Also fix catplay_ab_boot bootargs fallback for an empty bootargs env entry.
+Split catplay_ab_boot NAND reads into bounded 128 KiB chunks and re-arm the
+watchdog before each chunk so a full ~12 MiB FIT read cannot starve the
+16 s window. Record arm-to-board_prep_linux elapsed microseconds in the
+/chosen DT property c2a,wdt-arm-to-prep-us for low-cost boot timing evidence.
+Fail closed into sunxi_fel_recover() if the GP2 write fails. Also fix
+catplay_ab_boot bootargs fallback for an empty bootargs env entry.
 No persistent NAND boot state is added.
 
 Upstream-Status: Pending
@@ -36,7 +41,27 @@ diff --git a/arch/arm/mach-sunxi/Kconfig b/arch/arm/mach-sunxi/Kconfig
 diff --git a/board/sunxi/board.c b/board/sunxi/board.c
 --- a/board/sunxi/board.c
 +++ b/board/sunxi/board.c
-@@ -208,6 +208,19 @@
+@@ -15,6 +15,7 @@
+ #include <command.h>
+ #include <lmb.h>
+ #include <malloc.h>
++#include <time.h>
+ #endif
+ #include <dm.h>
+ #include <env.h>
+@@ -59,6 +60,11 @@
+ 
+ DECLARE_GLOBAL_DATA_PTR;
+ 
++#if defined(CONFIG_SUNXI_AB_BOOT_FEL_GUARD)
++static ulong sunxi_ab_wdt_arm_us;
++static bool sunxi_ab_wdt_arm_recorded;
++#endif
++
+ void i2c_init_board(void)
+ {
+ #ifdef CONFIG_I2C0_ENABLE
+@@ -208,6 +214,21 @@
  		sunxi_fel_recover();
  #endif
  
@@ -49,14 +74,43 @@ diff --git a/board/sunxi/board.c b/board/sunxi/board.c
 +	 * Userspace clears GP2 only after a sustained healthy boot.
 +	 */
 +	if (sunxi_fel_set())
-+		puts("AB: warning: RTC GP2 FEL guard write failed\n");
++		sunxi_fel_recover();
++	sunxi_ab_wdt_arm_us = timer_get_us();
++	sunxi_ab_wdt_arm_recorded = true;
 +	sunxi_fel_boot_watchdog();
 +#endif
 +
  	gd->bd->bi_boot_params = (PHYS_SDRAM_0 + 0x100);
  
  #if !defined(CONFIG_ARM64) && !defined(CONFIG_MACH_SUNIV)
-@@ -933,13 +946,17 @@
+@@ -908,7 +929,10 @@
+  *
+  * Reads the first NAND page (FIT header) first and then only
+  * ALIGN(fdt_totalsize, writesize), bounded by max_size, so a bad block in
+- * the unused tail of a 16 MiB slot does not abort boot.
++ * the unused tail of a 16 MiB slot does not abort boot. With the FEL guard
++ * enabled every NAND read is split into bounded chunks and the 16 s
++ * watchdog is re-armed before each chunk, so a full ~12 MiB FIT read cannot
++ * starve the watchdog.
+  *
+  * Snapshots lmb.used_mem before attempting fit_a and restores it via public
+  * lmb_free()/lmb_alloc_mem() if bootm fails after BOOTM_STATE_LOADOS, so
+@@ -916,12 +940,13 @@
+  */
+ #define SUNXI_AB_FDT_MAGIC	0xd00dfeedU
+ #define SUNXI_AB_FDT_HDR_SIZE	40UL
++#define SUNXI_AB_READ_CHUNK_SIZE	0x20000UL
+ 
+ struct sunxi_ab_boot_ops {
+ 	int (*stop_wdt)(void);
+ 	int (*rearm_wdt)(void);
+ 	int (*set_env)(const char *name, const char *value);
+-	int (*read_slot)(const char *part, ulong addr, ulong size);
++	int (*read_slot)(const char *part, ulong addr, ulong size, bool fel_guard);
+ 	u32 (*read_be32)(ulong addr);
+ 	int (*boot_fit)(ulong addr);
+ 	int (*save_lmb)(void);
+@@ -933,13 +958,17 @@
  static int sunxi_ab_boot_run(const struct sunxi_ab_boot_ops *ops,
  			     const char *const *slots, size_t slot_count,
  			     ulong load_addr, ulong page_size, ulong max_size,
@@ -76,7 +130,7 @@ diff --git a/board/sunxi/board.c b/board/sunxi/board.c
  	/*
  	 * U-Boot proper has already relocated near top of 64 MiB DRAM
  	 * (~0x43c84000..0x44000000 with CONFIG_STACK_SIZE=0x100000). Use
-@@ -973,8 +990,12 @@
+@@ -973,9 +1002,13 @@
  		u32 magic, totalsize;
  		ulong read_size;
  
@@ -86,11 +140,19 @@ diff --git a/board/sunxi/board.c b/board/sunxi/board.c
 +				ops->print("AB: warning: guarded WDT rearm failed before next slot\n");
 +		} else if (rearm_wdt && i > 0 && ops->stop_wdt() != 0) {
  			ops->print("AB: warning: DM wdt stop failed before next slot\n");
+-		if (ops->read_slot(slots[i], load_addr, page_size) != 0) {
 +		}
- 		if (ops->read_slot(slots[i], load_addr, page_size) != 0) {
++		if (ops->read_slot(slots[i], load_addr, page_size, fel_guard) != 0) {
  			ops->print(slots[i]);
  			ops->print(": FIT header mtd read failed; trying next slot\n");
-@@ -1001,7 +1022,8 @@
+ 			continue;
+@@ -996,12 +1029,13 @@
+ 			continue;
+ 		}
+ 		if (read_size > page_size &&
+-		    ops->read_slot(slots[i], load_addr, read_size) != 0) {
++		    ops->read_slot(slots[i], load_addr, read_size, fel_guard) != 0) {
+ 			ops->print(slots[i]);
  			ops->print(": mtd read failed; trying next slot\n");
  			continue;
  		}
@@ -100,7 +162,7 @@ diff --git a/board/sunxi/board.c b/board/sunxi/board.c
  			ops->print("AB: warning: wdt start 16000 failed\n");
  		if (ops->boot_fit(load_addr) == 0)
  			return 0;
-@@ -1101,7 +1123,9 @@
+@@ -1101,7 +1135,9 @@
  
  static int sunxi_ab_rearm_wdt(void)
  {
@@ -111,7 +173,39 @@ diff --git a/board/sunxi/board.c b/board/sunxi/board.c
  }
  
  static u32 sunxi_ab_read_be32(ulong addr)
-@@ -1158,13 +1182,18 @@
+@@ -1112,12 +1148,27 @@
+ 	       ((u32)p[2] << 8) | (u32)p[3];
+ }
+ 
+-static int sunxi_ab_read_slot(const char *part, ulong addr, ulong size)
++static int sunxi_ab_read_slot(const char *part, ulong addr, ulong size,
++			      bool fel_guard)
+ {
+-	char cmd[96];
++	ulong off = 0;
+ 
+-	snprintf(cmd, sizeof(cmd), "mtd read %s 0x%lx 0 0x%lx", part, addr, size);
+-	return run_command(cmd, 0);
++	while (off < size) {
++		char cmd[112];
++		ulong chunk = size - off;
++
++		if (chunk > SUNXI_AB_READ_CHUNK_SIZE)
++			chunk = SUNXI_AB_READ_CHUNK_SIZE;
++		if (fel_guard)
++			sunxi_fel_boot_watchdog();
++		snprintf(cmd, sizeof(cmd),
++			 "mtd read %s 0x%lx 0x%lx 0x%lx",
++			 part, addr + off, off, chunk);
++		if (run_command(cmd, 0) != 0)
++			return -1;
++		off += chunk;
++	}
++	return 0;
+ }
+ 
+ static int sunxi_ab_boot_fit(ulong addr)
+@@ -1158,13 +1209,18 @@
  	};
  	int rc;
  
@@ -133,3 +227,46 @@ diff --git a/board/sunxi/board.c b/board/sunxi/board.c
  	sunxi_ab_free_lmb_snap();
  	return rc ? CMD_RET_FAILURE : CMD_RET_SUCCESS;
  }
+@@ -1174,6 +1230,24 @@
+ 	"Boot FIT from fit_a with C fallback to fit_b and FEL recovery",
+ 	""
+ );
++
++#if defined(CONFIG_SUNXI_AB_BOOT_FEL_GUARD)
++void board_prep_linux(struct bootm_headers *images)
++{
++	char elapsed[11];
++	int off;
++
++	if (!images || !images->ft_addr || !sunxi_ab_wdt_arm_recorded)
++		return;
++	snprintf(elapsed, sizeof(elapsed), "%010lu",
++		 timer_get_us() - sunxi_ab_wdt_arm_us);
++	off = fdt_path_offset(images->ft_addr, "/chosen");
++	if (off < 0)
++		return;
++	fdt_setprop_inplace(images->ft_addr, off, "c2a,wdt-arm-to-prep-us",
++			    elapsed, sizeof(elapsed));
++}
++#endif
+ #endif
+ 
+ static void bluetooth_dt_fixup(void *blob)
+@@ -1244,6 +1318,17 @@
+ 	bluetooth_dt_fixup(blob);
+ 	board_dt_fixup(blob);
+ 
++#if defined(CONFIG_SUNXI_AB_BOOT_FEL_GUARD)
++	if (sunxi_ab_wdt_arm_recorded) {
++		int off = fdt_path_offset(blob, "/chosen");
++
++		if (off >= 0)
++			fdt_setprop_string(blob, off,
++					   "c2a,wdt-arm-to-prep-us",
++					   "0000000000");
++	}
++#endif
++
+ #ifdef CONFIG_VIDEO_DT_SIMPLEFB
+ 	r = sunxi_simplefb_setup(blob);
+ 	if (r)

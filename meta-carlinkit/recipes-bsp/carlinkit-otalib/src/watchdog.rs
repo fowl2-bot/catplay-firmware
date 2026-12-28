@@ -156,6 +156,8 @@ impl Watchdog {
     {
         if let Err(err) = self.feed() {
             dmesg!("<4>[watchdog] WARN: {err}");
+        } else {
+            dmesg!("[watchdog] First feed sent");
         }
         let pid = unsafe { libc::fork() };
         if pid < 0 {

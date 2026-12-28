@@ -51,13 +51,6 @@ const SPL_REQUIRED_CONFIG: &[&str] = &[
     "CONFIG_WATCHDOG_AUTOSTART=y",
 ];
 
-const SPL_REQUIRED_STRINGS: &[&str] = &[
-    "FIT image missing required hash\n",
-    "FIT image hash is marked ignored\n",
-    "## Checking hash(es) for Image ",
-    "No raw-image fallback: vendor sunxi-package is not a FIT.\n",
-];
-
 const UBOOT_REQUIRED_STRINGS: &[&str] = &[
     "catplay_ab_boot",
     "AB: all FIT slots failed; entering FEL recovery\n",
@@ -655,23 +648,12 @@ fn check_egon(spl: &[u8], config_text: &str) -> Result<Vec<String>, String> {
             missing.join(", ")
         ));
     }
-    let mut missing_strings = Vec::new();
-    for needle in SPL_REQUIRED_STRINGS {
-        if !contains_bytes(spl, needle.as_bytes()) {
-            missing_strings.push(*needle);
-        }
-    }
-    if !missing_strings.is_empty() {
-        return Err(format!(
-            "SPL binary missing compiled requirement strings: {}",
-            missing_strings.join(", ")
-        ));
-    }
     let notes = vec![
         "SPL eGON checksum valid".to_string(),
         "SPL resolved config requires FIT + non-ignored image hashes + CRC32 + no raw/legacy fallback"
             .to_string(),
-        "SPL binary contains mandatory-hash and no-raw-fallback strings".to_string(),
+        "SPL binary string literals are not required (SPL serial/console is disabled; LTO may drop them)"
+            .to_string(),
     ];
     Ok(notes)
 }

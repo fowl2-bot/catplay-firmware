@@ -42,3 +42,32 @@ When `--config` is passed, all 8 core geometry keys (`MFR`, `DEVID`,
 `BLOCK_COUNT`) are required. Standard U-Boot Kconfig does not carry `DEVID2`,
 so output explicitly reports `devid2_verified: false` unless
 `CONFIG_SPL_SUNXI_SPI_NAND_DEVID2` or `--devid2` is supplied.
+
+
+## Write-set verifier and guarded write plan (`v851se-write-set`)
+
+The same crate now builds `v851se-write-set` (Rust, offline, no hardware or
+shell tooling):
+
+```sh
+# Prove the built write set against the SPL FIT/fitImage/UBI requirements.
+cargo run --offline --manifest-path tools/v851se-nand-preflight/Cargo.toml \
+  --bin v851se-write-set -- verify --spl <egon> --spl-config <uboot .config> \
+  --u-boot <raw proper> --uboot-fit <uboot-proper-fit.itb> --fit <fitImage> \
+  --ubi <persist.ubi> --json
+
+# Generate a guarded, bad-block-aware, secure_storage-excluding write plan.
+cargo run --offline --manifest-path tools/v851se-nand-preflight/Cargo.toml \
+  --bin v851se-write-set -- plan --layout yocto --json \
+  --inventory <read-only list-mtd.json> \
+  --write uboot=<uboot-proper-fit.itb> --write fit_a=<fitImage> \
+  --write fit_b=<fitImage> --write persist=<persist.ubi>
+```
+
+`verify` checks the SPL eGON checksum/config/mandatory-hash/no-raw-fallback
+contract, parses the U-Boot FIT and verifies the exact raw U-Boot payload and
+non-ignored CRC32 hash, verifies all Linux FIT images, and checks the UBI
+PEB/header basics. `plan` rejects `secure_storage`/mtd2 and overlapping spans,
+skips bad blocks in stream partitions (fixed for boot0), checks capacity, and
+prints target `v851se_mtd_ubi_tool` dry-run/write commands. Neither command
+touches a device.

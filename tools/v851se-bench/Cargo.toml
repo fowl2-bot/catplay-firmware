@@ -1,0 +1,22 @@
+[package]
+name = "v851se-bench"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+description = "RAM-only host runner for the #991 V851SE app-smoke test on jlap-build"
+
+[[bin]]
+name = "v851se-bench"
+path = "src/main.rs"
+
+[dependencies]
+libc = "0.2.191"
+sha2 = "0.10.9"
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"

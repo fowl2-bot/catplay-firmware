@@ -177,7 +177,7 @@ diff --git a/board/sunxi/board.c b/board/sunxi/board.c
  }
  
  static u32 sunxi_ab_read_be32(ulong addr)
-@@ -1112,12 +1151,72 @@
+@@ -1112,12 +1151,81 @@
  	       ((u32)p[2] << 8) | (u32)p[3];
  }
  
@@ -229,16 +229,25 @@ diff --git a/board/sunxi/board.c b/board/sunxi/board.c
 +			ret = -EIO;
 +			break;
 +		}
-+		if ((off % mtd->erasesize) == 0 &&
-+		    mtd_block_isbad(mtd, off)) {
-+			off += mtd->erasesize;
-+			continue;
++		if ((off % mtd->erasesize) == 0) {
++			int isbad = mtd_block_isbad(mtd, off);
++
++			if (isbad < 0) {
++				ret = isbad;
++				break;
++			}
++			if (isbad > 0) {
++				off += mtd->erasesize;
++				if (fel_guard)
++					sunxi_fel_boot_watchdog();
++				continue;
++			}
 +		}
 +		io_op.datbuf = buf;
 +		ret = mtd_read_oob(mtd, off, &io_op);
-+		if (ret)
++		if (ret && ret != -EUCLEAN)
 +			break;
-+		if (!io_op.retlen || io_op.retlen > remaining) {
++		if (io_op.retlen != mtd->writesize) {
 +			ret = -EIO;
 +			break;
 +		}
@@ -254,7 +263,7 @@ diff --git a/board/sunxi/board.c b/board/sunxi/board.c
  }
  
  static int sunxi_ab_boot_fit(ulong addr)
-@@ -1158,13 +1257,18 @@
+@@ -1158,13 +1266,18 @@
  	};
  	int rc;
  
@@ -276,7 +285,7 @@ diff --git a/board/sunxi/board.c b/board/sunxi/board.c
  	sunxi_ab_free_lmb_snap();
  	return rc ? CMD_RET_FAILURE : CMD_RET_SUCCESS;
  }
-@@ -1174,6 +1278,24 @@
+@@ -1174,6 +1287,24 @@
  	"Boot FIT from fit_a with C fallback to fit_b and FEL recovery",
  	""
  );
@@ -301,7 +310,7 @@ diff --git a/board/sunxi/board.c b/board/sunxi/board.c
  #endif
  
  static void bluetooth_dt_fixup(void *blob)
-@@ -1244,6 +1366,17 @@
+@@ -1244,6 +1375,17 @@
  	bluetooth_dt_fixup(blob);
  	board_dt_fixup(blob);
  

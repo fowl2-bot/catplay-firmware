@@ -1,0 +1,46 @@
+{
+  "bootargs": "rdinit=/init",
+  "busybox_bytes": 271840,
+  "dram_bytes": 67108864,
+  "dtb_bytes": 20008,
+  "dtb_sha256": "81974843c75c03e54b1e082ecf11a918df873f4fc8aca4392240d79d19515e8f",
+  "fit_bytes": 8604988,
+  "fit_header_bytes": 1316,
+  "fit_sha256": "6614860e14b128549ff48c23cf5212370b4d9819ea1ac8b32c59280563dd22d9",
+  "init_bytes": 14388,
+  "init_elf32_arm_static": true,
+  "init_elf_bytes": 14388,
+  "init_sha256": "dcf0205d386dad9fc96dac0bd95289af8ae2d04303525a1679086ea3e1ca4803",
+  "initramfs_cpio_bytes": 290404,
+  "initramfs_gzip_bytes": 202312,
+  "initramfs_gzip_sha256": "89ad14e7497e8aa1a1dc1c4ae70d84213d9e6a949e1a4c67972f37bfddf52f95",
+  "l3b_markers_present": true,
+  "modeled_ranges": {
+    "fdt": [
+      "0x40c00000",
+      "0x40c04e28"
+    ],
+    "fit_input": [
+      "0x41000000",
+      "0x41834d3c"
+    ],
+    "kernel_and_bss": [
+      "0x40008000",
+      "0x40856b14"
+    ],
+    "ramdisk": [
+      "0x40d00000",
+      "0x40d31648"
+    ]
+  },
+  "native_boot_ramdisk_high_verified": true,
+  "native_fdt_initrd_verified": true,
+  "relocated_initrd_bounds": [
+    "0x40e00000",
+    "0x40e31648"
+  ],
+  "spi0_status": "disabled",
+  "status": "PASS_OFFLINE_HOST_BUILT",
+  "usb_otg_dr_mode": "peripheral",
+  "usb_otg_status": "okay"
+}

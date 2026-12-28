@@ -1,0 +1,11 @@
+{
+  "elf_contract": "PASS (linked ELF physical bounds only)",
+  "variant": "staging-proper",
+  "kind": "u-boot",
+  "entry": "0x42000000",
+  "load_segments": 3,
+  "runtime_dram_verified": false,
+  "flashable": false,
+  "highest_loaded_address_exclusive": "0x42032480",
+  "linked_memory_bytes": 201928
+}

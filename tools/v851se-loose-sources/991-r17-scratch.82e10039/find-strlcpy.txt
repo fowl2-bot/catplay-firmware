@@ -1,0 +1,6 @@
+/data/workspace/v851se-kernel-target-trial-20261120/src/meta-openembedded/meta-oe/recipes-devtools/android-tools/android-tools/core/0001-memory.h-Always-define-strlcpy-for-glibc-based-syste.patch
+/data/workspace/v851se-kernel-target-trial-20261120/src/meta-openembedded/meta-networking/recipes-protocols/openflow/openflow/0001-Check-and-use-strlcpy-from-libc-before-defining-own.patch
+/data/workspace/v851se-runtime-tooling/zig/lib/libc/musl/src/string/strlcpy.c
+/data/workspace/991-r17-scratch.82e10039/find-strlcpy.txt
+/data/workspace/v851se-pinned-yocto-sources-20261120/meta-openembedded/meta-oe/recipes-devtools/android-tools/android-tools/core/0001-memory.h-Always-define-strlcpy-for-glibc-based-syste.patch
+/data/workspace/v851se-pinned-yocto-sources-20261120/meta-openembedded/meta-networking/recipes-protocols/openflow/openflow/0001-Check-and-use-strlcpy-from-libc-before-defining-own.patch

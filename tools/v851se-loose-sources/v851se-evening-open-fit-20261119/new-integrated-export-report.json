@@ -1,0 +1,113 @@
+{
+  "generated_chain": {
+    "compiled_board_dtb": {
+      "actual_cma_placement_verified": false,
+      "bytes": 32367,
+      "declared_dram_bytes": 67108864
+    },
+    "fit": {
+      "algorithms": [
+        "crc32"
+      ],
+      "bytes": 245630,
+      "configuration": {
+        "all_configuration_refs_checked": 2,
+        "configurations_checked": 1,
+        "default_configuration_is_only_runtime_candidate": true,
+        "default_configuration_refs_checked": 2,
+        "runtime_selected_configuration_verified": false
+      },
+      "default_fit_fdt_compression": "none",
+      "default_fit_fdt_expanded_bytes": 32367,
+      "default_fit_fdt_identical_to_deploy_dtb": true,
+      "default_fit_fdt_integrity_verified": true,
+      "default_fit_fdt_present": true,
+      "hash_count": 2,
+      "image_count": 2,
+      "memory": {
+        "actual_cma_placement_verified": false,
+        "auto_placed_images_not_proven": false,
+        "entry_points_checked": 1,
+        "explicit_load_ranges_checked": 2,
+        "fit_header_bytes": 245630,
+        "fit_header_exceeds_spl_malloc_simple_budget": false,
+        "fit_header_runtime_allocation_verified": false,
+        "gzip_images_decompressed_and_bounded": 0,
+        "overlap_with_hypothetical_top_16m_cma": 1,
+        "spl_malloc_arena_end_exclusive": "0x43c00000",
+        "spl_malloc_arena_start": "0x43b00000",
+        "spl_malloc_simple_budget_bytes": 1048576,
+        "spl_stack_extent_verified": false,
+        "validated_gzip_expanded_bytes": 0
+      }
+    },
+    "fit_input_generation_provenance_attested": false,
+    "flashable": false,
+    "generated_component_contract": "PASS (offline artifacts; not hardware tested)",
+    "hardware_boot_verified": false,
+    "image_runtime_load_addresses_verified": false,
+    "independent_rom_fel_recovery_verified": false,
+    "nand_id_ecc_geometry_verified": false,
+    "resolved_main_kconfig_verified": true,
+    "signed_or_authenticated_fit": false,
+    "spl_variants": {
+      "fel": {
+        "egon_bytes": 57344,
+        "egon_sram_headroom_bytes": 40960,
+        "elf_entry": "0x28060",
+        "linked_bss_bytes": 36864
+      },
+      "main": {
+        "egon_bytes": 57344,
+        "egon_sram_headroom_bytes": 65536,
+        "elf_entry": "0x20060",
+        "linked_bss_bytes": 36864
+      },
+      "staging": {
+        "egon_bytes": 57344,
+        "egon_sram_headroom_bytes": 40960,
+        "elf_entry": "0x28060",
+        "linked_bss_bytes": 36864
+      }
+    },
+    "u_boot_proper_variants": {
+      "main": {
+        "binary_bytes": 212152,
+        "elf_entry": "0x42000000",
+        "highest_loaded_address_exclusive": "0x42044c78"
+      },
+      "staging-proper": {
+        "binary_bytes": 212192,
+        "elf_entry": "0x42000000",
+        "highest_loaded_address_exclusive": "0x42032480"
+      }
+    }
+  },
+  "limitations": [
+    "FIT CRCs are unsigned, not authenticated; real BootROM/FEL operation unknown",
+    "No actual runtime RAM/CMA allocation, flash geometry or restoration proof"
+  ],
+  "machine": "v851se-yunlian",
+  "sources": {
+    "dtb": "tmp/deploy/images/v851se-yunlian/devicetree/v851se-yunlian.dtb",
+    "fel_config": "tmp/work/cortexa7/u-boot/2027.01/build/v851-fel/.config",
+    "fel_spl": "tmp/work/cortexa7/u-boot/2027.01/build/v851-fel/spl/sunxi-spl.bin",
+    "fel_spl_elf": "tmp/work/cortexa7/u-boot/2027.01/build/v851-fel/spl/u-boot-spl",
+    "fit": "tmp/deploy/images/v851se-yunlian/fitImage",
+    "main_config": "tmp/work/cortexa7/u-boot/2027.01/build/v851-main/.config",
+    "main_proper": "tmp/work/cortexa7/u-boot/2027.01/build/v851-main/u-boot.bin",
+    "main_proper_elf": "tmp/work/cortexa7/u-boot/2027.01/build/v851-main/u-boot",
+    "main_spl": "tmp/work/cortexa7/u-boot/2027.01/build/v851-main/spl/sunxi-spl.bin",
+    "main_spl_elf": "tmp/work/cortexa7/u-boot/2027.01/build/v851-main/spl/u-boot-spl",
+    "resolved_config": "tmp/work/cortexa7/u-boot/2027.01/build/v851-main/.config",
+    "spl": "tmp/deploy/images/v851se-yunlian/v851se-yunlian-u-boot-spl.egon.bin",
+    "staging-proper_config": "tmp/work/cortexa7/u-boot/2027.01/build/v851-staging-proper/.config",
+    "staging-proper_proper": "tmp/work/cortexa7/u-boot/2027.01/build/v851-staging-proper/u-boot.bin",
+    "staging-proper_proper_elf": "tmp/work/cortexa7/u-boot/2027.01/build/v851-staging-proper/u-boot",
+    "staging_config": "tmp/work/cortexa7/u-boot/2027.01/build/v851-staging/.config",
+    "staging_spl": "tmp/work/cortexa7/u-boot/2027.01/build/v851-staging/spl/sunxi-spl.bin",
+    "staging_spl_elf": "tmp/work/cortexa7/u-boot/2027.01/build/v851-staging/spl/u-boot-spl",
+    "u_boot": "tmp/deploy/images/v851se-yunlian/v851se-yunlian-u-boot-proper.bin"
+  },
+  "status": "VALIDATED FULL COMPILED U-BOOT/FIT/FDT CHAIN \u2014 NOT HARDWARE TESTED"
+}

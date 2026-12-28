@@ -1,0 +1,967 @@
+From 9614845a10a206560197edb8d754c8d950059f9b Mon Sep 17 00:00:00 2001
+From: fowl2-bot <354066746+fowl2-bot@users.noreply.github.com>
+Date: Thu, 19 Nov 2026 15:20:53 +1100
+Subject: [PATCH 1/3] test(v851se): reject zImage and audit all DT fixed memory
+ carveouts
+
+Check ARMv7 and headless kernel symbols; fail on unknown/mismatched raw Image headers, detect fixed and dynamic DT reservations, and compute optimistic CMA gap feasibility with compiled-DTS regressions.
+---
+ .ci/check-v851se-kernel-artifacts-test.py    | 105 ++++++++++++++
+ .ci/check-v851se-kernel-artifacts.py         | 136 +++++++++++++++++--
+ .ci/check-v851se-kernel-config.py            |   4 +-
+ .ci/check-v851se-kernel-dtb-contract-test.py |  52 +++++++
+ docs/V851SE-KERNEL-BOARD-2026-11-19.md       |  12 ++
+ docs/agents/v851se/kernel/MESSAGES.md        |   8 ++
+ docs/agents/v851se/kernel/STATUS.md          |  10 ++
+ 7 files changed, 317 insertions(+), 10 deletions(-)
+
+diff --git a/.ci/check-v851se-kernel-artifacts-test.py b/.ci/check-v851se-kernel-artifacts-test.py
+index cb92ad9..116649d 100644
+--- a/.ci/check-v851se-kernel-artifacts-test.py
++++ b/.ci/check-v851se-kernel-artifacts-test.py
+@@ -38,6 +38,26 @@ class KernelArtifactTests(unittest.TestCase):
+         self.assertEqual('0x40400000', result['bss_end'])
+         self.assertEqual('0x43000000', result['fdt_load'])
+ 
++    def test_armv7_neon_target_features_required_in_resolved_kernel(self):
++        for symbol in ('CPU_V7', 'AEABI', 'NEON', 'VFP'):
++            with self.subTest(symbol=symbol):
++                original = self.config.read_text()
++                self.config.write_text(original.replace(f'CONFIG_{symbol}=y',
++                                                        f'# CONFIG_{symbol} is not set'))
++                with self.assertRaisesRegex(AssertionError, f'CONFIG_{symbol}'):
++                    self.run_contract()
++                self.config.write_text(original)
++
++    def test_usb_recovery_sysfs_and_erofs_dependencies_required(self):
++        for symbol in ('SYSFS', 'DEVTMPFS', 'EROFS_FS', 'IPV6'):
++            with self.subTest(symbol=symbol):
++                original = self.config.read_text()
++                self.config.write_text(original.replace(f'CONFIG_{symbol}=y',
++                                                        f'# CONFIG_{symbol} is not set'))
++                with self.assertRaisesRegex(AssertionError, f'CONFIG_{symbol}'):
++                    self.run_contract()
++                self.config.write_text(original)
++
+     def test_wrong_mmc_symbol_fails(self):
+         self.config.write_text(self.config.read_text().replace('CONFIG_MMC_SUNXI=y',
+                                                                'CONFIG_MMC_SUNXI=m'))
+@@ -77,6 +97,21 @@ class KernelArtifactTests(unittest.TestCase):
+         self.assertTrue(result['cma_top_candidate_fdt_overlap_possible'])
+         self.assertEqual('0x43000000', result['upper_16m_cma_candidate_start'])
+ 
++    def test_optimistic_cma_contiguous_gap_exists_without_other_reservations(self):
++        placement = contract.check_placement(0x40009000, 0x40400000, 32768)
++        self.assertTrue(placement['optimistic_16m_cma_contiguous_gap_exists'])
++        self.assertGreater(placement['longest_unreserved_contiguous_ddr_bytes'],
++                           contract.CMA_SIZE)
++
++    def test_fragmented_ddr_has_no_16m_contiguous_cma_candidate(self):
++        placement = contract.check_placement(0x40009000, 0x40400000, 32768, (
++            contract.parse_extra_region('stage1@0x41000000+0x100000'),
++            contract.parse_extra_region('stage2@0x42000000+0x100000'),
++        ))
++        self.assertFalse(placement['optimistic_16m_cma_contiguous_gap_exists'])
++        self.assertLess(placement['longest_unreserved_contiguous_ddr_bytes'],
++                        contract.CMA_SIZE)
++
+     def test_extra_fit_region_inside_free_ram(self):
+         result = contract.check(self.config, self.image, self.sysmap, self.dtb,
+                                 dtb_validator=lambda path: None,
+@@ -155,6 +190,76 @@ class KernelArtifactTests(unittest.TestCase):
+         with self.assertRaisesRegex(AssertionError, 'overlaps'):
+             contract.check_placement(0x40009000, 0x40400000, 1024, reserves)
+ 
++    @staticmethod
++    def reserved_nodes(regions=None, dynamic=None):
++        root = {'#address-cells': b'\0\0\0\1',
++                '#size-cells': b'\0\0\0\1'}
++        result = {'/': root, '/reserved-memory': {**root, 'ranges': b''}}
++        if regions is not None:
++            result['/reserved-memory/firmware@42000000'] = {
++                'reg': b''.join(struct.pack('>II', *r) for r in regions)}
++        if dynamic is not None:
++            result['/reserved-memory/dynamic-pool'] = {'size': struct.pack('>I', dynamic)}
++        return result
++
++    def test_reserved_memory_fixed_reg(self):
++        fixed, unknown = contract.fdt_reserved_memory_regions(
++            self.reserved_nodes(regions=((0x42000000, 0x100000),)))
++        self.assertEqual((('reserved-memory:firmware@42000000:0',
++                           0x42000000, 0x42100000),), fixed)
++        self.assertEqual(0, unknown)
++
++    def test_reserved_memory_multiple_ranges_and_dynamic(self):
++        fixed, unknown = contract.fdt_reserved_memory_regions(self.reserved_nodes(
++            regions=((0x42000000, 0x100000), (0x42200000, 0x200000)), dynamic=0x400000))
++        self.assertEqual(2, len(fixed))
++        self.assertEqual(1, unknown)  # cannot infer CMA/runtime allocation base
++
++    def test_reserved_memory_disabled_ignored(self):
++        nodes = self.reserved_nodes(regions=((0x42000000, 0x100000),), dynamic=0x100000)
++        nodes['/reserved-memory/dynamic-pool']['status'] = b'disabled\0'
++        nodes['/reserved-memory/firmware@42000000']['status'] = b'disabled\0'
++        self.assertEqual(((), 0), contract.fdt_reserved_memory_regions(nodes))
++
++    def test_reserved_memory_crosses_ram_rejected(self):
++        with self.assertRaisesRegex(AssertionError, 'DRAM boundary'):
++            contract.fdt_reserved_memory_regions(self.reserved_nodes(
++                regions=((0x43ff0000, 0x20000),)))
++
++    def test_reserved_memory_missing_ranges_rejected(self):
++        nodes = self.reserved_nodes(regions=((0x42000000, 0x100000),))
++        del nodes['/reserved-memory']['ranges']
++        with self.assertRaisesRegex(AssertionError, 'empty ranges'):
++            contract.fdt_reserved_memory_regions(nodes)
++
++    def test_reserved_memory_dynamic_bad_size_rejected(self):
++        with self.assertRaisesRegex(AssertionError, 'Empty dynamic'):
++            contract.fdt_reserved_memory_regions(self.reserved_nodes(dynamic=0))
++
++    def test_reserved_memory_overlap_with_kernel_rejected(self):
++        fixed, _ = contract.fdt_reserved_memory_regions(self.reserved_nodes(
++            regions=((0x40300000, 0x100000),)))
++        with self.assertRaisesRegex(AssertionError, 'overlaps'):
++            contract.check_placement(0x40009000, 0x40400000, 1024, fixed)
++
++    def test_duplicate_fdt_header_and_reserved_node_normalized(self):
++        self.assertEqual(2, contract.check_placement(0x40009000, 0x40400000, 1024,
++            (('fdt-reserve-0', 0x42000000, 0x42100000),
++             ('reserved-memory:pool:0', 0x42000000, 0x42100000)))['supplied_extra_region_count'])
++
++    def test_arm_zimage_is_not_uncompressed_image(self):
++        # Pinned ARM32 zImage magic at byte 0x24, unlike gzip byte 0.
++        blob = bytearray(self.image.read_bytes())
++        struct.pack_into('<I', blob, 0x24, 0x016f2818)
++        self.image.write_bytes(blob)
++        with self.assertRaisesRegex(AssertionError, 'ARM32 zImage'):
++            self.run_contract()
++
++    def test_short_image_fails_before_symbol_calculation(self):
++        self.image.write_bytes(b'\x01' * 0x27)
++        with self.assertRaisesRegex(AssertionError, 'too short'):
++            self.run_contract()
++
+     def test_missing_image_fails(self):
+         self.image.unlink()
+         with self.assertRaisesRegex(AssertionError, 'Missing required'):
+diff --git a/.ci/check-v851se-kernel-artifacts.py b/.ci/check-v851se-kernel-artifacts.py
+index 97bfd71..cbbbb29 100644
+--- a/.ci/check-v851se-kernel-artifacts.py
++++ b/.ci/check-v851se-kernel-artifacts.py
+@@ -14,6 +14,7 @@ import importlib.util
+ import itertools
+ from pathlib import Path
+ import re
++import runpy
+ import struct
+ 
+ BASE = 0x40000000
+@@ -25,6 +26,13 @@ CMA_SIZE = 16 * 1024 * 1024  # provisional; resolved config check below
+ 
+ REQUIRED = {
+     'ARCH_SUNXI': 'y',
++    'ARM': 'y',
++    'CPU_V7': 'y',
++    'ARM_THUMB': 'y',
++    'AEABI': 'y',
++    'VFP': 'y',
++    'VFPv3': 'y',
++    'NEON': 'y',
+     'I2C_GPIO': 'y',
+     'I2C_MV64XXX': 'y',
+     'I2C_CHARDEV': 'y',
+@@ -42,6 +50,11 @@ REQUIRED = {
+     'MTD_SPI_NAND': 'y',
+     'MTD_UBI': 'y',
+     'USB_MUSB_HDRC': 'y',
++    'SYSFS': 'y',
++    'DEVTMPFS': 'y',
++    'DEVTMPFS_MOUNT': 'y',
++    'EROFS_FS': 'y',
++    'IPV6': 'y',
+     'USB_MUSB_SUNXI': 'y',
+     'USB_GADGET': 'y',
+     'USB_CONFIGFS': 'y',
+@@ -75,8 +88,8 @@ def require(condition: bool, detail: str) -> None:
+ def check_config(source: str) -> None:
+     found: dict[str, str | None] = {}
+     for line in source.splitlines():
+-        enabled = re.fullmatch(r'(CONFIG_[A-Z0-9_]+)=(.+)', line)
+-        disabled = re.fullmatch(r'# (CONFIG_[A-Z0-9_]+) is not set', line)
++        enabled = re.fullmatch(r'(CONFIG_[A-Za-z0-9_]+)=(.+)', line)
++        disabled = re.fullmatch(r'# (CONFIG_[A-Za-z0-9_]+) is not set', line)
+         if enabled or disabled:
+             name = (enabled or disabled).group(1).removeprefix('CONFIG_')
+             require(name not in found, f'duplicate CONFIG_{name} in resolved .config')
+@@ -102,10 +115,18 @@ def mapped_symbols(source: str) -> dict[str, int]:
+ def check_image(image: Path, map_text: str) -> tuple[int, int, int]:
+     require(image.is_file() and image.stat().st_size > 0, 'Missing/empty uncompressed ARM Image')
+     with image.open('rb') as f:
+-        magic = f.read(4)
+-    require(magic != b'\x7fELF' and not magic.startswith(b'\x1f\x8b\x08')
+-            and magic != b'\xd0\x0d\xfe\xed',
++        header = f.read(0x28)
++    require(len(header) == 0x28,
++            'Image too short for ARM32 raw/compressed header validation')
++    require(header[:4] != b'\x7fELF' and not header.startswith(b'\x1f\x8b\x08')
++            and header[:4] != b'\xd0\x0d\xfe\xed',
+             'Expected raw ARM Image, not ELF, gzip or FIT/FDT')
++    # ARM zImage is a self-extracting executable, not gzip at byte zero. Pinned
++    # Linux arch/arm/boot/compressed/head.S places `_magic_sig` at offset 0x24
++    # and compressed/vmlinux.lds.S sets it to 0x016f2818. Accidentally passing
++    # deploy/zImage here would give a false physical Image/BSS footprint.
++    require(struct.unpack_from('<I', header, 0x24)[0] != 0x016f2818,
++            'Expected uncompressed ARM Image; supplied ARM32 zImage header')
+     symbols = mapped_symbols(map_text)
+     image_text = symbols.get('_text', symbols.get('_stext'))
+     bss_start = symbols.get('__bss_start')
+@@ -137,6 +158,18 @@ def check_placement(image_end: int, footprint_end: int, dtb_size: int,
+     require(footprint_end >= image_end >= ENTRY, 'Invalid kernel memory footprint')
+     regions = [('kernel-image-and-linked-sections', ENTRY, footprint_end),
+                ('fdt', FDT_LOAD, FDT_LOAD + dtb_size), *extra_regions]
++    # Two FDT mechanisms may record an identical static carveout. Normalize
++    # this redundancy but never collapse overlapping *different* ranges.
++    explicit = set()
++    unique = []
++    for region in regions:
++        name, begin, end = region
++        if name.startswith(('fdt-reserve-', 'reserved-memory:')):
++            if (begin, end) in explicit:
++                continue
++            explicit.add((begin, end))
++        unique.append(region)
++    regions = unique
+     names = set()
+     for name, begin, end in regions:
+         require(name not in names, f'Duplicate memory region name: {name}')
+@@ -147,6 +180,19 @@ def check_placement(image_end: int, footprint_end: int, dtb_size: int,
+         require(b <= c or d <= a,
+                 f'{first} {a:#x}..{b:#x} overlaps {second} {c:#x}..{d:#x}')
+ 
++    # Compute only an *optimistic* contiguous-gap upper bound. CMA may need
++    # more stringent alignment and Linux's memblock allocator has allocations
++    # invisible to this build-time checker, so a large gap is not sufficient
++    # evidence that a real CMA reservation succeeds.
++    gaps = []
++    previous_end = BASE
++    for _, begin, end in sorted(regions, key=lambda x: x[1]):
++        if begin > previous_end:
++            gaps.append((previous_end, begin))
++        previous_end = max(previous_end, end)
++    if previous_end < END:
++        gaps.append((previous_end, END))
++    longest_gap = max((end - begin for begin, end in gaps), default=0)
+     # The normal arm32 CMA pool has no fixed physical base. This range is a
+     # candidate if Linux allocates it at the top of 64 MiB RAM; report the
+     # conflict, but do NOT claim a real allocator overlap or a boot failure.
+@@ -158,6 +204,8 @@ def check_placement(image_end: int, footprint_end: int, dtb_size: int,
+         'nominal_cma_bytes': CMA_SIZE,
+         'upper_16m_cma_candidate_start': f'{candidate_start:#x}',
+         'cma_top_candidate_fdt_overlap_possible': candidate_overlap,
++        'longest_unreserved_contiguous_ddr_bytes': longest_gap,
++        'optimistic_16m_cma_contiguous_gap_exists': longest_gap >= CMA_SIZE,
+         'illustrative_budget_excluding_unmodelled_allocations': budget,
+         'supplied_extra_region_count': len(extra_regions),
+     }
+@@ -184,8 +232,8 @@ def fdt_memory_reservations(blob: bytes) -> tuple[tuple[str, int, int], ...]:
+ 
+     Entries wholly outside the observed RAM window are not treated as DDR
+     allocations. A partially intersecting range is rejected as ambiguous.
+-    This does not interpret `/reserved-memory` subnodes or firmware's dynamic
+-    allocations; those remain separate build/boot integration contracts.
++    Fixed `/reserved-memory` subnodes are inspected separately by
++    fdt_reserved_memory_regions(); dynamic allocations remain unplaced.
+     """
+     require(len(blob) >= 40, 'Truncated FDT header')
+     magic, total, off_struct, _off_strings, off_rsv, *_ = struct.unpack_from('>10I', blob)
+@@ -212,6 +260,68 @@ def fdt_memory_reservations(blob: bytes) -> tuple[tuple[str, int, int], ...]:
+     raise AssertionError('Excessive FDT memory reservation entries')
+ 
+ 
++def fdt_reserved_memory_regions(nodes: dict[str, dict[str, bytes]]) -> tuple[tuple[tuple[str, int, int], ...], int]:
++    """Find fixed /reserved-memory/reg areas; count unplaced dynamic carveouts.
++
++    DT reserved-memory is separate from /memreserve/. A child containing
++    `size` but no `reg` asks the kernel to allocate a region dynamically;
++    without a running kernel's memblock map its physical location is UNKNOWN.
++    Disabled nodes are ignored. This never assumes a dynamic CMA base.
++    """
++    parent = nodes.get('/reserved-memory')
++    if parent is None or parent.get('status', b'okay\0').rstrip(b'\0') == b'disabled':
++        return (), 0
++    root = nodes.get('/')
++    require(root is not None, 'FDT reserved-memory has no root node')
++
++    def one_cell(props: dict[str, bytes], prop: str) -> int:
++        raw = props.get(prop, b'')
++        require(len(raw) == 4, f'Invalid /reserved-memory {prop} cell count')
++        return struct.unpack('>I', raw)[0]
++
++    addr_cells, size_cells = one_cell(parent, '#address-cells'), one_cell(parent, '#size-cells')
++    require(1 <= addr_cells <= 2 and 1 <= size_cells <= 2,
++            'Unsupported /reserved-memory physical address/size cells')
++    require((addr_cells, size_cells) == (one_cell(root, '#address-cells'),
++                                        one_cell(root, '#size-cells')),
++            '/reserved-memory cells must match root cells')
++    require(parent.get('ranges', b'missing') == b'',
++            '/reserved-memory must contain an empty ranges mapping')
++
++    regions: list[tuple[str, int, int]] = []
++    dynamic_count = 0
++    prefix = '/reserved-memory/'
++    stride = (addr_cells + size_cells) * 4
++    for path, props in nodes.items():
++        if not path.startswith(prefix) or '/' in path[len(prefix):]:
++            continue
++        if props.get('status', b'okay\0').rstrip(b'\0') == b'disabled':
++            continue
++        raw = props.get('reg')
++        if raw is None:
++            require('size' in props, f'Unplaced reserved-memory child {path} has neither reg nor size')
++            require(len(props['size']) == size_cells * 4,
++                    f'Invalid dynamic reserved-memory size in {path}')
++            require(int.from_bytes(props['size'], 'big') > 0,
++                    f'Empty dynamic reserved-memory size in {path}')
++            dynamic_count += 1
++            continue
++        require(len(raw) > 0 and len(raw) % stride == 0,
++                f'Invalid reserved-memory reg cells in {path}')
++        for i in range(0, len(raw), stride):
++            begin = int.from_bytes(raw[i:i + addr_cells * 4], 'big')
++            length = int.from_bytes(raw[i + addr_cells * 4:i + stride], 'big')
++            require(length > 0 and begin + length <= (1 << 64),
++                    f'Invalid reserved-memory range in {path}')
++            end = begin + length
++            if begin < END and end > BASE:
++                require(BASE <= begin and end <= END,
++                        f'Reserved-memory {path} crosses 64 MiB DRAM boundary')
++                name = f'reserved-memory:{path[len(prefix):]}:{i // stride}'
++                regions.append((name, begin, end))
++    return tuple(regions), dynamic_count
++
++
+ def check(config: Path, image: Path, system_map: Path, dtb: Path,
+           dtb_validator=None,
+           extra_regions: tuple[tuple[str, int, int], ...] = ()) -> dict[str, int | str | bool]:
+@@ -222,10 +332,16 @@ def check(config: Path, image: Path, system_map: Path, dtb: Path,
+     require(dtb.stat().st_size > 0 and FDT_LOAD + dtb.stat().st_size <= END,
+             f'Compiled board DTB does not fit inside 64 MiB RAM at {FDT_LOAD:#x}')
+     reservations = ()
++    reserved_nodes = ()
++    dynamic_nodes = 0
+     if dtb_validator is None:
+         # Inspect the header reserve map only for real compiled FDT inputs;
+         # the injected test validator intentionally uses synthetic placeholders.
+-        reservations = fdt_memory_reservations(dtb.read_bytes())
++        raw_dtb = dtb.read_bytes()
++        reservations = fdt_memory_reservations(raw_dtb)
++        board_parser = Path(__file__).resolve().parents[1] / 'tools/carlinkit-diag/dtb-summary.py'
++        board_reader = runpy.run_path(str(board_parser))['parse_dtb']
++        reserved_nodes, dynamic_nodes = fdt_reserved_memory_regions(board_reader(raw_dtb))
+         module_path = Path(__file__).with_name('check-v851se-kernel-dtb.py')
+         spec = importlib.util.spec_from_file_location('v851se_compiled_dtb', module_path)
+         require(spec is not None and spec.loader is not None, 'Cannot load compiled board DTB validator')
+@@ -234,12 +350,14 @@ def check(config: Path, image: Path, system_map: Path, dtb: Path,
+         dtb_validator = module.check
+     dtb_validator(dtb)
+     placement = check_placement(image_end, footprint_end, dtb.stat().st_size,
+-                                (*extra_regions, *reservations))
++                                (*extra_regions, *reservations, *reserved_nodes))
+     # FDT-derived entries are reported separately from caller-supplied regions.
+     placement['supplied_extra_region_count'] = len(extra_regions)
+     return {
+         **placement,
+         'fdt_memreserve_in_ram_count': len(reservations),
++        'fdt_reserved_memory_fixed_in_ram_count': len(reserved_nodes),
++        'fdt_reserved_memory_dynamic_unplaced_count': dynamic_nodes,
+         'image_bytes': image.stat().st_size,
+         'image_end': f'{image_end:#x}',
+         'bss_end': f'{bss_end:#x}',
+diff --git a/.ci/check-v851se-kernel-config.py b/.ci/check-v851se-kernel-config.py
+index 5436b42..ae610c5 100644
+--- a/.ci/check-v851se-kernel-config.py
++++ b/.ci/check-v851se-kernel-config.py
+@@ -79,7 +79,9 @@ def check() -> None:
+         require(option(base, key) == inherited, f'Inherited CONFIG_{key} changed unexpectedly')
+         require(machine_option(machine, key) == board, f'Board CONFIG_{key} must be {board}')
+ 
+-    for key in ('ARCH_SUNXI', 'MTD_SPI_NAND', 'MTD_UBI', 'SPI_SUN6I',
++    for key in ('ARCH_SUNXI', 'ARM', 'CPU_V7', 'ARM_THUMB', 'AEABI',
++                'VFP', 'VFPv3', 'NEON', 'SYSFS', 'DEVTMPFS', 'DEVTMPFS_MOUNT',
++                'EROFS_FS', 'IPV6', 'MTD_SPI_NAND', 'MTD_UBI', 'SPI_SUN6I',
+                 'I2C_MV64XXX', 'I2C_CHARDEV', 'SERIAL_8250_DW',
+                 'USB_MUSB_HDRC', 'USB_MUSB_SUNXI', 'MUSB_PIO_ONLY',
+                 'USB_GADGET', 'USB_LIBCOMPOSITE', 'USB_CONFIGFS',
+diff --git a/.ci/check-v851se-kernel-dtb-contract-test.py b/.ci/check-v851se-kernel-dtb-contract-test.py
+index 138ab17..056ad54 100644
+--- a/.ci/check-v851se-kernel-dtb-contract-test.py
++++ b/.ci/check-v851se-kernel-dtb-contract-test.py
+@@ -19,6 +19,8 @@ import unittest
+ SCRIPTS = Path(__file__).resolve().parent
+ COMPILER = runpy.run_path(str(SCRIPTS / 'check-v851se-kernel-dts-compile.py'))
+ CHECKER = runpy.run_path(str(SCRIPTS / 'check-v851se-kernel-dtb.py'))
++ARTIFACTS = runpy.run_path(str(SCRIPTS / 'check-v851se-kernel-artifacts.py'))
++FDT_READER = runpy.run_path(str(SCRIPTS.parent / 'tools/carlinkit-diag/dtb-summary.py'))['parse_dtb']
+ 
+ 
+ class CompiledBoardFixtures(unittest.TestCase):
+@@ -50,6 +52,56 @@ class CompiledBoardFixtures(unittest.TestCase):
+     def test_current_compiled_board(self):
+         CHECKER['check'](self.compile('', 'current'))
+ 
++    def test_real_compiled_reserved_memory_and_unplaced_dynamic_pool(self):
++        dts = '''
++/ {
++    reserved-memory {
++        #address-cells = <1>;
++        #size-cells = <1>;
++        ranges;
++        firmware@42000000 { reg = <0x42000000 0x100000>; no-map; };
++        dynamic-pool { size = <0x400000>; alignment = <0x200000>; reusable; };
++    };
++};
++'''
++        dtb = self.compile(dts, 'reserved-ram-fdt')
++        CHECKER['check'](dtb)
++        regions, dynamic = ARTIFACTS['fdt_reserved_memory_regions'](FDT_READER(dtb.read_bytes()))
++        self.assertEqual((('reserved-memory:firmware@42000000:0',
++                           0x42000000, 0x42100000),), regions)
++        self.assertEqual(1, dynamic)
++        self.assertTrue(ARTIFACTS['check_placement'](
++            0x40009000, 0x40400000, dtb.stat().st_size, regions))
++        # Exercise the full post-BitBake contract with a *synthetic* kernel
++        # Image/.config/System.map and a genuinely recompiled public FDT.
++        config = self.root / 'synthetic.config'
++        raw_image = self.root / 'synthetic.Image'
++        map_path = self.root / 'synthetic.System.map'
++        config.write_text(''.join(f'CONFIG_{k}={v}\n' for k, v in ARTIFACTS['REQUIRED'].items()))
++        raw_image.write_bytes(b'\x01' * 4096)
++        map_path.write_text('c0008000 T _text\nc0300000 B __bss_start\n'
++                            'c0400000 B __bss_stop\n')
++        evidence = ARTIFACTS['check'](config, raw_image, map_path, dtb)
++        self.assertEqual(1, evidence['fdt_reserved_memory_fixed_in_ram_count'])
++        self.assertEqual(1, evidence['fdt_reserved_memory_dynamic_unplaced_count'])
++
++    def test_compiled_reserved_memory_conflict_detected(self):
++        dts = '''
++/ {
++    reserved-memory {
++        #address-cells = <1>;
++        #size-cells = <1>;
++        ranges;
++        firmware@40300000 { reg = <0x40300000 0x100000>; no-map; };
++    };
++};
++'''
++        dtb = self.compile(dts, 'overlap-ram-fdt')
++        regions, _ = ARTIFACTS['fdt_reserved_memory_regions'](FDT_READER(dtb.read_bytes()))
++        with self.assertRaisesRegex(AssertionError, 'overlaps'):
++            ARTIFACTS['check_placement'](0x40009000, 0x40400000,
++                                          dtb.stat().st_size, regions)
++
+     def test_mutated_hardware_contracts_rejected(self):
+         changes = (
+             ('wifi-pa11-polarity',
+diff --git a/docs/V851SE-KERNEL-BOARD-2026-11-19.md b/docs/V851SE-KERNEL-BOARD-2026-11-19.md
+index 0c70f0a..df14343 100644
+--- a/docs/V851SE-KERNEL-BOARD-2026-11-19.md
++++ b/docs/V851SE-KERNEL-BOARD-2026-11-19.md
+@@ -159,3 +159,15 @@ python3 .ci/check-v851se-kernel-dtb-contract-test.py \
+ ```
+ 
+ No UART, MUSB controller, AIC8800 firmware, USB gadget, SDIO association or MFi authentication was exercised on hardware. In particular, runtime's new Yunlian boot profile deliberately keeps unverified UDC/MFi disabled until separately approved evidence exists. A compiled USB DT and working `g_iphone` source ABI are **not** proof of USB enumeration or CarPlay functionality.
++
++## 2026-11-19 ~15:20 AEDT — continuing independent kernel evidence checks
++
++**Correctly reject ARM compressed zImage.** The original raw-Image checker rejected ELF, gzip and FIT signatures but would have accepted a Linux ARM32 self-extracting `zImage` (not gzip at byte 0) as if it were an uncompressed `Image`. Verified against *exact pinned* Linux 7.2 source `arch/arm/boot/compressed/head.S` and `compressed/vmlinux.lds.S`: `_magic_sig = ZIMAGE_MAGIC(0x016f2818)` appears at offset `0x24`. The checker now rejects this little-endian signature and truncated ARM headers. Added negative fixtures. This prevents `zImage`'s ~3.7 MB deploy size from being silently substituted for the much larger actual uncompressed `Image` and BSS range. ARM32 little-endian Cortex-A7 is the configured target; the check is not generalized to all ARM architectures.
++
++**Kconfig ABI/feature checks:** Added source and resolved-config checks for `CONFIG_ARM=y`, `CONFIG_CPU_V7=y`, `CONFIG_ARM_THUMB=y`, `CONFIG_AEABI=y`, `CONFIG_VFP=y`, mixed-case `CONFIG_VFPv3=y`, `CONFIG_NEON=y`, and headless recovery/runtime prerequisites `CONFIG_SYSFS=y`, `CONFIG_DEVTMPFS=y`, `CONFIG_DEVTMPFS_MOUNT=y`, `CONFIG_EROFS_FS=y`, `CONFIG_IPV6=y`. These validate Linux kernel architecture and core interfaces; they do not alter its kernel Thumb-2 instruction mode or prove LLVM Rust userspace feature selection. The post-build `.config` parser initially omitted mixed-case Kconfig names, making `CONFIG_VFPv3` an unparseable required symbol; fixed its parser and tested negative mutations.
++
++**Both FDT reservation mechanisms now checked.** The earlier memory validator scanned the header `/memreserve/` map, but omitted `/reserved-memory` nodes in the compiled tree. It now inspects fixed `reg` carveouts with one/two-cell root address/size widths, empty `ranges`, node status, multi-range `reg` and 64 MiB bounds; fixed occupied ranges are included in kernel, FDT and caller-supplied FIT/staging overlap validation. Duplicate exact ranges declared in **both** FDT reservation mechanisms are counted once, while different overlapping ranges still fail. `/reserved-memory` nodes that declare a dynamic `size` without fixed `reg` are **counted as unplaced**, *never assigned an invented physical address*. Neither dynamic CMA nor U-Boot/memblock runtime allocations have been measured. Added compiled-DTS host fixtures with a fixed 1 MiB carveout plus dynamic 4 MiB pool (passes, reports one unplaced) and a fixed carveout deliberately intersecting the synthetic kernel (fails). Both compiled from the checked-in public DTS and SHA-pinned headers; no stock FDT or actual device data.
++
++**CMA fragmentation diagnostic:** The placement checker now reports `longest_unreserved_contiguous_ddr_bytes` from known static ranges and `optimistic_16m_cma_contiguous_gap_exists`. This is a *necessary but not sufficient* capacity indicator: Linux may need alignment, boot-time staging, special DMA zones or other reserved areas invisible in source. The current synthetic kernel/FDT fixture has an optimistic 44 MiB gap; inserting two hypothetical 1 MiB staging regions at `0x41000000` and `0x42000000` fragments memory so there is **no** 16 MiB contiguous gap, and the negative test confirms this detection. These staging addresses are **test fixtures**, not observed U-Boot load locations. The earlier FDT-at-`0x43000000` versus top-CMA hypothetical remains unresolved; no memory/load policy changed.
++
++**Validation boundary:** 35/35 artifact unit tests, 4 compiled-DTS test methods (including 8 wrong-wiring mutations and two reserved-memory scenarios), six machine metadata tests and kernel-only source checker pass on DawnHA. End-to-end compiled-tree FDT reserved-memory tests use synthetic `.config`, `Image` and `System.map`; no real post-BitBake raw `Image` or actual `System.map` was retrieved. Integration-owned current staging kernel/DTB CI #44455886115 and full image #44455810971 were still *in progress* when inspected, so they provide no completed proof at this checkpoint. No change to staged PR, device, public firmware or recovery gates.
+diff --git a/docs/agents/v851se/kernel/MESSAGES.md b/docs/agents/v851se/kernel/MESSAGES.md
+index a26a284..338bb7e 100644
+--- a/docs/agents/v851se/kernel/MESSAGES.md
++++ b/docs/agents/v851se/kernel/MESSAGES.md
+@@ -126,3 +126,11 @@
+ - **NEED:** The kernel stream owns `meta-sunxi/conf/machine/v851se-yunlian.conf` but **not** the shared `.ci/check-v851se-config.py`. On this **unmerged worker branch**, that shared checker still demands the old literal `MACHINEOVERRIDES = "v851:v851s:allwinner:v851se:${MACHINE}"` and rejects our now-correct `armv7ve` line. In contrast, current integration/staging already uses a newer checker that **requires `armv7ve`** and additional integration-only FIT/UBIFS `require` directives. Please retain integration's newer checker and overlay the kernel-owned machine changes (CMA, MMC, osc24M) when staging the next cycle; **do not restore the old checker**. Source-level `.ci/check-v851se-kernel-config.py` and its six negative machine fixtures pass on this branch. Until merged, standalone `.ci/check-v851se-config.py` is expected to fail and must not be cited as passing.
+ - **CONTEXT:** Coordinator `port/v851se-i2c@8f11245`, integration `work/v851se-integration@dc29b07`, staging `4d4d1af`; baseline worker shared checker line 116 vs updated integration checker. Neither integration-controlled shared checker nor its workflow was modified by kernel stream; staging PR #1 left untouched.
+ - **STATE:** cross-branch merge interface documented; no ownership violation; next-cycle reviewer must preserve both guards
++
++## 2026-11-19 ~15:20 AEDT — raw ARM Image / FDT reservation gate updated
++
++- **TO:** integration; boot; coordinator
++- **NEED:** For actual *new combined-source* `virtual/kernel v851s3-dtb` builds, preserve raw **uncompressed** ARM `arch/arm/boot/Image`, resolved `.config`, `System.map` and compiled DTB in the **private, ephemeral build volume** for `.ci/check-v851se-kernel-artifacts.py`. Do not pass the deploy `zImage` as raw Image: pinned Linux ARM32 `zImage` uses a self-extracting header with `0x016f2818` signature at byte `0x24`, which our checker now rejects. The previous public build report only exposed ~3.7 MB compressed `zImage`, not actual decompressed Image+BSS. Text-only hashes, sizes, address bounds, compressed-versus-raw rejection and pass/fail results are sufficient to upload; no full firmware, opaque radio blobs or private hardware content required. Keep existing release gate closed.
++- **MEMORY:** New checker also measures **fixed `/reserved-memory` child `reg`** and header `/memreserve/` reservations, detects overlaps, reports unlocated dynamic carveout count, longest known contiguous physical RAM gap and whether 16 MiB CMA is even theoretically possible from **reported** fixed ranges. This cannot establish actual Linux CMA base or FIT staging addresses, so supply verified `--region` arguments when available, not guesses. 35/35 host artifact tests and real-compiled public DTS positive/negative FDT fixtures pass.
++- **CPU/USB:** Expanded required effective kernel `.config` for Cortex-A7 ARMv7+NEON, `CONFIG_VFPv3` (mixed-case parser fix), sysfs/devtmpfs, EROFS and IPv6. This does not prove userland Rust target features or USB/hci runtime. No staging/PR edits from kernel stream.
++- **STATE:** code and tests complete, true new combined-source Image/Map/config/ABI artifact gate remains open
+diff --git a/docs/agents/v851se/kernel/STATUS.md b/docs/agents/v851se/kernel/STATUS.md
+index 6ac9241..12a621a 100644
+--- a/docs/agents/v851se/kernel/STATUS.md
++++ b/docs/agents/v851se/kernel/STATUS.md
+@@ -73,3 +73,13 @@
+ 
+ - This isolated kernel worker branch retains the **old integration-owned** `.ci/check-v851se-config.py`, whose exact-string assertion still rejects the newly required `armv7ve` machine override. Running it at this checkpoint **FAILED as expected**: `Machine must exclude the unrelated V851S3 Wooboobox PCB override`. The diagnostic is obsolete: the revised integration/staging version explicitly **requires** the corrected `armv7ve` string and has additional image format requirements this worker tree does not include. Do **not** weaken the kernel override, copy whole integration branch, or rewrite shared CI from here. Coordinator/integration informed in kernel `MESSAGES.md` to retain the newer shared checker when assembling the next cycle. All **kernel-owned** source, machine, compiled FDT, reservation and negative pinmux tests pass independently.
+ - Follow-up code checkpoint after the machine override: 21/21 `.ci/check-v851se-kernel-artifacts-test.py` PASS (FDT reservation map), 6/6 `.ci/check-v851se-kernel-config-test.py` PASS, compiled DTB negative fixtures 2 test methods / 8 wrong-wiring cases PASS, current 32,367-byte recipe-style **host** DTB and kernel source guards PASS. These checks are not a substitute for the combined-source Yocto kernel/ABI build. No hardware accessed and all release gates remain CLOSED.
++
++## 2026-11-19 ~15:20 AEDT — independent continuation beyond staging dependency
++
++- Refreshed coordinator outbox (still `port/v851se-i2c@8f11245`), staging and peer heads. New staging PR #1 run #44455886115 `kernel-dtb` and #44455810971 full image were still compiling; no completed new-stage kernel ABI/resolved config proof. Wireless separately owns real 7.2 module ELF/package validation, with some successful ELF32/vermagic evidence, but `g_iphone` and actual kernel combined ABI are not established here. No staging touched.
++- **New actual checker defect caught:** ARM self-extracting `zImage` passed previous raw Image magic tests. Verified against *pinned* Linux 7.2 `compressed/head.S`/`compressed/vmlinux.lds.S` and reject `0x016f2818` at offset `0x24`, plus truncated headers. Added failing-first synthetic fixtures. This prevents a false physical memory footprint from the 3.7 MB compressed deploy image.
++- **Configuration:** Increased resolved `.config` and baseline source required symbols for ARMv7/NEON/VFP, devtmpfs, sysfs, EROFS and IPv6, alongside existing USB/SDIO/crypto. Fixed the resolved-config parser's uppercase-only symbol matcher when it failed on real mixed-case `CONFIG_VFPv3`; added negative fixtures. **35/35 artifact tests PASS** on host.
++- **FDT reserve coverage:** Added parsing of **fixed `/reserved-memory` children** in the public compiled FDT, with cells/empty-range/status/DRAM-bound checks, multi-region support, correct deduplication when exact ranges appear in `/memreserve/` as well, and count of *unknown-placement* dynamic carveouts. Real DTC-compiled temporary public-DTS fixtures prove fixed+dynamic positive detection and kernel-overlap negative failure; the existing shipping board currently declares none. No dummy reservations or private stock nodes committed.
++- **64 MiB fragmentation:** Added longest unreserved DDR gap and an *optimistic* 16 MiB CMA feasibility indicator based only on static known ranges (alignment and boot-time memblock allocations unknown). Host tests demonstrate fragmentation with hypothetical staging regions removes any 16 MiB hole; **not proof of actual CMA success/failure**.
++- **Validation:** six machine override tests, 35 kernel artifact tests, four compiled-DTB test methods (eight wrong-wiring mutations plus two extra reserved-memory scenarios) and kernel source checker pass. Existing worker copy of integration-owned `.ci/check-v851se-config.py` remains stale on `armv7ve` and must be reconciled by integration/coordinator at merge; no shared CI modifications here.
++- **Remaining safe independent work:** inspect actual combined `Image`/`.config`/`System.map` once privately accessible; inspect real FIT `.its` load/entry and U-Boot staging ranges from text-only evidence; run exact on-build `modpost`, package module `vermagic` and symbol checks for `g_iphone`/radio; consider real 64 MiB dynamic/CMA/PIO USB capacity only with later recovery-gated hardware. Do not infer physical PE5, USB UDC or MFi bus, or release/flash artifacts.
+-- 
+2.39.5
+
+
+From 46f0a95e6f97c5062a22d6611ade80e818db8e5c Mon Sep 17 00:00:00 2001
+From: fowl2-bot <354066746+fowl2-bot@users.noreply.github.com>
+Date: Thu, 19 Nov 2026 15:24:32 +1100
+Subject: [PATCH 2/3] test(v851se): inspect all five CatPlay gadget modules
+ against kernel ABI
+
+Add private-build only ELF32 ARM/vermagic/install-root checker and nine negative host fixtures; report text-only evidence to integration.
+---
+ .ci/check-v851se-kernel-gadget-abi-test.py |  92 +++++++++++++
+ .ci/check-v851se-kernel-gadget-abi.py      | 147 +++++++++++++++++++++
+ docs/V851SE-KERNEL-BOARD-2026-11-19.md     |  17 +++
+ docs/agents/v851se/kernel/MESSAGES.md      |   7 +
+ docs/agents/v851se/kernel/STATUS.md        |   6 +
+ 5 files changed, 269 insertions(+)
+ create mode 100644 .ci/check-v851se-kernel-gadget-abi-test.py
+ create mode 100644 .ci/check-v851se-kernel-gadget-abi.py
+
+diff --git a/.ci/check-v851se-kernel-gadget-abi-test.py b/.ci/check-v851se-kernel-gadget-abi-test.py
+new file mode 100644
+index 0000000..cb567b7
+--- /dev/null
++++ b/.ci/check-v851se-kernel-gadget-abi-test.py
+@@ -0,0 +1,92 @@
++#!/usr/bin/env python3
++"""Synthetic ELF/modinfo negative tests; never claim actual gadget compile."""
++from __future__ import annotations
++
++import importlib.util
++from pathlib import Path
++import struct
++import tempfile
++import unittest
++
++MODULE = Path(__file__).with_name('check-v851se-kernel-gadget-abi.py')
++spec = importlib.util.spec_from_file_location('gadget_abi', MODULE)
++assert spec and spec.loader
++abi = importlib.util.module_from_spec(spec)
++spec.loader.exec_module(abi)
++
++
++class GadgetAbiTests(unittest.TestCase):
++    def setUp(self):
++        self.tmp = tempfile.TemporaryDirectory()
++        self.addCleanup(self.tmp.cleanup)
++        self.root = Path(self.tmp.name)
++        self.destination = self.root / 'tmp/work/cortexa7t2hf-neon-oe-linux-musleabi/catplay-g-iphone/git-r0/image/lib/modules/7.2.13-c2a/extra'
++        self.destination.mkdir(parents=True)
++        elf_header = bytearray(52)
++        elf_header[:7] = b'\x7fELF\x01\x01\x01'
++        struct.pack_into('<HHI', elf_header, 16, 1, 40, 1)
++        self.header = bytes(elf_header)
++        for name in abi.EXPECTED:
++            (self.destination / name).write_bytes(self.header + b'kernel-module-fixture')
++        self.meta = "String dump of section '.modinfo':\n  [ 0] vermagic=7.2.13-c2a SMP mod_unload ARMv7\n [45] depends=\n"
++
++    def inspect(self, reader=None, expected_kernel=None):
++        return abi.inspect(self.root, reader=reader or (lambda _: self.meta),
++                           expected_kernel=expected_kernel)
++
++    def test_five_modules_match_vermagic(self):
++        report = self.inspect(expected_kernel='7.2.13-c2a')
++        self.assertEqual(5, report['module_count'])
++        self.assertTrue(report['not_flashable'])
++        self.assertEqual(set(abi.EXPECTED), {entry['module'] for entry in report['modules']})
++
++    def test_missing_gadget_module_rejected(self):
++        (self.destination / 'g_iphone.ko').unlink()
++        with self.assertRaisesRegex(abi.ModuleAbiError, 'Incomplete'):
++            self.inspect()
++
++    def test_missing_install_image_diagnoses_rm_work(self):
++        for p in self.destination.iterdir():
++            p.unlink()
++        with self.assertRaisesRegex(abi.ModuleAbiError, 'Incomplete'):
++            self.inspect()
++
++    def test_wrong_elf_class_or_machine_rejected(self):
++        for position, value in ((4, 2), (18, 62)):
++            with self.subTest(position=position):
++                path = self.destination / 'g_iphone.ko'
++                corrupted = bytearray(self.header)
++                corrupted[position] = value
++                path.write_bytes(corrupted)
++                with self.assertRaises(abi.ModuleAbiError):
++                    self.inspect()
++                path.write_bytes(self.header)
++
++    def test_wrong_kernel_release_rejected(self):
++        with self.assertRaisesRegex(abi.ModuleAbiError, 'kernel.release'):
++            self.inspect(expected_kernel='7.2.13-other')
++
++    def test_inconsistent_vermagic_rejected(self):
++        def reader(path):
++            if path.name == 'g_iphone.ko':
++                return self.meta.replace('SMP mod_unload', 'mod_unload')
++            return self.meta
++        with self.assertRaisesRegex(abi.ModuleAbiError, 'inconsistent ABIs'):
++            self.inspect(reader=reader)
++
++    def test_stale_vermagic_rejected(self):
++        with self.assertRaisesRegex(abi.ModuleAbiError, 'vermagic'):
++            self.inspect(reader=lambda _: self.meta.replace('7.2.13-c2a', '7.2.12-c2a'))
++
++    def test_unexpected_module_rejected(self):
++        (self.destination / 'other.ko').write_bytes(self.header)
++        with self.assertRaisesRegex(abi.ModuleAbiError, 'Unexpected'):
++            self.inspect()
++
++    def test_empty_modinfo_rejected(self):
++        with self.assertRaisesRegex(abi.ModuleAbiError, 'vermagic'):
++            self.inspect(reader=lambda _: "String dump of section '.modinfo':\n")
++
++
++if __name__ == '__main__':
++    unittest.main()
+diff --git a/.ci/check-v851se-kernel-gadget-abi.py b/.ci/check-v851se-kernel-gadget-abi.py
+new file mode 100644
+index 0000000..e1d1315
+--- /dev/null
++++ b/.ci/check-v851se-kernel-gadget-abi.py
+@@ -0,0 +1,147 @@
++#!/usr/bin/env python3
++"""Check V851SE CatPlay iAP2 gadget modules from a *real* private Yocto install.
++
++Mirrors the already-developed wireless ABI gate, but for the distinct five
++CatPlay USB gadget modules. Never extracts or publishes .ko bytes. Requires
++retaining the catplay-g-iphone recipe's install workdir despite rm_work;
++bitbake sstate-only completion does not recreate a removed install image.
++
++Output reports file hashes and non-secret ELF/module metadata, NOT proof of
++live module insertion, USB enumeration, endpoint availability or MFi pairing.
++"""
++from __future__ import annotations
++
++import argparse
++import hashlib
++import json
++from pathlib import Path
++import re
++import struct
++import subprocess
++import sys
++from typing import Callable
++
++EXPECTED = frozenset({
++    'g_iphone.ko', 'iap2_char.ko', 'iap2_hid.ko',
++    'iap2_usb_bulk.ko', 'iap2_scan.ko',
++})
++MODINFO_LINE = re.compile(r'^\s*\[\s*[0-9a-fA-F]+\]\s+([A-Za-z][A-Za-z0-9_]*)=(.*)$', re.M)
++
++
++class ModuleAbiError(ValueError):
++    pass
++
++
++def elf32_arm_relocatable(path: Path) -> None:
++    """Reject fake/host/ARM64/executable modules before trusting modinfo."""
++    with path.open('rb') as stream:
++        hdr = stream.read(52)
++    if (len(hdr) < 52 or hdr[:4] != b'\x7fELF' or hdr[4] != 1 or
++            hdr[5] != 1 or hdr[6] != 1):
++        raise ModuleAbiError(f'{path.name}: expected little-endian ELF32 header')
++    e_type, e_machine, e_version = struct.unpack_from('<HHI', hdr, 16)
++    if (e_type, e_machine, e_version) != (1, 40, 1):
++        raise ModuleAbiError(f'{path.name}: expected ARM32 ET_REL kernel module, got '
++                             f'type={e_type} machine={e_machine} version={e_version}')
++
++
++def read_modinfo(path: Path) -> str:
++    try:
++        proc = subprocess.run(['readelf', '-p', '.modinfo', str(path)],
++                              capture_output=True, text=True, check=False)
++    except FileNotFoundError as exc:
++        raise ModuleAbiError('readelf is required for compiled .modinfo verification') from exc
++    if proc.returncode:
++        raise ModuleAbiError(f'{path.name}: cannot inspect .modinfo: {proc.stderr.strip()}')
++    return proc.stdout
++
++
++def inspect(root: Path, reader: Callable[[Path], str] = read_modinfo,
++            expected_kernel: str | None = None) -> dict:
++    root = root.resolve()
++    if not root.is_dir():
++        raise ModuleAbiError(f'BitBake output root missing: {root}')
++    found: dict[str, tuple[Path, str]] = {}
++    workdirs = list(root.glob('tmp*/work/*/catplay-g-iphone/*/image'))
++    for image_dir in workdirs:
++        for path in image_dir.rglob('*.ko'):
++            if not path.is_file() or not path.resolve().is_relative_to(root):
++                raise ModuleAbiError(f'Module path outside private BitBake root: {path.name}')
++            if path.name not in EXPECTED:
++                raise ModuleAbiError(f'Unexpected CatPlay USB gadget module: {path.name}')
++            if path.name in found:
++                raise ModuleAbiError(f'Duplicate gadget module install: {path.name}')
++            relative = path.relative_to(image_dir).parts
++            if relative[:1] == ('usr',):
++                relative = relative[1:]
++            if len(relative) < 4 or relative[:2] != ('lib', 'modules'):
++                raise ModuleAbiError(f'{path.name}: installed outside /lib/modules/<kernel>/')
++            release = relative[2]
++            if not re.fullmatch(r'7\.2\.13(?:[-+._a-zA-Z0-9]*)?', release):
++                raise ModuleAbiError(f'{path.name}: unexpected kernel release {release!r}')
++            if expected_kernel is not None and release != expected_kernel:
++                raise ModuleAbiError(f'{path.name}: installed kernel {release} differs from '
++                                     f'kernel.release {expected_kernel}')
++            found[path.name] = (path, release)
++    if set(found) != EXPECTED:
++        hint = ('No catplay-g-iphone install image: check RM_WORK_EXCLUDE for '
++                'rm_work and sstate-only task completion' if not workdirs else
++                f'Found retained install roots: {len(workdirs)}')
++        raise ModuleAbiError(f'Incomplete CatPlay gadget module inventory: '
++                             f'missing {sorted(EXPECTED - set(found))}; {hint}')
++    rows = []
++    vermagic_values = set()
++    for name, (path, release) in sorted(found.items()):
++        elf32_arm_relocatable(path)
++        fields = dict(MODINFO_LINE.findall(reader(path)))
++        vermagic = fields.get('vermagic', '').strip()
++        if not vermagic or vermagic.split()[0] != release:
++            raise ModuleAbiError(f'{name}: .modinfo vermagic {vermagic!r} differs from {release}')
++        vermagic_values.add(vermagic)
++        rows.append({
++            'module': name,
++            'installed_kernel': release,
++            'vermagic': vermagic,
++            'depends': fields.get('depends', ''),
++            'bytes': path.stat().st_size,
++            'sha256': hashlib.sha256(path.read_bytes()).hexdigest(),
++        })
++    if len(vermagic_values) != 1:
++        raise ModuleAbiError(f'CatPlay gadget modules built against inconsistent ABIs: '
++                             f'{sorted(vermagic_values)}')
++    return {
++        'board': 'v851se-yunlian',
++        'not_flashable': True,
++        'not_booted': True,
++        'provenance': 'real installed kernel ELF .modinfo and ELF32 header only',
++        'module_count': len(rows),
++        'modules': rows,
++    }
++
++
++def main() -> int:
++    parser = argparse.ArgumentParser(description=__doc__)
++    parser.add_argument('--root', type=Path, required=True,
++                        help='private BitBake build root containing tmp*/work, not public artifacts')
++    parser.add_argument('--kernel-release-file', type=Path,
++                        help='build-generated include/config/kernel.release, when available')
++    parser.add_argument('--report', type=Path, required=True,
++                        help='text-only JSON result; no .ko bytes published')
++    args = parser.parse_args()
++    try:
++        release = args.kernel_release_file.read_text().strip() if args.kernel_release_file else None
++        if release is not None and not release:
++            raise ModuleAbiError('Empty build-generated kernel.release')
++        report = inspect(args.root, expected_kernel=release)
++    except (OSError, ModuleAbiError) as exc:
++        print(f'Gadget module ABI validation FAILED: {exc}', file=sys.stderr)
++        return 1
++    args.report.parent.mkdir(parents=True, exist_ok=True)
++    args.report.write_text(json.dumps(report, sort_keys=True, indent=2) + '\n')
++    print('V851SE CatPlay gadget ABI: 5 ELF32 ARM relocatable modules, '
++          'one kernel vermagic; NOT a device/USB proof')
++    return 0
++
++
++if __name__ == '__main__':
++    raise SystemExit(main())
+diff --git a/docs/V851SE-KERNEL-BOARD-2026-11-19.md b/docs/V851SE-KERNEL-BOARD-2026-11-19.md
+index df14343..2e27ac9 100644
+--- a/docs/V851SE-KERNEL-BOARD-2026-11-19.md
++++ b/docs/V851SE-KERNEL-BOARD-2026-11-19.md
+@@ -171,3 +171,20 @@ No UART, MUSB controller, AIC8800 firmware, USB gadget, SDIO association or MFi
+ **CMA fragmentation diagnostic:** The placement checker now reports `longest_unreserved_contiguous_ddr_bytes` from known static ranges and `optimistic_16m_cma_contiguous_gap_exists`. This is a *necessary but not sufficient* capacity indicator: Linux may need alignment, boot-time staging, special DMA zones or other reserved areas invisible in source. The current synthetic kernel/FDT fixture has an optimistic 44 MiB gap; inserting two hypothetical 1 MiB staging regions at `0x41000000` and `0x42000000` fragments memory so there is **no** 16 MiB contiguous gap, and the negative test confirms this detection. These staging addresses are **test fixtures**, not observed U-Boot load locations. The earlier FDT-at-`0x43000000` versus top-CMA hypothetical remains unresolved; no memory/load policy changed.
+ 
+ **Validation boundary:** 35/35 artifact unit tests, 4 compiled-DTS test methods (including 8 wrong-wiring mutations and two reserved-memory scenarios), six machine metadata tests and kernel-only source checker pass on DawnHA. End-to-end compiled-tree FDT reserved-memory tests use synthetic `.config`, `Image` and `System.map`; no real post-BitBake raw `Image` or actual `System.map` was retrieved. Integration-owned current staging kernel/DTB CI #44455886115 and full image #44455810971 were still *in progress* when inspected, so they provide no completed proof at this checkpoint. No change to staged PR, device, public firmware or recovery gates.
++
++## 2026-11-19 ~15:40 AEDT — five-module CatPlay USB gadget ABI contract
++
++The `catplay-g-iphone_git.bb` recipe inherits the pinned OE-Core `module` class, and pinned CatPlay engine `usb/catplay_iap2_usb_host/g_iphone/Makefile` lists **five** required external modules: `g_iphone.ko`, `iap2_char.ko`, `iap2_hid.ko`, `iap2_usb_bulk.ko`, `iap2_scan.ko`. The wireless stream already owns a separate AIC8800 three-module ABI validator; rather than duplicating that driver-specific work, added `.ci/check-v851se-kernel-gadget-abi.py` for the **distinct USB gadget** module set.
++
++Run **after** compiling `catplay-g-iphone` against the same reviewed `virtual/kernel`, *inside* its private, isolated Yocto volume, retaining the install image across `rm_work`. Its input is the mounted BitBake build root containing `tmp*/work/*/catplay-g-iphone/*/image/(usr/)lib/modules/<kernel>/...` and the optional build-generated `include/config/kernel.release`:
++
++```sh
++python3 .ci/check-v851se-kernel-gadget-abi.py \
++  --root /actual/private/bitbake/build-root \
++  --kernel-release-file /actual/target/include/config/kernel.release \
++  --report /safe/text-only/gadget-abi.json
++```
++
++The checker fails closed if **any** of the five are missing, duplicated or placed outside target module installation directories; rejects an extra unexpected `.ko`; verifies ELF32 little-endian ARM `ET_REL` metadata, target kernel release path and `readelf -p .modinfo` vermagic; requires identical full vermagic across all five and optionally exact agreement with the real kernel-generated release. Only file names, size, SHA-256 and standard `modinfo` metadata are reported in JSON; there is no `.ko` or firmware artifact upload. **Nine host-only synthetic ELF/modinfo regression tests pass**, including sstate/rm_work missing-image diagnostics. Neither the source Makefile, synthetic fixtures nor a successful ELF header check proves an actual build, `modpost` symbol completeness, module load, USB endpoint allocation, MFi signing, UDC availability or CarPlay functionality. This checker **has not yet been run on actual `catplay-g-iphone` target `.ko` files**.
++
++Coordinate with integration to add the checker to its next *reviewed combined-source* `apps` component group rather than editing PR #1 staging. Preserve `RM_WORK_EXCLUDE` or use a precise pre-`rm_work` inspection phase for the gadget recipe; the wireless worker has demonstrated that successful sstate-only tasks do not recreate a removed package `image` tree. Never publish target gadget module bytes or full images while redistribution and recovery gates remain closed.
+diff --git a/docs/agents/v851se/kernel/MESSAGES.md b/docs/agents/v851se/kernel/MESSAGES.md
+index 338bb7e..22e1034 100644
+--- a/docs/agents/v851se/kernel/MESSAGES.md
++++ b/docs/agents/v851se/kernel/MESSAGES.md
+@@ -134,3 +134,10 @@
+ - **MEMORY:** New checker also measures **fixed `/reserved-memory` child `reg`** and header `/memreserve/` reservations, detects overlaps, reports unlocated dynamic carveout count, longest known contiguous physical RAM gap and whether 16 MiB CMA is even theoretically possible from **reported** fixed ranges. This cannot establish actual Linux CMA base or FIT staging addresses, so supply verified `--region` arguments when available, not guesses. 35/35 host artifact tests and real-compiled public DTS positive/negative FDT fixtures pass.
+ - **CPU/USB:** Expanded required effective kernel `.config` for Cortex-A7 ARMv7+NEON, `CONFIG_VFPv3` (mixed-case parser fix), sysfs/devtmpfs, EROFS and IPv6. This does not prove userland Rust target features or USB/hci runtime. No staging/PR edits from kernel stream.
+ - **STATE:** code and tests complete, true new combined-source Image/Map/config/ABI artifact gate remains open
++
++## 2026-11-19 ~15:40 AEDT — distinct USB gadget module ABI gate ready for next integration build
++
++- **TO:** integration; runtime; coordinator
++- **NEED:** Run `.ci/check-v851se-kernel-gadget-abi.py --root <private-bitbake-root> --kernel-release-file <actual/include/config/kernel.release> --report <text-only-json>` **after building `catplay-g-iphone` on the next reviewed combined-source kernel**, with its `image` install workdir retained (`RM_WORK_EXCLUDE` scoped to `catplay-g-iphone` or inspect before `rm_work`). Expected external modules are exactly `g_iphone.ko`, `iap2_char.ko`, `iap2_hid.ko`, `iap2_usb_bulk.ko`, `iap2_scan.ko`. It validates target ELF32 ARM relocatables, all five matching full `vermagic`, kernel release and install paths, and emits only text hashes/metadata. The wireless worker's analogous AIC module checker remains independent; don't run duplicate AIC checks here. Nine synthetic ABI negative host fixtures PASS; **no actual gadget compiled ELF has yet been inspected**.
++- **CONTEXT:** Pinned engine `54ab42d` gadget `Makefile`, `meta-catplay/recipes-apps/catplay-g-iphone_git.bb`, `.ci/check-v851se-kernel-gadget-abi.py` and its tests. The V851SE runtime deliberately disables unverified UDC/gadget/MFi startup until a separate authorized hardware/recovery gate; a green module build does not authorize enabling them.
++- **STATE:** checker implemented, actual combined gadget compilation and modpost/load/UDC proof still open
+diff --git a/docs/agents/v851se/kernel/STATUS.md b/docs/agents/v851se/kernel/STATUS.md
+index 12a621a..63a977b 100644
+--- a/docs/agents/v851se/kernel/STATUS.md
++++ b/docs/agents/v851se/kernel/STATUS.md
+@@ -83,3 +83,9 @@
+ - **64 MiB fragmentation:** Added longest unreserved DDR gap and an *optimistic* 16 MiB CMA feasibility indicator based only on static known ranges (alignment and boot-time memblock allocations unknown). Host tests demonstrate fragmentation with hypothetical staging regions removes any 16 MiB hole; **not proof of actual CMA success/failure**.
+ - **Validation:** six machine override tests, 35 kernel artifact tests, four compiled-DTB test methods (eight wrong-wiring mutations plus two extra reserved-memory scenarios) and kernel source checker pass. Existing worker copy of integration-owned `.ci/check-v851se-config.py` remains stale on `armv7ve` and must be reconciled by integration/coordinator at merge; no shared CI modifications here.
+ - **Remaining safe independent work:** inspect actual combined `Image`/`.config`/`System.map` once privately accessible; inspect real FIT `.its` load/entry and U-Boot staging ranges from text-only evidence; run exact on-build `modpost`, package module `vermagic` and symbol checks for `g_iphone`/radio; consider real 64 MiB dynamic/CMA/PIO USB capacity only with later recovery-gated hardware. Do not infer physical PE5, USB UDC or MFi bus, or release/flash artifacts.
++
++## 2026-11-19 ~15:40 AEDT — gadget ABI follow-up and remaining gates
++
++- Added a kernel-owned **five-module CatPlay USB gadget ABI contract** (separate from wireless's AIC helper) for `catplay-g-iphone` installed `.ko`: ELF32 LE ARM relocatable, complete exact module set, single full modinfo `vermagic`, kernel release/version consistency, correct install root and text-only SHA-256 report. Detects `rm_work`/sstate-only missing image, duplicate/extra modules and cross-architecture/stale ABI. **9/9 synthetic ELF/modinfo host tests PASS**. Actual `catplay-g-iphone` `.ko` was not available locally; output is not a real compiled ABI result.
++- Requested integration run it on the current **reviewed combined** `apps` component using retained private install image and actual `kernel.release`, alongside wireless's independent three-module ABI tool. Do not copy .ko binaries into GitHub artifacts, enable runtime USB or modify staging/PR #1; the signed/authorized MFi backend and recovery hardware gates remain unverified.
++- Remaining independent safe work: validate real raw kernel `Image`/`System.map`/resolved `.config` from new staging after finished builds, compare actual `.its` FIT load addresses versus kernel/FDT/CMA, collect actual five gadget module `modpost`/dependency validation inside ephemeral build, analyze memory compression and MUSB throughput only with measured outputs. No hardware access or flashable release.
+-- 
+2.39.5
+
+
+From cb7e41f8017a6f317444c8c9d259be47e5325fa5 Mon Sep 17 00:00:00 2001
+From: fowl2-bot <354066746+fowl2-bot@users.noreply.github.com>
+Date: Thu, 19 Nov 2026 15:30:35 +1100
+Subject: [PATCH 3/3] test(v851se): reject mixed-workdir gadget module ABI
+ evidence
+
+---
+ .ci/check-v851se-kernel-gadget-abi-test.py | 19 +++++++++++++++++++
+ .ci/check-v851se-kernel-gadget-abi.py      | 11 ++++++++++-
+ docs/agents/v851se/kernel/MESSAGES.md      |  6 ++++++
+ docs/agents/v851se/kernel/STATUS.md        |  7 +++++++
+ 4 files changed, 42 insertions(+), 1 deletion(-)
+
+diff --git a/.ci/check-v851se-kernel-gadget-abi-test.py b/.ci/check-v851se-kernel-gadget-abi-test.py
+index cb567b7..c7fe1c9 100644
+--- a/.ci/check-v851se-kernel-gadget-abi-test.py
++++ b/.ci/check-v851se-kernel-gadget-abi-test.py
+@@ -62,6 +62,25 @@ class GadgetAbiTests(unittest.TestCase):
+                     self.inspect()
+                 path.write_bytes(self.header)
+ 
++    def test_mixed_old_and_new_install_images_rejected(self):
++        original = self.destination / 'iap2_scan.ko'
++        other = self.root / 'tmp2/work/another-tune/catplay-g-iphone/old-r0/image/lib/modules/7.2.13-c2a/extra'
++        other.mkdir(parents=True)
++        original.rename(other / original.name)
++        with self.assertRaisesRegex(abi.ModuleAbiError, 'multiple BitBake install images'):
++            self.inspect()
++
++    def test_duplicated_vermagic_rejected(self):
++        with self.assertRaisesRegex(abi.ModuleAbiError, 'exactly one vermagic'):
++            self.inspect(reader=lambda _: self.meta + ' [80] vermagic=7.2.13-c2a SMP mod_unload ARMv7\n')
++
++    def test_usrmerge_module_install_path_allowed(self):
++        module = self.destination / 'g_iphone.ko'
++        usr = self.destination.parents[3] / 'usr/lib/modules/7.2.13-c2a/extra'
++        usr.mkdir(parents=True)
++        module.rename(usr / module.name)
++        self.assertEqual(5, self.inspect()['module_count'])
++
+     def test_wrong_kernel_release_rejected(self):
+         with self.assertRaisesRegex(abi.ModuleAbiError, 'kernel.release'):
+             self.inspect(expected_kernel='7.2.13-other')
+diff --git a/.ci/check-v851se-kernel-gadget-abi.py b/.ci/check-v851se-kernel-gadget-abi.py
+index e1d1315..04c46f7 100644
+--- a/.ci/check-v851se-kernel-gadget-abi.py
++++ b/.ci/check-v851se-kernel-gadget-abi.py
+@@ -62,6 +62,7 @@ def inspect(root: Path, reader: Callable[[Path], str] = read_modinfo,
+     if not root.is_dir():
+         raise ModuleAbiError(f'BitBake output root missing: {root}')
+     found: dict[str, tuple[Path, str]] = {}
++    sources: set[Path] = set()
+     workdirs = list(root.glob('tmp*/work/*/catplay-g-iphone/*/image'))
+     for image_dir in workdirs:
+         for path in image_dir.rglob('*.ko'):
+@@ -71,6 +72,7 @@ def inspect(root: Path, reader: Callable[[Path], str] = read_modinfo,
+                 raise ModuleAbiError(f'Unexpected CatPlay USB gadget module: {path.name}')
+             if path.name in found:
+                 raise ModuleAbiError(f'Duplicate gadget module install: {path.name}')
++            sources.add(image_dir.resolve())
+             relative = path.relative_to(image_dir).parts
+             if relative[:1] == ('usr',):
+                 relative = relative[1:]
+@@ -83,6 +85,10 @@ def inspect(root: Path, reader: Callable[[Path], str] = read_modinfo,
+                 raise ModuleAbiError(f'{path.name}: installed kernel {release} differs from '
+                                      f'kernel.release {expected_kernel}')
+             found[path.name] = (path, release)
++    # Mixed workdirs (for example partial old and new builds) cannot prove a
++    # single coherent kernel/recipe ABI, even if their vermagic happens to match.
++    if len(sources) > 1:
++        raise ModuleAbiError('Gadget modules originate from multiple BitBake install images')
+     if set(found) != EXPECTED:
+         hint = ('No catplay-g-iphone install image: check RM_WORK_EXCLUDE for '
+                 'rm_work and sstate-only task completion' if not workdirs else
+@@ -93,7 +99,10 @@ def inspect(root: Path, reader: Callable[[Path], str] = read_modinfo,
+     vermagic_values = set()
+     for name, (path, release) in sorted(found.items()):
+         elf32_arm_relocatable(path)
+-        fields = dict(MODINFO_LINE.findall(reader(path)))
++        entries = MODINFO_LINE.findall(reader(path))
++        if sum(key == 'vermagic' for key, _ in entries) != 1:
++            raise ModuleAbiError(f'{name}: .modinfo must have exactly one vermagic entry')
++        fields = dict(entries)
+         vermagic = fields.get('vermagic', '').strip()
+         if not vermagic or vermagic.split()[0] != release:
+             raise ModuleAbiError(f'{name}: .modinfo vermagic {vermagic!r} differs from {release}')
+diff --git a/docs/agents/v851se/kernel/MESSAGES.md b/docs/agents/v851se/kernel/MESSAGES.md
+index 22e1034..3183b06 100644
+--- a/docs/agents/v851se/kernel/MESSAGES.md
++++ b/docs/agents/v851se/kernel/MESSAGES.md
+@@ -141,3 +141,9 @@
+ - **NEED:** Run `.ci/check-v851se-kernel-gadget-abi.py --root <private-bitbake-root> --kernel-release-file <actual/include/config/kernel.release> --report <text-only-json>` **after building `catplay-g-iphone` on the next reviewed combined-source kernel**, with its `image` install workdir retained (`RM_WORK_EXCLUDE` scoped to `catplay-g-iphone` or inspect before `rm_work`). Expected external modules are exactly `g_iphone.ko`, `iap2_char.ko`, `iap2_hid.ko`, `iap2_usb_bulk.ko`, `iap2_scan.ko`. It validates target ELF32 ARM relocatables, all five matching full `vermagic`, kernel release and install paths, and emits only text hashes/metadata. The wireless worker's analogous AIC module checker remains independent; don't run duplicate AIC checks here. Nine synthetic ABI negative host fixtures PASS; **no actual gadget compiled ELF has yet been inspected**.
+ - **CONTEXT:** Pinned engine `54ab42d` gadget `Makefile`, `meta-catplay/recipes-apps/catplay-g-iphone_git.bb`, `.ci/check-v851se-kernel-gadget-abi.py` and its tests. The V851SE runtime deliberately disables unverified UDC/gadget/MFi startup until a separate authorized hardware/recovery gate; a green module build does not authorize enabling them.
+ - **STATE:** checker implemented, actual combined gadget compilation and modpost/load/UDC proof still open
++
++## 2026-11-19 ~15:50 AEDT — gadget module inventory must come from one retained build image
++
++- **TO:** integration; coordinator
++- **NEED:** Updated the five-module CatPlay ABI checker to reject `g_iphone.ko` and its four helpers assembled from **different** `catplay-g-iphone` BitBake workdirs, even if release/vermagic strings match; also reject duplicate vermagic metadata. Whole coherent package image and actual target `kernel.release` remain mandatory evidence. **12/12 synthetic tests pass**; the checker has **not** yet seen actual target `.ko` bytes. Keep module binary bytes private; only generated text metadata may be reported.
++- **STATE:** additional fail-closed offline validation; awaiting actual apps component and `rm_work`-retained target image. PR #1 staging jobs #44455886115/#44455810971 remained in progress, not modified by kernel stream.
+diff --git a/docs/agents/v851se/kernel/STATUS.md b/docs/agents/v851se/kernel/STATUS.md
+index 63a977b..03c3017 100644
+--- a/docs/agents/v851se/kernel/STATUS.md
++++ b/docs/agents/v851se/kernel/STATUS.md
+@@ -89,3 +89,10 @@
+ - Added a kernel-owned **five-module CatPlay USB gadget ABI contract** (separate from wireless's AIC helper) for `catplay-g-iphone` installed `.ko`: ELF32 LE ARM relocatable, complete exact module set, single full modinfo `vermagic`, kernel release/version consistency, correct install root and text-only SHA-256 report. Detects `rm_work`/sstate-only missing image, duplicate/extra modules and cross-architecture/stale ABI. **9/9 synthetic ELF/modinfo host tests PASS**. Actual `catplay-g-iphone` `.ko` was not available locally; output is not a real compiled ABI result.
+ - Requested integration run it on the current **reviewed combined** `apps` component using retained private install image and actual `kernel.release`, alongside wireless's independent three-module ABI tool. Do not copy .ko binaries into GitHub artifacts, enable runtime USB or modify staging/PR #1; the signed/authorized MFi backend and recovery hardware gates remain unverified.
+ - Remaining independent safe work: validate real raw kernel `Image`/`System.map`/resolved `.config` from new staging after finished builds, compare actual `.its` FIT load addresses versus kernel/FDT/CMA, collect actual five gadget module `modpost`/dependency validation inside ephemeral build, analyze memory compression and MUSB throughput only with measured outputs. No hardware access or flashable release.
++
++## 2026-11-19 ~15:50 AEDT — repeat poke: gadget ABI provenance tightened
++
++- Re-fetched coordinator outbox `port/v851se-i2c@8f11245` (no newer directive). PR #1 staging jobs #44455886115 (`kernel-dtb`) and #44455810971 (full-image) were still **in_progress** in their BitBake compilation steps when inspected, at staging SHA `1d608028`; no new valid actual `Image`/`.config`/`System.map` available here. Do not cancel/relaunch them or imply completion.
++- Audited the actual *pinned* `fowl2-bot/catplay@54ab42d` gadget Makefile: `obj-m` includes exactly `g_iphone`, `iap2_char`, `iap2_hid`, `iap2_usb_bulk`, `iap2_scan`, consistent with our checker. The Makefile's `insmod` target loads helper modules before `g_iphone` and tries `modprobe libcomposite` first, but that is source-level ordering only; USB endpoint/UDC/MFi remain unproven.
++- Tightened `.ci/check-v851se-kernel-gadget-abi.py`: reject partial module inventories spread across **multiple** retained `catplay-g-iphone` workdirs even when all full vermagic strings agree, and reject duplicate `.modinfo` vermagic keys. Preserve `/usr/lib/modules` on usrmerge. Synthetic host suite **12/12 PASS** (up from 9), with failing-first fixtures for mixed old/new retained images and repeated vermagic plus valid usrmerge install. No real gadget `.ko` was available to validate; this is not a compiled-module ABI result.
++- Updated status/coordination mailbox; next safe step remains run exact gadget checker on new combined target install image while retaining `rm_work` exclusions, and run raw Image/Map/config/FDT checks before any hardware or release decisions. No staging, device or flash changes.
+-- 
+2.39.5
+

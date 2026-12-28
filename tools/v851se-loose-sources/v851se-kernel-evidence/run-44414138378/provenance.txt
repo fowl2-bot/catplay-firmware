@@ -1,0 +1,3 @@
+group=kernel-dtb
+head=106aeac95e189cc8be5f772c8a0d15240bd8c7f8
+NOT FLASHABLE; no device or recovery proof

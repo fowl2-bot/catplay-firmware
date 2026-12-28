@@ -1,0 +1,16 @@
+{
+  "elf_contract": "PASS (linked ELF physical bounds only)",
+  "variant": "fel",
+  "kind": "spl",
+  "entry": "0x28060",
+  "load_segments": 2,
+  "runtime_dram_verified": false,
+  "flashable": false,
+  "sram_segment_start": "0x28060",
+  "sram_segment_end_exclusive": "0x34848",
+  "sram_segment_bytes": 51176,
+  "bss_start": "0x43e00000",
+  "bss_end_exclusive": "0x43e09000",
+  "linked_bss_bytes": 36864,
+  "sram_budget_bytes": 98304
+}

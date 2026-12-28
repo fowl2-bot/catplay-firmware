@@ -1,0 +1,9 @@
+V851SE kernel-worker local build trial; 2026-11-20
+Do not change HAOS/system packages, kernel/staging/peer worktrees or USB device.
+Total scratch cap: 70 GiB; /data free-space floor: 35 GiB.
+Initial BitBake BB_NUMBER_THREADS=1 PARALLEL_MAKE=-j1 PARALLEL_MAKEINST=-j1.
+Host job policy: nice 15 and ionice idle, /proc/pressure/memory watchdog.
+Run commands foreground with bounded time; avoid unattended long-running jobs.
+Compiler output from GCC-only workaround is not production-equivalent Clang LTO.
+
+2026-11-28: operator authorized 35 GiB floor; stop at floor, hard halt 30 GiB. Historical wrappers are not current entrypoints.

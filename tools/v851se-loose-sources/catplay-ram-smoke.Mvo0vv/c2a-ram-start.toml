@@ -1,0 +1,33 @@
+debug = true
+persist_dir = "/tmp/catplay-issue283-run/state"
+
+[bluetooth]
+device = "hci0"
+enabled = false
+name = "CatPlay RAM smoke"
+
+[gadget]
+enabled = false
+pinned = false
+udc_car = "musb-hdrc.2.auto"
+
+[mfi]
+selftest = true
+
+[mfi.i2c]
+bus_offset = 0
+dev_addr = 16
+timeout_ms = 1000
+
+[mfi.server]
+bind = "127.0.0.1:9000"
+enabled = false
+
+[wifi]
+device = "wlan0"
+enabled = false
+
+[wifi_network]
+password = ""
+ssid = "CatPlay-RAM-smoke"
+wpa = true

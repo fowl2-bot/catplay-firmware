@@ -1,0 +1,27 @@
+{
+  "artifact_contract": "PASS (file format/ranges only)",
+  "egon_bytes": 57344,
+  "egon_header_bytes": 96,
+  "egon_sram_start": 163840,
+  "egon_sram_end": 221184,
+  "egon_sram_budget_bytes": 98304,
+  "egon_sram_headroom_bytes": 40960,
+  "memory": {
+    "dram_start": "0x40000000",
+    "dram_end_exclusive": "0x44000000",
+    "spl_stack_pointer": "0x43c00000",
+    "ranges_checked": {
+      "spl_bss": {
+        "start": "0x43e00000",
+        "end_exclusive": "0x43e80000"
+      }
+    },
+    "runtime_load_addresses_proven": false,
+    "load_map_source": "not supplied"
+  },
+  "bootrom_execution_verified": false,
+  "nand_id_geometry_verified": false,
+  "fit_image_hashes_verified": false,
+  "bootable": false,
+  "flashable": false
+}

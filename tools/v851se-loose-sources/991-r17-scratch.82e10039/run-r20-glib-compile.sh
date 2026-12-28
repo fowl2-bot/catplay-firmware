@@ -1,0 +1,139 @@
+#!/bin/bash
+# r20 supervised offline glib-2.0-native compile-only pass (#991, COO cmt 4057)
+# Reuses the r17/r18 private scratch (991-r17-scratch.82e10039); fresh Orch
+# workspace ws-2296-vemd81 / chk-2274-tfg3v2. Gate A (expanded hosttools audit)
+# and Gate B (jobs mechanism hash) already passed before this.
+set -u
+S=/data/workspace/991-r17-scratch.82e10039
+WS=/data/workspace/meta-orchestrator-state/worktrees/ws-2296-vemd81/catplay-firmware
+B=$S/r20-build
+T=$S/r18-tmp
+LOGDIR=$S/r20-logs
+mkdir -p "$LOGDIR"
+STAMP=$(date -u +%Y%m%d-%H%M%S)
+LOG=$LOGDIR/compile-r20-glib-$STAMP.log
+SUMMARY=$LOGDIR/run-r20-summary-$STAMP.txt
+DECLARED_PEAK=31457280       # 30 GiB in KiB (cmt 3825/4057)
+WALL=14400
+MEM_GATE_KB=4194304         # 4 GiB
+MEM_FLOOR_KB=2621440        # r7 guard: MemAvailable < 2.5 GiB
+SWAP_FLOOR_KB=262144        # r7 guard: SwapFree < 256 MiB
+FREE_GATE_KB=39845888       # 38 GiB
+DISK_HALT_KB=31457280       # 30 GiB HALT floor
+HEAD_EXPECT=b50fcb5e60f7cb69534ec30e0bcebc86ec91902d
+
+source "$S/r18-env.sh"
+
+log() { echo "$@" | tee -a "$SUMMARY"; }
+
+mem_avail() { awk '/^MemAvailable:/{print $2}' /proc/meminfo; }
+swap_free() { awk '/^SwapFree:/{print $2}' /proc/meminfo; }
+psi_full() { awk '/^full/{sub("avg10=","",$2); print $2}' /proc/pressure/memory; }
+free_kb() { df -k /data | awk 'NR==2{print $4}'; }
+scratch_kb() { du -sk "$S" 2>/dev/null | awk '{print $1}'; }
+stamps() { find "$T/stamps" -type f 2>/dev/null | wc -l; }
+
+# ---------- preflight ----------
+HEAD=$(git -C "$WS" rev-parse HEAD)
+log "PROVENANCE workspace=ws-2296-vemd81 checkout=chk-2274-tfg3v2 scratch=$S head=$HEAD tmpdir=$T builddir=$B"
+[ "$HEAD" = "$HEAD_EXPECT" ] || { log "FATAL HEAD mismatch $HEAD"; exit 2; }
+sha256sum "$WS/meta-catplay/recipes-support/glib-2.0/glib-2.0_%.bbappend" \
+         "$WS/meta-catplay/recipes-support/glib-2.0/files/0001-meson-require-strlcpy-declaration.patch" \
+         "$WS/meta-catplay/recipes-apps/files/catplay.tar.gz" \
+         "$WS/meta-catplay/recipes-apps/files/catplay-g-iphone.tar.gz" \
+         "$T/sysroots-uninative/x86_64-linux/usr/lib/libstdc++.so.6.0.34" | tee -a "$SUMMARY"
+[ "$(sha256sum "$WS/meta-catplay/recipes-support/glib-2.0/glib-2.0_%.bbappend" | cut -d' ' -f1)" = "4902363c4875e90a0cec47670b8978337171500b8f492559ac732aa82b0c63c2" ] || { log "FATAL bbappend hash"; exit 2; }
+[ "$(sha256sum "$WS/meta-catplay/recipes-support/glib-2.0/files/0001-meson-require-strlcpy-declaration.patch" | cut -d' ' -f1)" = "4d6264b8a2f6e9f40dac49990ad878e0c2421ac1f65b4a3019cfd52e004ed4cc" ] || { log "FATAL patch hash"; exit 2; }
+[ "$(sha256sum "$WS/meta-catplay/recipes-apps/files/catplay.tar.gz" | cut -d' ' -f1)" = "a4dfba6fac62875af85ef41274aaa951c88876ffb81727ea784c5d2c001135e9" ] || { log "FATAL catplay bundle hash"; exit 2; }
+[ "$(sha256sum "$WS/meta-catplay/recipes-apps/files/catplay-g-iphone.tar.gz" | cut -d' ' -f1)" = "1879c0cdd7eef206dae76fd2c91a65d5e433f68265c709077a79b7a09e7568d4" ] || { log "FATAL catplay-g-iphone bundle hash"; exit 2; }
+[ "$(sha256sum "$T/sysroots-uninative/x86_64-linux/usr/lib/libstdc++.so.6.0.34" | cut -d' ' -f1)" = "6e764bb02380605da25436e371408945a9b383e747d1f1ae35d98a5cc092eb4b" ] || { log "FATAL shim hash"; exit 2; }
+log "FIX-OK patch=4d6264b8a2f6e9f40dac49990ad878e0c2421ac1f65b4a3019cfd52e004ed4cc bbappend=4902363c4875e90a0cec47670b8978337171500b8f492559ac732aa82b0c63c2"
+log "BUNDLE-OK catplay.tar.gz a4dfba6f... 6732762; catplay-g-iphone.tar.gz 1879c0cd... 67503"
+log "STDCXX-OK shim=6e764bb02380605da25436e371408945a9b383e747d1f1ae35d98a5cc092eb4b"
+
+# Gate A sanity in the same task-like PATH: every privately-fixed hosttool runs.
+TP="$T/hosttools:$PATH"
+GA=$S/gateA
+log "GATE-A-START wrapper_hashes: $(sha256sum $GA/bin/* $GA/lib/* | awk '{print $1}' | sort | tr '\n' ' ')"
+for t in gawk as ld ld.bfd ar nm objcopy objdump ranlib readelf size strings strip; do
+  case $t in
+    gawk) env -i PATH="$TP" gawk 'BEGIN{x="ab"; sub("b","c",x); exit(x=="ac"?0:1)}';;
+    *)    env -i PATH="$TP" "$t" --version >/dev/null 2>&1;;
+  esac
+  rc=$?
+  [ $rc -eq 0 ] || { log "GATE-DEFER hosttools $t rc=$rc"; exit 3; }
+done
+PERL_OK=$(env -i PATH="$TP" sh -c 'perl -e "print qq(ok)"' 2>&1)
+log "GATE-A-START hosttools 13 fixed tools rc=0 perl=$PERL_OK gawk_wrapper_sha256=$(sha256sum "$T/hosttools/gawk" | cut -d' ' -f1)"
+[ "$PERL_OK" = "ok" ] || { log "GATE-DEFER perl"; exit 3; }
+
+# ---------- start gates ----------
+MEM0=$(mem_avail); SWAP0=$(swap_free); PSI0=$(psi_full); FREE0=$(free_kb); SCR0=$(scratch_kb); ST0=$(stamps)
+CAP=$(( DECLARED_PEAK < SCR0 + FREE0 - 33554432 ? DECLARED_PEAK : SCR0 + FREE0 - 33554432 ))
+log "START-SNAPSHOT time=$(date -u +%FT%TZ) MemAvailable_kB=$MEM0 SwapFree_kB=$SWAP0 PSI_full_avg10=$PSI0 free_kB=$FREE0 scratch_kB=$SCR0 stamps=$ST0 HEAD=$HEAD effective_cap_kB=$CAP declared_peak_kB=$DECLARED_PEAK"
+if [ "$MEM0" -lt "$MEM_GATE_KB" ] || [ "$FREE0" -lt "$FREE_GATE_KB" ] || awk "BEGIN{exit !($PSI0 >= 1.0)}"; then
+  log "GATE-DEFER at start: mem=$MEM0 free=$FREE0 psi=$PSI0"; exit 3
+fi
+
+# ---------- launch ----------
+cd "$B" || exit 2
+setsid bitbake glib-2.0-native -c compile >"$LOG" 2>&1 &
+BPID=$!
+START=$(date +%s)
+PEAK=$SCR0
+REASON=complete
+trap 'kill -TERM -- -$BPID 2>/dev/null' EXIT
+log "BEGIN r20 glib compile $(date -u +%FT%TZ); bitbake_pgid=$BPID; log=$LOG; wall=${WALL}s; cap=${CAP}KiB"
+
+while kill -0 "$BPID" 2>/dev/null; do
+  NOW=$(date +%s); EL=$((NOW-START))
+  MEM=$(mem_avail); SWAP=$(swap_free)
+  if [ $((EL % 60)) -lt 10 ]; then
+    SCR=$(scratch_kb); [ "$SCR" -gt "$PEAK" ] && PEAK=$SCR
+  fi
+  FREED=$(free_kb)
+  if [ "$MEM" -lt "$MEM_FLOOR_KB" ] && [ "$SWAP" -lt "$SWAP_FLOOR_KB" ]; then
+    log "CUT resource memKB=$MEM swapKB=$SWAP freeKB=$FREED scratchKB=${SCR:-?} capKB=$CAP"; REASON=resources; kill -TERM -- -"$BPID" 2>/dev/null; break
+  fi
+  if [ "${SCR:-0}" -gt "$CAP" ]; then
+    log "CUT effective-cap scratchKB=$SCR capKB=$CAP"; REASON=cap; kill -TERM -- -"$BPID" 2>/dev/null; break
+  fi
+  if [ "$FREED" -lt "$DISK_HALT_KB" ]; then
+    log "CUT disk-halt freeKB=$FREED floorKB=$DISK_HALT_KB"; REASON=disk; kill -TERM -- -"$BPID" 2>/dev/null; break
+  fi
+  if [ "$EL" -ge "$WALL" ]; then
+    log "CUT wall ${WALL}s"; REASON=wall; kill -TERM -- -"$BPID" 2>/dev/null; break
+  fi
+  sleep 10
+done
+wait "$BPID"; RC=$?
+trap - EXIT
+kill -TERM -- -"$BPID" 2>/dev/null || true
+sleep 2
+kill -KILL -- -"$BPID" 2>/dev/null || true
+END=$(date +%s)
+SCR_END=$(scratch_kb); ST_END=$(stamps); FREE_END=$(free_kb)
+[ "$SCR_END" -gt "$PEAK" ] && PEAK=$SCR_END
+log "END $(date -u +%FT%TZ) reason=$REASON bitbake_rc=$RC peak_scratch_kb=$PEAK end_scratch_kb=$SCR_END scratch0_kb=$SCR0 free_end_kb=$FREE_END stamps_start=$ST0 stamps_end=$ST_END elapsed_s=$((END-START)) cap_kb=$CAP"
+
+# ---------- evidence ----------
+log "LAST_TASK: $(grep -E '^NOTE: Running task|^Currently [0-9]+ running task' "$LOG" | tail -1)"
+log "ERRORS: $(grep -cE '^ERROR:' "$LOG")"
+grep -E '^ERROR:' "$LOG" | head -10 | tee -a "$SUMMARY"
+GT=$T/work/x86_64-linux/glib-2.0-native/2.88.0
+for task in patch configure compile; do
+  f=$GT/temp/log.do_$task.*
+  if ls $f >/dev/null 2>&1; then
+    for lf in $f; do log "TASKLOG do_$task $(basename "$lf") sha256=$(sha256sum "$lf" | cut -d' ' -f1)"; done
+  else
+    log "TASKLOG do_$task MISSING"
+  fi
+done
+if [ -f "$GT/temp/log.do_configure" ] || ls $GT/temp/log.do_configure.* >/dev/null 2>&1; then
+  log "MESON_STRLCPY: $(grep -h 'strlcpy' $GT/temp/log.do_configure* | head -10 | tr '\n' ' | ')"
+fi
+for s in do_patch do_configure do_compile; do
+  log "STAMP glib-2.0-native $s: $(find "$T/stamps" -path "*glib-2.0-native*" -name "$s.*" 2>/dev/null | head -1 | sed "s|$T/stamps/||")"
+done
+log "BITBAKE_LOG $LOG sha256=$(sha256sum "$LOG" | cut -d' ' -f1)"
+exit 0

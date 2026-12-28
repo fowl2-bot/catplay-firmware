@@ -1,0 +1,7 @@
+ acfe02fa38b5da9e6a36c6cedcf91d4fcbefbfbd bitbake (acfe02f)
+ ef0d22f21910a0c30c967eeb17d8f209806e2d81 meta-clang (ef0d22f)
+ 2245584775b04e393c6d36daa19037d17e295352 meta-freescale (2245584)
+ 00c30d00f7377ee426b017bb46dd8c4c7eeea03b meta-lts-mixins-rust (00c30d0)
+ 14282a02be9c74a1276a7cda7d6c89e054699a11 meta-openembedded (14282a0)
+ 4751b33ae8aa03a901941454461391dcf80c2988 meta-rust (4751b33)
+ 5d1aa5c806c061a2994f4decb59016610f093213 openembedded-core (5d1aa5c)

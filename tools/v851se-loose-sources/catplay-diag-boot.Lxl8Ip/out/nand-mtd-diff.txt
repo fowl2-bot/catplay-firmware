@@ -1,0 +1,10 @@
+--- /data/workspace/catplay-diag-boot.Lxl8Ip/out/board-nand-mtd.decompiled.dts.pre-btfix	2026-11-26 16:28:59.632683558 +1100
++++ /data/workspace/catplay-nand-bringup/nand-image/out/board-nand-mtd.decompiled.dts	2026-11-26 16:29:38.144353343 +1100
+@@ -600,6 +600,7 @@
+ 			no-sd;
+ 			vmmc-supply = <0x0d>;
+ 			mmc-pwrseq = <0x0e>;
++			c2a,uart_baud = <0x1c200>;
+ 			phandle = <0x37>;
+ 		};
+ 

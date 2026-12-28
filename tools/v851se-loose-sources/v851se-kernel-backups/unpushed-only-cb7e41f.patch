@@ -1,0 +1,117 @@
+From cb7e41f8017a6f317444c8c9d259be47e5325fa5 Mon Sep 17 00:00:00 2001
+From: fowl2-bot <354066746+fowl2-bot@users.noreply.github.com>
+Date: Thu, 19 Nov 2026 15:30:35 +1100
+Subject: [PATCH] test(v851se): reject mixed-workdir gadget module ABI evidence
+
+---
+ .ci/check-v851se-kernel-gadget-abi-test.py | 19 +++++++++++++++++++
+ .ci/check-v851se-kernel-gadget-abi.py      | 11 ++++++++++-
+ docs/agents/v851se/kernel/MESSAGES.md      |  6 ++++++
+ docs/agents/v851se/kernel/STATUS.md        |  7 +++++++
+ 4 files changed, 42 insertions(+), 1 deletion(-)
+
+diff --git a/.ci/check-v851se-kernel-gadget-abi-test.py b/.ci/check-v851se-kernel-gadget-abi-test.py
+index cb567b7..c7fe1c9 100644
+--- a/.ci/check-v851se-kernel-gadget-abi-test.py
++++ b/.ci/check-v851se-kernel-gadget-abi-test.py
+@@ -62,6 +62,25 @@ class GadgetAbiTests(unittest.TestCase):
+                     self.inspect()
+                 path.write_bytes(self.header)
+ 
++    def test_mixed_old_and_new_install_images_rejected(self):
++        original = self.destination / 'iap2_scan.ko'
++        other = self.root / 'tmp2/work/another-tune/catplay-g-iphone/old-r0/image/lib/modules/7.2.13-c2a/extra'
++        other.mkdir(parents=True)
++        original.rename(other / original.name)
++        with self.assertRaisesRegex(abi.ModuleAbiError, 'multiple BitBake install images'):
++            self.inspect()
++
++    def test_duplicated_vermagic_rejected(self):
++        with self.assertRaisesRegex(abi.ModuleAbiError, 'exactly one vermagic'):
++            self.inspect(reader=lambda _: self.meta + ' [80] vermagic=7.2.13-c2a SMP mod_unload ARMv7\n')
++
++    def test_usrmerge_module_install_path_allowed(self):
++        module = self.destination / 'g_iphone.ko'
++        usr = self.destination.parents[3] / 'usr/lib/modules/7.2.13-c2a/extra'
++        usr.mkdir(parents=True)
++        module.rename(usr / module.name)
++        self.assertEqual(5, self.inspect()['module_count'])
++
+     def test_wrong_kernel_release_rejected(self):
+         with self.assertRaisesRegex(abi.ModuleAbiError, 'kernel.release'):
+             self.inspect(expected_kernel='7.2.13-other')
+diff --git a/.ci/check-v851se-kernel-gadget-abi.py b/.ci/check-v851se-kernel-gadget-abi.py
+index e1d1315..04c46f7 100644
+--- a/.ci/check-v851se-kernel-gadget-abi.py
++++ b/.ci/check-v851se-kernel-gadget-abi.py
+@@ -62,6 +62,7 @@ def inspect(root: Path, reader: Callable[[Path], str] = read_modinfo,
+     if not root.is_dir():
+         raise ModuleAbiError(f'BitBake output root missing: {root}')
+     found: dict[str, tuple[Path, str]] = {}
++    sources: set[Path] = set()
+     workdirs = list(root.glob('tmp*/work/*/catplay-g-iphone/*/image'))
+     for image_dir in workdirs:
+         for path in image_dir.rglob('*.ko'):
+@@ -71,6 +72,7 @@ def inspect(root: Path, reader: Callable[[Path], str] = read_modinfo,
+                 raise ModuleAbiError(f'Unexpected CatPlay USB gadget module: {path.name}')
+             if path.name in found:
+                 raise ModuleAbiError(f'Duplicate gadget module install: {path.name}')
++            sources.add(image_dir.resolve())
+             relative = path.relative_to(image_dir).parts
+             if relative[:1] == ('usr',):
+                 relative = relative[1:]
+@@ -83,6 +85,10 @@ def inspect(root: Path, reader: Callable[[Path], str] = read_modinfo,
+                 raise ModuleAbiError(f'{path.name}: installed kernel {release} differs from '
+                                      f'kernel.release {expected_kernel}')
+             found[path.name] = (path, release)
++    # Mixed workdirs (for example partial old and new builds) cannot prove a
++    # single coherent kernel/recipe ABI, even if their vermagic happens to match.
++    if len(sources) > 1:
++        raise ModuleAbiError('Gadget modules originate from multiple BitBake install images')
+     if set(found) != EXPECTED:
+         hint = ('No catplay-g-iphone install image: check RM_WORK_EXCLUDE for '
+                 'rm_work and sstate-only task completion' if not workdirs else
+@@ -93,7 +99,10 @@ def inspect(root: Path, reader: Callable[[Path], str] = read_modinfo,
+     vermagic_values = set()
+     for name, (path, release) in sorted(found.items()):
+         elf32_arm_relocatable(path)
+-        fields = dict(MODINFO_LINE.findall(reader(path)))
++        entries = MODINFO_LINE.findall(reader(path))
++        if sum(key == 'vermagic' for key, _ in entries) != 1:
++            raise ModuleAbiError(f'{name}: .modinfo must have exactly one vermagic entry')
++        fields = dict(entries)
+         vermagic = fields.get('vermagic', '').strip()
+         if not vermagic or vermagic.split()[0] != release:
+             raise ModuleAbiError(f'{name}: .modinfo vermagic {vermagic!r} differs from {release}')
+diff --git a/docs/agents/v851se/kernel/MESSAGES.md b/docs/agents/v851se/kernel/MESSAGES.md
+index 22e1034..3183b06 100644
+--- a/docs/agents/v851se/kernel/MESSAGES.md
++++ b/docs/agents/v851se/kernel/MESSAGES.md
+@@ -141,3 +141,9 @@
+ - **NEED:** Run `.ci/check-v851se-kernel-gadget-abi.py --root <private-bitbake-root> --kernel-release-file <actual/include/config/kernel.release> --report <text-only-json>` **after building `catplay-g-iphone` on the next reviewed combined-source kernel**, with its `image` install workdir retained (`RM_WORK_EXCLUDE` scoped to `catplay-g-iphone` or inspect before `rm_work`). Expected external modules are exactly `g_iphone.ko`, `iap2_char.ko`, `iap2_hid.ko`, `iap2_usb_bulk.ko`, `iap2_scan.ko`. It validates target ELF32 ARM relocatables, all five matching full `vermagic`, kernel release and install paths, and emits only text hashes/metadata. The wireless worker's analogous AIC module checker remains independent; don't run duplicate AIC checks here. Nine synthetic ABI negative host fixtures PASS; **no actual gadget compiled ELF has yet been inspected**.
+ - **CONTEXT:** Pinned engine `54ab42d` gadget `Makefile`, `meta-catplay/recipes-apps/catplay-g-iphone_git.bb`, `.ci/check-v851se-kernel-gadget-abi.py` and its tests. The V851SE runtime deliberately disables unverified UDC/gadget/MFi startup until a separate authorized hardware/recovery gate; a green module build does not authorize enabling them.
+ - **STATE:** checker implemented, actual combined gadget compilation and modpost/load/UDC proof still open
++
++## 2026-11-19 ~15:50 AEDT — gadget module inventory must come from one retained build image
++
++- **TO:** integration; coordinator
++- **NEED:** Updated the five-module CatPlay ABI checker to reject `g_iphone.ko` and its four helpers assembled from **different** `catplay-g-iphone` BitBake workdirs, even if release/vermagic strings match; also reject duplicate vermagic metadata. Whole coherent package image and actual target `kernel.release` remain mandatory evidence. **12/12 synthetic tests pass**; the checker has **not** yet seen actual target `.ko` bytes. Keep module binary bytes private; only generated text metadata may be reported.
++- **STATE:** additional fail-closed offline validation; awaiting actual apps component and `rm_work`-retained target image. PR #1 staging jobs #44455886115/#44455810971 remained in progress, not modified by kernel stream.
+diff --git a/docs/agents/v851se/kernel/STATUS.md b/docs/agents/v851se/kernel/STATUS.md
+index 63a977b..03c3017 100644
+--- a/docs/agents/v851se/kernel/STATUS.md
++++ b/docs/agents/v851se/kernel/STATUS.md
+@@ -89,3 +89,10 @@
+ - Added a kernel-owned **five-module CatPlay USB gadget ABI contract** (separate from wireless's AIC helper) for `catplay-g-iphone` installed `.ko`: ELF32 LE ARM relocatable, complete exact module set, single full modinfo `vermagic`, kernel release/version consistency, correct install root and text-only SHA-256 report. Detects `rm_work`/sstate-only missing image, duplicate/extra modules and cross-architecture/stale ABI. **9/9 synthetic ELF/modinfo host tests PASS**. Actual `catplay-g-iphone` `.ko` was not available locally; output is not a real compiled ABI result.
+ - Requested integration run it on the current **reviewed combined** `apps` component using retained private install image and actual `kernel.release`, alongside wireless's independent three-module ABI tool. Do not copy .ko binaries into GitHub artifacts, enable runtime USB or modify staging/PR #1; the signed/authorized MFi backend and recovery hardware gates remain unverified.
+ - Remaining independent safe work: validate real raw kernel `Image`/`System.map`/resolved `.config` from new staging after finished builds, compare actual `.its` FIT load addresses versus kernel/FDT/CMA, collect actual five gadget module `modpost`/dependency validation inside ephemeral build, analyze memory compression and MUSB throughput only with measured outputs. No hardware access or flashable release.
++
++## 2026-11-19 ~15:50 AEDT — repeat poke: gadget ABI provenance tightened
++
++- Re-fetched coordinator outbox `port/v851se-i2c@8f11245` (no newer directive). PR #1 staging jobs #44455886115 (`kernel-dtb`) and #44455810971 (full-image) were still **in_progress** in their BitBake compilation steps when inspected, at staging SHA `1d608028`; no new valid actual `Image`/`.config`/`System.map` available here. Do not cancel/relaunch them or imply completion.
++- Audited the actual *pinned* `fowl2-bot/catplay@54ab42d` gadget Makefile: `obj-m` includes exactly `g_iphone`, `iap2_char`, `iap2_hid`, `iap2_usb_bulk`, `iap2_scan`, consistent with our checker. The Makefile's `insmod` target loads helper modules before `g_iphone` and tries `modprobe libcomposite` first, but that is source-level ordering only; USB endpoint/UDC/MFi remain unproven.
++- Tightened `.ci/check-v851se-kernel-gadget-abi.py`: reject partial module inventories spread across **multiple** retained `catplay-g-iphone` workdirs even when all full vermagic strings agree, and reject duplicate `.modinfo` vermagic keys. Preserve `/usr/lib/modules` on usrmerge. Synthetic host suite **12/12 PASS** (up from 9), with failing-first fixtures for mixed old/new retained images and repeated vermagic plus valid usrmerge install. No real gadget `.ko` was available to validate; this is not a compiled-module ABI result.
++- Updated status/coordination mailbox; next safe step remains run exact gadget checker on new combined target install image while retaining `rm_work` exclusions, and run raw Image/Map/config/FDT checks before any hardware or release decisions. No staging, device or flash changes.
+-- 
+2.39.5
+

@@ -1,0 +1,68 @@
+V851SE BlueZ/D-Bus staging verification
+Timestamp: 2026-11-30T17:04:50+11:00
+Staging: /data/workspace/v851se-bluez-staging
+PASS: start-bluez.sh syntax and D-Bus config argument form
+PASS: all required staged paths exist
+PASS: all staged symlinks resolve inside the fragment
+
+== usr/bin/dbus-daemon ==
+/data/workspace/v851se-bluez-staging/rootfs/usr/bin/dbus-daemon: ELF 32-bit LSB pie executable, ARM, EABI5 version 1 (SYSV), dynamically linked, interpreter /lib/ld-musl-armhf.so.1, BuildID[sha1]=93d1d78415eaecca9297648b8556719608225475, stripped
+      [Requesting program interpreter: /lib/ld-musl-armhf.so.1]
+ 0x00000001 (NEEDED)                     Shared library: [libdbus-1.so.3]
+ 0x00000001 (NEEDED)                     Shared library: [libexpat.so.1]
+ 0x00000001 (NEEDED)                     Shared library: [libunwind.so.1]
+ 0x00000001 (NEEDED)                     Shared library: [libc.so]
+
+== usr/bin/dbus-uuidgen ==
+/data/workspace/v851se-bluez-staging/rootfs/usr/bin/dbus-uuidgen: ELF 32-bit LSB pie executable, ARM, EABI5 version 1 (SYSV), dynamically linked, interpreter /lib/ld-musl-armhf.so.1, BuildID[sha1]=386d2f878e63251cc1d74224ae8320ab51ab0d72, stripped
+      [Requesting program interpreter: /lib/ld-musl-armhf.so.1]
+ 0x00000001 (NEEDED)                     Shared library: [libdbus-1.so.3]
+ 0x00000001 (NEEDED)                     Shared library: [libc.so]
+
+== usr/bin/dbus-send ==
+/data/workspace/v851se-bluez-staging/rootfs/usr/bin/dbus-send: ELF 32-bit LSB pie executable, ARM, EABI5 version 1 (SYSV), dynamically linked, interpreter /lib/ld-musl-armhf.so.1, BuildID[sha1]=60f0253b04d1ef21d4bbfdffed9ae3ccd50c900a, stripped
+      [Requesting program interpreter: /lib/ld-musl-armhf.so.1]
+ 0x00000001 (NEEDED)                     Shared library: [libdbus-1.so.3]
+ 0x00000001 (NEEDED)                     Shared library: [libc.so]
+
+== usr/libexec/bluetooth/bluetoothd ==
+/data/workspace/v851se-bluez-staging/rootfs/usr/libexec/bluetooth/bluetoothd: ELF 32-bit LSB pie executable, ARM, EABI5 version 1 (SYSV), dynamically linked, interpreter /lib/ld-musl-armhf.so.1, BuildID[sha1]=2f0fe1d1fe465dcda333a34ad1fdd510753f9ae1, stripped
+      [Requesting program interpreter: /lib/ld-musl-armhf.so.1]
+ 0x00000001 (NEEDED)                     Shared library: [libdbus-1.so.3]
+ 0x00000001 (NEEDED)                     Shared library: [libc.so]
+
+== usr/lib/libbluetooth.so.3.19.16 ==
+/data/workspace/v851se-bluez-staging/rootfs/usr/lib/libbluetooth.so.3.19.16: ELF 32-bit LSB shared object, ARM, EABI5 version 1 (SYSV), dynamically linked, BuildID[sha1]=ccb802f8dea2d35fa022cd7a1c793167908a0faa, stripped
+ 0x00000001 (NEEDED)                     Shared library: [libc.so]
+ 0x0000000e (SONAME)                     Library soname: [libbluetooth.so.3]
+
+== usr/lib/libdbus-1.so.3.38.3 ==
+/data/workspace/v851se-bluez-staging/rootfs/usr/lib/libdbus-1.so.3.38.3: ELF 32-bit LSB shared object, ARM, EABI5 version 1 (SYSV), dynamically linked, BuildID[sha1]=3150becfdec4e62c9aab144daa96a3ba5138d303, stripped
+ 0x00000001 (NEEDED)                     Shared library: [libc.so]
+ 0x0000000e (SONAME)                     Library soname: [libdbus-1.so.3]
+
+== usr/lib/libexpat.so.1.11.3 ==
+/data/workspace/v851se-bluez-staging/rootfs/usr/lib/libexpat.so.1.11.3: ELF 32-bit LSB shared object, ARM, EABI5 version 1 (SYSV), dynamically linked, BuildID[sha1]=5d3e60a075334cb477a556acea0fe92bd11b2618, not stripped
+ 0x00000001 (NEEDED)                     Shared library: [libunwind.so.1]
+ 0x00000001 (NEEDED)                     Shared library: [libc.so]
+ 0x0000000e (SONAME)                     Library soname: [libexpat.so.1]
+
+== usr/lib/libunwind.so.1.0 ==
+/data/workspace/v851se-bluez-staging/rootfs/usr/lib/libunwind.so.1.0: ELF 32-bit LSB shared object, ARM, EABI5 version 1 (SYSV), dynamically linked, BuildID[sha1]=828985ca88a2ad2683786e371766880771fd4c4d, with debug_info, not stripped
+ 0x00000001 (NEEDED)                     Shared library: [libc.so]
+ 0x0000000e (SONAME)                     Library soname: [libunwind.so.1]
+
+== usr/lib/libc.so ==
+/data/workspace/v851se-bluez-staging/rootfs/usr/lib/libc.so: ELF 32-bit LSB shared object, ARM, EABI5 version 1 (SYSV), static-pie linked, BuildID[sha1]=4187570ceba972a715838444e17da9430580c84f, stripped
+ 0x0000000e (SONAME)                     Library soname: [libc.so]
+
+PASS: daemons use the staged musl loader, not ld-linux
+PASS: XML parse usr/share/dbus-1/system.conf
+PASS: XML parse usr/share/dbus-1/system.d/bluetooth.conf
+PASS: XML parse etc/dbus-1/system.conf
+PASS: XML parse etc/dbus-1/session.conf
+PASS: BlueZ main.conf parse
+PASS: dry-run has zero linux-sunxi/Image/.config/Module.symvers references
+Final /data available: 37 GiB
+PASS: /data free space is at or above the 35 GiB floor
+RESULT: PASS

@@ -5,6 +5,14 @@ inherit kernel-c2a-base
 
 FILESEXTRAPATHS:prepend := "${THISDIR}/files:"
 
+# Test-only physical-RAM MTD (PHRAM) normal-path validation variant. Off by
+# default: production builds must leave the candidate defconfig untouched.
+# Enable only in an isolated test build by passing CATPLAY_TEST_PHRAM=1 via
+# BitBake environment passthrough. All test-only metadata mutation happens in
+# the anonymous Python function below so the production variable values and
+# task hashes remain byte-for-byte identical to the baseline recipe.
+CATPLAY_TEST_PHRAM ??= "0"
+
 PR = "r7"
 
 SRC_URI:append = " file://drivers/leds/0001-leds-add-SPI-driven-WS2812B-RGB-driver.patch"
@@ -152,3 +160,37 @@ DEPENDS:append = " u-boot-tools-native"
 
 # Keep the ARM32 LTO unlock last in the patch series.
 SRC_URI:append = " file://arch/arm/0002-arm-enable-catplay-clang-lto.patch"
+
+python __anonymous() {
+    if d.getVar("CATPLAY_TEST_PHRAM") != "1":
+        return
+    import os
+    test_dir = os.path.join(os.path.dirname(d.getVar("FILE")), "test-phram")
+    fragment = os.path.join(test_dir, "test-phram.cfg")
+    lines = []
+    with open(fragment, "r") as f:
+        for raw in f:
+            line = raw.strip()
+            if not line or line.startswith("#"):
+                continue
+            if not line.startswith("CONFIG_"):
+                bb.fatal(f"invalid test kernel config fragment line: {line!r}")
+            lines.append(line)
+    extra = d.getVar("FILESEXTRAPATHS") or ""
+    if test_dir not in extra.split(":"):
+        d.appendVar("FILESEXTRAPATHS", test_dir + ":")
+    d.appendVar("SRC_URI", " file://test-phram-geometry.patch")
+    cfg = d.getVar("C2A_KERNEL_EXTRA_CONFIG") or ""
+    for line in lines:
+        key = line.split("=", 1)[0]
+        kept = []
+        for existing in cfg.splitlines():
+            stripped = existing.strip()
+            if stripped.startswith(f"{key}=") or stripped == f"# {key} is not set":
+                continue
+            kept.append(existing)
+        kept.append(line)
+        cfg = "\n".join(kept)
+    d.setVar("C2A_KERNEL_EXTRA_CONFIG", cfg)
+    bb.note(f"CATPLAY_TEST_PHRAM=1 enabled test kernel fragment {fragment}")
+}

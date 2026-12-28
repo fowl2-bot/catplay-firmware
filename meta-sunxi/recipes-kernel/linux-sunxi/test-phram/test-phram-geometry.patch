@@ -1,0 +1,25 @@
+Subject: [PATCH] mtd: phram: test-only NAND-like geometry for UBI validation
+
+Test-only patch applied only when CATPLAY_TEST_PHRAM=1. The physical-RAM
+PHRAM test driver defaults to a 1-byte write size/writebufsize, which UBI
+rejects and which cannot represent the production persist.ubi layout
+(2048-byte min I/O, VID header at offset 2048). Emulate the production
+SPI-NAND page geometry while keeping the PHRAM eraseblock from the cmdline.
+
+This patch is never applied to production builds.
+
+Upstream-Status: Inappropriate [test-only validation variant]
+---
+diff --git a/drivers/mtd/devices/phram.c b/drivers/mtd/devices/phram.c
+--- a/drivers/mtd/devices/phram.c
++++ b/drivers/mtd/devices/phram.c
+@@ -156,7 +156,8 @@ static int register_device(struct platform_device *pdev, const char *name,
+ 	new->mtd.owner = THIS_MODULE;
+ 	new->mtd.type = MTD_RAM;
+ 	new->mtd.erasesize = erasesize;
+-	new->mtd.writesize = 1;
++	new->mtd.writesize = 2048;
++	new->mtd.writebufsize = 2048;
+ 
+ 	mtd_set_of_node(&new->mtd, np);
+ 

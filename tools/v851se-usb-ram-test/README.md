@@ -50,6 +50,38 @@ v851se-usb-ram-test flasher-boot \
   <evidence-dir>
 ```
 
+## RAM-backed persist MTD normal-path variant (test-only)
+
+`phram-dtb`, `phram-fit`, and `phram-boot` drive the test-only normal-path
+variant without a shell helper:
+
+- `phram-dtb <dtc-bin> <product-dtb> <out-dtb>` decompiles the candidate DTB,
+  disables `/soc/spi@4025000`, adds a `no-map` `/reserved-memory` node for
+  `0x40c40000..0x41800000` (94 x 128 KiB PEBs), updates `/chosen/bootargs`
+  with `phram.phram=persist,0x40c40000,0xbc0000,0x20000`, and recompiles it.
+- `phram-fit <mkimage-bin> <test-kernel> <product-dtb> <product-erofs> <out-fit>`
+  assembles a test FIT using the test kernel and the unmodified production DTB
+  and EROFS ramdisk.
+- `phram-boot <xfel-bin> <helper-spl> <proper> <fit> <persist-ubi> <test-dtb> <out-dir>`
+  uploads the FIT at `0x42400000`, the padded (`0xFF` tail) `persist.ubi` at
+  `0x40c40000`, U-Boot proper at `0x42000000`, uEnv at `0x41a00000`, and the
+  test DTB at `0x41900000`, verifying every readback SHA-256, then executes
+  U-Boot proper once. The uEnv boots with the normal product cmdline plus
+  `phram.phram=persist,0x40c40000,0xbc0000,0x20000` (no `c2a_no_ovl`). The
+  FIT stays at the production-proven `0x42400000` address below the FIT FDT
+  load address (`0x43000000`); the PHRAM region sits above the ARM zImage
+  decompression/self-relocation footprint (`~0x40008000..~0x40bf4000`), and
+  `initrd_high`/`fdt_high` are raised to `0x43c00000` so the initrd and FDT
+  relocate above the FIT just below the relocated-U-Boot reserve.
+
+The kernel side is enabled only by passing `CATPLAY_TEST_PHRAM=1` through
+BitBake environment passthrough in an isolated test build. The committed
+fragment `meta-sunxi/recipes-kernel/linux-sunxi/test-phram/test-phram.cfg`
+sets `CONFIG_MTD_PHRAM=y`; the adjacent test-only geometry patch gives PHRAM
+the 2048-byte page write size expected by the production `persist.ubi`
+layout. Both are outside `files/` and are not referenced when the override is
+off, so production builds keep the exact candidate task hashes and artifacts.
+
 ## Device-side Rust binaries
 
 The original `device-scripts/` shell scripts and C `insmod_params` helper were

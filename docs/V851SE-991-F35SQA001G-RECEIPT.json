@@ -3,6 +3,8 @@
   "status": "FULL_OFFLINE_YOCTO_BUILD_PASS_NOT_FLASHED",
   "base_target": "29b1b5b06c6134501e3a85612fb0595477fccb59",
   "merged_pr940_rev1_head": "56fda0654c797821126ba3a81143dd7188984935",
+  "pr940_rev3_head": "e72080ceeab483ba016067e6832aa6d87f64ea71",
+  "rev4_status": "OVERLAP_FIXED_STANDALONE_UBOOT_REBUILT_BITBAKE_BLOCKED_BY_USERNS_1",
   "build_host": "jlap-build",
   "deploy_dir": "/home/fowl/v851se-991-build/tmp/deploy/images/v851se-yunlian",
   "build_logs": [
@@ -86,6 +88,53 @@
     "CATPLAY_FEATURE_CHACHA_FUSED": "0",
     "CATPLAY_FEATURE_CODEC_C_FALLBACK_OPUS": "0",
     "CATPLAY_FEATURE_CODEC_C_FALLBACK_AAC": "0"
+  },
+  "fit_and_reloc_verification_rev4": {
+    "status": "PASS",
+    "checker": "tools/v851se-nand-preflight (bin: v851se-boot-mem-check)",
+    "patch_0065_arena_start": "0x42000000",
+    "patch_0065_arena_end_exclusive": "0x43000000",
+    "patch_0065_initrd_high": "0x42000000",
+    "patch_0065_fdt_high": "0x42000000",
+    "bootm_low": "0x40000000",
+    "bootm_size": "0x02000000",
+    "fit_default_config": "conf-v851se-yunlian.dtb",
+    "fit_bytes": 12378555,
+    "zimage_bytes": 3705336,
+    "uncompressed_image_bytes": 8381348,
+    "vmlinux_edata_phys": "0x408063a4",
+    "vmlinux_end_bss_stop_phys": "0x40856b14",
+    "zimage_reloc_conservative_range": ["0x40856c00", "0x40bf05f8"],
+    "ramdisk_bytes": 8638464,
+    "fdt_bytes": 33056,
+    "fdt_pad_bytes": 12288,
+    "fdt_load_staging": ["0x43000000", "0x43008120"],
+    "relocated_ramdisk_fdt_first": ["0x417b7000", "0x41ff4000"],
+    "relocated_fdt_fdt_first": ["0x41ff4000", "0x42000000"],
+    "uboot_relocated_conservative": ["0x43d50000", "0x44000000"],
+    "linux_cma_top_16m": ["0x43000000", "0x44000000"],
+    "headroom_bytes": {
+      "fit_arena": 4398661,
+      "zimage_to_initrd": 12347912,
+      "arena_to_fdt_load": 0,
+      "fdt_load_to_uboot": 13926112,
+      "initrd_to_cma": 16777216
+    },
+    "rev3_0x41000000_rejected": true,
+    "rev4_uboot_standalone_dir": "/home/fowl/v851se-991-build/rev4-uboot-standalone/out",
+    "bitbake_virtual_bootloader_rev4": {
+      "status": "BLOCKED_HOST_SYSCTL",
+      "log": "/home/fowl/v851se-991-build/logs/build-pr940-rev4-uboot-20261228T072549Z.log",
+      "reason": "kernel.apparmor_restrict_unprivileged_userns=1 blocks bb.utils.disable_network() with EPERM; left unchanged per no-host-setting-changes rule. BitBake invalidation removed rev/2 u-boot binaries from deploy dir."
+    },
+    "rev4_standalone_uboot_artifacts": [
+      {"file": "v851-main/spl/sunxi-spl.bin", "bytes": 57344, "sha256": "db89445ad0613c401192cda16b68450ff04018d5d2f8319e02cd4668101bdab7", "matches_rev2_bitbake": true, "egon_csum": "0xe013c590"},
+      {"file": "v851-fel/spl/sunxi-spl.bin", "bytes": 57344, "sha256": "cd379411c416729c2cba237e58670e44c59b448c74c3e13a5979baf8ae6dd44b", "matches_rev2_bitbake": true, "egon_csum": "0x93acf09b"},
+      {"file": "v851-staging/spl/sunxi-spl.bin", "bytes": 57344, "sha256": "aef01fd06205a5a91b72306fcff69896e0acb5d55b6c088010854e0ae67ab703", "matches_rev2_bitbake": true, "egon_csum": "0xfbf03a10"},
+      {"file": "v851-main/u-boot.bin", "bytes": 221032, "sha256": "ed3f5f2978ad2f2bc0cfc4a51f9cd7b84deeefa132f99911cf489b24619d3013", "embedded_dtb_sha256": "77d4706758a214420ed3918a9e6c6baceaf2ce41154bb9508a1b7260944e6540", "preflight_ok": true, "devid2_verified": true},
+      {"file": "v851-staging-proper/u-boot.bin", "bytes": 221072, "sha256": "4f3bf219e487ce9f14f23b0ecf23d1ee338bbe28a63c5c9a7472b5063653232c"}
+    ],
+    "note": "Rebuilt offline with Yocto GCC 15.3.0 (arm-oe-linux-musleabi-gcc) and GNU Binutils 2.46.1 from pinned U-Boot 3cb2cbbc75aa7fe2391f662607d6b2f46c1292a7 and full patch stack. All 3 SPLs match rev/2 BitBake SHA-256 identically."
   },
   "fit_and_reloc_verification_rev3": {
     "fit_default_config": "conf-v851se-yunlian.dtb",

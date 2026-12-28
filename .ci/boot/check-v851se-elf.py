@@ -19,7 +19,10 @@ CONFIG_PATH_ROOTS = {
     'staging': 'v851-staging', 'staging-proper': 'v851-staging-proper',
 }
 DRAM_START, DRAM_END = 0x40000000, 0x44000000
+# Pre-relocation SPL/FEL firmware FIT window (U-Boot proper links at 0x42000000).
+# Post-relocation catplay_ab_boot reads Linux FIT slots into [0x42000000, 0x43000000).
 FIT_STAGE_START, FIT_STAGE_END = 0x41000000, 0x42000000
+POST_RELOC_AB_FIT_ARENA_START, POST_RELOC_AB_FIT_ARENA_END = 0x42000000, 0x43000000
 
 
 def config_num(config: str, name: str) -> int:

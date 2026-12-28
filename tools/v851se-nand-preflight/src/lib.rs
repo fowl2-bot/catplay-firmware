@@ -20,6 +20,8 @@
 
 #![forbid(unsafe_code)]
 
+pub mod boot_mem;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 

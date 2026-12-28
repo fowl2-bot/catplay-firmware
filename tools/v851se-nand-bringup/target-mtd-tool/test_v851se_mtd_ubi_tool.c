@@ -238,7 +238,7 @@ static void mock_reset(void)
     part_set(2, "secure_storage", 0x00400000u, 0x00100000u, 0, 1, 131072u, 2048u);
     part_set(3, "fit_a", 0x00500000u, 0x01000000u, 1, 1, 131072u, 2048u);
     part_set(4, "fit_b", 0x01500000u, 0x01000000u, 1, 1, 131072u, 2048u);
-    part_set(5, "ubi", 0x02500000u, 0x05b00000u, 1, 1, 131072u, 2048u);
+    part_set(5, "persist", 0x02500000u, 0x05b00000u, 1, 1, 131072u, 2048u);
     for (uint32_t n = 0; n < 6; n++)
         sysfs_sync_part(n);
 
@@ -644,7 +644,7 @@ static void test_list_mtd(void)
     CHECK(out_contains("{\"index\":3,\"name\":\"fit_a\""));
     CHECK(out_contains("\"size\":16777216"));
     CHECK(out_contains("{\"index\":4,\"name\":\"fit_b\""));
-    CHECK(out_contains("{\"index\":5,\"name\":\"ubi\""));
+    CHECK(out_contains("{\"index\":5,\"name\":\"persist\""));
     CHECK(out_contains("\"size\":95420416"));
     CHECK(out_contains("\"erasesize\":131072"));
     CHECK(out_contains("\"writesize\":2048"));
@@ -806,7 +806,7 @@ static void test_refuse_mtd2_ubi_init(void)
     mock_reset();
     const char *const args[] = {
         "--ubi-init", "--dev", "/dev/mtd2",
-        "--expect-name", "ubi", "--expect-size", "95420416",
+        "--expect-name", "persist", "--expect-size", "95420416",
         "--rootfs-mib", "64", "--persist-mib", "16", NULL
     };
     CHECK(run_tool(args) == EXIT_REFUSED);
@@ -912,7 +912,7 @@ static void test_refuse_missing_expectations(void)
                              "--input", g_dir_stream, NULL};
     CHECK(run_tool(b) == EXIT_USAGE);
     const char *const c[] = {"--ubi-init", "--dev", "/dev/mtd5",
-                             "--expect-name", "ubi",
+                             "--expect-name", "persist",
                              "--expect-size", "95420416", NULL};
     CHECK(run_tool(c) == EXIT_USAGE);
     const char *const d[] = {"--write-mtd", "--dev", "/dev/mtd1",
@@ -973,7 +973,7 @@ static void test_ubi_init_ok(void)
     g_bad[300] = 1;   /* ubi local block 4 (base 296) */
     const char *const args[] = {
         "--ubi-init", "--dev", "/dev/mtd5",
-        "--expect-name", "ubi", "--expect-size", "95420416",
+        "--expect-name", "persist", "--expect-size", "95420416",
         "--rootfs-mib", "64", "--persist-mib", "16", NULL
     };
     CHECK(run_tool(args) == EXIT_OK);
@@ -1018,7 +1018,7 @@ static void test_ubi_init_dry_run(void)
     mock_reset();
     const char *const args[] = {
         "--ubi-init", "--dev", "/dev/mtd5",
-        "--expect-name", "ubi", "--expect-size", "95420416",
+        "--expect-name", "persist", "--expect-size", "95420416",
         "--rootfs-mib", "64", "--persist-mib", "16", "--dry-run", NULL
     };
     CHECK(run_tool(args) == EXIT_OK);
@@ -1036,7 +1036,7 @@ static void test_ubi_init_capacity_refusals(void)
     mock_reset();
     const char *const a[] = {
         "--ubi-init", "--dev", "/dev/mtd5",
-        "--expect-name", "ubi", "--expect-size", "95420416",
+        "--expect-name", "persist", "--expect-size", "95420416",
         "--rootfs-mib", "80", "--persist-mib", "20", NULL
     };
     CHECK(run_tool(a) == EXIT_REFUSED);
@@ -1045,7 +1045,7 @@ static void test_ubi_init_capacity_refusals(void)
 
     const char *const b[] = {
         "--ubi-init", "--dev", "/dev/mtd5",
-        "--expect-name", "ubi", "--expect-size", "95420416",
+        "--expect-name", "persist", "--expect-size", "95420416",
         "--rootfs-mib", "86", "--persist-mib", "1", NULL
     };
     CHECK(run_tool(b) == EXIT_REFUSED);
@@ -1053,19 +1053,25 @@ static void test_ubi_init_capacity_refusals(void)
     /* --expect-size must be exactly 95420416 for ubi-init */
     const char *const c[] = {
         "--ubi-init", "--dev", "/dev/mtd5",
-        "--expect-name", "ubi", "--expect-size", "95420417",
+        "--expect-name", "persist", "--expect-size", "95420417",
         "--rootfs-mib", "64", "--persist-mib", "16", NULL
     };
     CHECK(run_tool(c) == EXIT_REFUSED);
     CHECK(err_contains("--ubi-init requires"));
 
-    /* --expect-name must be exactly "ubi" for ubi-init */
+    /* --expect-name must be exactly "persist" for ubi-init (legacy "ubi" refused) */
     const char *const d[] = {
         "--ubi-init", "--dev", "/dev/mtd5",
         "--expect-name", "rootfs", "--expect-size", "95420416",
         "--rootfs-mib", "64", "--persist-mib", "16", NULL
     };
     CHECK(run_tool(d) == EXIT_REFUSED);
+    const char *const e[] = {
+        "--ubi-init", "--dev", "/dev/mtd5",
+        "--expect-name", "ubi", "--expect-size", "95420416",
+        "--rootfs-mib", "64", "--persist-mib", "16", NULL
+    };
+    CHECK(run_tool(e) == EXIT_REFUSED);
     CHECK(g_erases == 0 && g_writes == 0);
     CHECK(g_ubi_attaches == 0 && g_mkvol_count == 0);
 }
@@ -1075,13 +1081,13 @@ static void test_ubi_init_zero_mib(void)
     mock_reset();
     const char *const a[] = {
         "--ubi-init", "--dev", "/dev/mtd5",
-        "--expect-name", "ubi", "--expect-size", "95420416",
+        "--expect-name", "persist", "--expect-size", "95420416",
         "--rootfs-mib", "0", "--persist-mib", "16", NULL
     };
     CHECK(run_tool(a) == EXIT_USAGE);
     const char *const b[] = {
         "--ubi-init", "--dev", "/dev/mtd5",
-        "--expect-name", "ubi", "--expect-size", "95420416",
+        "--expect-name", "persist", "--expect-size", "95420416",
         "--rootfs-mib", "16", "--persist-mib", "0", NULL
     };
     CHECK(run_tool(b) == EXIT_USAGE);

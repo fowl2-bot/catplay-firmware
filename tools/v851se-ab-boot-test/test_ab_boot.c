@@ -19,7 +19,7 @@ typedef uint32_t u32;
 
 #define PAGE_SIZE 2048UL
 #define SLOT_MAX  0x01000000UL
-#define LOAD_ADDR 0x41000000UL
+#define LOAD_ADDR 0x42000000UL
 
 struct slot_cfg {
 	int hdr_rc;
@@ -45,6 +45,11 @@ struct stub_state {
 	bool saw_rearm_before_boot;
 	bool saw_stop_before_slot[2];
 	char verify_val[16];
+	char initrd_high_val[16];
+	char fdt_high_val[16];
+	char bootm_low_val[16];
+	char bootm_size_val[16];
+	char bootm_mapsize_val[16];
 	struct slot_cfg cfg[2];
 	const char *cur_slot;
 };
@@ -76,6 +81,21 @@ static int stub_set_env(const char *name, const char *value)
 	if (strcmp(name, "verify") == 0) {
 		strncpy(g_state.verify_val, value, sizeof(g_state.verify_val) - 1);
 		g_state.verify_val[sizeof(g_state.verify_val) - 1] = '\0';
+	} else if (strcmp(name, "initrd_high") == 0) {
+		strncpy(g_state.initrd_high_val, value, sizeof(g_state.initrd_high_val) - 1);
+		g_state.initrd_high_val[sizeof(g_state.initrd_high_val) - 1] = '\0';
+	} else if (strcmp(name, "fdt_high") == 0) {
+		strncpy(g_state.fdt_high_val, value, sizeof(g_state.fdt_high_val) - 1);
+		g_state.fdt_high_val[sizeof(g_state.fdt_high_val) - 1] = '\0';
+	} else if (strcmp(name, "bootm_low") == 0) {
+		strncpy(g_state.bootm_low_val, value, sizeof(g_state.bootm_low_val) - 1);
+		g_state.bootm_low_val[sizeof(g_state.bootm_low_val) - 1] = '\0';
+	} else if (strcmp(name, "bootm_size") == 0) {
+		strncpy(g_state.bootm_size_val, value, sizeof(g_state.bootm_size_val) - 1);
+		g_state.bootm_size_val[sizeof(g_state.bootm_size_val) - 1] = '\0';
+	} else if (strcmp(name, "bootm_mapsize") == 0) {
+		strncpy(g_state.bootm_mapsize_val, value, sizeof(g_state.bootm_mapsize_val) - 1);
+		g_state.bootm_mapsize_val[sizeof(g_state.bootm_mapsize_val) - 1] = '\0';
 	}
 	return 0;
 }
@@ -178,6 +198,11 @@ int main(void)
 	assert(g_state.last_read_size[0] == ((3739103UL + PAGE_SIZE - 1UL) & ~(PAGE_SIZE - 1UL)));
 	assert(g_state.boot_calls == 1 && g_state.recover_calls == 0);
 	assert(strcmp(g_state.verify_val, "yes") == 0);
+	assert(strcmp(g_state.initrd_high_val, "42000000") == 0);
+	assert(strcmp(g_state.fdt_high_val, "42000000") == 0);
+	assert(strcmp(g_state.bootm_low_val, "40000000") == 0);
+	assert(strcmp(g_state.bootm_size_val, "02000000") == 0);
+	assert(strcmp(g_state.bootm_mapsize_val, "02000000") == 0);
 	assert(g_state.saw_stop_before_slot[0]);
 
 	/* 2: bad block in unused tail past ALIGN(totalsize, 2048) MUST NOT fail fit_a! */

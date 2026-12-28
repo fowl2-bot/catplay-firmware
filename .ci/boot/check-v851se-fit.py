@@ -20,6 +20,9 @@ import zlib
 
 FIT_MAGIC = 0xD00DFEED
 DRAM_START, DRAM_END = 0x40000000, 0x44000000
+# Pre-relocation SPL/FEL firmware FIT window (U-Boot proper links at 0x42000000).
+# Post-relocation catplay_ab_boot reads Linux FIT slots into [0x42000000, 0x43000000)
+# with initrd_high/fdt_high=0x42000000; see tools/v851se-nand-preflight v851se-boot-mem-check.
 FIT_STAGING_START, FIT_STAGING_END = 0x41000000, 0x42000000
 # Real values in v851se_yunlian_defconfig; the active SPL uses these before
 # its kernel/U-Boot handoff. The SPL stack grows downward from its pointer,

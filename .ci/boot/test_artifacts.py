@@ -117,23 +117,48 @@ class ArtifactTests(unittest.TestCase):
         with self.assertRaisesRegex(AssertionError, 'strings block'):
             mod.fit_header_check(bytes(changed))
 
-    def test_ram_static_bounds_and_inferred_bootm_window(self) -> None:
+    def test_ram_static_bounds_and_ab_post_reloc_arena(self) -> None:
         result = mod.memory_check(self.config, 512 * 1024, len(self.fit))
         self.assertEqual(result['dram_end_exclusive'], '0x44000000')
+        self.assertEqual(result['boot_mode'], 'catplay_ab_boot_post_reloc')
+        self.assertEqual(result['ranges_checked']['fit']['start'], '0x42000000')
+        self.assertEqual(result['fit_arena']['start'], '0x42000000')
+        self.assertEqual(result['fit_arena']['end_exclusive'], '0x43000000')
+        self.assertEqual(result['ranges_checked']['u-boot_pre_reloc']['start'], '0x42000000')
+        self.assertEqual(result['spl_pre_reloc_fit_window']['start'], '0x41000000')
+
+    def test_legacy_pre_reloc_bootm_window_still_enforced(self) -> None:
+        legacy = self.config.replace(
+            'CONFIG_BOOTCOMMAND="catplay_ab_boot"',
+            'CONFIG_BOOTCOMMAND="bootm 0x41000000"',
+        )
+        result = mod.memory_check(legacy, 512 * 1024, len(self.fit))
+        self.assertEqual(result['boot_mode'], 'bootm_pre_reloc')
         self.assertEqual(result['ranges_checked']['fit']['start'], '0x41000000')
         self.assertEqual(result['ranges_checked']['u-boot']['start'], '0x42000000')
+        with self.assertRaisesRegex(AssertionError, 'FIT staging'):
+            mod.memory_check(legacy, 512 * 1024, 17 * 1024 * 1024)
 
     def test_caller_supplied_manifest_disjoint_64mb(self) -> None:
         metadata = {
             'kernel': {'load': '0x40008000', 'size': 4 * 1024 * 1024},
-            'fdt': {'load': '0x40800000', 'size': 65536},
-            'initrd': {'load': '0x40c00000', 'size': 2 * 1024 * 1024},
+            'fdt': {'load': '0x41ff4000', 'size': 49152},
+            'initrd': {'load': '0x417b7000', 'size': 8_638_464},
         }
         result = mod.memory_check(self.config, 512 * 1024, len(self.fit), metadata)
         self.assertEqual(result['load_map_source'], 'caller-supplied')
         self.assertFalse(result['runtime_load_addresses_proven'])
 
-    def test_fit_staging_must_not_overlap_bootloader(self) -> None:
+    def test_caller_supplied_initrd_overlapping_ab_arena_rejected(self) -> None:
+        metadata = {
+            'kernel': {'load': '0x40008000', 'size': 4 * 1024 * 1024},
+            'fdt': {'load': '0x41ff4000', 'size': 4096},
+            'initrd': {'load': '0x41f00000', 'size': 2 * 1024 * 1024},
+        }
+        with self.assertRaisesRegex(AssertionError, 'RAM regions overlap'):
+            mod.memory_check(self.config, 512 * 1024, len(self.fit), metadata)
+
+    def test_fit_staging_must_not_exceed_slot_budget(self) -> None:
         with self.assertRaisesRegex(AssertionError, 'FIT staging'):
             mod.memory_check(self.config, 512 * 1024, 17 * 1024 * 1024)
 

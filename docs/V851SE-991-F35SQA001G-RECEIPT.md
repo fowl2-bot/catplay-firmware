@@ -1,6 +1,6 @@
-# V851SE #991 F35SQA001G + `catplay` `c81b0c84` Full Offline Image Receipt (rev2)
+# V851SE #991 F35SQA001G + `catplay` `c81b0c84` Full Offline Image Receipt (rev4)
 
-**Status: FULL OFFLINE YOCTO/BITBAKE BUILD (`c2a-system-bundle`, `virtual/bootloader`, `virtual/dtb`) SUCCEEDED on `jlap-build` (`BB_NO_NETWORK=1`, `C2A_CARGO_OFFLINE=1`). Both compiled DTBs passed `tools/v851se-nand-preflight` with `ok: true`, `devid2_verified: true`, `violations: []`. NOT flashed, NOT boot-tested, NOT hardware-verified.**
+**Status: rev/4 fixes the rev/3 `initrd_high=0x41000000` boot-breaking overlap by moving patch `0065` FIT arena, `initrd_high`, and `fdt_high` to `0x42000000`. Verified with Rust `v851se-boot-mem-check` (compile-time + CLI on real `System.map`), standalone offline U-Boot rebuild with Yocto GCC 15.3.0 + Binutils 2.46.1 (all 3 SPLs match rev/2 BitBake SHA-256 identically), NAND preflight on both DTBs (`ok: true`, `devid2_verified: true`), and `.ci/boot` contract checks. BitBake `virtual/bootloader` itself was NOT completed in rev/4 because `kernel.apparmor_restrict_unprivileged_userns=1` blocks `bb.utils.disable_network()` and host settings were left unchanged. NOT flashed, NOT boot-tested, NOT hardware-verified.**
 
 Machine-readable manifest: [V851SE-991-F35SQA001G-RECEIPT.json](V851SE-991-F35SQA001G-RECEIPT.json).
 
@@ -93,6 +93,38 @@ Inside `c2a-initrd-image-v851se-yunlian.tar.gz`:
 | **Remaining before kernel slab/daemons/streaming** | **~31.84 MiB** | Active CarPlay/BT/Wi-Fi/BlueZ/hostapd RSS unmeasured |
 | Boot-time FIT staging `[0x41000000, 0x42000000)` | 16.00 MiB | Transient; `fitImage` 11.81 MiB leaves 4.19 MiB headroom |
 
+## rev/4 Fix: `0x42000000` FIT Arena / `initrd_high` / `fdt_high` & Full 64 MiB Memory Map
+
+Patch `0065-sunxi-ab-fit-slot-fallback.patch` moved `load_addr`, `initrd_high`, and `fdt_high` from `0x41000000` to `0x42000000` (with `bootm_low=40000000`, `bootm_size=02000000`, `bootm_mapsize=02000000`). U-Boot proper has already relocated near top of RAM before `catplay_ab_boot` runs.
+
+| Region | Start | End (excl.) | Size | Notes |
+|---|---:|---:|---:|---|
+| `swapper_pg_dir` | `0x40004000` | `0x40008000` | 16 KiB | ARM startup page tables |
+| `kernel_zimage_dest` | `0x40008000` | `0x403909f8` | 3.53 MiB | `linux.bin` (`zImage`) initial load |
+| `kernel_image_bss` | `0x40008000` | `0x40856b14` | 8.31 MiB | Uncompressed `Image` (`_edata=0x408063a4`) + BSS (`_end=0x40856b14`) |
+| `zimage_reloc` (conservative) | `0x40856c00` | `0x40bf05f8` | 3.60 MiB | `zImage` + 64 KiB malloc + 4 KiB stack + align |
+| `relocated_ramdisk` (FDT-first) | `0x417b7000` | `0x41ff4000` | 8.24 MiB | `c2a-initrd-image-*.erofs-lz4hc` (8,638,464 B) |
+| `relocated_fdt` (FDT-first) | `0x41ff4000` | `0x42000000` | 48 KiB | 33,056 B DTB + 12 KiB `CONFIG_SYS_FDT_PAD`, page-aligned |
+| `fit_arena` (`catplay_ab_boot`) | `0x42000000` | `0x43000000` | 16.00 MiB | Active `fitImage` 12,378,555 B leaves 4,398,661 B (4.19 MiB) headroom |
+| `fdt_load_staging` (FIT `load`) | `0x43000000` | `0x43008120` | 32.3 KiB | Transient before `boot_relocate_fdt()` moves it below `0x42000000` |
+| `linux_cma_top` (Linux runtime) | `0x43000000` | `0x44000000` | 16.00 MiB | `CONFIG_CMA_SIZE_MBYTES=16`, placed top-down after memblock reserves |
+| `uboot_relocated` (conservative) | `0x43d50000` | `0x44000000` | 2.69 MiB | Actual `u-boot.map` (`_end-start=0x49960`) + `SYS_MALLOC_LEN=0x220000` + TLB/FDT/GD/BD |
+
+Headroom (`v851se-boot-mem-check --system-map`):
+- `zimage_reloc` → `relocated_ramdisk`: **12,347,912 B (~11.78 MiB)**
+- `fit_arena` → `fdt_load_staging`: **0 B** (adjacent half-open `[0x42000000, 0x43000000)` vs `[0x43000000, 0x43008120)`)
+- `fdt_load_staging` → `uboot_relocated` (conservative): **13,926,112 B (~13.28 MiB)**
+- `relocated_fdt` → `linux_cma_top`: **16,777,216 B (16.00 MiB)**
+- `fitImage` inside `fit_arena`: **4,398,661 B (~4.19 MiB)**
+
+rev/4 standalone offline U-Boot rebuild (`/home/fowl/v851se-991-build/rev4-uboot-standalone/out`, Yocto GCC 15.3.0 + Binutils 2.46.1, pinned U-Boot `3cb2cbbc75aa7fe2391f662607d6b2f46c1292a7`):
+- `v851-main/spl/sunxi-spl.bin`: 57,344 B, `db89445ad0613c401192cda16b68450ff04018d5d2f8319e02cd4668101bdab7` (matches rev/2 BitBake identically, `csum=0xe013c590`, `DEVID2=0x71`)
+- `v851-fel/spl/sunxi-spl.bin`: 57,344 B, `cd379411c416729c2cba237e58670e44c59b448c74c3e13a5979baf8ae6dd44b` (matches rev/2 BitBake identically, `csum=0x93acf09b`)
+- `v851-staging/spl/sunxi-spl.bin`: 57,344 B, `aef01fd06205a5a91b72306fcff69896e0acb5d55b6c088010854e0ae67ab703` (matches rev/2 BitBake identically, `csum=0xfbf03a10`)
+- `v851-main/u-boot.bin`: 221,032 B, `ed3f5f2978ad2f2bc0cfc4a51f9cd7b84deeefa132f99911cf489b24619d3013` (embedded DTB `77d4706758a214420ed3918a9e6c6baceaf2ce41154bb9508a1b7260944e6540`, preflight PASS `devid2_verified: true`; `strings` confirms 0× `41000000`, 1× `42000000`)
+- `v851-staging-proper/u-boot.bin`: 221,072 B, `4f3bf219e487ce9f14f23b0ecf23d1ee338bbe28a63c5c9a7472b5063653232c`
+- Note: BitBake `virtual/bootloader` failed in `do_unpack` (`bb.utils.disable_network()` EPERM) because `kernel.apparmor_restrict_unprivileged_userns=1` (left unchanged per no-host-setting-changes rule; log `/home/fowl/v851se-991-build/logs/build-pr940-rev4-uboot-20261228T072549Z.log`). BitBake invalidation removed the rev/2 `u-boot` files from `tmp/deploy/images/v851se-yunlian/`. All other deploy artifacts (`fitImage`, `c2a-*`, `linux.bin`, `devicetree/v851se-yunlian.dtb`) remain intact.
+
 ## Verification Notes & Remaining Gates
 
 - `tools/v851se-nand-preflight` (merged target): PASS on both `v851se-yunlian.dtb` and rebuilt `u-boot-proper.bin` embedded DTB (`ok: true`, `devid2_verified: true`, `violations: []`).
@@ -101,13 +133,13 @@ Inside `c2a-initrd-image-v851se-yunlian.tar.gz`:
 - `carlinkit-otalib` `boot::` tests: 54/54 PASS.
 - `.ci/` contract tests: `check-v851se-config.py`, `v851se-root-medium-proof.py`, `v851se_boot_failure_recovery_contract.py`, `v851se_boot_health_contract.py`, `test_v851se_rootfs_components.py` (6/6), `test_v851se_rootfs_boot_policy.py` (3/3), `test_v851se_root_medium_proof.py` (5/5), `test_v851se_bitbake_metadata_contract.py` (7/7), `test_v851se_reviewed_source_provenance.py` (22/22), `test_v851se_boot_failure_recovery_contract.py` (6/6), `test_v851se_bt_nand_parity.py` (6/6).
 - **Still pending before any flash / car-ready acceptance**:
-  1. **CRITICAL boot-time memory overlap (`initrd_high=0x41000000` FAIL — verified on `jlap-build` rev/2 artifacts):**
-     - `fit-image.its` (`4320b71b...`) and `fitImage` (`05fde00e...`, 12,378,555 B) PASS structure checks: `configurations/default = "conf-v851se-yunlian.dtb"`, all 3 subimages (`kernel-1`, `fdt-v851se-yunlian.dtb`, `ramdisk-1`) use embedded `data` (no `data-offset`/`data-position`/`data-size`).
-     - `linux.bin` is a gzip ARM `zImage` (`magic=0x016f2818`, 3,705,336 B / `0x3889f8`); uncompressed `Image` = 8,381,348 B (`0x7fe3a4`, matches piggy gzip output byte-for-byte); `System.map` places `_text` at `0x40008000`, `_edata`/`__bss_start` at `0x408063a4`, `__bss_stop`/`_end` at `0x40856b14`; `compressed/vmlinux` `_end = 0x388a10` implies self-relocation to `~0x4086b000..0x40bf4000`.
-     - With patch `0065` setting `initrd_high=41000000` and `fdt_high=41000000`, downward LMB allocation of the 8,638,464 B (`0x83d000`) EROFS ramdisk starts at `0x407c3000` (or `0x407ba000` below page-aligned 33,056 B FDT), **overlapping kernel `.data`/`.bss` (`0x408063a4..0x40856b14`) by `0x93b14`–`0x9cb14` (605–642 KiB) and colliding with `zImage` self-relocation (`~0x40bf4000`)**.
-     - Fix required before booting: move `0065`'s FIT read arena, `initrd_high`, and `fdt_high` to `0x42000000` (matching default `loadaddr=0x42000000`; `ramdisk` lands at `~0x417ba000..0x41ff7000`, leaving `~11.7 MiB` above `zImage` reloc and `~13.4 MiB` below relocated U-Boot+malloc `~0x43d50000..0x44000000`) and rebuild `virtual/bootloader`, or shrink the EROFS ramdisk well below `~4.0 MiB`.
-  2. `main_udc`, `main_rs_name`, and `main_role_switch` admission in `boot_params_v851se_yunlian()` (currently `None`; `BoardNotAdmitted` and `RecoveryEvidence::Unproven` kept closed). `gp2-cold-boot.log` records `udc=musb-hdrc.2.auto` under the 2026-11-26 `7.2.13-c2a` kernel, but `/sys/class/usb_role/*`, `g_iphone.ko` bind/unbind, and recovery gadget bind/unbind are uncaptured (`jlap` Admin SSH unreachable during rev/3).
-  3. Live ARM validation of `CATPLAY_FEATURE_CODEC_C_FALLBACK_OPUS=1` if stereo Opus is required (current image keeps it off by default; `[audio] opus_backend = "c"` fails closed when not compiled in).
-  4. `u-boot_%.bbappend` now asserts `CONFIG_SPL_SUNXI_SPI_NAND_DEVID2=0x71` (rev/3); `v851se-yunlian-u-boot-proper.bin` was not rebuilt in rev/3.
+  1. **RESOLVED in rev/4 (standalone offline rebuild + verifier PASS; BitBake `virtual/bootloader` pending userns authorization):**
+     - rev/3 finding (`initrd_high=0x41000000` overlapping kernel `.data`/`.bss` and `zImage` self-relocation) is fixed in patch `0065` by moving `load_addr`, `initrd_high`, and `fdt_high` to `0x42000000`.
+     - Verified with Rust `tools/v851se-nand-preflight` (`v851se-boot-mem-check` + compile-time `const` assertions), `u-boot_%.bbappend` grep assertions, `tools/v851se-ab-boot-test` (12/12 PASS), `.ci/boot/test_artifacts.py` (19/19), `.ci/boot/test_elf.py` (18/18), `check-v851se-artifacts.py`, and `check-v851se-elf.py`.
+     - Re-run BitBake `virtual/bootloader` on `jlap-build` when temporary `kernel.apparmor_restrict_unprivileged_userns` toggle is authorized to repopulate `tmp/deploy/images/v851se-yunlian/v851se-yunlian-u-boot-*.bin`.
+  2. Active MTD `"ubi"` → `"persist"` alignment completed in rev/4: `tools/v851se-nand-bringup/target-mtd-tool/v851se_mtd_ubi_tool.c` (+ test 181/181 PASS + `README.md`), `nand-image/nand_init.c:910`, and `nand-image/verify_nand_layout.py:38`. The two `phase3-*.ps1` scripts under `nand-image/out-flasher/` are standalone Windows orchestration scripts not referenced by `meta-*` or `phase3-flasher/*.py`. Excluded prebuilt binaries now stale: `target-mtd-tool/out/v851se_mtd_ubi_tool`, `target-mtd-tool/out/test_v851se_mtd_ubi_tool`, `nand-image/out/nand_init`, and `nand-image/out-flasher/nand_init` (historical `stage-n1-*.fit` / `board-*.dtb` snapshots remain intentionally untouched).
+  3. `main_udc`, `main_rs_name`, and `main_role_switch` admission in `boot_params_v851se_yunlian()` (currently `None`; `BoardNotAdmitted` and `RecoveryEvidence::Unproven` kept closed). `gp2-cold-boot.log` records `udc=musb-hdrc.2.auto` under the 2026-11-26 `7.2.13-c2a` kernel, but `/sys/class/usb_role/*`, `g_iphone.ko` bind/unbind, and recovery gadget bind/unbind are uncaptured.
+  4. Live ARM validation of `CATPLAY_FEATURE_CODEC_C_FALLBACK_OPUS=1` if stereo Opus is required (current image keeps it off by default; `[audio] opus_backend = "c"` fails closed when not compiled in).
   5. Note from BitBake build: sharing one `C2A_CARGO_HOME` across concurrent Rust recipes collides on `config.toml`; builds must use per-recipe `C2A_CARGO_HOME:pn-<recipe>` (or `c2a-rust-app.bbclass` can symlink caches into per-recipe `CARGO_HOME`).
-  6. Hardware qualification, NAND readback/ECC/timing at 24 MHz, ROM FEL window WDT reset preserving RTC GP3, Stage-N1/product restore verification, and explicit flash approval (#5719).
+  6. Note (pre-existing): `.ci/boot/check-v851se-boot.py:222` expects `# EXPERIMENTAL` and `NOT FLASHABLE` in `v851se_yunlian_defconfig` (removed in rev/1). Also note `CONFIG_BLK_DEV_RAM_SIZE=4096` in kernel config should be verified against `root=/dev/initrd rootfstype=erofs ro` with the 8.24 MiB EROFS ramdisk at boot-test time.
+  7. Hardware qualification, NAND readback/ECC/timing at 24 MHz, ROM FEL window WDT reset preserving RTC GP3, Stage-N1/product restore verification, and explicit flash approval (#5719).

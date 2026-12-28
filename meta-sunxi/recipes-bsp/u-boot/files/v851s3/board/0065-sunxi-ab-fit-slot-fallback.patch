@@ -6,10 +6,12 @@ on fit_a never tries fit_b) with a small compiled C helper and the
 'catplay_ab_boot' command in board/sunxi/board.c.
 
 The helper stops the DM watchdog and sun20i hardware WDT before reading
-slots into [0x41000000, 0x42000000), tries fit_a then fit_b independently
-on either read or bootm failure, optionally re-arms the 16 s WDT before
-bootm (CONFIG_SUNXI_AB_BOOT_REARM_WDT, default n), and routes double-slot
-failure to sunxi_fel_recover().
+slots into [0x42000000, 0x43000000) (post-relocation U-Boot proper arena;
+with initrd_high/fdt_high=42000000, the ramdisk and FDT relocate below
+0x42000000 clear of kernel .data/.bss and zImage self-relocation), tries
+fit_a then fit_b independently on either read or bootm failure, optionally
+re-arms the 16 s WDT before bootm (CONFIG_SUNXI_AB_BOOT_REARM_WDT, default
+n), and routes double-slot failure to sunxi_fel_recover().
 
 Upstream-Status: Pending
 ---
@@ -64,7 +66,7 @@ index ed6ef09d..4a5b6c7d 100644
  #include <dm.h>
  #include <env.h>
  #include <hang.h>
-@@ -895,6 +898,188 @@ void board_boot_failure(void)
+@@ -895,6 +898,196 @@ void board_boot_failure(void)
  }
  #endif
  
@@ -104,11 +106,19 @@ index ed6ef09d..4a5b6c7d 100644
 +
 +	if (ops->stop_wdt() != 0)
 +		ops->print("AB: warning: DM wdt stop failed (hw stop attempted)\n");
++	/*
++	 * U-Boot proper has already relocated near top of 64 MiB DRAM
++	 * (~0x43d50000..0x44000000). Use [0x42000000, 0x43000000) as the
++	 * FIT read arena and keep initrd/FDT relocated downward from
++	 * 0x42000000 (e.g. ~8.3 MiB ramdisk lands at ~0x417b7000..0x42000000),
++	 * clear of kernel Image/BSS (~0x40004000..0x40856b14), zImage
++	 * self-relocation (~0x40bf1000), fdt load (0x43000000), and top CMA.
++	 */
 +	ops->set_env("bootm_low", "40000000");
 +	ops->set_env("bootm_size", "02000000");
 +	ops->set_env("bootm_mapsize", "02000000");
-+	ops->set_env("initrd_high", "41000000");
-+	ops->set_env("fdt_high", "41000000");
++	ops->set_env("initrd_high", "42000000");
++	ops->set_env("fdt_high", "42000000");
 +	ops->set_env("verify", "yes");
 +
 +	if (!page_size || page_size > max_size) {
@@ -236,7 +246,7 @@ index ed6ef09d..4a5b6c7d 100644
 +	if (!env_get("bootargs"))
 +		env_set("bootargs", "console=ttyS0,115200 root=/dev/initrd rootfstype=erofs ro");
 +
-+	return sunxi_ab_boot_run(&ops, slots, ARRAY_SIZE(slots), 0x41000000UL,
++	return sunxi_ab_boot_run(&ops, slots, ARRAY_SIZE(slots), 0x42000000UL,
 +				 CONFIG_SPL_SUNXI_SPI_NAND_PAGE_SIZE,
 +				 CONFIG_SUNXI_AB_BOOT_SLOT_MAX_SIZE,
 +				 IS_ENABLED(CONFIG_SUNXI_AB_BOOT_REARM_WDT))

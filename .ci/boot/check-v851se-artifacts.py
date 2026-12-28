@@ -100,20 +100,50 @@ def memory_check(config: str, uboot_bytes: int | None, fit_bytes: int | None,
 
     text = number(config, 'TEXT_BASE')
     assert DRAM_START <= text < dram_end, 'U-Boot text address outside DRAM'
-    bmatch = re.search(r'^CONFIG_BOOTCOMMAND="bootm (0x[0-9a-fA-F]+)"$', config, re.MULTILINE)
-    assert bmatch, 'unexpected bootm FIT staging command'
-    staging = int(bmatch[1], 16)
     budget = number(config, 'SYS_BOOTM_LEN')
-    assert staging >= DRAM_START and staging + budget <= text, (
-        'bootm maximum input/decompression budget overlaps U-Boot text'
-    )
+    bmatch = re.search(r'^CONFIG_BOOTCOMMAND="bootm (0x[0-9a-fA-F]+)"$', config, re.MULTILINE)
+    ab_match = re.search(r'^CONFIG_BOOTCOMMAND="catplay_ab_boot"$', config, re.MULTILINE)
+    if ab_match:
+        # Post-relocation U-Boot proper (patch 0065) reads fit_a/fit_b into
+        # [0x42000000, 0x43000000) after relocating near top of 64 MiB DRAM,
+        # keeping relocated initrd/FDT below 0x42000000 clear of kernel BSS
+        # and zImage self-relocation. The [0x41000000, 0x42000000) window
+        # remains the pre-relocation SPL/FEL firmware FIT window.
+        assert 'CONFIG_SUNXI_AB_FIT_BOOT=y' in config.splitlines(), (
+            'catplay_ab_boot requires CONFIG_SUNXI_AB_FIT_BOOT=y'
+        )
+        staging = 0x42000000
+        slot_max = number(config, 'SUNXI_AB_BOOT_SLOT_MAX_SIZE')
+        assert DRAM_START <= staging and staging + slot_max <= dram_end, (
+            'catplay_ab_boot FIT arena outside 64 MiB DRAM'
+        )
+        assert staging + slot_max <= bss_start, (
+            'catplay_ab_boot FIT arena overlaps SPL BSS'
+        )
+        assert slot_max <= budget, (
+            'catplay_ab_boot slot max exceeds SYS_BOOTM_LEN'
+        )
+        boot_mode = 'catplay_ab_boot_post_reloc'
+    elif bmatch:
+        staging = int(bmatch[1], 16)
+        assert staging >= DRAM_START and staging + budget <= text, (
+            'bootm maximum input/decompression budget overlaps U-Boot text'
+        )
+        boot_mode = 'bootm_pre_reloc'
+    else:
+        raise AssertionError('unexpected bootm FIT staging command')
 
     sections: dict[str, tuple[int, int]] = {'spl_bss': (bss_start, bss_end)}
     if uboot_bytes is not None:
         assert 0 < uboot_bytes <= dram_end - text, 'U-Boot body outside 64 MiB DRAM'
-        sections['u-boot'] = text, text + uboot_bytes
+        # Pre-relocation U-Boot occupies [text, text + uboot_bytes); in
+        # post-relocation catplay_ab_boot mode U-Boot has relocated to top of
+        # DRAM before reading the Linux FIT into [0x42000000, 0x43000000).
+        if not ab_match:
+            sections['u-boot'] = text, text + uboot_bytes
     if fit_bytes is not None:
-        assert 0 < fit_bytes <= budget, 'FIT staging exceeds 16 MiB bootm budget'
+        max_fit = slot_max if ab_match else budget
+        assert 0 < fit_bytes <= max_fit, 'FIT staging exceeds configured slot/bootm budget'
         sections['fit'] = staging, staging + fit_bytes
     if load_map is not None:
         assert set(load_map) == {'kernel', 'fdt', 'initrd'}, (
@@ -137,10 +167,16 @@ def memory_check(config: str, uboot_bytes: int | None, fit_bytes: int | None,
     assert all(not (bounds[0] <= stack < bounds[1]) for bounds in sections.values()), (
         'SPL stack pointer falls into a declared load region'
     )
+    result_ranges = {name: {'start': hex(a), 'end_exclusive': hex(b)}
+                     for name, (a, b) in sections.items()}
+    if ab_match and uboot_bytes is not None:
+        result_ranges['u-boot_pre_reloc'] = {'start': hex(text), 'end_exclusive': hex(text + uboot_bytes)}
     return {'dram_start': hex(DRAM_START), 'dram_end_exclusive': hex(dram_end),
+            'boot_mode': boot_mode,
+            'spl_pre_reloc_fit_window': {'start': '0x41000000', 'end_exclusive': '0x42000000'},
+            'fit_arena': {'start': hex(staging), 'end_exclusive': hex(staging + (slot_max if ab_match else budget))},
             'spl_stack_pointer': hex(stack),
-            'ranges_checked': {name: {'start': hex(a), 'end_exclusive': hex(b)}
-                               for name, (a, b) in sections.items()},
+            'ranges_checked': result_ranges,
             'runtime_load_addresses_proven': False,
             'load_map_source': 'caller-supplied' if load_map else 'not supplied'}
 

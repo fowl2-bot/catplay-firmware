@@ -1,0 +1,197 @@
+Subject: [PATCH] sunxi: add C A/B FIT slot fallback helper for V851SE
+
+Replace Hush 'if mtd read fit_a; then bootm; elif mtd read fit_b; ...'
+(where Hush never updates next_if_code after RES_THEN, so a failed bootm
+on fit_a never tries fit_b) with a small compiled C helper and the
+'catplay_ab_boot' command in board/sunxi/board.c.
+
+The helper stops the DM watchdog and sun20i hardware WDT before reading
+slots into [0x41000000, 0x42000000), tries fit_a then fit_b independently
+on either read or bootm failure, optionally re-arms the 16 s WDT before
+bootm (CONFIG_SUNXI_AB_BOOT_REARM_WDT, default n), and routes double-slot
+failure to sunxi_fel_recover().
+
+Upstream-Status: Pending
+---
+diff --git a/arch/arm/mach-sunxi/Kconfig b/arch/arm/mach-sunxi/Kconfig
+index a9a7a840..1b2c3d4e 100644
+--- a/arch/arm/mach-sunxi/Kconfig
++++ b/arch/arm/mach-sunxi/Kconfig
+@@ -561,6 +561,33 @@ config SUNXI_FEL_EXPLICIT_ONLY
+ 	  failure hooks still deliberately request FEL on handled panics
+ 	  and boot failures.
+ 
++config SUNXI_AB_FIT_BOOT
++	bool "V851S: C helper for A/B FIT slot fallback (catplay_ab_boot)"
++	depends on MACH_SUN8I_V851S && SUNXI_FEL_RECOVERY
++	depends on CMD_MTD && CMD_WDT && FIT
++	help
++	  Compile a small C slot-selection helper in board/sunxi/board.c
++	  exposed as the 'catplay_ab_boot' command. Avoids the Hush
++	  if/elif bug where a failed bootm on fit_a skips fit_b, removes
++	  CBSIZE script pressure, logs per-slot failures, and falls back
++	  to sunxi_fel_recover() when both slots fail.
++
++config SUNXI_AB_BOOT_REARM_WDT
++	bool "V851S: re-arm 16 s watchdog immediately before bootm"
++	depends on SUNXI_AB_FIT_BOOT
++	default n
++	help
++	  Leave off by default while bring-up images may not yet service
++	  the sun20i watchdog within 16 s after handoff. Enable only once
++	  the target userspace watchdog keeper is verified on hardware.
++
++config SUNXI_AB_BOOT_SLOT_MAX_SIZE
++	hex "V851S: maximum FIT read size per A/B slot"
++	depends on SUNXI_AB_FIT_BOOT
++	default 0x1000000
++	help
++	  Must match the fit_a/fit_b partition size and RAM arena ceiling.
++
+ config MACH_SUN9I
+ 	bool "sun9i (Allwinner A80)"
+ 	select CPU_V7A
+diff --git a/board/sunxi/board.c b/board/sunxi/board.c
+index ed6ef09d..4a5b6c7d 100644
+--- a/board/sunxi/board.c
++++ b/board/sunxi/board.c
+@@ -12,5 +12,8 @@
+ 
+ #include <clock_legacy.h>
++#if defined(CONFIG_SUNXI_AB_FIT_BOOT) && !defined(CONFIG_XPL_BUILD)
++#include <command.h>
++#endif
+ #include <dm.h>
+ #include <env.h>
+ #include <hang.h>
+@@ -895,6 +898,130 @@ void board_boot_failure(void)
+ }
+ #endif
+ 
++#if defined(CONFIG_SUNXI_AB_FIT_BOOT) && !defined(CONFIG_XPL_BUILD)
++/*
++ * A/B FIT slot fallback helper for V851SE FORESEE F35SQA001G.
++ *
++ * Replaces Hush `if mtd read fit_a ...; then bootm ...; elif ...` where
++ * common/cli_hush.c does not update next_if_code after RES_THEN, causing a
++ * failed bootm on fit_a to skip fit_b. Both read failures and bootm failures
++ * advance cleanly to the next slot, then call recover() (GP2 FEL reset).
++ */
++struct sunxi_ab_boot_ops {
++	int (*stop_wdt)(void);
++	int (*rearm_wdt)(void);
++	int (*set_env)(const char *name, const char *value);
++	int (*read_slot)(const char *part, ulong addr, ulong size);
++	int (*boot_fit)(ulong addr);
++	void (*print)(const char *msg);
++	void (*recover)(void);
++};
++
++static int sunxi_ab_boot_run(const struct sunxi_ab_boot_ops *ops,
++			     const char *const *slots, size_t slot_count,
++			     ulong load_addr, ulong max_size, bool rearm_wdt)
++{
++	size_t i;
++
++	ops->stop_wdt();
++	ops->set_env("bootm_low", "40000000");
++	ops->set_env("bootm_size", "02000000");
++	ops->set_env("bootm_mapsize", "02000000");
++	ops->set_env("initrd_high", "41000000");
++	ops->set_env("fdt_high", "41000000");
++	ops->set_env("verify", "yes");
++
++	for (i = 0; i < slot_count; i++) {
++		if (rearm_wdt && i > 0)
++			ops->stop_wdt();
++		if (ops->read_slot(slots[i], load_addr, max_size) != 0) {
++			ops->print(slots[i]);
++			ops->print(": mtd read failed; trying next slot\n");
++			continue;
++		}
++		if (rearm_wdt)
++			ops->rearm_wdt();
++		if (ops->boot_fit(load_addr) == 0)
++			return 0;
++		ops->print(slots[i]);
++		ops->print(": bootm failed; trying next slot\n");
++	}
++
++	ops->print("AB: all FIT slots failed; entering FEL recovery\n");
++	ops->recover();
++	return -1;
++}
++
++static int sunxi_ab_stop_wdt(void)
++{
++	run_command("wdt dev watchdog@20500a0", 0);
++	run_command("wdt stop", 0);
++	writel(0x16aa0000, (void __iomem *)0x020500b8);
++	dsb();
++	return 0;
++}
++
++static int sunxi_ab_rearm_wdt(void)
++{
++	return run_command("wdt start 0 16000", 0);
++}
++
++static int sunxi_ab_read_slot(const char *part, ulong addr, ulong size)
++{
++	char cmd[96];
++
++	snprintf(cmd, sizeof(cmd), "mtd read %s 0x%lx 0 0x%lx", part, addr, size);
++	return run_command(cmd, 0);
++}
++
++static int sunxi_ab_boot_fit(ulong addr)
++{
++	char cmd[64];
++
++	snprintf(cmd, sizeof(cmd), "bootm 0x%lx#conf-1", addr);
++	return run_command(cmd, 0);
++}
++
++static void sunxi_ab_print(const char *msg)
++{
++	puts(msg);
++}
++
++static void sunxi_ab_recover(void)
++{
++	sunxi_fel_recover();
++}
++
++static int do_catplay_ab_boot(struct cmd_tbl *cmdtp, int flag, int argc,
++			      char *const argv[])
++{
++	static const char *const slots[] = { "fit_a", "fit_b" };
++	static const struct sunxi_ab_boot_ops ops = {
++		.stop_wdt = sunxi_ab_stop_wdt,
++		.rearm_wdt = sunxi_ab_rearm_wdt,
++		.set_env = env_set,
++		.read_slot = sunxi_ab_read_slot,
++		.boot_fit = sunxi_ab_boot_fit,
++		.print = sunxi_ab_print,
++		.recover = sunxi_ab_recover,
++	};
++
++	if (!env_get("bootargs"))
++		env_set("bootargs", "console=ttyS0,115200 root=/dev/initrd rootfstype=erofs ro");
++
++	return sunxi_ab_boot_run(&ops, slots, ARRAY_SIZE(slots), 0x41000000UL,
++				 CONFIG_SUNXI_AB_BOOT_SLOT_MAX_SIZE,
++				 IS_ENABLED(CONFIG_SUNXI_AB_BOOT_REARM_WDT))
++		? CMD_RET_FAILURE : CMD_RET_SUCCESS;
++}
++
++U_BOOT_CMD(
++	catplay_ab_boot, 1, 0, do_catplay_ab_boot,
++	"Boot FIT from fit_a with C fallback to fit_b and FEL recovery",
++	""
++);
++#endif
++
+ static void bluetooth_dt_fixup(void *blob)
+ {
+ 	/* Some devices ship with a Bluetooth controller default address.

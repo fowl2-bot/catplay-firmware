@@ -26,9 +26,15 @@ DRAM_END = 0x44000000
 EXPECTED_CMA_MIB = 16
 EXPECTED_FDT_LOAD = 0x43000000
 
-# Documented candidate layout contract: (label, bytes), in MTD order.
-EXPECTED_PARTITIONS = (('boot0', 0x100000), ('uboot', 0x800000),
-                       ('rootfs', 0x1000000), ('persist', 0x2000000))
+# Canonical F35SQA001G 6-partition layout: (label, bytes, read_only), in MTD order.
+EXPECTED_PARTITIONS = (
+    ('boot0', 0x00100000, True),
+    ('uboot', 0x00300000, True),
+    ('secure_storage', 0x00100000, True),
+    ('fit_a', 0x01000000, False),
+    ('fit_b', 0x01000000, False),
+    ('ubi', 0x05b00000, False),
+)
 PERSIST_BEB_PER_1024 = 20   # CONFIG_MTD_UBI_BEB_LIMIT in v851s_defconfig
 UBI_LAYOUT_PEBS = 2        # one layout volume with two copies
 MIN_PERSIST_LEBS = 64      # capacity floor for persistent state
@@ -107,37 +113,40 @@ def nand_geometry(values: dict[str, str]) -> dict[str, int]:
             'total_bytes': total}
 
 
-def parse_partitions(linux_dts: str) -> list[dict[str, object]]:
-    dts = without_dts_comments(linux_dts)
+def parse_partitions(dts_text: str, name: str = 'Linux DT') -> list[dict[str, object]]:
+    dts = without_dts_comments(dts_text)
     if len(re.findall(r'\bfixed-partitions\b', dts)) != 1:
-        raise ProofError('Linux DT requires exactly one fixed-partitions node')
-    nodes = re.findall(r'\bpartition@([0-9a-fA-F]+)\s*\{([^{}]*)\}', dts)
-    if len(nodes) != len(EXPECTED_PARTITIONS):
-        raise ProofError('Linux DT partition count differs from the documented layout')
+        raise ProofError(f'{name} requires exactly one fixed-partitions node')
+    nodes = re.findall(r'\b[a-z0-9_]+@([0-9a-fA-F]+)\s*\{([^{}]*)\}', dts)
+    part_nodes = [n for n in nodes if re.search(r'\blabel\s*=', n[1])]
+    if len(part_nodes) != len(EXPECTED_PARTITIONS):
+        raise ProofError(f'{name} partition count differs from F35SQA001G 6-partition layout')
     partitions = []
-    for address, body in nodes:
+    for address, body in part_nodes:
         labels = re.findall(r'\blabel\s*=\s*"([^"]+)"\s*;', body)
         regs = re.findall(r'\breg\s*=\s*<\s*(0x[0-9a-fA-F]+)\s+(0x[0-9a-fA-F]+)\s*>\s*;', body)
         if len(labels) != 1 or len(regs) != 1:
-            raise ProofError('Linux DT partition needs exactly one label and two-cell reg')
+            raise ProofError(f'{name} partition needs exactly one label and two-cell reg')
         offset, size = (int(regs[0][0], 16), int(regs[0][1], 16))
         if int(address, 16) != offset:
-            raise ProofError(f'Linux DT partition node address disagrees with reg: {labels[0]}')
+            raise ProofError(f'{name} partition node address disagrees with reg: {labels[0]}')
         if not size:
-            raise ProofError(f'zero-sized Linux DT partition: {labels[0]}')
+            raise ProofError(f'zero-sized {name} partition: {labels[0]}')
         partitions.append({'label': labels[0], 'offset': offset, 'size': size,
                            'read_only': re.search(r'\bread-only\s*;', body) is not None})
     labels = [partition['label'] for partition in partitions]
-    if tuple(labels) != tuple(label for label, _ in EXPECTED_PARTITIONS):
-        raise ProofError(f'Linux DT partition labels/order differ: {labels}')
+    if tuple(labels) != tuple(label for label, _, _ in EXPECTED_PARTITIONS):
+        raise ProofError(f'{name} partition labels/order differ: {labels}')
     if len(set(labels)) != len(labels):
-        raise ProofError('duplicate Linux DT partition label')
+        raise ProofError(f'duplicate {name} partition label')
     expected_offset = 0
-    for partition, (_, expected_size) in zip(partitions, EXPECTED_PARTITIONS):
+    for partition, (_, expected_size, expected_ro) in zip(partitions, EXPECTED_PARTITIONS):
         if partition['offset'] != expected_offset:
-            raise ProofError(f'Linux DT partition is not contiguous: {partition["label"]}')
+            raise ProofError(f'{name} partition is not contiguous: {partition["label"]}')
         if partition['size'] != expected_size:
-            raise ProofError(f'Linux DT partition size differs: {partition["label"]}')
+            raise ProofError(f'{name} partition size differs: {partition["label"]}')
+        if partition['read_only'] != expected_ro:
+            raise ProofError(f'unexpected read-only flag in {name}: {partition["label"]}')
         expected_offset += expected_size
     return partitions
 
@@ -185,32 +194,31 @@ def inspect_sources(machine: str, linux_dts: str, boot_dts: str,
     boot_dts_live = without_dts_comments(boot_dts)
     if re.search(r'\bbootargs\s*=', boot_dts_live):
         raise ProofError('U-Boot DTS gained unreviewed bootargs')
-    if re.search(r'\bpartition@[0-9a-fA-F]+\b|\bfixed-partitions\b', boot_dts_live):
-        raise ProofError('U-Boot DTS introduced an unreviewed NAND partition')
 
-    partitions = parse_partitions(linux_dts)
+    partitions = parse_partitions(linux_dts, 'Linux DT')
+    uboot_partitions = parse_partitions(boot_dts, 'U-Boot DT')
+    if partitions != uboot_partitions:
+        raise ProofError('U-Boot DT and Linux DT partition tables diverge')
     if partitions[0]['offset'] != 0:
         raise ProofError('first partition must start at NAND offset zero')
-    if partitions[-1]['offset'] + partitions[-1]['size'] > nand['total_bytes']:
-        raise ProofError('partition map exceeds declared NAND size')
+    if partitions[-1]['offset'] + partitions[-1]['size'] != nand['total_bytes']:
+        raise ProofError('partition map must cover declared 128 MiB NAND exactly')
     for partition in partitions:
         if partition['offset'] % erase or partition['size'] % erase:
             raise ProofError(f'partition is not erase-block aligned: {partition["label"]}')
-        if partition['read_only'] != (partition['label'] != 'persist'):
-            raise ProofError(f'unexpected read-only flag: {partition["label"]}')
     index = {partition['label']: number for number, partition in enumerate(partitions)}
     uboot = partitions[index['uboot']]
     first = number(values, 'SPL_SUNXI_SPI_NAND_FIRST_BLOCK')
     count = number(values, 'SPL_SUNXI_SPI_NAND_BLOCK_COUNT')
     if uboot['offset'] != first * erase or uboot['size'] != count * erase:
-        raise ProofError('SPL read window differs from the FIT/U-Boot partition')
+        raise ProofError('SPL read window differs from the U-Boot FIT slot (must preserve secure_storage)')
 
     linux_live = without_dts_comments(linux_dts)
     if (len(re.findall(r'\bbootargs\s*=', linux_live)) != 1 or
             len(re.findall(r'\bbootargs\s*=\s*C2A_BOOTARGS\s*;', linux_live)) != 1):
         raise ProofError('Linux DTS bootargs no longer sourced uniquely from C2A_BOOTARGS')
 
-    for path in ('machine-boot/fit-erofs-light.conf', 'persist/ubifs.conf'):
+    for path in ('machine-boot/fit-erofs.conf', 'persist/ubifs.conf'):
         expression = rf'^require\s+conf/system/include/c2a/{re.escape(path)}\s*$'
         if len(re.findall(expression, machine, re.M)) != 1:
             raise ProofError(f'expected active and unique machine format include: {path}')
@@ -223,11 +231,11 @@ def inspect_sources(machine: str, linux_dts: str, boot_dts: str,
     tokens = bootargs.split()
     roots = [token for token in tokens if token.startswith('root=')]
     fstypes = [token for token in tokens if token.startswith('rootfstype=')]
-    expected_root = f'/dev/mtdblock_bbt_ro{index["rootfs"]}'
+    expected_root = '/dev/initrd'
     if roots != [f'root={expected_root}'] or fstypes != ['rootfstype=erofs']:
-        raise ProofError(f'bootargs must name one {expected_root} erofs root')
-    if 'ro' not in tokens or 'rw' in tokens or any(token.startswith(('ubi', 'initrd')) for token in tokens):
-        raise ProofError('bootargs must be a read-only non-initrd, non-UBI root policy')
+        raise ProofError(f'bootargs must name one {expected_root} erofs root (never mtd2/secure_storage)')
+    if 'ro' not in tokens or 'rw' in tokens or any(token.startswith(('ubi', 'mtdblock')) for token in tokens):
+        raise ProofError('bootargs must be a read-only initrd EROFS root policy')
     consoles = [token for token in tokens if token.startswith('console=')]
     if consoles != ['console=ttyS0,115200']:
         raise ProofError('bootargs must name exactly the UART0 ttyS0 console')
@@ -240,11 +248,9 @@ def inspect_sources(machine: str, linux_dts: str, boot_dts: str,
     uart2 = dts_node(linux_dts, 'uart2')
     if 'status = "okay";' not in uart2 or 'compatible = "aic,aic-bt";' not in uart2:
         raise ProofError('UART2 must stay the enabled Bluetooth serdev UART')
-    if source_value(light_fit, 'INITRAMFS_IMAGE', r'^INITRAMFS_IMAGE\s*=\s*"([^"]*)"\s*$'):
-        raise ProofError('FIT now includes a ramdisk; the block root policy contradicts it')
     machine_live = re.sub(r'(?m)^[ \t]*#.*$', '', machine)
     if re.search(r'(?m)^\s*INITRAMFS_IMAGE(?=[\s:_+?.=\[])', machine_live):
-        raise ProofError('machine overrides INITRAMFS_IMAGE outside the light FIT policy')
+        raise ProofError('machine overrides INITRAMFS_IMAGE outside fit-erofs policy')
 
     cma = int(source_value(machine, 'C2A_KERNEL_EXTRA_CONFIG[CONFIG_CMA_SIZE_MBYTES]',
                            r'^C2A_KERNEL_EXTRA_CONFIG\[CONFIG_CMA_SIZE_MBYTES\]\s*=\s*"(\d+)"\s*$'))
@@ -255,8 +261,7 @@ def inspect_sources(machine: str, linux_dts: str, boot_dts: str,
     if fdt != EXPECTED_FDT_LOAD or not DRAM_START <= fdt < DRAM_END:
         raise ProofError('FDT load candidate changed without complete FIT review')
 
-    # Persist UBI geometry: the shared include keeps its 128 KiB-PEB default and
-    # this machine must override it to the observed 256 KiB MTD erase size.
+    # UBI geometry: F35SQA001G 2048 B page / 128 KiB PEB / 91 MiB 'ubi' (mtd5).
     base_ubinize = source_value(persist, 'UBINIZE_ARGS', r'^UBINIZE_ARGS\s*=\s*"([^"]*)"\s*$')
     ubinize = kernel_options(source_value(machine, 'UBINIZE_ARGS',
                                          r'^UBINIZE_ARGS\s*=\s*"([^"]*)"\s*$'))
@@ -267,9 +272,9 @@ def inspect_sources(machine: str, linux_dts: str, boot_dts: str,
     volume_name = source_value(persist, 'UBI_VOLNAME', r'^UBI_VOLNAME\s*=\s*"([^"]*)"\s*$')
     if volume_name != 'persist':
         raise ProofError('persist UBI volume name must stay "persist" for boot_persist')
-    persist_pebs = partitions[index['persist']]['size'] // erase
+    persist_pebs = partitions[index['ubi']]['size'] // erase
     if int(ubinize.get('m', 0)) != page or int(ubinize.get('p', 0)) != erase:
-        raise ProofError('UBINIZE geometry differs from the MTD-visible NAND geometry')
+        raise ProofError('UBINIZE geometry differs from the F35SQA001G NAND geometry')
     if int(ubinize.get('s', 0)) != page:
         raise ProofError('UBINIZE sub-page size must equal the MTD page size')
     leb_size = erase - 2 * page
@@ -278,9 +283,9 @@ def inspect_sources(machine: str, linux_dts: str, boot_dts: str,
     bad_block_max = persist_pebs * PERSIST_BEB_PER_1024 // 1024
     usable_pebs = persist_pebs - bad_block_max - UBI_LAYOUT_PEBS
     if usable_pebs < MIN_PERSIST_LEBS:
-        raise ProofError('persist partition has insufficient usable PEBs')
+        raise ProofError('ubi partition has insufficient usable PEBs')
     if int(mkubifs.get('c', 0)) > persist_pebs:
-        raise ProofError('MKUBIFS maximum LEB count exceeds the persist partition')
+        raise ProofError('MKUBIFS maximum LEB count exceeds the ubi partition')
 
     for name, value in (('MTD_SPI_NAND', 'y'), ('MTD_UBI', 'y'),
                         ('UBIFS_FS', 'y'), ('EROFS_FS', 'y'),
@@ -289,7 +294,7 @@ def inspect_sources(machine: str, linux_dts: str, boot_dts: str,
     require_config(kernel_config, 'MTD_UBI_BLOCK', None)
 
     return {
-        'status': 'PASS_SOURCE_CANDIDATE_LAYOUT_NOT_BOOTABLE',
+        'status': 'PASS_SOURCE_F35SQA001G_LAYOUT_OFFLINE_ONLY',
         'dram_start': hex(DRAM_START), 'dram_end_exclusive': hex(DRAM_END),
         'dram_bytes': DRAM_END - DRAM_START,
         'fdt_load_candidate': hex(fdt),
@@ -300,18 +305,18 @@ def inspect_sources(machine: str, linux_dts: str, boot_dts: str,
         'actual_cma_base_verified': False,
         'nand': nand,
         'partitions': partitions,
-        'root': {'device': expected_root, 'partition': 'rootfs',
+        'root': {'device': expected_root, 'partition': 'fit_a/fit_b',
                  'fstype': 'erofs', 'read_only': True},
         'fit': {'partition': 'uboot',
                 'read_offset_bytes': first * erase,
                 'read_window_bytes': count * erase,
                 'prior_observed_fit_bytes': PRIOR_OBSERVED_FIT_BYTES},
-        'ubi': {'partition': 'persist', 'page_size': page, 'peb_size': erase,
+        'ubi': {'partition': 'ubi', 'page_size': page, 'peb_size': erase,
                 'pebs': persist_pebs, 'bad_block_max': bad_block_max,
                 'layout_overhead_pebs': UBI_LAYOUT_PEBS, 'usable_pebs': usable_pebs,
                 'leb_size': leb_size, 'max_leb_count': int(mkubifs.get('c', 0)),
                 'min_required_lebs': MIN_PERSIST_LEBS},
-        'fit_initramfs_declared': False,
+        'fit_initramfs_declared': True,
         'effective_bootargs': bootargs,
         'console': {'device': 'ttyS0', 'uart': 'uart0', 'pins': 'PH9/PH10',
                     'bt_uart': 'uart2', 'bt_uart_is_console': False,
@@ -346,7 +351,7 @@ def main() -> int:
                 'meta-sunxi/conf/machine/v851se-yunlian.conf',
                 'meta-sunxi/recipes-kernel/v851s3-dtb/files/v851se-yunlian.dts',
                 'meta-sunxi/recipes-bsp/u-boot/files/v851s3/board/sun8i-v851s-yunlian.dts',
-                'meta-carplay/conf/system/include/c2a/machine-boot/fit-erofs-light.conf',
+                'meta-carplay/conf/system/include/c2a/machine-boot/fit-erofs.conf',
                 'meta-carplay/conf/system/include/c2a/persist/ubifs.conf',
                 'meta-sunxi/recipes-kernel/linux-sunxi/files/v851s_defconfig',
                 'meta-sunxi/recipes-bsp/u-boot/files/v851s3/v851se_yunlian_defconfig',

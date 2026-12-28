@@ -27,8 +27,8 @@
     };
 
     /* Boot policy comes only from the machine's C2A_BOOTARGS
-     * (console=ttyS0,115200 root=/dev/mtdblock_bbt_ro2 rootfstype=erofs ro);
-     * the partition it names is defined below in the SPI-NAND node. */
+     * (console=ttyS0,115200 root=/dev/initrd rootfstype=erofs ro);
+     * never point root= at mtd2 (protected factory secure_storage). */
 #ifdef C2A_BOOTARGS
     chosen {
         bootargs = C2A_BOOTARGS;
@@ -176,10 +176,11 @@
 /*
  * Stock FDT: SPI0 controller at 0x04025000 enabled, child spi-nand@0.
  * Unlike reference V851S3, its SPIF controller is disabled.
- * NAND page/OOB/erase size: 4096/128/262144; do not assume JEDEC ID.
- * The partition map below is CatPlay's own build-only candidate layout
- * (docs/V851SE-BOOT-LAYOUT.md); it does not import the reference board's
- * offsets and is not proof of physical NAND placement or bootability.
+ * Board SPI-NAND is FORESEE F35SQA001G (JEDEC cd:71:71): 2048 B page,
+ * 64 B OOB, 64 pages / 128 KiB eraseblock, 1024 blocks = 128 MiB.
+ * Preserves installed boot0 [0x00000000,0x00100000),
+ * uboot [0x00100000,0x00400000), and secure_storage [0x00400000,0x00500000).
+ * Offline candidate layout; not yet flash-tested on hardware.
  */
 &spi0 {
     compatible = "allwinner,sun8i-v851-spi", "allwinner,sun50i-r329-spi";
@@ -193,7 +194,7 @@
     flash@0 {
         compatible = "spi-nand";
         reg = <0>;
-        spi-max-frequency = <100000000>;
+        spi-max-frequency = <24000000>;
         spi-rx-bus-width = <4>;
         spi-tx-bus-width = <4>;
         #address-cells = <1>;
@@ -204,33 +205,43 @@
             #address-cells = <1>;
             #size-cells = <1>;
 
-            /* MTD0: 8 x 128 KiB BootROM/Boot0 slots = the stock 1 MiB. */
-            partition@0 {
+            /* MTD0: 8 x 128 KiB BootROM/Boot0 slots (protected). */
+            boot0@0 {
                 label = "boot0";
                 reg = <0x00000000 0x00100000>;
                 read-only;
             };
 
-            /* MTD1: FIT (U-Boot proper + kernel + DTB). The SPL reads
-             * exactly this range as 32 good 256 KiB blocks from block 4. */
-            partition@100000 {
+            /* MTD1: 24 x 128 KiB U-Boot proper firmware FIT slot (protected). */
+            uboot@100000 {
                 label = "uboot";
-                reg = <0x00100000 0x00800000>;
+                reg = <0x00100000 0x00300000>;
                 read-only;
             };
 
-            /* MTD2: immutable EROFS system, mounted via mtdblock_bbt_ro2. */
-            partition@900000 {
-                label = "rootfs";
-                reg = <0x00900000 0x01000000>;
+            /* MTD2: 8 x 128 KiB factory secure_storage (protected). */
+            secure_storage@400000 {
+                label = "secure_storage";
+                reg = <0x00400000 0x00100000>;
                 read-only;
             };
 
-            /* MTD3: writable UBI for the "persist" volume (volume 0).
-             * 256 KiB PEBs x 128 (32 MiB); geometry must match UBINIZE_ARGS. */
-            partition@1900000 {
-                label = "persist";
-                reg = <0x01900000 0x02000000>;
+            /* MTD3: 16 MiB A-slot kernel/DTB/EROFS FIT image. */
+            fit_a@500000 {
+                label = "fit_a";
+                reg = <0x00500000 0x01000000>;
+            };
+
+            /* MTD4: 16 MiB B-slot kernel/DTB/EROFS FIT image. */
+            fit_b@1500000 {
+                label = "fit_b";
+                reg = <0x01500000 0x01000000>;
+            };
+
+            /* MTD5: 91 MiB UBI (728 x 128 KiB PEBs); matches UBINIZE_ARGS. */
+            ubi@2500000 {
+                label = "ubi";
+                reg = <0x02500000 0x05b00000>;
             };
         };
     };

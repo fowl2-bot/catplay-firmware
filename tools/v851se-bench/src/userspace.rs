@@ -227,7 +227,7 @@ pub const TRUST_MODEL_NOTICE: &str = "trust_model=trusted-code-chroot-NOT-contai
 
 macro_rules! pid_resolve {
     () => {
-        r#"P=; for q in /proc/[0-9]*; do [ "$(readlink $q/root 2>/dev/null)" = /mnt/c2a-root ] && [ "$(tr "\0" "\n" 2>/dev/null < $q/cmdline | head -1)" = /usr/bin/catplay_c2a ] && P=${q#/proc/}; done"#
+        r#"P=; for q in /proc/[0-9]*; do [ "$(readlink $q/root 2>/dev/null)" = /mnt/c2a-root ] && [ "$(tr "\0" "\n" 2>/dev/null < $q/cmdline | head -n 1)" = /usr/bin/catplay_c2a ] && P=${q#/proc/}; done"#
     };
 }
 
@@ -371,7 +371,7 @@ impl UserCommand {
             Self::ProofCatplay => concat!(
                 r#"SH W=$(cat /mnt/c2a-root/run/catplay.pid 2>/dev/null); "#,
                 pid_resolve!(),
-                r#"; echo "WRAPPER=$W"; echo "PID=$P"; grep -E 'catplay_c2a|libc.so|libdbus|libunwind' /proc/$P/maps 2>/dev/null | cut -c1-200; ls -l /proc/$P/fd 2>/dev/null | grep -E ' /dev/|i2c' | head -20; echo "I2C_FDS=$(ls -l /proc/$P/fd 2>/dev/null | grep -c /dev/i2c)"; echo PROOF_DONE"#
+                r#"; echo "WRAPPER=$W"; echo "PID=$P"; grep -E 'catplay_c2a|libc.so|libdbus|libunwind' /proc/$P/maps 2>/dev/null | cut -c1-200; ls -l /proc/$P/fd 2>/dev/null | grep -E ' /dev/|i2c' | head -n 20; echo "I2C_FDS=$(ls -l /proc/$P/fd 2>/dev/null | grep -c /dev/i2c)"; echo PROOF_DONE"#
             ),
             Self::ReadLog => {
                 r#"SH cat /mnt/c2a-root/var/volatile/log/catplay.log 2>/dev/null; echo LOG_DONE"#
@@ -2647,7 +2647,7 @@ pub fn execute_userspace(
         deadman_armed_after: guard.state.deadman_armed,
     };
 
-    let summary = format_summary(&outcome);
+    let summary = format!("{TRUST_MODEL_NOTICE}\n{}", format_summary(&outcome));
     let _ = transcripts.write_text("summary.txt", &summary);
     outcome
 }

@@ -1047,7 +1047,7 @@ fn pinned_files_and_commands_cover_evidence_and_dry_run_is_safe() {
     for line in [sample, proof, stop] {
         assert!(line.contains("/usr/bin/catplay_c2a"));
         assert!(line.contains("readlink $q/root"));
-        assert!(line.contains("head -1"));
+        assert!(line.contains("head -n 1"));
     }
     assert!(stop.contains("kill -TERM $P"));
     assert!(stop.contains("kill -KILL $P"));
@@ -1482,4 +1482,53 @@ fn receiver_status_tail_does_not_mask_gzip_failure() {
     assert_eq!(run(), "1", "nc timeout must not be masked");
     set("0", "0", "2");
     assert_eq!(run(), "1", "tar failure must be reported");
+}
+
+/// Stage-N1 BusyBox 1.37.0 rejects the obsolete `head -1` / `tail -1` form.
+#[test]
+fn device_scripts_avoid_obsolete_numeric_head_and_tail_flags() {
+    for cmd in UserCommand::ALL {
+        let line = cmd.wire_line();
+        let words: Vec<&str> = line.split_whitespace().collect();
+        for pair in words.windows(2) {
+            let obsolete = matches!(pair[0], "head" | "tail")
+                && pair[1].starts_with('-')
+                && pair[1][1..].starts_with(|c: char| c.is_ascii_digit());
+            assert!(!obsolete, "{} {} in {line}", pair[0], pair[1]);
+        }
+    }
+}
+
+/// Runs the PID resolver under the real Stage-N1 BusyBox. Set
+/// `V851SE_STAGE_N1_BUSYBOX` to an executable for it (for example a qemu-arm
+/// wrapper). PATH holds only wrappers for BusyBox applets, so host tools
+/// cannot run.
+#[test]
+#[ignore = "needs V851SE_STAGE_N1_BUSYBOX"]
+fn pid_resolver_works_under_stage_n1_busybox() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::process::Command;
+    let busybox = std::env::var("V851SE_STAGE_N1_BUSYBOX").expect("V851SE_STAGE_N1_BUSYBOX");
+    let dir = unique_out_dir("pid-resolve-n1");
+    let proc_dir = dir.join("proc");
+    let p = proc_dir.join("123");
+    std::fs::create_dir_all(&p).unwrap();
+    std::os::unix::fs::symlink("/mnt/c2a-root", p.join("root")).unwrap();
+    std::fs::write(p.join("cmdline"), b"/usr/bin/catplay_c2a\0").unwrap();
+    let bin = dir.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    for applet in ["head", "readlink", "tr"] {
+        let path = bin.join(applet);
+        std::fs::write(&path, format!("#!/bin/sh\nexec {busybox} {applet} \"$@\"\n")).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let snippet = PID_RESOLVE_SHELL.replace("/proc", proc_dir.to_str().unwrap());
+    let out = Command::new(&busybox)
+        .args(["ash", "-c", &format!("{snippet}; echo PID=$P")])
+        .env("PATH", &bin)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "stderr={:?}", out.stderr);
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "PID=123");
+    assert!(out.stderr.is_empty(), "stderr={:?}", out.stderr);
 }

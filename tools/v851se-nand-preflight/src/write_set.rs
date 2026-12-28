@@ -1679,6 +1679,38 @@ mod tests {
         Ok(())
     }
 
+
+    #[test]
+    fn ubi_requires_be_offsets_and_magic() -> Result<(), Box<dyn std::error::Error>> {
+        let peb = ERASEBLOCK_SIZE as usize;
+        let mut img = vec![0u8; peb];
+        img[0..4].copy_from_slice(b"UBI#");
+        img[16..20].copy_from_slice(&(PAGE_SIZE as u32).to_be_bytes());
+        img[20..24].copy_from_slice(&((2 * PAGE_SIZE) as u32).to_be_bytes());
+        assert_eq!(verify_ubi(&img)?, 1);
+        img[0..4].copy_from_slice(b"NOPE");
+        assert!(verify_ubi(&img).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn boot0_plan_is_fixed_and_skips_bad_without_shift() -> Result<(), Box<dyn std::error::Error>> {
+        let tmp = std::env::temp_dir().join(format!("v851se-write-set-boot0-{}", std::process::id()));
+        let _ = fs::create_dir_all(&tmp);
+        let boot0 = tmp.join("boot0.bin");
+        fs::write(&boot0, vec![0xaa; 8 * ERASEBLOCK_SIZE as usize])?;
+        let bad: BTreeSet<u32> = [2].into_iter().collect();
+        let writes = vec![("boot0".to_string(), boot0.to_string_lossy().to_string())];
+        let plan = build_write_plan("yocto", &writes, &bad, "v851se_mtd_ubi_tool")?;
+        assert_eq!(plan.steps[0].mode, "fixed");
+        assert_eq!(plan.steps[0].assignments.len(), 7);
+        assert_eq!(plan.steps[0].assignments[2], (3, 3 * ERASEBLOCK_SIZE));
+        assert_eq!(plan.steps[0].blocks_skipped_bad, vec![2]);
+        let _ = fs::remove_file(&boot0);
+        let _ = fs::remove_dir_all(&tmp);
+        Ok(())
+    }
+
     #[test]
     fn parses_list_mtd_inventory_local_blocks() -> Result<(), Box<dyn std::error::Error>> {
         let json = r#"{

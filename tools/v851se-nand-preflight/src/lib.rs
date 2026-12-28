@@ -1,8 +1,13 @@
 //! Read-only offline NAND geometry and fixed-partition preflight for V851SE
 //! builds targeting the soldered FORESEE `F35SQA001G` SPI-NAND.
 //!
+//! Accepts **only a compiled, merged FDT/DTB** (never raw DTS text), so
+//! preprocessor directives (`#include`, `#define`, `#if`), `/include/`,
+//! `/delete-property/`, `/delete-node/`, and `&label` / `&{/path}` overlays
+//! are all resolved by `dtc` before validation.
+//!
 //! Safety invariants enforced at compile time (`const` assertions) and at
-//! runtime on untrusted DTS/DTB/Kconfig inputs:
+//! runtime on untrusted DTB/Kconfig inputs:
 //! - `secure_storage` (`[0x0040_0000, 0x0050_0000)`, blocks 32..=39) is
 //!   protected read-only factory data and may never be overlapped.
 //! - Installed `boot0` (`[0x0000_0000, 0x0010_0000)`, blocks 0..=7) and
@@ -10,12 +15,6 @@
 //!   read-only boot regions.
 //! - Board geometry is FORESEE F35SQA001G (JEDEC `cd:71:71`), 2048+64 byte
 //!   pages, 64 pages / 128 KiB eraseblocks, 1024 blocks (128 MiB).
-//!
-//! Uses strict allow-list parsing for DTS and DTB `fixed-partitions` nodes:
-//! duplicate properties, multiple `partitions` blocks, `/delete-property/`,
-//! `/delete-node/`, missing `@` unit addresses, unexpected properties,
-//! `#address-cells`/`#size-cells != 1`, non-8-byte `reg`, unterminated strings,
-//! and incomplete `--config` geometry all fail closed.
 //!
 //! No `unsafe`, no panics, and no `unwrap`/`expect` on untrusted input.
 
@@ -168,7 +167,7 @@ pub struct PartitionSpec {
     pub index: u32,
     /// Exact byte range.
     pub range: PartitionRange,
-    /// Whether the DTS node must carry `read-only;`.
+    /// Whether the DTB node must carry `read-only`.
     pub read_only: bool,
     /// Whether overlap with this region is a protected-region violation.
     pub protected: bool,
@@ -309,7 +308,7 @@ const _: () = {
     assert!(cursor == DEVICE_SIZE);
 };
 
-/// Partition parsed from an untrusted DTS or DTB file.
+/// Partition parsed from a compiled FDT/DTB blob.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParsedPartition {
     /// Device-tree node name (e.g. `uboot@100000`).
@@ -365,7 +364,7 @@ impl CandidateGeometry {
     }
 }
 
-/// Errors returned while parsing untrusted DTS, DTB, or Kconfig inputs.
+/// Errors returned while parsing untrusted DTB or Kconfig inputs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParseError(pub String);
 
@@ -442,8 +441,11 @@ fn validate_unit_addr_matches_start(node_name: &str, start: u64) -> Result<(), P
             "partition node {node_name:?} has empty unit address"
         )));
     }
-    let unit_addr = u64::from_str_radix(addr_hex, 16)
-        .map_err(|e| ParseError(format!("partition node {node_name:?} has invalid hex unit address: {e}")))?;
+    let unit_addr = u64::from_str_radix(addr_hex, 16).map_err(|e| {
+        ParseError(format!(
+            "partition node {node_name:?} has invalid hex unit address: {e}"
+        ))
+    })?;
     if unit_addr != start {
         return Err(ParseError(format!(
             "partition node {node_name:?} unit address {unit_addr:#x} does not match reg start {start:#x}"
@@ -453,530 +455,7 @@ fn validate_unit_addr_matches_start(node_name: &str, start: u64) -> Result<(), P
 }
 
 // ---------------------------------------------------------------------------
-// Strict DTS parser
-// ---------------------------------------------------------------------------
-
-enum DtsValue {
-    Cells(Vec<u64>),
-    Str(String),
-}
-
-fn strip_dts_comments(input: &str) -> Result<String, ParseError> {
-    let bytes = input.as_bytes();
-    let mut out = String::with_capacity(input.len());
-    let mut i = 0;
-    let mut in_string = false;
-
-    while i < bytes.len() {
-        let ch = bytes[i];
-        if in_string {
-            if ch == b'\\' {
-                if i + 1 >= bytes.len() {
-                    return Err(ParseError("unterminated escape in DTS string".into()));
-                }
-                let s = input
-                    .get(i..i + 2)
-                    .ok_or_else(|| ParseError("invalid UTF-8 boundary in DTS string".into()))?;
-                out.push_str(s);
-                i += 2;
-                continue;
-            }
-            if ch == b'"' {
-                in_string = false;
-            }
-            let c = input
-                .get(i..)
-                .and_then(|s| s.chars().next())
-                .ok_or_else(|| ParseError("invalid UTF-8 in DTS".into()))?;
-            out.push(c);
-            i += c.len_utf8();
-            continue;
-        }
-
-        if ch == b'"' {
-            in_string = true;
-            out.push('"');
-            i += 1;
-        } else if ch == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
-            i += 2;
-            while i < bytes.len() && bytes[i] != b'\n' {
-                i += 1;
-            }
-        } else if ch == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'*' {
-            i += 2;
-            let mut closed = false;
-            while i + 1 < bytes.len() {
-                if bytes[i] == b'*' && bytes[i + 1] == b'/' {
-                    i += 2;
-                    closed = true;
-                    break;
-                }
-                i += 1;
-            }
-            if !closed {
-                return Err(ParseError("unterminated block comment in DTS".into()));
-            }
-            out.push(' ');
-        } else {
-            let c = input
-                .get(i..)
-                .and_then(|s| s.chars().next())
-                .ok_or_else(|| ParseError("invalid UTF-8 in DTS".into()))?;
-            out.push(c);
-            i += c.len_utf8();
-        }
-    }
-
-    if in_string {
-        return Err(ParseError("unterminated string literal in DTS".into()));
-    }
-    Ok(out)
-}
-
-fn find_matching_brace(text: &str, open_idx: usize) -> Result<usize, ParseError> {
-    let bytes = text.as_bytes();
-    if bytes.get(open_idx) != Some(&b'{') {
-        return Err(ParseError("expected '{'".into()));
-    }
-    let mut depth: usize = 0;
-    let mut in_string = false;
-    let mut i = open_idx;
-    while i < bytes.len() {
-        let b = bytes[i];
-        if in_string {
-            if b == b'\\' {
-                if i + 1 >= bytes.len() {
-                    return Err(ParseError("unterminated escape in DTS string".into()));
-                }
-                i += 2;
-                continue;
-            }
-            if b == b'"' {
-                in_string = false;
-            }
-            i += 1;
-            continue;
-        }
-        match b {
-            b'"' => in_string = true,
-            b'{' => depth = depth.saturating_add(1),
-            b'}' => {
-                depth = depth.saturating_sub(1);
-                if depth == 0 {
-                    return Ok(i);
-                }
-            }
-            _ => {}
-        }
-        i += 1;
-    }
-    if in_string {
-        return Err(ParseError("unterminated string literal in DTS".into()));
-    }
-    Err(ParseError("unbalanced '{' in DTS".into()))
-}
-
-fn reject_delete_directives_outside_strings(clean: &str) -> Result<(), ParseError> {
-    let bytes = clean.as_bytes();
-    let mut in_string = false;
-    let mut i = 0;
-    while i < bytes.len() {
-        let b = bytes[i];
-        if in_string {
-            if b == b'\\' {
-                if i + 1 >= bytes.len() {
-                    return Err(ParseError("unterminated escape in DTS string".into()));
-                }
-                i += 2;
-                continue;
-            }
-            if b == b'"' {
-                in_string = false;
-            }
-            i += 1;
-            continue;
-        }
-        if b == b'"' {
-            in_string = true;
-            i += 1;
-            continue;
-        }
-        if b == b'/' {
-            let rest = clean.get(i..).unwrap_or("");
-            if rest.starts_with("/delete-property/") {
-                return Err(ParseError("DTS '/delete-property/' directive is forbidden".into()));
-            }
-            if rest.starts_with("/delete-node/") {
-                return Err(ParseError("DTS '/delete-node/' directive is forbidden".into()));
-            }
-        }
-        i += 1;
-    }
-    if in_string {
-        return Err(ParseError("unterminated string literal in DTS".into()));
-    }
-    Ok(())
-}
-
-fn is_ident_byte(b: u8) -> bool {
-    b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b',' | b'.' | b'#' | b'+' | b'@')
-}
-
-fn find_single_partitions_block(clean: &str) -> Result<&str, ParseError> {
-    let bytes = clean.as_bytes();
-    let mut found: Vec<&str> = Vec::new();
-    let mut in_string = false;
-    let mut i = 0;
-
-    while i < bytes.len() {
-        let b = bytes[i];
-        if in_string {
-            if b == b'\\' {
-                if i + 1 >= bytes.len() {
-                    return Err(ParseError("unterminated escape in DTS string".into()));
-                }
-                i += 2;
-                continue;
-            }
-            if b == b'"' {
-                in_string = false;
-            }
-            i += 1;
-            continue;
-        }
-        if b == b'"' {
-            in_string = true;
-            i += 1;
-            continue;
-        }
-        if let Some(rest) = clean.get(i..).filter(|s| s.starts_with("partitions")) {
-            let prev_ok = i == 0
-                || bytes
-                    .get(i - 1)
-                    .is_some_and(|pb| !is_ident_byte(*pb));
-            let after = i + "partitions".len();
-            let after_ws = clean.get(after..).unwrap_or("");
-            let ws_len = after_ws.len() - after_ws.trim_start().len();
-            let next_idx = after + ws_len;
-            if prev_ok && bytes.get(next_idx) == Some(&b'{') {
-                let end_idx = find_matching_brace(clean, next_idx)?;
-                let body = clean
-                    .get(next_idx + 1..end_idx)
-                    .ok_or_else(|| ParseError("invalid partitions slice".into()))?;
-                found.push(body);
-                // Keep scanning inside the body too so a nested `partitions { }` is rejected.
-                i = next_idx + 1;
-                let _ = rest;
-                continue;
-            }
-        }
-        i += 1;
-    }
-
-    match found.as_slice() {
-        [] => Err(ParseError("no 'partitions { ... }' node found in DTS".into())),
-        [only] => Ok(*only),
-        _ => Err(ParseError(format!(
-            "found {} 'partitions' blocks in DTS (expected exactly 1)",
-            found.len()
-        ))),
-    }
-}
-
-fn skip_ws(text: &str, mut pos: usize) -> usize {
-    let bytes = text.as_bytes();
-    while pos < bytes.len() && bytes[pos].is_ascii_whitespace() {
-        pos += 1;
-    }
-    pos
-}
-
-fn parse_dts_quoted_string(text: &str, start: usize) -> Result<(String, usize), ParseError> {
-    let bytes = text.as_bytes();
-    if bytes.get(start) != Some(&b'"') {
-        return Err(ParseError("expected opening '\"'".into()));
-    }
-    let mut i = start + 1;
-    let mut out = String::new();
-    while i < bytes.len() {
-        let b = bytes[i];
-        if b == b'\\' {
-            if i + 1 >= bytes.len() {
-                return Err(ParseError("unterminated escape in DTS string".into()));
-            }
-            let esc = bytes[i + 1];
-            match esc {
-                b'"' => out.push('"'),
-                b'\\' => out.push('\\'),
-                b'n' => out.push('\n'),
-                b'r' => out.push('\r'),
-                b't' => out.push('\t'),
-                other => {
-                    return Err(ParseError(format!(
-                        "unsupported escape '\\{}' in DTS string",
-                        other as char
-                    )));
-                }
-            }
-            i += 2;
-            continue;
-        }
-        if b == b'"' {
-            return Ok((out, i + 1));
-        }
-        let ch = text
-            .get(i..)
-            .and_then(|s| s.chars().next())
-            .ok_or_else(|| ParseError("invalid UTF-8 in DTS string".into()))?;
-        out.push(ch);
-        i += ch.len_utf8();
-    }
-    Err(ParseError("unterminated string literal in DTS".into()))
-}
-
-struct DtsNodeBody<'a> {
-    props: BTreeMap<String, Option<DtsValue>>,
-    children: Vec<(String, &'a str)>,
-}
-
-/// Strictly parse properties and child nodes inside a DTS brace block.
-/// Rejects duplicate property names, unterminated strings, missing semicolons,
-/// and any unexpected syntax.
-fn parse_dts_node_body<'a>(body: &'a str, ctx: &str) -> Result<DtsNodeBody<'a>, ParseError> {
-    let bytes = body.as_bytes();
-    let mut props: BTreeMap<String, Option<DtsValue>> = BTreeMap::new();
-    let mut children: Vec<(String, &'a str)> = Vec::new();
-    let mut pos = skip_ws(body, 0);
-
-    while pos < bytes.len() {
-        let name_start = pos;
-        while pos < bytes.len() && is_ident_byte(bytes[pos]) {
-            pos += 1;
-        }
-        if pos == name_start {
-            let bad = body.get(pos..).unwrap_or("").chars().next().unwrap_or('?');
-            return Err(ParseError(format!(
-                "unexpected character {bad:?} in DTS node {ctx:?}"
-            )));
-        }
-        let name = body
-            .get(name_start..pos)
-            .ok_or_else(|| ParseError("invalid DTS identifier slice".into()))?
-            .to_string();
-        pos = skip_ws(body, pos);
-
-        match bytes.get(pos) {
-            Some(b'{') => {
-                let close = find_matching_brace(body, pos)?;
-                let child_body = body
-                    .get(pos + 1..close)
-                    .ok_or_else(|| ParseError("invalid DTS child slice".into()))?;
-                pos = skip_ws(body, close + 1);
-                if bytes.get(pos) != Some(&b';') {
-                    return Err(ParseError(format!(
-                        "missing ';' after closing brace of node {name:?} in {ctx:?}"
-                    )));
-                }
-                pos = skip_ws(body, pos + 1);
-                children.push((name, child_body));
-            }
-            Some(b';') => {
-                if props.insert(name.clone(), None).is_some() {
-                    return Err(ParseError(format!(
-                        "duplicate property {name:?} in DTS node {ctx:?}"
-                    )));
-                }
-                pos = skip_ws(body, pos + 1);
-            }
-            Some(b'=') => {
-                pos = skip_ws(body, pos + 1);
-                let val = match bytes.get(pos) {
-                    Some(b'"') => {
-                        let (s, after) = parse_dts_quoted_string(body, pos)?;
-                        pos = skip_ws(body, after);
-                        DtsValue::Str(s)
-                    }
-                    Some(b'<') => {
-                        let close_rel = body
-                            .get(pos + 1..)
-                            .and_then(|s| s.find('>'))
-                            .ok_or_else(|| {
-                                ParseError(format!(
-                                    "unterminated cell list for {name:?} in {ctx:?}"
-                                ))
-                            })?;
-                        let inner = body
-                            .get(pos + 1..pos + 1 + close_rel)
-                            .ok_or_else(|| ParseError("invalid cell slice".into()))?;
-                        let mut cells = Vec::new();
-                        for tok in inner.split_whitespace() {
-                            cells.push(parse_u64(tok).map_err(|e| {
-                                ParseError(format!("invalid cell in {name:?} ({ctx:?}): {e}"))
-                            })?);
-                        }
-                        if cells.is_empty() {
-                            return Err(ParseError(format!(
-                                "empty cell list for {name:?} in {ctx:?}"
-                            )));
-                        }
-                        pos = skip_ws(body, pos + 1 + close_rel + 1);
-                        DtsValue::Cells(cells)
-                    }
-                    _ => {
-                        return Err(ParseError(format!(
-                            "unsupported property value syntax for {name:?} in DTS node {ctx:?}"
-                        )));
-                    }
-                };
-                if bytes.get(pos) != Some(&b';') {
-                    return Err(ParseError(format!(
-                        "expected ';' after property {name:?} in DTS node {ctx:?}"
-                    )));
-                }
-                if props.insert(name.clone(), Some(val)).is_some() {
-                    return Err(ParseError(format!(
-                        "duplicate property {name:?} in DTS node {ctx:?}"
-                    )));
-                }
-                pos = skip_ws(body, pos + 1);
-            }
-            _ => {
-                return Err(ParseError(format!(
-                    "expected ';', '=', or '{{' after {name:?} in DTS node {ctx:?}"
-                )));
-            }
-        }
-    }
-
-    Ok(DtsNodeBody { props, children })
-}
-
-/// Parse fixed-partition children from an untrusted DTS document using a strict allow-list.
-pub fn parse_dts_partitions(input: &str) -> Result<Vec<ParsedPartition>, ParseError> {
-    let clean = strip_dts_comments(input)?;
-    reject_delete_directives_outside_strings(&clean)?;
-    let part_body = find_single_partitions_block(&clean)?;
-    let parsed_container = parse_dts_node_body(part_body, "partitions")?;
-
-    // Allow-list properties on the `partitions` container node.
-    for key in parsed_container.props.keys() {
-        if !matches!(key.as_str(), "compatible" | "#address-cells" | "#size-cells") {
-            return Err(ParseError(format!(
-                "unexpected property {key:?} in DTS 'partitions' node"
-            )));
-        }
-    }
-
-    match parsed_container.props.get("compatible") {
-        Some(Some(DtsValue::Str(s))) if s == "fixed-partitions" => {}
-        Some(_) => {
-            return Err(ParseError(
-                "DTS 'partitions' compatible must be \"fixed-partitions\"".into(),
-            ));
-        }
-        None => {
-            return Err(ParseError(
-                "DTS 'partitions' node is missing required compatible = \"fixed-partitions\"".into(),
-            ));
-        }
-    }
-
-    for cell_prop in ["#address-cells", "#size-cells"] {
-        match parsed_container.props.get(cell_prop) {
-            Some(Some(DtsValue::Cells(cells))) if cells.as_slice() == [1] => {}
-            Some(_) => {
-                return Err(ParseError(format!(
-                    "DTS 'partitions' {cell_prop} must be <1>"
-                )));
-            }
-            None => {
-                return Err(ParseError(format!(
-                    "DTS 'partitions' node is missing required {cell_prop} = <1>"
-                )));
-            }
-        }
-    }
-
-    if parsed_container.children.is_empty() {
-        return Err(ParseError(
-            "partitions node contains no partition children".into(),
-        ));
-    }
-
-    let mut parts = Vec::with_capacity(parsed_container.children.len());
-    for (node_name, child_body) in parsed_container.children {
-        if !node_name.contains('@') {
-            return Err(ParseError(format!(
-                "partition child node {node_name:?} is missing required '@<addr>' unit address"
-            )));
-        }
-        let child = parse_dts_node_body(child_body, &node_name)?;
-        if !child.children.is_empty() {
-            return Err(ParseError(format!(
-                "unexpected nested child node inside partition {node_name:?}"
-            )));
-        }
-        for key in child.props.keys() {
-            if !matches!(key.as_str(), "reg" | "label" | "read-only") {
-                return Err(ParseError(format!(
-                    "unexpected property {key:?} in DTS partition {node_name:?}"
-                )));
-            }
-        }
-
-        let (start, size) = match child.props.get("reg") {
-            Some(Some(DtsValue::Cells(cells))) if cells.len() == 2 => (cells[0], cells[1]),
-            Some(_) => {
-                return Err(ParseError(format!(
-                    "DTS partition {node_name:?} reg must have exactly 2 cells <offset size>"
-                )));
-            }
-            None => {
-                return Err(ParseError(format!(
-                    "DTS partition {node_name:?} is missing required reg property"
-                )));
-            }
-        };
-        validate_unit_addr_matches_start(&node_name, start)?;
-
-        let label = match child.props.get("label") {
-            Some(Some(DtsValue::Str(s))) if !s.is_empty() => s.clone(),
-            Some(_) => {
-                return Err(ParseError(format!(
-                    "DTS partition {node_name:?} label must be a non-empty string"
-                )));
-            }
-            None => node_name
-                .split('@')
-                .next()
-                .unwrap_or(&node_name)
-                .to_string(),
-        };
-
-        let read_only = match child.props.get("read-only") {
-            None => false,
-            Some(None) => true,
-            Some(Some(DtsValue::Str(s))) if s.is_empty() => true,
-            Some(Some(_)) => {
-                return Err(ParseError(format!(
-                    "DTS partition {node_name:?} read-only must be a flag or empty string \"\""
-                )));
-            }
-        };
-
-        parts.push(ParsedPartition {
-            node: node_name,
-            label,
-            range: PartitionRange::new(start, size),
-            read_only,
-        });
-    }
-
-    Ok(parts)
-}
-
-// ---------------------------------------------------------------------------
-// Strict FDT/DTB parser
+// Strict FDT/DTB parser (compiled, merged DTB input only)
 // ---------------------------------------------------------------------------
 
 fn read_be_u32(data: &[u8], off: usize) -> Result<u32, ParseError> {
@@ -1012,16 +491,30 @@ fn read_cstr(data: &[u8], off: usize, limit: usize) -> Result<(&str, usize), Par
     Ok((s, off + nul_rel + 1))
 }
 
-/// Minimal strict bounds-checked FDT/DTB `fixed-partitions` parser.
+struct DtbNode {
+    name: String,
+    props: BTreeMap<String, Vec<u8>>,
+    children: Vec<DtbNode>,
+}
+
+/// Strictly parse fixed partitions from a compiled, merged FDT/DTB blob.
+///
+/// Rejects raw DTS text and any non-DTB bytes, trailing bytes past `totalsize`,
+/// duplicate properties in any node, multiple roots, multiple nodes named
+/// `partitions*` or carrying `compatible = "fixed-partitions"`, disabled/non-okay
+/// ancestors, `#address-cells`/`#size-cells != 1`, non-8-byte `reg`, missing or
+/// mismatched `@<addr>` unit addresses, unexpected properties, and nested
+/// children inside partitions.
 pub fn parse_dtb_partitions(data: &[u8]) -> Result<Vec<ParsedPartition>, ParseError> {
+    if data.len() < 4 || read_be_u32(data, 0)? != FDT_MAGIC {
+        return Err(ParseError(
+            "only compiled, merged DTB input is accepted (missing FDT magic 0xd00dfeed); \
+             compile DTS first with: dtc -I dts -O dtb -o <out.dtb> <in.dts>"
+                .into(),
+        ));
+    }
     if data.len() < 40 {
         return Err(ParseError("DTB shorter than 40-byte header".into()));
-    }
-    let magic = read_be_u32(data, 0)?;
-    if magic != FDT_MAGIC {
-        return Err(ParseError(format!(
-            "not an FDT/DTB blob (magic {magic:#010x})"
-        )));
     }
     let totalsize = read_be_u32(data, 4)? as usize;
     let off_struct = read_be_u32(data, 8)? as usize;
@@ -1029,8 +522,14 @@ pub fn parse_dtb_partitions(data: &[u8]) -> Result<Vec<ParsedPartition>, ParseEr
     let size_strings = read_be_u32(data, 32)? as usize;
     let size_struct = read_be_u32(data, 36)? as usize;
 
-    if totalsize > data.len() || totalsize < 40 {
+    if totalsize < 40 || totalsize > data.len() {
         return Err(ParseError("DTB totalsize out of bounds".into()));
+    }
+    if totalsize != data.len() {
+        return Err(ParseError(format!(
+            "DTB has {} trailing byte(s) past totalsize ({totalsize})",
+            data.len() - totalsize
+        )));
     }
     let struct_end = off_struct
         .checked_add(size_struct)
@@ -1040,12 +539,6 @@ pub fn parse_dtb_partitions(data: &[u8]) -> Result<Vec<ParsedPartition>, ParseEr
         .checked_add(size_strings)
         .filter(|end| *end <= totalsize)
         .ok_or_else(|| ParseError("DTB strings block out of bounds".into()))?;
-
-    struct DtbNode {
-        name: String,
-        props: BTreeMap<String, Vec<u8>>,
-        children: Vec<DtbNode>,
-    }
 
     let mut stack: Vec<DtbNode> = Vec::new();
     let mut root: Option<DtbNode> = None;
@@ -1105,7 +598,11 @@ pub fn parse_dtb_partitions(data: &[u8]) -> Result<Vec<ParsedPartition>, ParseEr
                 let cur = stack
                     .last_mut()
                     .ok_or_else(|| ParseError("DTB property outside any node".into()))?;
-                if cur.props.insert(prop_name.to_string(), val.to_vec()).is_some() {
+                if cur
+                    .props
+                    .insert(prop_name.to_string(), val.to_vec())
+                    .is_some()
+                {
                     return Err(ParseError(format!(
                         "duplicate property {prop_name:?} in DTB node {:?}",
                         cur.name
@@ -1133,32 +630,52 @@ pub fn parse_dtb_partitions(data: &[u8]) -> Result<Vec<ParsedPartition>, ParseEr
         return Err(ParseError("DTB has no root node".into()));
     };
 
-    fn collect_partition_nodes<'a>(node: &'a DtbNode, out: &mut Vec<&'a DtbNode>) {
-        let is_named = node.name == "partitions" || node.name.starts_with("partitions@");
+    fn collect_partition_nodes<'a>(
+        node: &'a DtbNode,
+        ancestors: &mut Vec<&'a DtbNode>,
+        out: &mut Vec<(Vec<&'a DtbNode>, &'a DtbNode)>,
+    ) {
+        let is_named = node.name.starts_with("partitions");
         let is_compat = node
             .props
             .get("compatible")
             .is_some_and(|v| v.split(|b| *b == 0).any(|s| s == b"fixed-partitions"));
         if is_named || is_compat {
-            out.push(node);
+            out.push((ancestors.clone(), node));
         }
+        ancestors.push(node);
         for child in &node.children {
-            collect_partition_nodes(child, out);
+            collect_partition_nodes(child, ancestors, out);
         }
+        ancestors.pop();
     }
 
+    let mut ancestors = Vec::new();
     let mut found = Vec::new();
-    collect_partition_nodes(&root, &mut found);
-    let pnode = match found.as_slice() {
+    collect_partition_nodes(&root, &mut ancestors, &mut found);
+    let (p_ancestors, pnode) = match found.as_slice() {
         [] => return Err(ParseError("no 'partitions' node found in DTB".into())),
-        [only] => *only,
+        [(anc, only)] => (anc, *only),
         _ => {
             return Err(ParseError(format!(
-                "found {} 'partitions' nodes in DTB (expected exactly 1)",
+                "found {} 'partitions*' / fixed-partitions nodes in DTB (expected exactly 1)",
                 found.len()
             )));
         }
     };
+
+    // Every ancestor of `partitions` must have status absent or exact "okay".
+    for anc in p_ancestors {
+        if let Some(status) = anc.props.get("status") {
+            if status.as_slice() != b"okay\0" {
+                let shown = String::from_utf8_lossy(status);
+                return Err(ParseError(format!(
+                    "ancestor node {:?} of 'partitions' is not enabled (status={shown:?})",
+                    anc.name
+                )));
+            }
+        }
+    }
 
     // Strict allow-list on the DTB `partitions` container node.
     for key in pnode.props.keys() {
@@ -1246,24 +763,20 @@ pub fn parse_dtb_partitions(data: &[u8]) -> Result<Vec<ParsedPartition>, ParseEr
 
         let label = match child.props.get("label") {
             Some(v) => {
-                let nul_end = v
-                    .iter()
-                    .position(|b| *b == 0)
-                    .ok_or_else(|| {
-                        ParseError(format!(
-                            "DTB partition {:?} label is not NUL-terminated",
-                            child.name
-                        ))
-                    })?;
+                let nul_end = v.iter().position(|b| *b == 0).ok_or_else(|| {
+                    ParseError(format!(
+                        "DTB partition {:?} label is not NUL-terminated",
+                        child.name
+                    ))
+                })?;
                 if nul_end + 1 != v.len() {
                     return Err(ParseError(format!(
                         "DTB partition {:?} label contains trailing bytes",
                         child.name
                     )));
                 }
-                let s = std::str::from_utf8(&v[..nul_end]).map_err(|e| {
-                    ParseError(format!("invalid UTF-8 in DTB label: {e}"))
-                })?;
+                let s = std::str::from_utf8(&v[..nul_end])
+                    .map_err(|e| ParseError(format!("invalid UTF-8 in DTB label: {e}")))?;
                 if s.is_empty() {
                     return Err(ParseError(format!(
                         "DTB partition {:?} has empty label",
@@ -1302,25 +815,20 @@ pub fn parse_dtb_partitions(data: &[u8]) -> Result<Vec<ParsedPartition>, ParseEr
     Ok(parts)
 }
 
-/// Auto-detect DTB vs DTS by magic header and parse fixed partitions.
-pub fn parse_layout_bytes(bytes: &[u8]) -> Result<Vec<ParsedPartition>, ParseError> {
-    if bytes.len() >= 4 && read_be_u32(bytes, 0)? == FDT_MAGIC {
-        parse_dtb_partitions(bytes)
-    } else {
-        let text = std::str::from_utf8(bytes)
-            .map_err(|e| ParseError(format!("layout is neither valid DTB nor UTF-8 DTS: {e}")))?;
-        parse_dts_partitions(text)
-    }
-}
-
 /// Parse SPI-NAND geometry settings from a U-Boot defconfig or `.config`.
-/// Rejects duplicate geometry keys and invalid integer values.
+/// Rejects `export KEY=` lines, duplicate geometry keys, and invalid integers.
 pub fn parse_kconfig_geometry(input: &str) -> Result<CandidateGeometry, ParseError> {
     let mut geo = CandidateGeometry::default();
     for (lineno, line) in input.lines().enumerate() {
         let trimmed = line.trim();
         if trimmed.is_empty() || trimmed.starts_with('#') {
             continue;
+        }
+        if trimmed.starts_with("export ") && trimmed.contains('=') {
+            return Err(ParseError(format!(
+                "line {}: 'export KEY=' syntax is rejected in config input",
+                lineno + 1
+            )));
         }
         let Some((key, val)) = trimmed.split_once('=') else {
             continue;
@@ -1696,49 +1204,6 @@ pub fn report_to_json(report: &ValidationReport, layout: &str) -> String {
 mod tests {
     use super::*;
 
-    const VALID_DTS: &str = r#"
-/ {
-    spi@4025000 {
-        flash@0 {
-            compatible = "spi-nand";
-            partitions {
-                compatible = "fixed-partitions";
-                #address-cells = <1>;
-                #size-cells = <1>;
-
-                boot0@0 {
-                    label = "boot0";
-                    reg = <0x00000000 0x00100000>;
-                    read-only;
-                };
-                uboot@100000 {
-                    label = "uboot";
-                    reg = <0x00100000 0x00300000>;
-                    read-only = "";
-                };
-                secure_storage@400000 {
-                    label = "secure_storage";
-                    reg = <0x00400000 0x00100000>;
-                    read-only;
-                };
-                fit_a@500000 {
-                    label = "fit_a";
-                    reg = <0x00500000 0x01000000>;
-                };
-                fit_b@1500000 {
-                    label = "fit_b";
-                    reg = <0x01500000 0x01000000>;
-                };
-                ubi@2500000 {
-                    label = "ubi";
-                    reg = <0x02500000 0x05b00000>;
-                };
-            };
-        };
-    };
-};
-"#;
-
     const VALID_KCONFIG: &str = "\
 CONFIG_SPL_SUNXI_SPI_NAND_MFR=0xcd
 CONFIG_SPL_SUNXI_SPI_NAND_DEVID=0x71
@@ -1830,181 +1295,127 @@ CONFIG_SPL_SUNXI_SPI_NAND_BLOCK_COUNT=24
         }
     }
 
-    fn build_valid_dtb() -> Vec<u8> {
+    fn add_part(b: &mut DtbBuilder, lbl: &str, start: u32, size: u32, ro: Option<&[u8]>) {
+        b.begin(&format!("{lbl}@{start:x}"));
+        let mut lb = lbl.as_bytes().to_vec();
+        lb.push(0);
+        b.prop("label", &lb);
+        let mut reg = Vec::new();
+        reg.extend_from_slice(&start.to_be_bytes());
+        reg.extend_from_slice(&size.to_be_bytes());
+        b.prop("reg", &reg);
+        if let Some(val) = ro {
+            b.prop("read-only", val);
+        }
+        b.end();
+    }
+
+    fn build_valid_dtb(spi_status: Option<&[u8]>) -> Vec<u8> {
         let mut b = DtbBuilder::new();
         b.begin("");
+        b.begin("soc");
+        b.begin("spi@4025000");
+        if let Some(st) = spi_status {
+            b.prop("status", st);
+        }
+        b.begin("flash@0");
         b.begin("partitions");
         b.prop("compatible", b"fixed-partitions\0");
         b.prop("#address-cells", &1u32.to_be_bytes());
         b.prop("#size-cells", &1u32.to_be_bytes());
-        let rows: [(&str, u32, u32, bool, bool); 6] = [
-            ("boot0", 0x0000_0000, 0x0010_0000, true, false),
-            ("uboot", 0x0010_0000, 0x0030_0000, true, true),
-            ("secure_storage", 0x0040_0000, 0x0010_0000, true, false),
-            ("fit_a", 0x0050_0000, 0x0100_0000, false, false),
-            ("fit_b", 0x0150_0000, 0x0100_0000, false, false),
-            ("ubi", 0x0250_0000, 0x05B0_0000, false, false),
-        ];
-        for (lbl, start, size, ro, ro_empty_str) in rows {
-            b.begin(&format!("{lbl}@{start:x}"));
-            let mut lb = lbl.as_bytes().to_vec();
-            lb.push(0);
-            b.prop("label", &lb);
-            let mut reg = Vec::new();
-            reg.extend_from_slice(&start.to_be_bytes());
-            reg.extend_from_slice(&size.to_be_bytes());
-            b.prop("reg", &reg);
-            if ro {
-                b.prop("read-only", if ro_empty_str { b"\0" } else { b"" });
-            }
-            b.end();
-        }
+        add_part(&mut b, "boot0", 0x0000_0000, 0x0010_0000, Some(b""));
+        add_part(&mut b, "uboot", 0x0010_0000, 0x0030_0000, Some(b"\0"));
+        add_part(&mut b, "secure_storage", 0x0040_0000, 0x0010_0000, Some(b""));
+        add_part(&mut b, "fit_a", 0x0050_0000, 0x0100_0000, None);
+        add_part(&mut b, "fit_b", 0x0150_0000, 0x0100_0000, None);
+        add_part(&mut b, "ubi", 0x0250_0000, 0x05B0_0000, None);
+        b.end();
+        b.end();
+        b.end();
         b.end();
         b.end();
         b.finish()
     }
 
     #[test]
-    fn valid_six_partition_dts_and_geometry_passes_and_notes_devid2() -> Result<(), ParseError> {
-        let parts = parse_dts_partitions(VALID_DTS)?;
+    fn valid_six_partition_dtb_and_geometry_passes_with_devid2_note() -> Result<(), ParseError> {
+        let dtb = build_valid_dtb(Some(b"okay\0"));
+        let parts = parse_dtb_partitions(&dtb)?;
         let geo = parse_kconfig_geometry(VALID_KCONFIG)?;
         let report = validate_candidate(parts, geo, true);
         assert!(report.ok, "unexpected violations: {:?}", report.violations);
         assert!(!report.devid2_verified);
         assert!(report.notes.iter().any(|n| n.contains("devid2")));
         assert_eq!(report.partitions.len(), 6);
-        assert!(report.partitions[1].read_only, "read-only = \"\" must be RO");
-        Ok(())
-    }
-
-    #[test]
-    fn devid2_verified_when_provided_and_rejected_when_wrong() -> Result<(), ParseError> {
-        let parts = parse_dts_partitions(VALID_DTS)?;
-        let mut geo = parse_kconfig_geometry(VALID_KCONFIG)?;
-        geo.devid2 = Some(0x71);
-        let ok_report = validate_candidate(parts.clone(), geo, true);
-        assert!(ok_report.ok);
-        assert!(ok_report.devid2_verified);
-        assert!(ok_report.notes.is_empty());
-
-        geo.devid2 = Some(0x81);
-        let bad_report = validate_candidate(parts, geo, true);
-        assert!(!bad_report.ok);
-        assert!(bad_report
-            .violations
-            .iter()
-            .any(|v| v.code == "GEOMETRY_MISMATCH" && v.message.contains("devid2")));
-        Ok(())
-    }
-
-    #[test]
-    fn valid_six_partition_dtb_passes() -> Result<(), ParseError> {
-        let dtb = build_valid_dtb();
-        let parts = parse_layout_bytes(&dtb)?;
-        let report = validate_candidate(parts, CandidateGeometry::default(), false);
-        assert!(report.ok, "unexpected violations: {:?}", report.violations);
         assert!(report.partitions[1].read_only);
         Ok(())
     }
 
-    // --- Review finding 1: duplicate reg/label/compatible in one DTS node ---
     #[test]
-    fn rejects_duplicate_dts_properties() {
-        let dup_reg = VALID_DTS.replace(
-            "reg = <0x00100000 0x00300000>;",
-            "reg = <0x00100000 0x00300000>; reg = <0x00100000 0x00800000>;",
-        );
-        assert!(parse_dts_partitions(&dup_reg).is_err());
-
-        let dup_label = VALID_DTS.replace(
-            "label = \"uboot\";",
-            "label = \"uboot\"; label = \"evil\";",
-        );
-        assert!(parse_dts_partitions(&dup_label).is_err());
-
-        let dup_compat = VALID_DTS.replace(
-            "compatible = \"fixed-partitions\";",
-            "compatible = \"fixed-partitions\"; compatible = \"other\";",
-        );
-        assert!(parse_dts_partitions(&dup_compat).is_err());
-    }
-
-    // --- Review finding 2: semicolon spoof, delete directives, read-only = "" ---
-    #[test]
-    fn rejects_semicolon_spoof_and_delete_directives() -> Result<(), ParseError> {
-        let spoof = VALID_DTS.replace(
-            "label = \"boot0\";\n                    reg = <0x00000000 0x00100000>;\n                    read-only;",
-            "label = \"boot0; read-only;\";\n                    reg = <0x00000000 0x00100000>;",
-        );
-        let parts = parse_dts_partitions(&spoof)?;
-        assert_eq!(parts[0].label, "boot0; read-only;");
-        assert!(!parts[0].read_only);
+    fn valid_dtb_with_absent_ancestor_status_passes() -> Result<(), ParseError> {
+        let dtb = build_valid_dtb(None);
+        let parts = parse_dtb_partitions(&dtb)?;
         let report = validate_candidate(parts, CandidateGeometry::default(), false);
-        assert!(!report.ok);
-        assert!(report
-            .violations
-            .iter()
-            .any(|v| v.code == "MISSING_PARTITION" && v.message.contains("boot0")));
-        assert!(report
-            .violations
-            .iter()
-            .any(|v| v.code == "UNEXPECTED_PARTITION"));
-
-        let del_prop = VALID_DTS.replace("read-only;", "/delete-property/ read-only;");
-        assert!(parse_dts_partitions(&del_prop).is_err());
-
-        let del_node = VALID_DTS.replace(
-            "secure_storage@400000",
-            "/delete-node/ secure_storage;\n                secure_storage@400000",
-        );
-        assert!(parse_dts_partitions(&del_node).is_err());
-
-        let bad_ro = VALID_DTS.replace("read-only = \"\";", "read-only = \"false\";");
-        assert!(parse_dts_partitions(&bad_ro).is_err());
+        assert!(report.ok);
         Ok(())
     }
 
-    // --- Review finding 3: second partitions block rejected ---
     #[test]
-    fn rejects_second_partitions_block() {
-        let two_blocks = VALID_DTS.replace(
-            "        };\n    };\n};",
-            "        };\n        partitions {\n            compatible = \"fixed-partitions\";\n            #address-cells = <1>;\n            #size-cells = <1>;\n            boot0@0 { reg = <0x0 0x100000>; };\n        };\n    };\n};",
-        );
-        assert!(parse_dts_partitions(&two_blocks).is_err());
-    }
-
-    // --- Review finding 4: child node without '@' rejected ---
-    #[test]
-    fn rejects_partition_child_without_at() {
-        let no_at = VALID_DTS.replace("ubi@2500000", "ubi");
-        assert!(parse_dts_partitions(&no_at).is_err());
-    }
-
-    // --- Review finding 5: DTB strictness & address/size-cells & compatible ---
-    #[test]
-    fn rejects_dts_bad_cells_and_compatible() {
-        let bad_addr = VALID_DTS.replace("#address-cells = <1>;", "#address-cells = <2>;");
-        assert!(parse_dts_partitions(&bad_addr).is_err());
-
-        let bad_size = VALID_DTS.replace("#size-cells = <1>;", "#size-cells = <2>;");
-        assert!(parse_dts_partitions(&bad_size).is_err());
-
-        let missing_cells = VALID_DTS.replace("#size-cells = <1>;", "");
-        assert!(parse_dts_partitions(&missing_cells).is_err());
-
-        let bad_compat = VALID_DTS.replace(
-            "compatible = \"fixed-partitions\";",
-            "compatible = \"other-partitions\";",
-        );
-        assert!(parse_dts_partitions(&bad_compat).is_err());
-
-        let missing_compat = VALID_DTS.replace("compatible = \"fixed-partitions\";", "");
-        assert!(parse_dts_partitions(&missing_compat).is_err());
+    fn rejects_disabled_or_fail_ancestor_status() {
+        assert!(parse_dtb_partitions(&build_valid_dtb(Some(b"disabled\0"))).is_err());
+        assert!(parse_dtb_partitions(&build_valid_dtb(Some(b"fail\0"))).is_err());
+        assert!(parse_dtb_partitions(&build_valid_dtb(Some(b"ok\0"))).is_err());
     }
 
     #[test]
-    fn rejects_dtb_duplicate_reg_non8_reg_bad_cells_and_bad_compat() {
+    fn rejects_raw_dts_with_dtc_hint() {
+        let err = parse_dtb_partitions(b"/dts-v1/; / { partitions {}; };");
+        assert!(err.is_err());
+        let msg = err.err().map(|e| e.to_string()).unwrap_or_default();
+        assert!(msg.contains("dtc -I dts -O dtb"), "got: {msg}");
+    }
+
+    #[test]
+    fn rejects_trailing_bytes_past_totalsize() {
+        let mut dtb = build_valid_dtb(Some(b"okay\0"));
+        dtb.push(0xAA);
+        assert!(parse_dtb_partitions(&dtb).is_err());
+    }
+
+    #[test]
+    fn rejects_second_partitions_star_or_fixed_partitions_node() {
+        // Second node named `partitions_extra`
+        let mut b = DtbBuilder::new();
+        b.begin("");
+        b.begin("partitions");
+        b.prop("compatible", b"fixed-partitions\0");
+        b.prop("#address-cells", &1u32.to_be_bytes());
+        b.prop("#size-cells", &1u32.to_be_bytes());
+        add_part(&mut b, "boot0", 0, 0x10_0000, Some(b""));
+        b.end();
+        b.begin("partitions_extra");
+        b.end();
+        b.end();
+        assert!(parse_dtb_partitions(&b.finish()).is_err());
+
+        // Second node with `compatible = "fixed-partitions"` under a different name
+        let mut b = DtbBuilder::new();
+        b.begin("");
+        b.begin("partitions");
+        b.prop("compatible", b"fixed-partitions\0");
+        b.prop("#address-cells", &1u32.to_be_bytes());
+        b.prop("#size-cells", &1u32.to_be_bytes());
+        add_part(&mut b, "boot0", 0, 0x10_0000, Some(b""));
+        b.end();
+        b.begin("alt_map@0");
+        b.prop("compatible", b"fixed-partitions\0");
+        b.end();
+        b.end();
+        assert!(parse_dtb_partitions(&b.finish()).is_err());
+    }
+
+    #[test]
+    fn rejects_dtb_duplicate_reg_non8_reg_bad_cells_bad_compat_and_no_at() {
         // Duplicate reg
         let mut b = DtbBuilder::new();
         b.begin("");
@@ -2061,12 +1472,82 @@ CONFIG_SPL_SUNXI_SPI_NAND_BLOCK_COUNT=24
         b.end();
         b.end();
         assert!(parse_dtb_partitions(&b.finish()).is_err());
+
+        // Child without `@<addr>`
+        let mut b = DtbBuilder::new();
+        b.begin("");
+        b.begin("partitions");
+        b.prop("compatible", b"fixed-partitions\0");
+        b.prop("#address-cells", &1u32.to_be_bytes());
+        b.prop("#size-cells", &1u32.to_be_bytes());
+        b.begin("boot0");
+        b.prop("reg", &[0u8; 8]);
+        b.end();
+        b.end();
+        b.end();
+        assert!(parse_dtb_partitions(&b.finish()).is_err());
     }
 
-    // --- Review finding 6: incomplete --config must FAIL ---
     #[test]
-    fn rejects_incomplete_config_geometry() -> Result<(), ParseError> {
-        let parts = parse_dts_partitions(VALID_DTS)?;
+    fn build_5842ffbb_uboot_overlap_fails() -> Result<(), ParseError> {
+        let mut b = DtbBuilder::new();
+        b.begin("");
+        b.begin("partitions");
+        b.prop("compatible", b"fixed-partitions\0");
+        b.prop("#address-cells", &1u32.to_be_bytes());
+        b.prop("#size-cells", &1u32.to_be_bytes());
+        add_part(&mut b, "boot0", 0x0000_0000, 0x0010_0000, Some(b""));
+        add_part(&mut b, "uboot", 0x0010_0000, 0x0080_0000, Some(b""));
+        add_part(&mut b, "rootfs", 0x0090_0000, 0x0100_0000, Some(b""));
+        add_part(&mut b, "persist", 0x0190_0000, 0x0200_0000, None);
+        b.end();
+        b.end();
+        let parts = parse_dtb_partitions(&b.finish())?;
+        let report = validate_candidate(parts, CandidateGeometry::default(), false);
+        assert!(!report.ok);
+        assert!(report
+            .violations
+            .iter()
+            .any(|v| v.code == "PROTECTED_OVERLAP" && v.message.contains("secure_storage")));
+        Ok(())
+    }
+
+    #[test]
+    fn rejects_reordered_partitions_and_missing_read_only() -> Result<(), ParseError> {
+        let mut b = DtbBuilder::new();
+        b.begin("");
+        b.begin("partitions");
+        b.prop("compatible", b"fixed-partitions\0");
+        b.prop("#address-cells", &1u32.to_be_bytes());
+        b.prop("#size-cells", &1u32.to_be_bytes());
+        add_part(&mut b, "boot0", 0x0000_0000, 0x0010_0000, None);
+        add_part(&mut b, "uboot", 0x0010_0000, 0x0030_0000, None);
+        add_part(&mut b, "secure_storage", 0x0040_0000, 0x0010_0000, None);
+        add_part(&mut b, "fit_b", 0x0150_0000, 0x0100_0000, None);
+        add_part(&mut b, "fit_a", 0x0050_0000, 0x0100_0000, None);
+        add_part(&mut b, "ubi", 0x0250_0000, 0x05B0_0000, None);
+        b.end();
+        b.end();
+        let parts = parse_dtb_partitions(&b.finish())?;
+        let report = validate_candidate(parts, CandidateGeometry::default(), false);
+        assert!(!report.ok);
+        assert!(report
+            .violations
+            .iter()
+            .any(|v| v.code == "PARTITION_ORDER_MISMATCH"));
+        let ro_count = report
+            .violations
+            .iter()
+            .filter(|v| v.code == "PROTECTED_NOT_READ_ONLY")
+            .count();
+        assert_eq!(ro_count, 3);
+        Ok(())
+    }
+
+    #[test]
+    fn rejects_incomplete_and_export_kconfig_lines() -> Result<(), ParseError> {
+        let dtb = build_valid_dtb(Some(b"okay\0"));
+        let parts = parse_dtb_partitions(&dtb)?;
         for key in [
             "CONFIG_SPL_SUNXI_SPI_NAND_MFR=0xcd\n",
             "CONFIG_SPL_SUNXI_SPI_NAND_DEVID=0x71\n",
@@ -2080,59 +1561,47 @@ CONFIG_SPL_SUNXI_SPI_NAND_BLOCK_COUNT=24
             let partial = VALID_KCONFIG.replace(key, "");
             let geo = parse_kconfig_geometry(&partial)?;
             let report = validate_candidate(parts.clone(), geo, true);
-            assert!(!report.ok, "expected missing {key} to fail");
+            assert!(!report.ok);
             assert!(report
                 .violations
                 .iter()
                 .any(|v| v.code == "MISSING_GEOMETRY_KEY"));
         }
-        Ok(())
-    }
-
-    // --- Review finding: partition order / MTD index validation ---
-    #[test]
-    fn rejects_reordered_partitions() -> Result<(), ParseError> {
-        let swapped = r#"
-        partitions {
-            compatible = "fixed-partitions";
-            #address-cells = <1>;
-            #size-cells = <1>;
-            boot0@0 { label = "boot0"; reg = <0x00000000 0x00100000>; read-only; };
-            uboot@100000 { label = "uboot"; reg = <0x00100000 0x00300000>; read-only; };
-            secure_storage@400000 { label = "secure_storage"; reg = <0x00400000 0x00100000>; read-only; };
-            fit_b@1500000 { label = "fit_b"; reg = <0x01500000 0x01000000>; };
-            fit_a@500000 { label = "fit_a"; reg = <0x00500000 0x01000000>; };
-            ubi@2500000 { label = "ubi"; reg = <0x02500000 0x05b00000>; };
-        };
-        "#;
-        let parts = parse_dts_partitions(swapped)?;
-        let report = validate_candidate(parts, CandidateGeometry::default(), false);
-        assert!(!report.ok);
-        assert!(report
-            .violations
-            .iter()
-            .any(|v| v.code == "PARTITION_ORDER_MISMATCH"));
-        Ok(())
-    }
-
-    #[test]
-    fn rejects_unterminated_string_and_untrusted_inputs() {
-        assert!(parse_dts_partitions("").is_err());
-        assert!(parse_dts_partitions("/* unterminated comment").is_err());
-        assert!(parse_dts_partitions(
-            "partitions { compatible = \"fixed-partitions\"; boot0@0 { label = \"oops }; }"
-        )
-        .is_err());
-        assert!(parse_dtb_partitions(&[]).is_err());
-        assert!(parse_dtb_partitions(&[0u8; 40]).is_err());
-        let mut truncated = build_valid_dtb();
-        truncated.truncate(45);
-        assert!(parse_dtb_partitions(&truncated).is_err());
-        assert!(parse_kconfig_geometry("CONFIG_SPL_SUNXI_SPI_NAND_PAGE_SIZE=notanumber").is_err());
+        assert!(parse_kconfig_geometry("export CONFIG_SPL_SUNXI_SPI_NAND_PAGE_SIZE=2048").is_err());
         assert!(parse_kconfig_geometry(
             "CONFIG_SPL_SUNXI_SPI_NAND_PAGE_SIZE=2048\nCONFIG_SPL_SUNXI_SPI_NAND_PAGE_SIZE=4096"
         )
         .is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn devid2_verified_when_provided_and_rejected_when_wrong() -> Result<(), ParseError> {
+        let parts = parse_dtb_partitions(&build_valid_dtb(Some(b"okay\0")))?;
+        let mut geo = parse_kconfig_geometry(VALID_KCONFIG)?;
+        geo.devid2 = Some(0x71);
+        let ok_report = validate_candidate(parts.clone(), geo, true);
+        assert!(ok_report.ok);
+        assert!(ok_report.devid2_verified);
+        assert!(ok_report.notes.is_empty());
+
+        geo.devid2 = Some(0x81);
+        let bad_report = validate_candidate(parts, geo, true);
+        assert!(!bad_report.ok);
+        assert!(bad_report
+            .violations
+            .iter()
+            .any(|v| v.code == "GEOMETRY_MISMATCH" && v.message.contains("devid2")));
+        Ok(())
+    }
+
+    #[test]
+    fn rejects_truncated_dtb_and_overflow_range() {
+        assert!(parse_dtb_partitions(&[]).is_err());
+        assert!(parse_dtb_partitions(&[0u8; 40]).is_err());
+        let mut truncated = build_valid_dtb(Some(b"okay\0"));
+        truncated.truncate(45);
+        assert!(parse_dtb_partitions(&truncated).is_err());
         assert!(PartitionRange::new(u64::MAX - 4, 16).overlaps(SECURE_STORAGE_RANGE));
     }
 

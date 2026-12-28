@@ -7,7 +7,7 @@ use std::process::ExitCode;
 use std::{env, fs};
 
 use v851se_nand_preflight::{
-    parse_kconfig_geometry, parse_layout_bytes, parse_u64, report_to_json, validate_candidate,
+    parse_dtb_partitions, parse_kconfig_geometry, parse_u64, report_to_json, validate_candidate,
     CandidateGeometry,
 };
 
@@ -81,9 +81,10 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<CliArgs, String>
             "--json" => json = true,
             "--help" | "-h" => {
                 return Err(
-                    "usage: v851se-nand-preflight <layout.dts|layout.dtb> [--config <defconfig>] \
+                    "usage: v851se-nand-preflight <layout.dtb> [--config <defconfig>] \
                      [--page-size N] [--oob-size N] [--pages-per-block N] [--page-count N] \
-                     [--eraseblock-size N] [--mfr N] [--devid N] [--devid2 N] [--json]"
+                     [--eraseblock-size N] [--mfr N] [--devid N] [--devid2 N] [--json]\n\
+                     (compile DTS first: dtc -I dts -O dtb -o <out.dtb> <in.dts>)"
                         .to_string(),
                 );
             }
@@ -100,7 +101,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<CliArgs, String>
     }
 
     let Some(layout) = layout else {
-        return Err("missing required <layout.dts|layout.dtb> argument".to_string());
+        return Err("missing required <layout.dtb> argument".to_string());
     };
     Ok(CliArgs {
         layout,
@@ -114,7 +115,7 @@ fn run() -> Result<bool, String> {
     let cli = parse_args(env::args().skip(1))?;
     let raw_layout = fs::read(&cli.layout)
         .map_err(|e| format!("failed to read {}: {e}", cli.layout.display()))?;
-    let parts = parse_layout_bytes(&raw_layout)
+    let parts = parse_dtb_partitions(&raw_layout)
         .map_err(|e| format!("failed to parse {}: {e}", cli.layout.display()))?;
 
     let require_complete_geometry = cli.config.is_some();

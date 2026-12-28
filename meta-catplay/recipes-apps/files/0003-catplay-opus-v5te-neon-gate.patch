@@ -1,0 +1,198 @@
+From: CatPlay build integration <build@catplay.invalid>
+Date: Tue, 29 Dec 2026 00:00:00 +0000
+Subject: [PATCH] opus: keep generic fixed-point profile when NEON is enabled
+
+Stable rustc hides all ARM target_feature cfgs for this target. Enabling
+RUSTC_BOOTSTRAP=1 to expose cfg(target_feature="neon") also exposes
+cfg(target_feature="v5te"), activating the ARMv5TE fixed-point overrides
+in catplay_opus. Those overrides intentionally change Opus PCM rounding
+from the generic split32 profile and fail the committed split32 golden
+fixture on ARM; the NEON DSP kernel is independent and matches scalar.
+
+Gate the catplay_opus v5te paths off when NEON is enabled so the V851SE
+NEON build keeps the existing scalar fixed-point semantics and golden PCM,
+while non-NEON ARMv5TE builds retain their original path.
+
+Upstream-Status: Inappropriate [configuration]
+---
+diff --git a/carplay/catplay_opus/src/celt/mod.rs b/carplay/catplay_opus/src/celt/mod.rs
+--- a/carplay/catplay_opus/src/celt/mod.rs
++++ b/carplay/catplay_opus/src/celt/mod.rs
+@@ -12,17 +12,17 @@
+ 
+ // The ARM fixed-point profile truncates to Q16 before doubling. Use the
+ // same word-by-halfword operation as SILK in the runtime kernels.
+-#[cfg(all(target_arch = "arm", target_feature = "v5te"))]
++#[cfg(all(target_arch = "arm", target_feature = "v5te", not(target_feature = "neon")))]
+ #[inline]
+ fn mul16_32_q16(a: i16, b: i32) -> i32 {
+     crate::fixed::smulwb(b, i32::from(a))
+ }
+ 
+-#[cfg(all(target_arch = "arm", target_feature = "v5te"))]
++#[cfg(all(target_arch = "arm", target_feature = "v5te", not(target_feature = "neon")))]
+ #[inline]
+ fn mul16_32_q15(a: i16, b: i32) -> i32 {
+     mul16_32_q16(a, b).wrapping_shl(1)
+ }
+ 
+-#[cfg(not(all(target_arch = "arm", target_feature = "v5te")))]
++#[cfg(not(all(target_arch = "arm", target_feature = "v5te", not(target_feature = "neon"))))]
+ use crate::fixed::{mul16_32_q15, mul16_32_q16};
+diff --git a/carplay/catplay_opus/src/celt/transform.rs b/carplay/catplay_opus/src/celt/transform.rs
+--- a/carplay/catplay_opus/src/celt/transform.rs
++++ b/carplay/catplay_opus/src/celt/transform.rs
+@@ -6,7 +6,7 @@
+ //! as the ARM DSP implementation of the reference codec.
+ 
+ use crate::celt::math::{ilog2, zlog2};
+-#[cfg(not(all(target_arch = "arm", target_feature = "v5te")))]
++#[cfg(not(all(target_arch = "arm", target_feature = "v5te", not(target_feature = "neon"))))]
+ use crate::celt::tables::FFT_TWIDDLES;
+ use crate::celt::tables::{BITREV_60, BITREV_120, BITREV_240, BITREV_480, MDCT_TRIG, WINDOW};
+ use crate::celt::{mul16_32_q15, mul16_32_q16};
+@@ -14,22 +14,22 @@
+ 
+ // Pack both signed coefficients numerically at compile time. No assumptions
+ // about tuple layout, target byte order or alignment of the source table.
+-#[cfg(all(target_arch = "arm", target_feature = "v5te"))]
++#[cfg(all(target_arch = "arm", target_feature = "v5te", not(target_feature = "neon")))]
+ type Twiddle = i32;
+-#[cfg(not(all(target_arch = "arm", target_feature = "v5te")))]
++#[cfg(not(all(target_arch = "arm", target_feature = "v5te", not(target_feature = "neon"))))]
+ type Twiddle = (i16, i16);
+ 
+-#[cfg(all(target_arch = "arm", target_feature = "v5te"))]
++#[cfg(all(target_arch = "arm", target_feature = "v5te", not(target_feature = "neon")))]
+ const fn twiddle(re: i16, im: i16) -> Twiddle {
+     ((im as i32) << 16) | re as u16 as i32
+ }
+ 
+-#[cfg(not(all(target_arch = "arm", target_feature = "v5te")))]
++#[cfg(not(all(target_arch = "arm", target_feature = "v5te", not(target_feature = "neon"))))]
+ const fn twiddle(re: i16, im: i16) -> Twiddle {
+     (re, im)
+ }
+ 
+-#[cfg(all(target_arch = "arm", target_feature = "v5te"))]
++#[cfg(all(target_arch = "arm", target_feature = "v5te", not(target_feature = "neon")))]
+ const FFT_TWIDDLES: [Twiddle; MAX_SCRATCH] = {
+     let mut result = [0; MAX_SCRATCH];
+     let mut i = 0;
+@@ -87,7 +87,7 @@
+         }
+     }
+ 
+-    #[cfg(not(all(target_arch = "arm", target_feature = "v5te")))]
++    #[cfg(not(all(target_arch = "arm", target_feature = "v5te", not(target_feature = "neon"))))]
+     #[inline]
+     fn rotate(self, (re, im): Twiddle) -> Self {
+         Self {
+@@ -98,7 +98,7 @@
+ 
+     // SMULW and SMLAW truncate each product to Q16 independently.
+     // Doubling the result after the sum preserves ARM Q15 rounding.
+-    #[cfg(all(target_arch = "arm", target_feature = "v5te"))]
++    #[cfg(all(target_arch = "arm", target_feature = "v5te", not(target_feature = "neon")))]
+     #[inline]
+     fn rotate(self, pair: Twiddle) -> Self {
+         let (rr, imag): (i32, i32);
+diff --git a/carplay/catplay_opus/src/fixed.rs b/carplay/catplay_opus/src/fixed.rs
+--- a/carplay/catplay_opus/src/fixed.rs
++++ b/carplay/catplay_opus/src/fixed.rs
+@@ -75,7 +75,7 @@
+ /// Signed 32-by-low-16 product, shifted right 16 with arithmetic rounding.
+ #[inline]
+ pub(crate) fn smulwb(a: i32, b: i32) -> i32 {
+-    #[cfg(all(target_arch = "arm", target_feature = "v5te"))]
++    #[cfg(all(target_arch = "arm", target_feature = "v5te", not(target_feature = "neon")))]
+     {
+         let result;
+         // SAFETY: The v5te target feature guarantees ARM DSP support.
+@@ -87,7 +87,7 @@
+         }
+         result
+     }
+-    #[cfg(not(all(target_arch = "arm", target_feature = "v5te")))]
++    #[cfg(not(all(target_arch = "arm", target_feature = "v5te", not(target_feature = "neon"))))]
+     mul16_32_q16(b as i16, a)
+ }
+ 
+@@ -110,7 +110,7 @@
+ }
+ #[inline]
+ pub const fn mul16_32_q15(a: i16, b: i32) -> i32 {
+-    if cfg!(all(target_arch = "arm", target_feature = "v5te")) {
++    if cfg!(all(target_arch = "arm", target_feature = "v5te", not(target_feature = "neon"))) {
+         // fixed_armv5e.h: SMULWB then SHL32 by one intentionally drops
+         // the low Q15 bit. This is not the ARM MAC16_32_Q15 operation.
+         mul16_32_q16(a, b).wrapping_shl(1)
+@@ -178,7 +178,7 @@
+ pub const fn mul32_32_q31(a: i32, b: i32) -> i32 {
+     // fixed_armv4.h, also included by fixed_armv5e.h, overrides the
+     // generic 32-bit split Q31 formula with the exact 64-bit product.
+-    if FAST_INT64 || cfg!(all(target_arch = "arm", target_feature = "v5te")) {
++    if FAST_INT64 || cfg!(all(target_arch = "arm", target_feature = "v5te", not(target_feature = "neon"))) {
+         mul32_32_q31_fast(a, b)
+     } else {
+         mul32_32_q31_split(a, b)
+@@ -243,7 +243,7 @@
+ 
+     #[test]
+     fn selected_q15_and_q31_profile_boundaries() {
+-        let arm = cfg!(all(target_arch = "arm", target_feature = "v5te"));
++        let arm = cfg!(all(target_arch = "arm", target_feature = "v5te", not(target_feature = "neon")));
+         assert_eq!(mul16_32_q15(1, 32768), if arm { 0 } else { 1 });
+         assert_eq!(mul16_32_q15(-1, 1), if arm { -2 } else { -1 });
+         assert_eq!(mul16_32_q15(i16::MIN, i32::MIN), i32::MIN);
+diff --git a/carplay/catplay_opus/src/silk/math.rs b/carplay/catplay_opus/src/silk/math.rs
+--- a/carplay/catplay_opus/src/silk/math.rs
++++ b/carplay/catplay_opus/src/silk/math.rs
+@@ -6,7 +6,7 @@
+ /// Wrapping addition of the exact signed Q16 product.
+ #[inline]
+ pub(crate) fn smlawb(acc: i32, a: i32, b: i32) -> i32 {
+-    #[cfg(all(target_arch = "arm", target_feature = "v5te"))]
++    #[cfg(all(target_arch = "arm", target_feature = "v5te", not(target_feature = "neon")))]
+     {
+         let result;
+         // SAFETY: same target contract as smulwb. SMLAWB may set the Q flag.
+@@ -17,7 +17,7 @@
+         }
+         result
+     }
+-    #[cfg(not(all(target_arch = "arm", target_feature = "v5te")))]
++    #[cfg(not(all(target_arch = "arm", target_feature = "v5te", not(target_feature = "neon"))))]
+     acc.wrapping_add(smulwb(a, b))
+ }
+ #[inline]
+diff --git a/carplay/catplay_opus/src/silk/nsq.rs b/carplay/catplay_opus/src/silk/nsq.rs
+--- a/carplay/catplay_opus/src/silk/nsq.rs
++++ b/carplay/catplay_opus/src/silk/nsq.rs
+@@ -374,7 +374,7 @@
+             }
+             // On ARMv5TE each pair shares a coefficient load between
+             // SMLAWB and SMLAWT. Packing stays outside the sample loop.
+-            let packed = WB && cfg!(all(target_arch = "arm", target_feature = "v5te"));
++            let packed = WB && cfg!(all(target_arch = "arm", target_feature = "v5te", not(target_feature = "neon")));
+             let lpc_taps = if packed { pack::<8>(a) } else { [0; 8] };
+             let ar_taps = if packed { pack::<7>(&p.shaping_q13[k]) } else { [0; 7] };
+             // Hoist the coefficient shift out of the 80-sample loop.
+@@ -527,7 +527,7 @@
+ #[inline(always)]
+ fn paired_mac(acc: i32, a: i32, b: i32, pair: i32) -> i32 {
+     let first = smlawb(acc, a, pair);
+-    #[cfg(all(target_arch = "arm", target_feature = "v5te"))]
++    #[cfg(all(target_arch = "arm", target_feature = "v5te", not(target_feature = "neon")))]
+     {
+         let result;
+         // SAFETY: same EDSP feature contract as smlawb. The top half is
+@@ -539,7 +539,7 @@
+         }
+         result
+     }
+-    #[cfg(not(all(target_arch = "arm", target_feature = "v5te")))]
++    #[cfg(not(all(target_arch = "arm", target_feature = "v5te", not(target_feature = "neon"))))]
+     smlawb(first, b, pair >> 16)
+ }
+ 

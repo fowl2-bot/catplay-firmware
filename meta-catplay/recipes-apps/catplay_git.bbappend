@@ -11,6 +11,21 @@ SRC_URI += "file://0001-mfi-slot-stable-atomic.patch"
 # and persisted [audio] runtime codec backend selector (default auto).
 SRC_URI += "file://0002-c2a-feature-forwarding-and-codec-selector.patch"
 
+# V851SE Rust 1.94.1: stable rustc hides unstable ARM target features from
+# cfg(target_feature), so explicit NEON modules were never compiled. Enable
+# nightly-gated feature parsing only for this recipe on this machine.
+RUSTC_BOOTSTRAP:v851se = "1"
+export RUSTC_BOOTSTRAP
+do_compile[vardeps] += "RUSTC_BOOTSTRAP"
+
+# Exposing ARM target features also activates catplay_opus v5te arithmetic,
+# which intentionally changes split32 golden PCM; keep the scalar profile on
+# NEON ARM so the enabled NEON kernel remains output-identical to scalar.
+# The raster NEON gate also required target_abi="eabihf", which this custom
+# Yocto target does not emit; keep the integer NEON path usable on armv7.
+SRC_URI:append:v851se = " file://0003-catplay-opus-v5te-neon-gate.patch"
+SRC_URI:append:v851se = " file://0004-catplay-raster-neon-target-abi.patch"
+
 # #991 8fba0bf4 feature switches: forward declared catplay_c2a features.
 # Risky/experimental features default off in v851se-yunlian.conf; enabling
 # CATPLAY_FEATURE_CODEC_C_FALLBACK_OPUS=1 links C Opus for stereo Opus /

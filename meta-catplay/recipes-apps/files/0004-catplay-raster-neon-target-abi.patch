@@ -1,0 +1,79 @@
+From: CatPlay build integration <build@catplay.invalid>
+Date: Tue, 29 Dec 2026 00:00:00 +0000
+Subject: [PATCH] raster: allow the ARM NEON kernels on custom Rust targets
+
+The Yocto 1.94.1 target spec sets llvm-floatabi=hard but does not emit
+the Rust target_abi cfg, which is empty for armv7-oe-linux-musleabihf.
+The raster NEON dispatch required target_abi = "eabihf", so it stayed
+compiled out even when cfg(target_feature = "neon") is enabled. The
+kernel only uses integer NEON instructions and the build contract
+already selects hard-float armv7, so gate it on arm/linux/neon only.
+
+Upstream-Status: Inappropriate [configuration]
+---
+diff --git a/c2a/catplay_raster/src/pixel_ops.rs b/c2a/catplay_raster/src/pixel_ops.rs
+--- a/c2a/catplay_raster/src/pixel_ops.rs
++++ b/c2a/catplay_raster/src/pixel_ops.rs
+@@ -6,11 +6,11 @@
+ /// backing may be discarded by the kernel and is checked around this operation.
+ #[inline(always)]
+ pub(crate) unsafe fn copy_pixels(src: *const u32, dst: *mut u32, count: usize) {
+-    #[cfg(all(target_arch = "arm", target_abi = "eabihf", target_os = "linux", target_feature = "neon"))]
++    #[cfg(all(target_arch = "arm", target_os = "linux", target_feature = "neon"))]
+     unsafe {
+         copy_pixels_arm(src, dst, count)
+     }
+-    #[cfg(not(all(target_arch = "arm", target_abi = "eabihf", target_os = "linux", target_feature = "neon")))]
++    #[cfg(not(all(target_arch = "arm", target_os = "linux", target_feature = "neon")))]
+     unsafe {
+         copy_pixels_generic(src, dst, count)
+     }
+@@ -18,18 +18,18 @@
+ 
+ #[inline(always)]
+ pub(crate) fn fill_pixels(dst: &mut [u32], pixel: u32) {
+-    #[cfg(all(target_arch = "arm", target_abi = "eabihf", target_os = "linux", target_feature = "neon"))]
++    #[cfg(all(target_arch = "arm", target_os = "linux", target_feature = "neon"))]
+     fill_pixels_arm(dst, pixel);
+     #[cfg(any(target_arch = "mips", target_arch = "riscv32"))]
+     fill_pixels_scalar32(dst, pixel);
+     #[cfg(all(
+-        not(all(target_arch = "arm", target_abi = "eabihf", target_os = "linux", target_feature = "neon")),
++        not(all(target_arch = "arm", target_os = "linux", target_feature = "neon")),
+         not(any(target_arch = "mips", target_arch = "riscv32"))
+     ))]
+     fill_pixels_generic(dst, pixel);
+ }
+ 
+-#[cfg(not(all(target_arch = "arm", target_abi = "eabihf", target_os = "linux", target_feature = "neon")))]
++#[cfg(not(all(target_arch = "arm", target_os = "linux", target_feature = "neon")))]
+ #[inline]
+ unsafe fn copy_pixels_generic(src: *const u32, dst: *mut u32, count: usize) {
+     unsafe { core::ptr::copy_nonoverlapping(src, dst, count) }
+@@ -42,7 +42,7 @@
+ }
+ 
+ #[cfg(all(
+-    not(all(target_arch = "arm", target_abi = "eabihf", target_os = "linux", target_feature = "neon")),
++    not(all(target_arch = "arm", target_os = "linux", target_feature = "neon")),
+     not(any(target_arch = "mips", target_arch = "riscv32"))
+ ))]
+ #[inline]
+@@ -81,7 +81,7 @@
+ }
+ 
+ /// The build target guarantees NEON; the pointer contract matches copy_pixels.
+-#[cfg(all(target_arch = "arm", target_abi = "eabihf", target_os = "linux", target_feature = "neon"))]
++#[cfg(all(target_arch = "arm", target_os = "linux", target_feature = "neon"))]
+ #[inline]
+ pub(crate) unsafe fn copy_pixels_arm(src: *const u32, dst: *mut u32, count: usize) {
+     if count < 8 {
+@@ -110,7 +110,7 @@
+     }
+ }
+ 
+-#[cfg(all(target_arch = "arm", target_abi = "eabihf", target_os = "linux", target_feature = "neon"))]
++#[cfg(all(target_arch = "arm", target_os = "linux", target_feature = "neon"))]
+ #[inline]
+ fn fill_pixels_arm(dst: &mut [u32], pixel: u32) {
+     if is_repeated_byte(pixel) {

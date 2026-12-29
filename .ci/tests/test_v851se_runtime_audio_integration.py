@@ -1,0 +1,57 @@
+"""Offline integration checks for #1109 rev2 runtime audio/head-unit patch.
+
+The firmware runtime pin remains the reviewed 8fba0bf4 tree; #1109 rev2 is
+applied as recipe patch 0006. Patch 0005 no longer owns the three audio files
+that 0006 replaces, avoiding duplicate/conflicting hunks at BitBake do_patch.
+"""
+from pathlib import Path
+import unittest
+
+ROOT = Path(__file__).resolve().parents[2]
+FILES = ROOT / "meta-catplay/recipes-apps/files"
+BBAPPEND = ROOT / "meta-catplay/recipes-apps/catplay_git.bbappend"
+P5 = FILES / "0005-catplay-991-carready-and-perf.patch"
+P6 = FILES / "0006-catplay-1109-audio-fallback-heartbeat.patch"
+
+
+class RuntimeAudioIntegrationTests(unittest.TestCase):
+    def test_patch_0005_no_longer_contains_1109_owned_audio_hunks(self):
+        body = P5.read_text()
+        for path in (
+            "c2a/catplay_c2a/src/proxy_rpc/audio_info.rs",
+            "carplay/catplay_carplay/src/carplay_rx/sink/audio_defaults.rs",
+            "catplay_c2a__proxy_rpc__audio_info__tests__mhi2q_210_81_uses_48k_for_media_and_16k_for_alt_audio.snap",
+        ):
+            with self.subTest(path=path):
+                self.assertNotIn(f"diff --git a/{path}", body)
+                self.assertNotIn(f"+++ b/{path}", body)
+        self.assertIn("0006-catplay-1109-audio-fallback-heartbeat.patch", body)
+
+    def test_patch_0006_carries_audio_fallback_diagnostics_and_heartbeat(self):
+        body = P6.read_text()
+        for token in (
+            "c2a/catplay_c2a/src/proxy_rpc/audio_info.rs",
+            "c2a/catplay_c2a/src/proxy_rpc/audio_negotiation.rs",
+            "c2a/catplay_c2a/src/status.rs",
+            "carplay/catplay_carplay/src/carplay_rx/sink/receiver.rs",
+            "FALLBACK_PCM",
+            "preferred_car_pcm",
+            "active_headunit_heartbeat_refreshes_observation_time",
+            "+                headunit.car_observed_at = now;",
+        ):
+            with self.subTest(token=token):
+                self.assertIn(token, body)
+        self.assertNotIn("diff --git a/docs/", body)
+
+    def test_recipe_applies_0006_after_0005(self):
+        text = BBAPPEND.read_text()
+        self.assertIn('file://0005-catplay-991-carready-and-perf.patch', text)
+        self.assertIn('file://0006-catplay-1109-audio-fallback-heartbeat.patch', text)
+        self.assertLess(
+            text.index("file://0005-catplay-991-carready-and-perf.patch"),
+            text.index("file://0006-catplay-1109-audio-fallback-heartbeat.patch"),
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

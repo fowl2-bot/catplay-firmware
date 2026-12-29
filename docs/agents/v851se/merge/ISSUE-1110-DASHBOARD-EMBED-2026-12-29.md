@@ -35,10 +35,19 @@ Offline firmware embed only; no hardware, flash, reboot or live-call action.
 - Browser/Playwright smoke remains unavailable offline; #1110 source rev3 was
   independently approved with its compiled asset/hash tests.
 
-## Remaining integration
+## Runtime audio integration (#1109 rev2)
 
-- #1109 audio runtime rev2 and the recipe patch `0005` overlap are handled in
-  the following firmware integration commit/runtime pin update.
+- Runtime pin stays the reviewed `8fba0bf4` tree; #1109 rev2 code is applied
+  as `0006-catplay-1109-audio-fallback-heartbeat.patch` (tree-compatible with
+  `catplay` head `ea0bc18c603ec6f1351f7a512b949bbcd619594f`).
+- Recipe patch `0005` keeps only the non-audio #991 durability/perf/TCP/
+  passkey hunks; its `audio_info.rs`, `audio_defaults.rs`, and snapshot hunks
+  were removed. Sequential offline `git apply --check` on `8fba0bf4` of
+  0001-0004 + trimmed 0005 + 0006 passed.
+- Patch 0006 carries car-supported PCM fallback (48k stereo-only car can
+  negotiate playable telephony/speech/default output + coherent duplex input),
+  redacted negotiation diagnostics, exact audio-v1 compatibility, and the
+  active head-unit heartbeat refresh.
 - Existing honest producer gaps (system/wifi/firmware/recovery/actions)
   remain fail-closed 503/404 as documented in
   `ISSUE-1108-LIVE-DASHBOARD-TELEMETRY-2026-12-29.md`.

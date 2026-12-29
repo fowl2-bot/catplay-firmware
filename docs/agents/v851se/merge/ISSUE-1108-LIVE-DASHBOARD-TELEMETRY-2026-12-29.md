@@ -41,7 +41,7 @@ network listener, dashboard asset change or catplay runtime change was made.
 - `GET /api/v1/status`: fresh private `/run/catplay/status-v1.json` (same
   existing schema/ownership/mtime checks).
 - `GET /api/v1/events`: `events-v1.json` (same-boot + freshness gates).
-- `GET /api/v1/diagnostics/headunit`: `headunit-v1.json` (fresh handshake).
+- `GET /api/v1/diagnostics/headunit`: `headunit-v1.json` (fresh active-session observation; #1109 rev2 heartbeat refreshes while car remains active and disconnect/reconnect clears it).
 - `GET /api/v1/diagnostics/audio`: `audio-v1.json` (strict DTO/freshness).
 - `GET /api/v1/diagnostics/audio/pipeline`: `audio-pipeline-v1.json`.
 - `GET /api/v1/diagnostics/health`: live host `CLOCK_REALTIME` +

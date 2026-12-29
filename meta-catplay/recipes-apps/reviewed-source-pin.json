@@ -16,9 +16,9 @@
     }
   },
   "dashboard": {
-    "commit": "3d576436a6d1d292fd7431c6aad345e974313e8b",
-    "branch": "work/catplay-dashboard",
+    "commit": "6e039db07025ec1b15ea7b52426907213daa7451",
+    "branch": "main",
     "node": "22.21.1",
-    "asset_manifest_sha256": "9bfb0958cdec9681c44a71bdb42b4b5c1618f3e25ba8e9bccee4cf7ba4a27531"
+    "asset_manifest_sha256": "78c2547520f9f0c23f1394d61a2fecbd341737a55334976e6c06827abcd90e99"
   }
 }

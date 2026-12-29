@@ -31,6 +31,9 @@ SRC_URI:append:v851se = " file://0005-catplay-991-carready-and-perf.patch"
 # #1109 rev2 (catplay ea0bc18c): car-supported PCM fallback, redacted audio
 # negotiation diagnostics, and active head-unit heartbeat freshness.
 SRC_URI:append:v851se = " file://0006-catplay-1109-audio-fallback-heartbeat.patch"
+# #1108 runtime PR #957 (catplay c2dcf69f / source ed280e8f): publish bounded
+# atomic system-v1 diagnostics snapshots from RuntimeSnapshotPublisher.
+SRC_URI:append:v851se = " file://0007-catplay-1108-system-v1-exporter.patch"
 
 # #991 8fba0bf4 feature switches: forward declared catplay_c2a features.
 # Risky/experimental features default off in v851se-yunlian.conf; enabling

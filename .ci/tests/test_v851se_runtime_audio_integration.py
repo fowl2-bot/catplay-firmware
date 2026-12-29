@@ -12,6 +12,7 @@ FILES = ROOT / "meta-catplay/recipes-apps/files"
 BBAPPEND = ROOT / "meta-catplay/recipes-apps/catplay_git.bbappend"
 P5 = FILES / "0005-catplay-991-carready-and-perf.patch"
 P6 = FILES / "0006-catplay-1109-audio-fallback-heartbeat.patch"
+P7 = FILES / "0007-catplay-1108-system-v1-exporter.patch"
 
 
 class RuntimeAudioIntegrationTests(unittest.TestCase):
@@ -53,12 +54,35 @@ class RuntimeAudioIntegrationTests(unittest.TestCase):
         )
 
     def test_recipe_patches_declare_yocto_upstream_status(self):
-        for patch in sorted(FILES.glob("000[1-6]-*.patch")):
+        for patch in sorted(FILES.glob("000[1-9]-*.patch")):
             with self.subTest(patch=patch.name):
                 self.assertRegex(
                     patch.read_text(),
                     r"(?m)^Upstream-Status: (Pending|Inappropriate .+)$",
                 )
+
+    def test_patch_0007_carries_system_v1_exporter(self):
+        body = P7.read_text()
+        for token in (
+            "c2a/catplay_c2a/src/status_export.rs",
+            "SYSTEM_FILENAME",
+            "MAX_SYSTEM_BYTES: usize = 2048",
+            "pub struct SystemFileExporter",
+            "crate::system_diagnostics::collect()",
+            "system-v1.json",
+        ):
+            with self.subTest(token=token):
+                self.assertIn(token, body)
+        self.assertNotIn("diff --git a/docs/", body)
+
+    def test_recipe_applies_0007_after_0006(self):
+        text = BBAPPEND.read_text()
+        self.assertIn('file://0006-catplay-1109-audio-fallback-heartbeat.patch', text)
+        self.assertIn('file://0007-catplay-1108-system-v1-exporter.patch', text)
+        self.assertLess(
+            text.index("file://0006-catplay-1109-audio-fallback-heartbeat.patch"),
+            text.index("file://0007-catplay-1108-system-v1-exporter.patch"),
+        )
 
 
 if __name__ == "__main__":

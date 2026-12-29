@@ -46,9 +46,10 @@ network listener, dashboard asset change or catplay runtime change was made.
 - `GET /api/v1/diagnostics/audio/pipeline`: `audio-pipeline-v1.json`.
 - `GET /api/v1/diagnostics/system`: strict 12-key DTO/range/freshness and
   same-boot/private-permission validation of `/run/catplay/system-v1.json`;
-  the firmware route is wired and returns 503 until the companion CatPlay
-  runtime exporter publishes a bounded atomic `system-v1.json` (see runtime
-  repo note).
+  the firmware route is wired and the runtime exporter is integrated into the
+  recipe as patch `0007-catplay-1108-system-v1-exporter.patch` (runtime PR
+  #957). It publishes a bounded atomic `system-v1.json` every snapshot tick;
+  until the exporter runs, the route remains fail-closed 503.
 - `GET /api/v1/diagnostics/health`: live host `CLOCK_REALTIME` +
   `CLOCK_BOOTTIME`; uptime only, other fields remain unknown/null.
 - `GET /api/v1/phones`: session-only projection derived from validated
@@ -103,10 +104,12 @@ CatPlay runtime `8fba0bf4fdeec8123d3a071b30026959649e1fc6` to publish
 `status-v1`, `events-v1`, `headunit-v1`, `audio-v1` and
 `audio-pipeline-v1` via `RuntimeSnapshotPublisher`; its `main_init.rs`
 `snapshot_opt_in()` accepts exactly `"1"`. No runtime schema change is needed
-for those five. For live System diagnostics the companion runtime repo still
-needs a new bounded atomic `system-v1.json` publication integrated with
-`system_diagnostics.rs` (its `status_export.rs` publisher does not call/export
-it at the pinned runtime commit); the matching firmware route/DTO now exists
-and stays 503 until that producer runs. Reading `/proc` from the web process
-instead would report the wrong process RSS and is not substituted. No other
-runtime change is required for the wired endpoints.
+for those five. Live System diagnostics is integrated as runtime patch
+`0007-catplay-1108-system-v1-exporter.patch` (carrying runtime PR #957,
+catplay source `ed280e8f`, merged runtime `c2dcf69f`): `RuntimeSnapshotPublisher`
+now publishes a bounded atomic private `system-v1.json` (max 2048 bytes) from
+`system_diagnostics::collect()` every snapshot tick, invalidates it on
+startup, drop and publish error, and keeps the runtime bundle pin at
+`8fba0bf4` unchanged. Reading `/proc` from the web process instead would
+report the wrong process RSS and is not substituted. No other runtime change
+is required for the wired endpoints.

@@ -69,7 +69,7 @@ variant without a shell helper:
   U-Boot proper once. The uEnv boots with the normal product cmdline plus
   `phram.phram=persist,0x40c40000,0xbc0000,0x20000` (no `c2a_no_ovl`). The
   FIT stays at the production-proven `0x42400000` address below the FIT FDT
-  load address (`0x43000000`); the PHRAM region sits above the ARM zImage
+  load address (`0x43200000`); the PHRAM region sits above the ARM zImage
   decompression/self-relocation footprint (`~0x40008000..~0x40bf4000`), and
   `initrd_high`/`fdt_high` are raised to `0x43c00000` so the initrd and FDT
   relocate above the FIT just below the relocated-U-Boot reserve.

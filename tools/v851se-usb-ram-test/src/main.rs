@@ -562,13 +562,16 @@ fn flasher_boot(
 // BSS) and then self-relocates its compressed image, stack and 64 KiB malloc
 // area to ~0x40859400..~0x40bf4000. PHRAM therefore starts above that
 // footprint. The test DTB/uEnv live between PHRAM and the FIT, the FIT stays
-// at the production-proven 0x42400000 address (ending before the FIT FDT
-// load address 0x43000000), and initrd/FDT relocate above the FIT just below
-// the relocated-U-Boot reserve at ~0x43c84000.
+// at the production-proven 0x42400000 address. The test FIT's embedded FDT
+// image uses 0x43200000 (above a large ~12.6 MiB FIT; the production FDT load
+// 0x43000000 would overlap that FIT), while the external test DTB stays at
+// 0x41900000. Initrd/FDT relocate above the FIT just below the relocated
+// U-Boot reserve at ~0x43c84000.
 const PHRAM_REGION_START: u32 = 0x40c4_0000;
 const PHRAM_REGION_SIZE: usize = 0xbc_0000; // 11.75 MiB = 94 x 128 KiB PEBs
 const PHRAM_ERASE_SIZE: u32 = 0x2_0000;
 const PHRAM_FIT_ADDR: u32 = 0x4240_0000;
+const PHRAM_FIT_FDT_ADDR: u32 = 0x4320_0000;
 const PHRAM_DTB_ADDR: u32 = 0x4190_0000;
 const PHRAM_UENV_ADDR: u32 = 0x41a0_0000;
 const PHRAM_PROPER_ADDR: u32 = 0x4200_0000;
@@ -748,6 +751,9 @@ fn phram_boot(
     }
     if fit_size == 0 || fit_size > PHRAM_FIT_MAX {
         return Err(format!("FIT size {fit_size} outside 1..={PHRAM_FIT_MAX}"));
+    }
+    if PHRAM_FIT_ADDR as usize + fit_size > PHRAM_FIT_FDT_ADDR as usize {
+        return Err("FIT would collide with test FIT embedded FDT load address".to_string());
     }
     if PHRAM_FIT_ADDR as usize + fit_size > PHRAM_UBOOT_LOW as usize {
         return Err("FIT would collide with relocated U-Boot".to_string());
@@ -1003,7 +1009,7 @@ fn make_phram_fit(
                         compression = "none";
                         data = /incbin/("{product_dtb}");
                         arch = "arm";
-                        load = <0x43000000>;
+                        load = <0x43200000>;
                         hash-1 {{
                                 algo = "crc32";
                         }};

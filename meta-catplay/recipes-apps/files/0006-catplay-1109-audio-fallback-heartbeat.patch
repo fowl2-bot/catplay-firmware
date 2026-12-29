@@ -1,3 +1,14 @@
+From: CatPlay build integration <build@catplay.invalid>
+Date: Tue, 29 Dec 2026 00:00:00 +0000
+Subject: [PATCH] catplay: add audio fallback, diagnostics, and heartbeat freshness
+
+Carry #1109 rev2 (catplay ea0bc18c) on top of the reviewed 8fba0bf4 runtime
+pin: allow call/output negotiation to fall back to car-supported PCM formats,
+emit bounded redacted negotiation logs without changing the audio-v1 schema,
+and refresh active head-unit freshness on heartbeat.
+
+Upstream-Status: Pending
+---
 diff --git a/c2a/catplay_c2a/src/audio_diagnostics.rs b/c2a/catplay_c2a/src/audio_diagnostics.rs
 index 11b47c90..de3c7dd2 100644
 --- a/c2a/catplay_c2a/src/audio_diagnostics.rs

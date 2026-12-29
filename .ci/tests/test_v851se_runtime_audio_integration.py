@@ -52,6 +52,14 @@ class RuntimeAudioIntegrationTests(unittest.TestCase):
             text.index("file://0006-catplay-1109-audio-fallback-heartbeat.patch"),
         )
 
+    def test_recipe_patches_declare_yocto_upstream_status(self):
+        for patch in sorted(FILES.glob("000[1-6]-*.patch")):
+            with self.subTest(patch=patch.name):
+                self.assertRegex(
+                    patch.read_text(),
+                    r"(?m)^Upstream-Status: (Pending|Inappropriate .+)$",
+                )
+
 
 if __name__ == "__main__":
     unittest.main()

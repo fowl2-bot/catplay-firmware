@@ -15,7 +15,7 @@ Exclusive mkdir creates `/persist/c2a_identity_v1` once, with separate mode-0700
 
 Reproduce host tests `python3 -m unittest discover -s .ci/tests -p test_v851se_device_identity.py`; provide `C2A_TEST_DROPBEARKEY` and `C2A_TEST_DBUS_UUIDGEN` paths to isolated QEMU wrappers for the actual ARM generator run. Future package build must verify installed ownership/modes/symlinks, absence of baked identities, no alternate key-generating service, package closure, and real mount source/mode. First-install console enrollment and reboot continuity are hardware acceptance steps, not proven by this offline work.
 
-## Rev 3 update (2026-12-29): first-boot enrollment on exact fresh persist
+## Rev 3–4 update (2026-12-29): first-boot enrollment on exact fresh persist
 
 The earlier rule that ordinary boot must never enroll was superseded after a
 first boot of the production image showed `bluetoothd` failing closed at
@@ -38,9 +38,13 @@ idempotence, partial/existing store refusal, extra-state/marker mismatch,
 recovery/tmpfs/wrong-UBI refusal, and boot early-path gating (`check-dbus`
 still fails closed if identity is missing/corrupt). On-target verification on
 the sealed dongle with the exact factory `persist.ubi` is recorded in
-`docs/V851SE-991-FLASH-READINESS.md` §9. Specifically, rev/3 PHRAM evidence
-`/home/fowl/v851se-991-bench/out-phram-test/rev3-final-run-20261228T231243Z`
+`docs/V851SE-991-FLASH-READINESS.md` §9. Specifically, rev/4 PHRAM evidence
+`/home/fowl/v851se-991-bench/out-phram-test/rev4-final-run-20261229T013717Z`
+(code/tool head `f570421ec25fd968bd78e110e10161b15d15b5d6`, artifact dir
+`/home/fowl/v851se-991-build/artifacts/991-f570421ec25fd968bd78e110e10161b15d15b5d6/`)
 shows `c2a-device-identity: first-boot enrolled` at dmesg line 189 before the
 first `INIT START dbus-1` at line 203, `check-ssh`/`check-dbus` rc=0, and an
 idempotent rerun logging `already enrolled` with unchanged key/machine-id
-hashes; no shared identity was present.
+hashes; no shared identity was present. Rev/3 evidence
+`/home/fowl/v851se-991-bench/out-phram-test/rev3-final-run-20261228T231243Z`
+showed the same ordering and idempotence.

@@ -7,58 +7,85 @@ tooling. This is not a flash approval.**
 
 Base: `catplay-firmware` `port/v851se-i2c` @
 `f7dbb40fdab3f06998d1a56705a6d3e257d0116e` (includes PR #947 NEON and merged
-PR #948 #991 bring-up work), plus the PR #949 rev/3 changes (flash-audit 5899
-closure, U-Boot/flasher hardening, kernel/USB role switch and IPv6 fixes,
-AIC8800 BT UART/identity/BlueZ fixes, and test-only PHRAM validation tooling).
+PR #948 #991 bring-up work), plus the PR #949 rev/4 changes: rev/3
+flash-audit 5899 closure, U-Boot/flasher hardening, kernel/USB role switch
+and IPv6 fixes, AIC8800 BT UART/identity/BlueZ fixes, test-only PHRAM
+validation tooling; and rev/4 fixes from the independent rev/3 review:
+U-Boot `0067` clears `ret` after accepting `-EUCLEAN` and zeroes `retlen`
+before each read (with expanded host tests), BlueZ
+`prepare_bluez_adapter` unlinks `settings` before rewrite, catplay
+car-ready/perf patch `0005` is folded into `meta-catplay` after `0003`/`0004`,
+`EXCLUDED-MANIFEST.tsv` hashes match `out-flasher/SHA256SUMS`, and the PHRAM
+test FIT is relocated to `0x42100000` below the U-Boot pre-console alias at
+`0x43000000` (tool guard rejects alias-spanning FITs).
 Artifact receipts are kept outside Git on `jlap-build` under
 `/home/fowl/v851se-991-build/artifacts/`; only source/tooling/docs are in Git.
-The final code/tool head is `df2774413b977ee561dfc4f3201cb0136c478b5c` (the
+The final code/tool head is `f570421ec25fd968bd78e110e10161b15d15b5d6` (the
 final docs-only commit follows on the same branch and does not alter any
 `meta-*` layer). Exact code-build artifacts/receipts and the staged write set
 are under
-`/home/fowl/v851se-991-build/artifacts/991-df2774413b977ee561dfc4f3201cb0136c478b5c/`;
+`/home/fowl/v851se-991-build/artifacts/991-f570421ec25fd968bd78e110e10161b15d15b5d6/`;
 the recorded build receipt and proof summaries are in
-`.../991-df2774413b977ee561dfc4f3201cb0136c478b5c/MANIFEST.txt`.
+`.../991-f570421ec25fd968bd78e110e10161b15d15b5d6/MANIFEST.txt`.
 Sections 4–8 retain historical receipts for earlier code heads
-(`e31427d5`/`5f20cd76` and `0b6e7cdd` run6); the current rev/3 final build,
+(`e31427d5`/`5f20cd76` and `0b6e7cdd` run6); the current rev/4 final build,
 write set and hardware validation are in §0, §1, §3 and §9.
 
-## 0. Rev/3 final summary and flash-audit 5899 closure (2026-12-29 UTC)
+## 0. Rev/4 final summary and flash-audit 5899 closure (2026-12-29 UTC)
 
 - **Final production build (off by default):** real BitBake on the exact
-  rev/3 code/tool tree returned rc=0: log
-  `/home/fowl/v851se-991-bench/out-phram-test/build-production-rev3-final-20261228T225830Z.log`
-  SHA-256 `dbdf08dbc335fb5a4af2d2bfb33e9e4609dff1a775a3cb8dee99d1287725e251`,
-  3,670 attempted / 3,620 not rerun, 38 warnings, 0 errors; AppArmor userns
-  `1->0` at 2026-12-28T22:58:30Z and restored/verified `1` at
-  23:00:20Z. Production kernel config has `# CONFIG_MTD_PHRAM is not set`
+  rev/4 code/tool tree returned rc=0: log
+  `/home/fowl/v851se-991-bench/out-phram-test/build-production-rev4-final-20261228T233004Z.log`
+  SHA-256 `27173b341f96b2fdbd0f52e7251623a9618f98e05b1b565c063f4b476dc9676a`,
+  3,670 attempted / 3,566 not rerun, 42 warnings, 0 errors; AppArmor userns
+  `1->0` at 2026-12-28T23:30:04Z and restored/verified `1` at
+  23:45:24Z. Production kernel config has `# CONFIG_MTD_PHRAM is not set`
   (`KERNEL_CFG_PHRAM_SET=0`, `KERNEL_CFG_PHRAM_UNSET=1`). Final write set:
-  `fitImage` `b0447e2d81aba8ef4ef540d46cbb408ca6a185adf6a83d08df7d47c975cab4c2` (12,403,187 B), `persist.ubi`
+  `fitImage` `21dd09c6ddbc4077a5394c8d7f9b3bc55375a748c17d47a1411e4fbd6fee71fc` (12,636,659 B), `persist.ubi`
   `69af1a9186dd47c38b3206d34a83189aee2881a62eae406c451e8a2a78096986`
   (2,097,152 B), U-Boot FIT
-  `e9e78230345499c960be5da86f00eedae8e94d4f1da945f34e280fcc378d6df9`
+  `cb3dc95359401ce6333e6098af69f2cd80f57a4e65eaa29eb155aa24166db461`
   (222,190 B) and raw proper
-  `8a28ebf8670f8288ad9d755a7bb26f0a9c26567ee49067603b9b4d8651144bd8`
-  (221,432 B); see §1 for exact hashes, `proof/write-set-verify.json` and
-  `flash-plan.json`.
+  `7cde14ea4d130cc5d16669bd3d9feae473710665121c8a6c188f064cdc7263f1`
+  (221,432 B), initrd EROFS
+  `22b24b394e5f5259e3aff44a5b7fc6af7bf699ab23a9070af716401749f1b283`
+  (8,896,512 B, includes folded catplay patch `0005`). See §1 for exact
+  hashes, `proof/write-set-verify.json` and `flash-plan.json`.
+- **Rev/4 review fixes:** U-Boot `0067` zeroes `io_op.retlen` before each
+  `mtd_read_oob` and resets `ret=0` after accepting `-EUCLEAN`, fixing final
+  page/single-page FIT header reads; `tools/v851se-ab-boot-test/run_test.py`
+  passes 13/13 read-slot and 14/14 boot tests (covers `-EUCLEAN` only/final
+  page, `-EBADMSG`, short `retlen`, `mtd_block_isbad<0`). BlueZ
+  `prepare_bluez_adapter` unlinks `settings_path` before `write_file` so
+  shorter config cannot leave stale trailing bytes. Catplay patch `0005`
+  (`carready`/perf) is applied through `catplay_git.bbappend` after
+  `0003`/`0004` with `Upstream-Status: Pending`; `EXCLUDED-MANIFEST.tsv`
+  hashes now match `out-flasher/SHA256SUMS`. Tests: `carlinkit_otalib`
+  boot_radio 9 pass + `cargo check --bins`; `v851se-usb-ram-test` cargo
+  test 3 pass; release binary rebuilt as `621eebe0…365a` (756,224 B).
 - **Live read-only RAM-flasher validation: PASS.** Evidence
-  `/home/fowl/v851se-991-bench/out-flashaudit-rev3-final-20261228T230141Z`
+  `/home/fowl/v851se-991-bench/out-flashaudit-rev4-final-20261229T000630Z`
   captures the pinned Stage-N1 RAM flasher with the rebuilt U-Boot proper
-  `8a28ebf8…4bd8`; all four uploads matched their staged SHA-256, live
+  `7cde14ea…63f1`; all four uploads matched their staged SHA-256, live
   `--list-mtd` reported mtd5 `persist` with bad block 676, `--preflight`
   passed for `fit_a`/`fit_b`/`persist`/`uboot`, and all four `--dry-run`
   commands returned `status:"ok"`, `dry_run:true`; no NAND write/erase/flash
   occurred and clean Stage-N1 was restored (mtd0..mtd4 hashes match). See §9.
-- **Item 6 rev/3 PHRAM hardware validation: PASS (test-only variant; no
+- **Item 6 rev/4 PHRAM hardware validation: PASS (test-only variant; no
   NAND writes).** On the sealed dongle with SPI0 disabled and only a RAM
-  `persist` MTD, the final code/tool tree booted the normal CarPlay path:
-  first-boot identity enrolled before D-Bus/early radio, `hci0` up with
-  controller/host 115200 baud and no HCI Reset failure, BlueZ preconfigured
-  with discoverable/pairable `CatDongle`, host fresh scan discovered
-  `00:02:5B:44:DB:00 CatDongle`, AP+BT coexisted, SSH/web worked, watchdog
-  hang recovery returned to clean Stage-N1, and no shared identity or NAND
-  write occurred. Evidence
-  `/home/fowl/v851se-991-bench/out-phram-test/rev3-final-run-20261228T231243Z`.
+  `persist` MTD, the final code/tool tree booted the normal CarPlay path with
+  the production DTB and production ramdisk (including folded patch `0005`):
+  first-boot identity enrolled at dmesg line 189 before first
+  `INIT START dbus-1` at line 203, `hci0` up with controller/host 115200 baud
+  and no HCI Reset failure, BlueZ preconfigured with discoverable/pairable
+  `CatDongle`, host fresh scan discovered `00:02:5B:44:DB:00 CatDongle`,
+  AP+BT coexisted, SSH/web worked, watchdog hang recovery returned to clean
+  Stage-N1, MemAvailable 15,856 kB, and no shared identity or NAND write
+  occurred. The rev/4 test FIT at `0x42100000..0x42d0d4f3` stays below
+  U-Boot's `CONFIG_PRE_CON_BUF_ADDR=0x4f000000` alias at `0x43000000`
+  (embedded test FIT FDT at `0x43200000`; tool rejects crossing the alias).
+  Evidence
+  `/home/fowl/v851se-991-bench/out-phram-test/rev4-final-run-20261229T013717Z`.
   Detailed inputs/results and exact iPhone pairing notes are in §9.
 - **Factory-stock backup is absent on `jlap-build`:** the 2026-11-26 factory
   raw backup `138,412,032` B SHA-256
@@ -79,7 +106,7 @@ write set and hardware validation are in §0, §1, §3 and §9.
 - **Historical baseline sections:** §4–§8 document the earlier baseline
   `e0ed1bd6…fe03`/`19cda7aa…ae95` artifacts and run6 PHRAM results for code
   heads `0b6e7cdd`/`e31427d5`/`5f20cd76`; they are retained as history and
-  are superseded by the rev/3 final hashes and §9 results above.
+  are superseded by the rev/4 final hashes and §9 results above.
 
 ## 1. Complete hash-verified write set and why the build lacked the U-Boot FIT
 
@@ -169,10 +196,11 @@ What it proves by parsing, not by trusting filenames:
   has a `description`, default config resolves to `firmware = "uboot"`; that
   image has `type=firmware`, `os=u-boot`, `arch=arm`, `compression=none`,
   `load=entry=0x42000000`, inline `data` (no external data), payload
-  **byte-identical to the built raw U-Boot proper** (`8a28ebf8670f8288ad9d755a7bb26f0a9c26567ee49067603b9b4d8651144bd8`,
+  **byte-identical to the built raw U-Boot proper** (`7cde14ea4d130cc5d16669bd3d9feae473710665121c8a6c188f064cdc7263f1`,
   221,432 B), and non-ignored `hash-1` crc32 verified. (This is the final
-  rev/3 U-Boot proper with the hardened `0067` ECC/short-read/isbad/WDT logic;
-  earlier historical receipts retain their own hashes.)
+  rev/4 U-Boot proper with the hardened `0067` ECC/short-read/isbad/WDT logic
+  plus rev/4 `-EUCLEAN` final-page `ret`/`retlen` fixes; earlier historical
+  receipts retain their own hashes.)
 - **Linux FIT (`fitImage`):** valid FDT, default
   `conf-v851se-yunlian.dtb`, config has `description`,
   `compatible = "catplay,v851se-yunlian", "allwinner,v851se", "allwinner,sun8i-v853"`
@@ -180,10 +208,12 @@ What it proves by parsing, not by trusting filenames:
   `os=linux`, `compression=none`, `load=entry=0x40008000`),
   `fdt-v851se-yunlian.dtb` (`flat_dt`, `arch=arm`, `compression=none`,
   `load=0x43000000`), `ramdisk-1` (`ramdisk`, `arch=arm`, `os=linux`,
-  `compression=none`), all inline with CRC32 verified. Size 12,403,187 B is
+  `compression=none`), all inline with CRC32 verified. Size 12,636,659 B is
   under the 16 MiB `fit_a`/`fit_b` slot and the
-  `[0x42000000,0x43000000)` U-Boot FIT read arena with 4,374,029 B
-  headroom; `entry`/`load` and FDT load placement are checked.
+  `[0x42000000,0x43000000)` U-Boot FIT read arena with 4,140,557 B
+  headroom; `entry`/`load` and FDT load placement are checked. The rev/4
+  initrd grew from rev/3 `8,663,040` B to `8,896,512` B because folded catplay
+  patch `0005` is included.
 - **persist UBI:** 2,097,152 B = 16 × 128 KiB PEBs. Every PEB has valid
   EC magic/version/CRC (`vid_hdr_offset=2048`, `data_offset=4096`), a valid
   VID header/CRC, and consistent nonzero `image_seq=1209790941`; layout
@@ -192,18 +222,18 @@ What it proves by parsing, not by trusting filenames:
   `autoresize=1` (flags `0x01`), `data_pad=0`, `reserved_pebs=14`, with 14
   dynamic data PEBs at contiguous lnums 0..13.
 - The verifier calls `verify_ubi` once and checks all of the above; the host
-  parser report is `/home/fowl/v851se-991-build/artifacts/991-df2774413b977ee561dfc4f3201cb0136c478b5c/proof/write-set-verify.json` (SHA-256
-  `dd4457aeb1db751e0d8f072dff20ec37e7c5c54a1162300d4beb28816e785a39`, `ok=true`).
+  parser report is `/home/fowl/v851se-991-build/artifacts/991-f570421ec25fd968bd78e110e10161b15d15b5d6/proof/write-set-verify.json` (SHA-256
+  `ff5122a3fc6f397156b1f379179a300a86f69cf987ddc8b4a384a3c9c4e0e406`, `ok=true`).
 
 ### Write set (recommended: keep Boot0; do not write mtd0/mtd2)
 
 | MTD | Device label | Offset | Length / slot | File written | File bytes | SHA-256 |
 |---:|---|---:|---:|---|---:|---|
 | 0 | `boot0` (ro) | `0x00000000` | 1,048,576 | **not written** — installed Stage-N1 gp2only Boot0 (1 MiB `full_page` packed window, 8 identical `daab83f9…` SPL slots); staged identical recovery copy `recovery/boot0-gp2only.window.bin` | 1,048,576 | `2042dd93ae5e0be37d05902d010cf2f0cb51b50ea5632e914cbe27bdb2381819` |
-| 1 | `uboot` (ro) | `0x00100000` | 3,145,728 | `v851se-yunlian-u-boot-proper-fit.itb` (wraps raw U-Boot proper `8a28ebf8670f8288ad9d755a7bb26f0a9c26567ee49067603b9b4d8651144bd8`, 221,432 B) | 222,190 | `e9e78230345499c960be5da86f00eedae8e94d4f1da945f34e280fcc378d6df9` |
+| 1 | `uboot` (ro) | `0x00100000` | 3,145,728 | `v851se-yunlian-u-boot-proper-fit.itb` (wraps raw U-Boot proper `7cde14ea4d130cc5d16669bd3d9feae473710665121c8a6c188f064cdc7263f1`, 221,432 B) | 222,190 | `cb3dc95359401ce6333e6098af69f2cd80f57a4e65eaa29eb155aa24166db461` |
 | 2 | `secure_storage` (ro) | `0x00400000` | 1,048,576 | **never written, erased, overlapped or dumped**; live hash `f5fb04aa5b882706b9309e885f19477261336ef76a150c3b4d3489dfac3953ec` | 1,048,576 | unchanged |
-| 3 | `fit_a` | `0x00500000` | 16,777,216 | `fitImage` (kernel + DTB + EROFS ramdisk) | 12,403,187 | `b0447e2d81aba8ef4ef540d46cbb408ca6a185adf6a83d08df7d47c975cab4c2` |
-| 4 | `fit_b` | `0x01500000` | 16,777,216 | mirror `fitImage` | 12,403,187 | `b0447e2d81aba8ef4ef540d46cbb408ca6a185adf6a83d08df7d47c975cab4c2` |
+| 3 | `fit_a` | `0x00500000` | 16,777,216 | `fitImage` (kernel + DTB + EROFS ramdisk) | 12,636,659 | `21dd09c6ddbc4077a5394c8d7f9b3bc55375a748c17d47a1411e4fbd6fee71fc` |
+| 4 | `fit_b` | `0x01500000` | 16,777,216 | mirror `fitImage` | 12,636,659 | `21dd09c6ddbc4077a5394c8d7f9b3bc55375a748c17d47a1411e4fbd6fee71fc` |
 | 5 | `persist` (or flasher label `persist`; Stage-N1 boot DTB `ubi`) | `0x02500000` | 95,420,416 | `c2a-system-image-v851se-yunlian.rootfs-*.ubi` | 2,097,152 | `69af1a9186dd47c38b3206d34a83189aee2881a62eae406c451e8a2a78096986` |
 
 Not in the recommended write set: `v851se-yunlian-u-boot-spl.egon.bin`
@@ -220,56 +250,57 @@ in the old directory).
 
 ### Build verification receipt (exact source layer tree)
 
-Filled from the final rev/3 real BitBake run on `jlap-build` for the exact
-code/tool tree (base plus the recipe/U-Boot/kernel/identity/BlueZ/tooling
-changes; the final docs-only commit does not alter any `meta-*` layer file):
+Filled from the final rev/4 real BitBake run on `jlap-build` for the exact
+code/tool tree (base plus the recipe/U-Boot/kernel/identity/BlueZ/tooling and
+folded catplay patch `0005` changes; the final docs-only commit does not alter
+any `meta-*` layer file):
 
-- code/tool head: `df2774413b977ee561dfc4f3201cb0136c478b5c`; artifact dir
-  `/home/fowl/v851se-991-build/artifacts/991-df2774413b977ee561dfc4f3201cb0136c478b5c/`;
+- code/tool head: `f570421ec25fd968bd78e110e10161b15d15b5d6`; artifact dir
+  `/home/fowl/v851se-991-build/artifacts/991-f570421ec25fd968bd78e110e10161b15d15b5d6/`;
 - exact command: `source /home/fowl/v851se-991-build/config/env.sh && cd
   /home/fowl/v851se-991-build/build-940 && bitbake c2a-system-bundle
   virtual/bootloader virtual/dtb` (`BB_NO_NETWORK=1`,
   `BB_FETCH_PREMIRRORONLY=1`, `C2A_CARGO_OFFLINE=1`, `--offline --locked`);
   production `CATPLAY_TEST_PHRAM` unset/0;
 - AppArmor userns: `kernel.apparmor_restrict_unprivileged_userns` set `1 -> 0`
-  only for BitBake at 2026-12-28T22:58:30Z and restored/verified `1` by
-  END_UTC 23:00:20Z (receipt `POST_USERN=1`; entries in
+  only for BitBake at 2026-12-28T23:30:04Z and restored/verified `1` by
+  END_UTC 23:45:24Z (receipt `POST_USERN=1`; entries in
   `/home/fowl/v851se-991-build/logs/userns-restore.log`);
-- result: rc=0, 3,670 attempted / 3,620 not rerun, all succeeded
-  (38 warnings, 0 errors); log
-  `/home/fowl/v851se-991-bench/out-phram-test/build-production-rev3-final-20261228T225830Z.log`
-  SHA-256 `dbdf08dbc335fb5a4af2d2bfb33e9e4609dff1a775a3cb8dee99d1287725e251`;
+- result: rc=0, 3,670 attempted / 3,566 not rerun, all succeeded
+  (42 warnings, 0 errors); log
+  `/home/fowl/v851se-991-bench/out-phram-test/build-production-rev4-final-20261228T233004Z.log`
+  SHA-256 `27173b341f96b2fdbd0f52e7251623a9618f98e05b1b565c063f4b476dc9676a`;
   receipt `...-receipt.txt`;
 - production kernel config: `# CONFIG_MTD_PHRAM is not set`
   (`KERNEL_CFG_PHRAM_SET=0`, `KERNEL_CFG_PHRAM_UNSET=1`);
 - final deployed write set (identical to staged files):
   - raw U-Boot proper 221,432 B
-    `8a28ebf8670f8288ad9d755a7bb26f0a9c26567ee49067603b9b4d8651144bd8`;
+    `7cde14ea4d130cc5d16669bd3d9feae473710665121c8a6c188f064cdc7263f1`;
     U-Boot FIT 222,190 B
-    `e9e78230345499c960be5da86f00eedae8e94d4f1da945f34e280fcc378d6df9`;
+    `cb3dc95359401ce6333e6098af69f2cd80f57a4e65eaa29eb155aa24166db461`;
     `v851se-yunlian-u-boot-main.config` SHA-256
     `79568ac0ae808d53c5dd0e33d8ca4e717eabd6cc39b0f2b0f5c34e6fa8df2e09`;
-  - `fitImage` 12,403,187 B
-    `b0447e2d81aba8ef4ef540d46cbb408ca6a185adf6a83d08df7d47c975cab4c2`
-    (arena headroom 4,374,029 B; embedded kernel 3,705,328 B
+  - `fitImage` 12,636,659 B
+    `21dd09c6ddbc4077a5394c8d7f9b3bc55375a748c17d47a1411e4fbd6fee71fc`
+    (arena headroom 4,140,557 B; embedded kernel 3,705,328 B
     `e347f9b1…4359`, DTB 33,120 B
     `4cd7c2471fffb360694bc9ed1dd6a4fed7fda0461ad3c40a5df19fdfdf3c704c`,
-    ramdisk 8,663,040 B
-    `a2d385424deb12491bfce608c4697b58ac987421998f8f0c553ad2103e60280e`);
+    ramdisk 8,896,512 B
+    `22b24b394e5f5259e3aff44a5b7fc6af7bf699ab23a9070af716401749f1b283`);
   - `persist.ubi` 2,097,152 B
     `69af1a9186dd47c38b3206d34a83189aee2881a62eae406c451e8a2a78096986`
     (16 PEBs, persist vol 0, 14 reserved, autoresize=1,
     `image_seq=1209790941`);
 - `write-set/SHA256SUMS` SHA-256
-  `a0d8f8bfd605a5ec4a56750236003e038ad0023c40bfb80c98ff6bd4917807c4`;
+  `5cb577d3fcc5085451f2333ce94f12ff3c8d6625357755d7ea68fad3f2b322ff`;
   `proof/write-set-verify.json` `ok=true` SHA-256
-  `dd4457aeb1db751e0d8f072dff20ec37e7c5c54a1162300d4beb28816e785a39`;
+  `ff5122a3fc6f397156b1f379179a300a86f69cf987ddc8b4a384a3c9c4e0e406`;
 - `flash-plan.json` (this artifact dir) SHA-256
-  `00d25b3d69fe2a8ff1960d7aa8f0901c9c424af60d276b2a7ef8c2524901b6fe`,
+  `a20b9fcea0bec7a3f858b64bd7b87352bc1b2c44395eb8f75242271180054d81`,
   `ok=true`, step order `fit_a(mtd3) -> fit_b(mtd4) -> persist(mtd5) ->
   uboot(mtd1)`;
 - manifest/receipt directory:
-  `/home/fowl/v851se-991-build/artifacts/991-df2774413b977ee561dfc4f3201cb0136c478b5c/`
+  `/home/fowl/v851se-991-build/artifacts/991-f570421ec25fd968bd78e110e10161b15d15b5d6/`
   (`MANIFEST.txt` records the final production and hardware receipts; old
   `991-b571e521`, `991-f88ea12e` and baseline artifacts remain untouched).
 
@@ -454,7 +485,7 @@ Target writer `tools/v851se-nand-bringup/target-mtd-tool/v851se_mtd_ubi_tool.c`
 ### Staged tools and recovery write
 
 Built from Git-tracked source on the clean PR tree and staged in
-`/home/fowl/v851se-991-build/artifacts/991-df2774413b977ee561dfc4f3201cb0136c478b5c/` with hashes:
+`/home/fowl/v851se-991-build/artifacts/991-f570421ec25fd968bd78e110e10161b15d15b5d6/` with hashes:
 
 - `tools/v851se_mtd_ubi_tool` — static ARMv7, 19,480 B SHA-256
   `a9fb1f4ba83032eab1a86540f694eedb63123d8d391ee029914494365f35854c` (host unit
@@ -471,15 +502,18 @@ Built from Git-tracked source on the clean PR tree and staged in
   `7555b3b7a1204218d4146ae15a4ee400ebf4adabfc488360e0e431110f7cae0d`;
   `flasher/SHA256SUMS`.
 - `tools/v851se-usb-ram-test` — pinned Rust RAM-flasher launcher
-  (`flasher-boot`, `phram-*`) 755,592 B SHA-256
-  `c509d4a545731e7b994098ef0d0936243de13695c57719ea1125dd629d09c855`; it verifies
-  xfel `bfd0b9ba…bd12`, helper `7555b3b7…ae0d`, proper `8a28ebf8…4bd8` and
+  (`flasher-boot`, `phram-*`) 756,224 B SHA-256
+  `621eebe096ffc7b7e7088368b914d28c67c84699b15abe37a7e99df1d1c3365a`; it verifies
+  xfel `bfd0b9ba…bd12`, helper `7555b3b7…ae0d`, proper `7cde14ea…63f1` and
   flasher FIT `944b31ef…def4`, generates hash-checked volatile uEnv/header,
   uploads and verifies readbacks, checks CPRAMv01, then boots proper once.
+  `phram-boot` places the test FIT at `0x42100000` (below the U-Boot
+  `CONFIG_PRE_CON_BUF_ADDR=0x4f000000` alias at `0x43000000`) and rejects any
+  FIT layout crossing `0x43000000`.
 - `proof/u-boot-proper.bin` 221,432 B SHA-256
-  `8a28ebf8670f8288ad9d755a7bb26f0a9c26567ee49067603b9b4d8651144bd8`;
+  `7cde14ea4d130cc5d16669bd3d9feae473710665121c8a6c188f064cdc7263f1`;
   `write-set/uboot-proper-fit.itb` 222,190 B SHA-256
-  `e9e78230345499c960be5da86f00eedae8e94d4f1da945f34e280fcc378d6df9`.
+  `cb3dc95359401ce6333e6098af69f2cd80f57a4e65eaa29eb155aa24166db461`.
 - `recovery/boot0-gp2only.window.bin` — exact verified 1 MiB installed Boot0
   packed window copied from the read-only backup, SHA-256
   `2042dd93ae5e0be37d05902d010cf2f0cb51b50ea5632e914cbe27bdb2381819`
@@ -510,28 +544,28 @@ in the flasher reports `"bad_blocks":[676]` and mtd5 label `persist`.
 
 `flash-plan.json` is regenerated with the live flasher inventory JSON and
 valid staged source paths under
-`/home/fowl/v851se-991-build/artifacts/991-df2774413b977ee561dfc4f3201cb0136c478b5c/write-set/`:
+`/home/fowl/v851se-991-build/artifacts/991-f570421ec25fd968bd78e110e10161b15d15b5d6/write-set/`:
 
 ```text
 v851se-write-set plan --layout yocto --inventory 04-live-list-mtd.json --json \
-  --write fit_a=/home/fowl/v851se-991-build/artifacts/991-df2774413b977ee561dfc4f3201cb0136c478b5c/write-set/fitImage \
-  --write fit_b=/home/fowl/v851se-991-build/artifacts/991-df2774413b977ee561dfc4f3201cb0136c478b5c/write-set/fitImage \
-  --write persist=/home/fowl/v851se-991-build/artifacts/991-df2774413b977ee561dfc4f3201cb0136c478b5c/write-set/persist.ubi \
-  --write uboot=/home/fowl/v851se-991-build/artifacts/991-df2774413b977ee561dfc4f3201cb0136c478b5c/write-set/uboot-proper-fit.itb \
+  --write fit_a=/home/fowl/v851se-991-build/artifacts/991-f570421ec25fd968bd78e110e10161b15d15b5d6/write-set/fitImage \
+  --write fit_b=/home/fowl/v851se-991-build/artifacts/991-f570421ec25fd968bd78e110e10161b15d15b5d6/write-set/fitImage \
+  --write persist=/home/fowl/v851se-991-build/artifacts/991-f570421ec25fd968bd78e110e10161b15d15b5d6/write-set/persist.ubi \
+  --write uboot=/home/fowl/v851se-991-build/artifacts/991-f570421ec25fd968bd78e110e10161b15d15b5d6/write-set/uboot-proper-fit.itb \
   > flash-plan.json
 ```
 
-`flash-plan.json` (`/home/fowl/v851se-991-build/artifacts/991-df2774413b977ee561dfc4f3201cb0136c478b5c/flash-plan.json`, SHA-256
-`00d25b3d69fe2a8ff1960d7aa8f0901c9c424af60d276b2a7ef8c2524901b6fe`)
+`flash-plan.json` (`/home/fowl/v851se-991-build/artifacts/991-f570421ec25fd968bd78e110e10161b15d15b5d6/flash-plan.json`, SHA-256
+`a20b9fcea0bec7a3f858b64bd7b87352bc1b2c44395eb8f75242271180054d81`)
 records `bad_blocks: [972]`, the 4 step plan in payload-first order:
-mtd3/mtd4 `fit_a`/`fit_b` stream 95 blocks each @0x500000/@0x1500000;
+mtd3/mtd4 `fit_a`/`fit_b` stream 97 blocks each @0x500000/@0x1500000;
 mtd5 `persist` stream 16 blocks @0x2500000, trailing good blocks erased
 (`bad_skipped=1`, 711 trailing erase blocks); then mtd1 `uboot` stream 2
 blocks @0x100000; mtd0 not written; mtd2 secure_storage excluded and
 guarded. It records exact device names (`--expect-name persist`), valid
 source paths under this artifact's `write-set/`, source/readback SHA-256,
 one read-only `preflight_command`, and per-step dry-run/write commands. The
-live rev/3 read-only preflight and four dry-runs all passed (§9). Before any
+live rev/4 read-only preflight and four dry-runs all passed (§9). Before any
 write: run the single preflight command (all targets must pass
 `status: ok`), then each dry-run, then each write only under separate
 explicit flash approval after the fresh backup is verified. Never run writes
@@ -609,7 +643,7 @@ available offline on `jlap-build` (private, not committed).
    generated generic shell scripts refuse preserve steps (use the target
    tool commands above; no new shell scripts were added).
 2. **mtd0 corruption recovery:** the exact installed 1 MiB Boot0 window is
-   staged as `/home/fowl/v851se-991-build/artifacts/991-df2774413b977ee561dfc4f3201cb0136c478b5c/recovery/boot0-gp2only.window.bin` (hash
+   staged as `/home/fowl/v851se-991-build/artifacts/991-f570421ec25fd968bd78e110e10161b15d15b5d6/recovery/boot0-gp2only.window.bin` (hash
    `2042dd93…1819`). Restore it only via `v851se_mtd_ubi_tool --write-mtd
    --mode fixed` after its own preflight/readback, with separate explicit
    approval; never touch mtd2. `mtd0` was not written by the recommended
@@ -807,7 +841,7 @@ comment 5874):
   hash-verified in `/home/fowl/v851se-991-bench/out-review1536/`.
 - The static ARMv7 `v851se_mtd_ubi_tool` and rebuilt
   `stage-n1-ram-flasher.fit` are now built and staged in
-  `/home/fowl/v851se-991-build/artifacts/991-df2774413b977ee561dfc4f3201cb0136c478b5c/` (section 3) with hashes; `flasher/board-ram-flasher.dtb`
+  `/home/fowl/v851se-991-build/artifacts/991-f570421ec25fd968bd78e110e10161b15d15b5d6/` (section 3) with hashes; `flasher/board-ram-flasher.dtb`
   labels mtd5 `persist`.
 - A reviewed host transfer/runner for the live hardware flow is still outside
   Git; only specification/offline harnesses are provided. No new shell
@@ -905,7 +939,7 @@ Per the no-write constraint, no restore write was attempted.
 ## 7. Flash-audit 5899 closure implementation and exact-head receipts (historical baseline, 2026-12-29 UTC)
 
 Historical receipts below are for code head `0b6e7cdd` (baseline
-`fitImage` `e0ed1bd6…fe03`). The final rev/3 replacement build, write set and
+`fitImage` `e0ed1bd6…fe03`). The final rev/4 replacement build, write set and
 hardware validation are in §0, §1, §3 and §9.
 
 This section closes the blocking findings in issue #991 comment 5899 on the
@@ -932,7 +966,7 @@ or private firmware were printed/committed; `mtd2` raw data stays only in the
   errors. AppArmor userns `1 -> 0` at 2026-12-28T19:15:21Z, restored and
   verified `1` at 19:19:51Z (entries in `logs/userns-restore.log`; live
   readback `1`). Final docs/tool head cached BitBake receipt is recorded in
-  `/home/fowl/v851se-991-build/artifacts/991-df2774413b977ee561dfc4f3201cb0136c478b5c/MANIFEST.txt`.
+  `/home/fowl/v851se-991-build/artifacts/991-f570421ec25fd968bd78e110e10161b15d15b5d6/MANIFEST.txt`.
 - Exact code build artifact dir:
   `/home/fowl/v851se-991-build/artifacts/991-0b6e7cdd/`.
   - `write-set/uboot-proper-fit.itb` 222,190 B
@@ -1057,7 +1091,7 @@ confirmed by a real off-by-default BitBake rebuild (§8.1).
 
 Historical run6 evidence below used code head `e31427d5`/`5f20cd76`, test
 kernel `f3883937…4f8e`, test FIT `ce26b83d…a296` and baseline product
-`fitImage` `e0ed1bd6…fe03`. It is retained for history only; rev/3 final test
+`fitImage` `e0ed1bd6…fe03`. It is retained for history only; rev/4 final test
 inputs and results are in §9.
 
 Test-only kernel/FIT variant and RAM-only boot on the sealed dongle; no NAND
@@ -1228,7 +1262,7 @@ stop.
   `/usr/sbin/c2a-device-identity check-dbus` on the minimal factory
   `persist.ubi` with no enrolled identity. Rev/3 closes both blockers (DTS
   `c2a,uart_baud = <115200>`/`c2a,uart_flowctrl = <1>` and verified-fresh
-  first-boot identity enrollment before early D-Bus); the exact rev/3
+  first-boot identity enrollment before early D-Bus); the exact rev/3/rev/4
   hardware validation is in §9. Run6 itself made no NAND write.
 
 ### 8.4 Cleanup and receipt status
@@ -1245,62 +1279,78 @@ stop.
   its own PHRAM run are in §9; test artifacts live only under
   `out-phram-test/` and are not installed in the production image.
 
-## 9. Rev/3 final production build and hardware validation (2026-12-29 UTC)
+## 9. Rev/4 final production build and hardware validation (2026-12-29 UTC)
 
-Code/tool head: `df2774413b977ee561dfc4f3201cb0136c478b5c` (final docs-only
+Code/tool head: `f570421ec25fd968bd78e110e10161b15d15b5d6` (final docs-only
 commit follows on the same branch; it does not change `meta-*` or tools).
 Artifact directory:
-`/home/fowl/v851se-991-build/artifacts/991-df2774413b977ee561dfc4f3201cb0136c478b5c/`
+`/home/fowl/v851se-991-build/artifacts/991-f570421ec25fd968bd78e110e10161b15d15b5d6/`
 with `MANIFEST.txt`, root `SHA256SUMS`, and proof summaries
-`proof/item6-phram-evidence.txt` and `proof/rev3-preflight-evidence.txt`.
-No NAND write/erase/flash was performed by any rev/3 validation.
+`proof/item6-phram-evidence.txt` and `proof/rev4-preflight-evidence.txt`.
+No NAND write/erase/flash was performed by any rev/4 validation.
 
 ### 9.1 Final production build (off by default)
 
 - Real BitBake command (§1) on the exact code/tool tree returned rc=0:
-  log `/home/fowl/v851se-991-bench/out-phram-test/build-production-rev3-final-20261228T225830Z.log`
-  SHA-256 `dbdf08dbc335fb5a4af2d2bfb33e9e4609dff1a775a3cb8dee99d1287725e251`,
-  3,670 attempted / 3,620 not rerun, 38 warnings, 0 errors; receipt
-  `.../build-production-rev3-final-20261228T225830Z-receipt.txt`.
-- AppArmor userns `1->0` at 22:58:30Z, restored/verified `1` by 23:00:20Z
+  log `/home/fowl/v851se-991-bench/out-phram-test/build-production-rev4-final-20261228T233004Z.log`
+  SHA-256 `27173b341f96b2fdbd0f52e7251623a9618f98e05b1b565c063f4b476dc9676a`,
+  3,670 attempted / 3,566 not rerun, 42 warnings, 0 errors; receipt
+  `.../build-production-rev4-final-20261228T233004Z-receipt.txt`.
+- AppArmor userns `1->0` at 23:30:04Z, restored/verified `1` by 23:45:24Z
   (`POST_USERN=1`). Production kernel config:
   `# CONFIG_MTD_PHRAM is not set` (`KERNEL_CFG_PHRAM_SET=0`,
   `KERNEL_CFG_PHRAM_UNSET=1`).
-- Final write set and proofs: `fitImage` 12,403,187 B
-  `b0447e2d81aba8ef4ef540d46cbb408ca6a185adf6a83d08df7d47c975cab4c2`;
+- Final write set and proofs: `fitImage` 12,636,659 B
+  `21dd09c6ddbc4077a5394c8d7f9b3bc55375a748c17d47a1411e4fbd6fee71fc`;
   `persist.ubi` 2,097,152 B
   `69af1a9186dd47c38b3206d34a83189aee2881a62eae406c451e8a2a78096986`;
   `uboot-proper-fit.itb` 222,190 B
-  `e9e78230345499c960be5da86f00eedae8e94d4f1da945f34e280fcc378d6df9`
+  `cb3dc95359401ce6333e6098af69f2cd80f57a4e65eaa29eb155aa24166db461`
   (raw proper 221,432 B
-  `8a28ebf8670f8288ad9d755a7bb26f0a9c26567ee49067603b9b4d8651144bd8`);
+  `7cde14ea4d130cc5d16669bd3d9feae473710665121c8a6c188f064cdc7263f1`);
+  initrd 8,896,512 B
+  `22b24b394e5f5259e3aff44a5b7fc6af7bf699ab23a9070af716401749f1b283`;
   `proof/write-set-verify.json` `ok=true` SHA-256
-  `dd4457aeb1db751e0d8f072dff20ec37e7c5c54a1162300d4beb28816e785a39`;
+  `ff5122a3fc6f397156b1f379179a300a86f69cf987ddc8b4a384a3c9c4e0e406`;
   `flash-plan.json` `ok=true` SHA-256
-  `00d25b3d69fe2a8ff1960d7aa8f0901c9c424af60d276b2a7ef8c2524901b6fe`,
+  `a20b9fcea0bec7a3f858b64bd7b87352bc1b2c44395eb8f75242271180054d81`,
   steps `fit_a -> fit_b -> persist -> uboot`.
 - Test-only PHRAM build inputs (not in production image): test log
-  `out-phram-test/build-test-phram-rev3-20261228T220702Z.log` SHA-256
-  `ea1fb69bc0ef2d14381dd17a467fcde14e4b0784d6a73515e2d99f4b20f2aacc`
-  (3,516 attempted / 3,413 not rerun); test kernel
+  `out-phram-test/build-test-phram-rev4-20261228T234649Z.log` SHA-256
+  `d34f6ad71cb33ba6c8d34013d920f6872c36caedb51f4f48331ac57a4415c6d2`
+  (receipt `...-receipt.txt`; 3,516 attempted / 3,499 not rerun, 43 warnings);
+  test kernel
   `b10fe3066644cc9737701a8ea459422452a4d8adf3a9bd8b5d33f9a652ae39bf`
   (3,706,096 B, `CONFIG_MTD_PHRAM=y`); test DTB
   `1e205f1ae2fb02b731f4a4b011605c8aa63f5a2a5cc5347203677a555c8c9744`
   (20,895 B, SPI0 disabled); test FIT
-  `76aeeb8c537fdedadb1936cfbc7ab5a902698398e1978e705665d4d603dbb64a`
-  (12,403,955 B, built from test kernel + production DTB
-  `4cd7c247…704c` + production ramdisk `a2d38542…280e`).
+  `86829b6cde05cf9ac4c497be3171e1613909fcfa17e979ad89bc0e2d4382ec69`
+  (12,637,427 B, built from test kernel + production DTB
+  `4cd7c247…704c` + production ramdisk `22b24b39…b283`).
+- Rev/4 fixes and host tests: U-Boot `0067` zeroes `io_op.retlen` before each
+  `mtd_read_oob` and clears `ret=0` after accepting `-EUCLEAN`;
+  `tools/v851se-ab-boot-test/run_test.py` reports 13/13 read-slot and 14/14
+  boot tests passing (covering `-EUCLEAN` only/final page, `-EBADMSG`, short
+  `retlen`, `mtd_block_isbad<0`). BlueZ `prepare_bluez_adapter` unlinks
+  `settings_path` before `write_file`; `carlinkit_otalib` boot_radio tests
+  9 pass and `cargo check --bins` passes. Catplay patch `0005` is folded via
+  `meta-catplay/recipes-apps/files/0005-catplay-991-carready-and-perf.patch`
+  and `catplay_git.bbappend` after `0003`/`0004` with
+  `Upstream-Status: Pending`; `EXCLUDED-MANIFEST.tsv` hashes match
+  `out-flasher/SHA256SUMS`.
 
 ### 9.2 PHRAM hardware validation (RAM-only, PASS)
 
 Evidence directory (0700):
-`/home/fowl/v851se-991-bench/out-phram-test/rev3-final-run-20261228T231243Z`
+`/home/fowl/v851se-991-bench/out-phram-test/rev4-final-run-20261229T013717Z`
 (`SHA256SUMS` SHA-256
-`b13bd983aedb2b15edd4bd13584d538309d8cddadaee59d012fb61f822b0f416`;
-same boot/launch evidence copied from `rev3-final-run-20261228T230702Z`, no
-reboot; harness-only notes in `NOTE-harness.txt`). Launch reads
-`PHRAM_ARTIFACTS_OK` for `fit=76ae…`, `dtb=1e20…`, `persist_raw=69af…`,
-`proper=8a28…`, verified readbacks and `FEL_HANDOFF_OK CPRAMv01`; padded
+`11644f134fe6a1a5777dd7285106d6509d6aeff9a13337c3c5b179de09811e6e`;
+single clean run; all files verified). Launch reads
+`PHRAM_ARTIFACTS_OK` for `fit=86829b6c…2ec69`, `dtb=1e205f1a…c9744`,
+`persist_raw=69af1a91…96986`, `proper=7cde14ea…63f1`, verified readbacks and
+`FEL_HANDOFF_OK CPRAMv01`; `PHRAM_LAYOUT` shows
+`fit=0x42100000..0x42d0d4f3` (below the `0x43000000` pre-console alias),
+`dtb=0x41900000`, `uenv=0x41a00000`, `proper=0x42000000..0x420360f8`; padded
 PHRAM persist SHA-256 `ef35fb95…a642` (12,320,768 B). No NAND write/erase/flash
 was issued.
 
@@ -1308,11 +1358,11 @@ was issued.
   `mtd0: 00bc0000 00020000 "persist"` (type=ram, 94 PEBs); SPI0 devices empty
   and `/proc/device-tree/soc/spi@4025000/status = disabled`; no SPI-NAND probe.
 - **UBI/UBIFS/g_iphone/MFi/web:** `ubi0: volume 0 ("persist") re-sized from 14
-  to 90 LEBs`; persist mounted 1.404 s and verified 1.463 s; g_iphone bound
-  with host Apple `05ac:12a8`; `catplay_c2a` running; MFi `/dev/i2c-0` and
-  cert boot lines present; AP C2A_AP (5180 MHz), AP-side SSH root `uid=0`;
-  web `GET /` 200 (39,750 B), `/props` 200, `/api/v1/status` 503 expected,
-  `/api/v1/health` 404.
+  to 90 LEBs`; persist mounted 1.405 s and backing verified 1.464 s; g_iphone
+  bound with host Apple `05ac:12a8`; `catplay_c2a` running; MFi `/dev/i2c-0`
+  and cert boot lines present; AP C2A_AP (5180 MHz), AP-side SSH root
+  `uid=0`; web `GET /` 200 (39,750 B), `/props` 200, `/api/v1/status` 503
+  expected, `/api/v1/health` 404.
 - **First-boot persistent identity:** fresh factory `persist.ubi` first boot
   enrolled per-device identity at dmesg line 189, before first
   `INIT START dbus-1` at line 203 (and before early radio/D-Bus); no shared
@@ -1335,7 +1385,8 @@ was issued.
   `JustWorksRepairing = always`, `[Policy] AutoEnable = true`; prewritten
   `/var/lib/bluetooth/00:02:5B:44:DB:00/settings` (0600) kept
   `Discoverable=true`, `Alias=CatDongle` (BlueZ 5.86 normalized the default
-  `DiscoverableTimeout=0` out of settings while main.conf retains it).
+  `DiscoverableTimeout=0` out of settings while main.conf retains it; rev/4
+  unlink-before-write prevents stale trailing bytes on rewrite).
   Primary `bluetoothd` (daemon 5.86, PID 146) initialized
   `Bluetooth management interface 1.23` and loaded the adapter storage path;
   the later rcS init-script second invocation (PID 216) raced and failed with
@@ -1348,42 +1399,42 @@ was issued.
   `hostapd` and `bluetoothd` running; SSH/web remained reachable.
 - **Watchdog/fel_guard/hang recovery:** `sunxi-wdt` timeout 16 s nowayout;
   watchdog supervisor PID 43 held `/dev/watchdog0`; GP2 FEL guard cleared at
-  27.338 s. SIGSTOP of PID 43 at 23:13:31Z; iPhone USB disappeared by
-  23:13:48Z (~17 s); clean Stage-N1 USB `1d6b:0104` returned by 23:13:57Z
-  (~26 s).
+  16.383 s. SIGSTOP of PID 43 at 01:40:37Z; iPhone USB disappeared by
+  01:40:54Z (~17 s); clean Stage-N1 USB `1d6b:0104` returned by 01:41:02Z
+  (~25 s).
 - **Clean Stage-N1 restore:** STATUS `udc=... ncm=1 zero_nand=0`; mtd5 label
   `ubi`; usb0 `10.42.0.2/24`; `/tmp` empty; mtd0..mtd4 read-only hashes match
   backup (`2042dd93…1819`, `32bf5d3b…83c8`, `f5fb04aa…53ec`,
-  `e0cf9ab7…ee6`, `1e5810ab…d339`). Memory: MemTotal 36,036 kB,
-  MemFree 11,392 kB, MemAvailable 16,224 kB; no OOM.
+  `e0cf9ab7…ee6`, `1e5810ab…d339`). Memory: MemTotal 35,808 kB,
+  MemFree 11,212 kB, MemAvailable 15,856 kB (CmaFree 6,936 kB); no OOM.
 
 ### 9.3 Live read-only RAM-flasher validation (PASS)
 
 Evidence directory (0700):
-`/home/fowl/v851se-991-bench/out-flashaudit-rev3-final-20261228T230141Z`
+`/home/fowl/v851se-991-bench/out-flashaudit-rev4-final-20261229T000630Z`
 (`SHA256SUMS` SHA-256
-`7b2fb0cb5d571820c398a1f878ec1998168d198b5216ab071dd70c6cc0688400`,
+`11127e3e1ba2c8869a48ddc186258c720e2dd48a7908ff1f2ca9bb80f41d2558`,
 all files verified). Pinned `stage-n1-ram-flasher.fit` (`944b31ef…def4`,
 SH timeout 300 s) booted with helper `7555b3b7…ae0d` and proper
-`8a28ebf8…4bd8`; STATUS `zero_nand=0`, WDT/env captured, mtd5 label
+`7cde14ea…63f1`; STATUS `zero_nand=0`, WDT/env captured, mtd5 label
 `persist`. Uploaded target tool and all three write-set files matched staged
 SHA-256; `--list-mtd` reported six partitions and mtd5 `persist` 95,420,416 B
 with bad block local 676. Live read-only `--preflight` passed all four
-targets (`fit_a`/`fit_b` 12,403,187 B, `persist` 2,097,152 B with
+targets (`fit_a`/`fit_b` 12,636,659 B, `persist` 2,097,152 B with
 `bad_skipped=1`, trailing erase 711, `uboot` 222,190 B) and all four
 `--dry-run` commands returned `status:"ok"`, `dry_run:true` (planned bytes
-12,404,736 / 12,404,736 / 2,097,152 / 223,232). Transient target serial
+12,638,208 / 12,638,208 / 2,097,152 / 223,232). Transient target serial
 `ERR invalid_line` retries in `run.log` recovered without changing results.
 No NAND write/erase/flash occurred; `REBOOT_FEL` + xfel reset restored clean
 Stage-N1 (mtd0..mtd4 hashes match, `/tmp` empty, NCM IP removed, userns 1).
 
 ### 9.4 Cleanup, leases and iPhone note
 
-- DUT left clean Stage-N1; host `wlp2s0` down, temp NM profile deleted, host
-  BT cache entry removed after capture, no static NCM IP, ModemManager
-  active, userns=1. Leases `L-4353-k0wqk1` (`device:jlap-wlp2s0`),
-  `L-4354-cy9ydn` (`device:v851se-stock-usb`), `L-4355-9wy4ac`
-  (`host:jlap-build`) were released after verified stop.
+- DUT left clean Stage-N1; host `wlp2s0` down, temp NM profile
+  `c2a-rev4-test` deleted, host BT cache entry removed after capture, no
+  static NCM IP, ModemManager active, userns=1. Leases `L-4364-snwc9w`
+  (`device:jlap-wlp2s0`), `L-4365-wqezyc` (`device:v851se-stock-usb`),
+  `L-4366-rzefjp` (`host:jlap-build`) were released after verified stop.
 - No physical iPhone was required for the discovery/pairability proof: BlueZ
   was started with `AlwaysPairable=true`, adapter `Discoverable=true` and
   alias `CatDongle`, and the host fresh scan found `00:02:5B:44:DB:00

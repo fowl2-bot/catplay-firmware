@@ -4,8 +4,8 @@ Offline verification notes for issue **#999** (part of #991). This document and
 `.ci/check-v851se-bt-nand-parity.py` compare the **packaged** Yunlian source
 configuration against the **recorded successful NAND image** evidence. The
 offline checker does not change DT, radio, #435, or held PRs, and by itself
-never flashes, boots, or claims runtime behavior. Rev/3 on-target evidence
-from the sealed-dongle PHRAM validation is recorded separately below.
+never flashes, boots, or claims runtime behavior. Rev/3–rev/4 on-target
+evidence from the sealed-dongle PHRAM validation is recorded separately below.
 
 ## Exact evidence references
 
@@ -44,7 +44,7 @@ PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s .ci/tests \
 
 The script wraps `.ci/check-v851se-bt-uart.py` (the packaged source checker)
 and compares the exported values against the NAND evidence above. With the
-PR #949 rev/3 DTS fix it exits `0` with
+PR #949 rev/3/rev/4 DTS fix it exits `0` with
 `MATCH_SOURCE_PARITY_NOT_RUNTIME_PROVED` (`runtime_proved: false`):
 
 - **Host**: MATCH (115200 vs 115200; RTS/CTS true vs true).
@@ -92,19 +92,28 @@ those PRs or the DT/machine config.
 - [x] Controller `c2a,uart_baud` vs NAND DT and live `bt uart_baud` (offline: packaged source fixed to 115200, matching NAND; live packaged reboot evidence is below).
 - [x] Console bootargs vs NAND `/proc/cmdline` (packaged `ttyS0,115200` is source-checked as non-BT UART0, accepted as parity-safe with note; NAND `ttyGS0` is diagnostic).
 - [x] NAND evidence internal consistency (DT 115200 == live 115200; `ttyGS0` in cmdline and `/proc/consoles`; clean HCI evidence; diagnostic `acm.usb0` creator).
-- [x] Controller `c2a,uart_flowctrl`: packaged source sets `<1>` and rev/3 on-target logs show `aicbt_patch_table_load bt uart_flowctrl[3]:1` plus host `AIC UART flow control: on`; the NAND board DTS omission remains only an evidence limitation for NAND parity.
+- [x] Controller `c2a,uart_flowctrl`: packaged source sets `<1>` and rev/3/rev/4 on-target logs show `aicbt_patch_table_load bt uart_flowctrl[3]:1` plus host `AIC UART flow control: on`; the NAND board DTS omission remains only an evidence limitation for NAND parity.
 - [x] Packaged normal-boot ttyGS0/ACM creator: not used by the packaged normal boot (console is non-BT UART0); NAND used diagnostic init (`nand_init.c:716,727-728`).
-- [x] **On-target packaged BT proof (rev/3, test-only PHRAM kernel with production DTB/ramdisk):** `bt uart_baud=115200`, `uart_flowctrl=1`, host `AIC UART speed: 115200`, `hci0` under `serial0-0`, BlueZ management interface initialized and adapter provisioned discoverable/pairable; no Frame reassembly / `0x0c03` timeout. See below and `docs/V851SE-991-FLASH-READINESS.md` §9.
+- [x] **On-target packaged BT proof (rev/4, test-only PHRAM kernel with production DTB/ramdisk):** `bt uart_baud=115200`, `uart_flowctrl=1`, host `AIC UART speed: 115200`, `hci0` under `serial0-0`, BlueZ management interface initialized and adapter provisioned discoverable/pairable; no Frame reassembly / `0x0c03` timeout. See below and `docs/V851SE-991-FLASH-READINESS.md` §9.
 
-## Rev/3 on-target BT/BlueZ evidence (2026-12-29 UTC)
+## Rev/3–rev/4 on-target BT/BlueZ evidence (2026-12-29 UTC)
 
-Sealed-dongle PHRAM RAM-only normal-path run, code/tool head
+Sealed-dongle PHRAM RAM-only normal-path run, final rev/4 code/tool head
+`f570421ec25fd968bd78e110e10161b15d15b5d6`, artifact directory
+`/home/fowl/v851se-991-build/artifacts/991-f570421ec25fd968bd78e110e10161b15d15b5d6/`,
+evidence
+`/home/fowl/v851se-991-bench/out-phram-test/rev4-final-run-20261229T013717Z`
+(RAM-only test kernel `b10fe306…39bf`, production DTB `4cd7c247…704c`,
+production ramdisk `22b24b39…b283`, test FIT `86829b6c…2ec69`, U-Boot proper
+`7cde14ea…63f1`; no NAND write/erase/flash). This rerun repeated the rev/3
+BT/identity/BlueZ results and also exercised the rev/4 BlueZ
+`prepare_bluez_adapter` unlink-before-write fix plus folded catplay patch
+`0005` in the ramdisk. The rev/3 run was code/tool head
 `df2774413b977ee561dfc4f3201cb0136c478b5c`, artifact directory
 `/home/fowl/v851se-991-build/artifacts/991-df2774413b977ee561dfc4f3201cb0136c478b5c/`,
 evidence
 `/home/fowl/v851se-991-bench/out-phram-test/rev3-final-run-20261228T231243Z`
-(RAM-only test kernel `b10fe306…39bf`, production DTB `4cd7c247…704c`,
-production ramdisk `a2d38542…280e`; no NAND write/erase/flash).
+(production ramdisk `a2d38542…280e`).
 
 - Controller/host UART: `aicbt_patch_table_load bt uart_baud[3]:115200`,
   `uart_flowctrl[3]:1`; `hci_uart_aic serial0-0: AIC UART flow control: on`,

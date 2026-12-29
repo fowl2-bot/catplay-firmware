@@ -24,6 +24,9 @@ snapshot_export_env=""
 # the directory cannot be safely created (never widen the directory mode).
 prepare_snapshot_export() {
     snapshot_export_env=""
+    # Never let an inherited boot-time value force export when this script's
+    # own directory check fails; only the validated env prefix below may opt in.
+    unset CATPLAY_PRIVATE_SNAPSHOT_EXPORT
     if [ -L "$snapshot_dir" ]; then
         echo "catplay: WARN: private snapshot directory $snapshot_dir is a symlink; continuing without telemetry export" >>"$logfile" 2>&1 || true
         return 0

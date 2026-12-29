@@ -78,6 +78,28 @@ network listener, dashboard asset change or catplay runtime change was made.
 - `/api/v1/phones/identifiers`: remains disabled (`403` POST / non-GET) and
   no identifier snapshot producer is required for the anonymous dashboard.
 
+## Unsynced device wall clock contract
+
+The V851SE production image has no trustworthy wall-clock initialization
+(`CONFIG_RTC_HCTOSYS` off and no NTP/time-set service); a cold boot therefore
+starts at the Unix epoch plus uptime. The diagnostics contract is honest about
+that rather than inventing a date:
+
+- private snapshot timestamps and generated health/USB `sampled_at` values are
+  accepted for RFC3339 years `1970..=2200`, while relative freshness
+  (`age <= 60 s`), same-boot, file-mtime, UID/mode and symlink checks remain
+  unchanged;
+- every firmware HTTP response carries an RFC 7231 `Date` header generated from
+  the same device clock, so a local browser client can validate snapshot age
+  relative to device time rather than comparing an unsynced device timestamp
+  to the browser's wall clock;
+- an epoch timestamp is surfaced as epoch time (1970), never normalized or
+  fabricated as a current date.
+
+This requires the dashboard consumer to use the response `Date` header for
+live freshness (tracked in #1110); older offline snapshot viewers continue to
+use the browser clock.
+
 ## Runtime repo note (outside this workspace)
 
 The exporter env/dir wiring above is sufficient for the existing pinned

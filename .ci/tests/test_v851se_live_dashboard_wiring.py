@@ -63,10 +63,36 @@ class LiveDashboardWiringTests(unittest.TestCase):
         self.assertIn('chmod 0700 "$snapshot_dir"', script)
         self.assertIn('chown 0:0 "$snapshot_dir"', script)
         self.assertIn("CATPLAY_PRIVATE_SNAPSHOT_EXPORT=1", script)
+        self.assertIn("unset CATPLAY_PRIVATE_SNAPSHOT_EXPORT", script)
         self.assertIn("continuing without telemetry export", script)
         self.assertIn("exec $catplay_bin", script)
         self.assertNotIn("0777", script)
         self.assertNotIn("chmod 0755", script)
+
+    def test_failed_snapshot_prep_clears_inherited_export_env(self):
+        script = CATPLAY_INIT.read_text()
+        prefix = script.split('case "$1" in', 1)[0]
+        with tempfile.TemporaryDirectory(prefix="v851se-snapshot-prep-", dir="/tmp") as tmp:
+            tmp = Path(tmp)
+            target = tmp / "target"
+            target.mkdir()
+            snap = tmp / "catplay"
+            snap.symlink_to(target, target_is_directory=True)
+            log = tmp / "catplay.log"
+            prefix = prefix.replace('. /etc/init.d/functions\n', '')
+            prefix = prefix.replace("snapshot_dir=/run/catplay", f"snapshot_dir={snap}")
+            prefix = prefix.replace("logfile=/var/log/catplay.log", f"logfile={log}")
+            probe = prefix + (
+                '\nprepare_snapshot_export\n'
+                'if [ "${CATPLAY_PRIVATE_SNAPSHOT_EXPORT+x}" = x ]; then '
+                'printf "SET:%s" "$CATPLAY_PRIVATE_SNAPSHOT_EXPORT"; '
+                'else printf UNSET; fi\n'
+            )
+            env = dict(os.environ, CATPLAY_PRIVATE_SNAPSHOT_EXPORT="1")
+            result = subprocess.run(["/bin/sh", "-c", probe], env=env, capture_output=True, text=True, check=True)
+            self.assertEqual(result.stdout, "UNSET")
+            self.assertIn("is a symlink; continuing without telemetry export", log.read_text())
+            self.assertEqual(snap.lstat().st_mode & 0o777, 0o777)
 
     def test_boot_creates_private_dir_before_runtime_start(self):
         boot = (BOOT / "catplay/catplay_boot.rs").read_text()
@@ -164,6 +190,15 @@ class LiveDashboardWiringTests(unittest.TestCase):
             denied = server.handle(request("GET", "/api/v1/status"), now)
             self.assertEqual(denied.status, 503)
             self.assertNotIn(str(directory).encode(), denied.body)
+
+    def test_unsynced_epoch_clock_is_accepted_honestly(self):
+        deep = (WEB / "tools/deep.rs").read_text()
+        mod = WEB.joinpath("mod.rs").read_text()
+        self.assertIn("(1970..=2200)", deep)
+        self.assertIn("1970..=2200", deep)
+        self.assertIn("fn http_date", mod)
+        self.assertIn("Date: {d}", mod)
+        self.assertIn("Date: ", mod)
 
     def test_unavailable_producer_gaps_are_documented_not_fabricated(self):
         self.assertTrue(GAPS_DOC.is_file())

@@ -106,7 +106,10 @@ fn base(version: u8, stamp: &str, now: i64, boot_ms: u64) -> bool {
         && parse_rfc3339(stamp).is_ok_and(|ts|
             now.checked_sub(ts).is_some_and(|age|
                 age <= i64::try_from(boot_ms / 1000).unwrap_or(i64::MAX)))
-        && stamp.get(..4).and_then(|y| y.parse::<u16>().ok()).is_some_and(|y| (2000..=2200).contains(&y))
+        // Devices without a trustworthy RTC start at the Unix epoch. Accept
+        // 1970..2200 while still requiring relative freshness and same-boot
+        // origin above; never invent or normalize a wall-clock timestamp.
+        && stamp.get(..4).and_then(|y| y.parse::<u16>().ok()).is_some_and(|y| (1970..=2200).contains(&y))
 }
 fn decode<T: DeserializeOwned>(raw: &[u8]) -> Result<T, ()> {
     if raw.is_empty() || raw.len() > LIMIT { return Err(()); }
@@ -311,7 +314,9 @@ pub(super) fn resolve_production_udc_dir() -> Option<&'static CStr> {
 
 fn utc_sample(now: i64) -> Result<String, ()> {
     let dt=OffsetDateTime::from_unix_timestamp(now).map_err(|_| ())?;
-    if !(2000..=2200).contains(&dt.year()) {return Err(());}
+    // An unsynced V851SE boots at 1970 + uptime; represent it honestly and
+    // let consumers use device-relative freshness rather than a fake date.
+    if !(1970..=2200).contains(&dt.year()) {return Err(());}
     Ok(format!("{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z",dt.year(),dt.month() as u8,
         dt.day(),dt.hour(),dt.minute(),dt.second()))
 }
@@ -597,6 +602,34 @@ mod tests {
         assert!(d.vbus_present.is_none() && d.resets.is_none() && d.advertised_ma.is_none());
         let d:Usb=decode(&usb_from_udc(STAMP,"private string","unrecognized").unwrap()).unwrap();
         assert_eq!(d.enumeration,"unknown");assert_eq!(d.speed,"unknown");
+    }
+    #[test]
+    fn unsynced_epoch_clock_is_honest_and_still_enforces_relative_freshness() {
+        assert_eq!(utc_sample(0).unwrap(), "1970-01-01T00:00:00Z");
+        assert_eq!(utc_sample(30).unwrap(), "1970-01-01T00:00:30Z");
+        assert!(utc_sample(-1).is_err());
+        let stamp = utc_sample(30).unwrap();
+        let mut ctx = context();
+        ctx.now_unix = 30;
+        ctx.now_monotonic_ms = 30_000;
+        let audio = AUDIO.replace(STAMP, &stamp);
+        assert!(validated(audio.as_bytes(), PATHS[1], &ctx).is_ok());
+        let health = health_from_boot_clock(30, 30_000).unwrap();
+        let decoded: Health = decode(&health).unwrap();
+        assert_eq!(decoded.sampled_at, stamp);
+        assert_eq!(decoded.uptime_seconds, Some(30));
+        // A snapshot from before this boot or more than 60s stale still fails.
+        let preboot = AUDIO.replace(STAMP, "1970-01-01T00:00:20Z");
+        ctx.now_monotonic_ms = 10_000; // boot_epoch = 20; age 10 <= 10 but check preboot? stamp 20 == boot_epoch
+        assert!(validated(preboot.as_bytes(), PATHS[1], &ctx).is_ok());
+        let before_boot = AUDIO.replace(STAMP, "1970-01-01T00:00:19Z");
+        assert!(validated(before_boot.as_bytes(), PATHS[1], &ctx).is_err());
+        let old = AUDIO.replace(STAMP, "1969-12-31T23:59:29Z");
+        assert!(validated(old.as_bytes(), PATHS[1], &ctx).is_err());
+        let future = AUDIO.replace(STAMP, "1970-01-01T00:00:36Z");
+        ctx.now_unix = 30;
+        ctx.now_monotonic_ms = 30_000;
+        assert!(validated(future.as_bytes(), PATHS[1], &ctx).is_err());
     }
     #[test]
     fn optional_routes_fail_closed_no_mutations() {

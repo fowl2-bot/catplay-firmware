@@ -611,7 +611,42 @@ fn write_all(fd: libc::c_int, data: &[u8]) -> Result<(), Errno> {
     Ok(())
 }
 
+fn http_date(unix: i64) -> Option<String> {
+    let dt = time::OffsetDateTime::from_unix_timestamp(unix).ok()?;
+    let weekday = match dt.weekday() {
+        time::Weekday::Monday => "Mon",
+        time::Weekday::Tuesday => "Tue",
+        time::Weekday::Wednesday => "Wed",
+        time::Weekday::Thursday => "Thu",
+        time::Weekday::Friday => "Fri",
+        time::Weekday::Saturday => "Sat",
+        time::Weekday::Sunday => "Sun",
+    };
+    let month = match dt.month() {
+        time::Month::January => "Jan",
+        time::Month::February => "Feb",
+        time::Month::March => "Mar",
+        time::Month::April => "Apr",
+        time::Month::May => "May",
+        time::Month::June => "Jun",
+        time::Month::July => "Jul",
+        time::Month::August => "Aug",
+        time::Month::September => "Sep",
+        time::Month::October => "Oct",
+        time::Month::November => "Nov",
+        time::Month::December => "Dec",
+    };
+    let year = dt.year();
+    if !(1970..=9999).contains(&year) { return None; }
+    Some(format!(
+        "{weekday}, {:02} {month} {year:04} {:02}:{:02}:{:02} GMT",
+        dt.day(), dt.hour(), dt.minute(), dt.second()
+    ))
+}
+
 fn write_response_internal(fd: libc::c_int, resp: &RouteResponse) -> Result<(), Errno> {
+    let date = tools::read_boot_clock().ok().and_then(|(now, _)| http_date(now));
+    let date_header = date.map_or_else(String::new, |d| format!("Date: {d}\r\n"));
     let vary = if resp.is_static_asset { "Vary: Accept-Encoding\r\n" } else { "" };
     let encoding = match resp.content_encoding {
         Some("br") => "Content-Encoding: br\r\n",
@@ -637,7 +672,7 @@ fn write_response_internal(fd: libc::c_int, resp: &RouteResponse) -> Result<(), 
         "public, max-age=31536000, immutable"
     } else { "no-store" };
     let header = format!(
-        "HTTP/1.1 {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nCache-Control: {}\r\nX-Content-Type-Options: nosniff\r\nContent-Security-Policy: {}\r\n{}{}{}Connection: close\r\n\r\n",
+        "HTTP/1.1 {}\r\n{date_header}Content-Type: {}\r\nContent-Length: {}\r\nCache-Control: {}\r\nX-Content-Type-Options: nosniff\r\nContent-Security-Policy: {}\r\n{}{}{}Connection: close\r\n\r\n",
         resp.code, resp.mime, resp.body.len(), cache, csp, allow, vary, encoding,
     );
     write_all(fd, header.as_bytes())?;
@@ -652,13 +687,20 @@ fn write_response(fd: libc::c_int, status: &'static str, content_type: &'static 
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_http_request, read_request, route_request, write_response, write_response_internal};
+    use super::{http_date, parse_http_request, read_request, route_request, write_response, write_response_internal};
     use super::{LocalDiagnostics, WebServer, SocketFd, socket_ipv4};
     use std::{fs, net::TcpStream, os::{fd::FromRawFd, unix::fs::PermissionsExt}, path::PathBuf};
 
     struct TempSnapshot(PathBuf);
     impl Drop for TempSnapshot {
         fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); }
+    }
+
+    #[test]
+    fn http_date_is_standard_and_supports_unsynced_epoch_clock() {
+        assert_eq!(http_date(0).unwrap(), "Thu, 01 Jan 1970 00:00:00 GMT");
+        assert_eq!(http_date(1_700_000_000).unwrap(), "Tue, 14 Nov 2023 22:13:20 GMT");
+        assert!(http_date(-1).is_none());
     }
 
     // Real TCP and the production accept/handle/parser/route/writer path.
@@ -811,6 +853,7 @@ mod tests {
             client.read_to_string(&mut out).unwrap();
             assert!(out.starts_with(expected), "{out}");
             assert!(out.contains("Cache-Control: no-store"), "{out}");
+            assert!(out.contains("Date: "), "{out}");
             assert!(!out.contains("Access-Control-Allow-Origin"), "{out}");
             assert!(!out.contains(tmp.0.to_str().unwrap()), "{out}");
             out

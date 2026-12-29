@@ -34,6 +34,10 @@ dto!(AudioPipeline { sample_rate_hz:u64, channels:u64,
     transferred_timeline_samples:u64, transfer_ready:bool; });
 dto!(Health { last_boot_reason:String, watchdog:String;
     uptime_seconds:u64, soc_temp_mc:i32, service_restarts:u64, brownouts:u64 });
+dto!(System { ;
+    mem_total_bytes:u64, mem_available_bytes:u64, swap_total_bytes:u64,
+    swap_free_bytes:u64, process_rss_bytes:u64, process_rss_peak_bytes:u64,
+    uptime_seconds:u64, load_1:f64, load_5:f64, load_15:f64 });
 dto!(Recovery { boot_medium:String, active_slot:String, fallback_slot:String,
     image_integrity:String, recovery_tested:String, last_boot:String;
     fallback_available:bool });
@@ -158,6 +162,17 @@ fn health_valid(d: &Health, boot_ms: u64) -> bool {
         && bounded(d.service_restarts,0,100_000_000) && bounded(d.brownouts,0,100_000_000)
         && choice(&d.last_boot_reason,&["unknown","power_on","software_restart","watchdog","brownout","crash"])
         && choice(&d.watchdog,&["unknown","armed","not_armed"])
+}
+fn system_valid(d: &System) -> bool {
+    const MAX_SYSTEM_BYTES: u64 = 1_099_511_627_776;
+    const MAX_SYSTEM_UPTIME: u64 = 100_000_000_000;
+    const MAX_SYSTEM_LOAD: f64 = 100_000.0;
+    [d.mem_total_bytes,d.mem_available_bytes,d.swap_total_bytes,d.swap_free_bytes,
+        d.process_rss_bytes,d.process_rss_peak_bytes]
+        .into_iter().all(|v| bounded(v,0,MAX_SYSTEM_BYTES))
+        && bounded(d.uptime_seconds,0,MAX_SYSTEM_UPTIME)
+        && [d.load_1,d.load_5,d.load_15].into_iter()
+            .all(|v| v.is_none_or(|n| n.is_finite() && (0.0..=MAX_SYSTEM_LOAD).contains(&n)))
 }
 fn recovery_valid(d: &Recovery) -> bool {
     // No target recovery/slot evidence producer exists. Do not accept asserted
@@ -366,6 +381,7 @@ fn validated(raw:&[u8], path:&str, ctx:&DeviceToolsContext<'_>)->Result<Vec<u8>,
         "/api/v1/diagnostics/audio"=>check!(Audio,audio_valid),
         PIPELINE_PATH=>check!(AudioPipeline,|d:&AudioPipeline|pipeline_valid(d,ctx.now_unix)),
         "/api/v1/diagnostics/health"=>check!(Health,|d:&Health|health_valid(d,ctx.now_monotonic_ms)),
+        "/api/v1/diagnostics/system"=>check!(System,system_valid),
         "/api/v1/diagnostics/recovery"=>check!(Recovery,recovery_valid),
         "/api/v1/phones"=>check!(Phones,phones_valid),
         _=>Err(()),
@@ -419,6 +435,7 @@ pub(super) fn route(req:&HttpRequest<'_>, tools:Option<&mut DeviceToolsContext<'
         "/api/v1/diagnostics/audio"=>c"audio-v1.json",
         PIPELINE_PATH=>c"audio-pipeline-v1.json",
         "/api/v1/diagnostics/health"=>c"health-v1.json",
+        "/api/v1/diagnostics/system"=>c"system-v1.json",
         "/api/v1/diagnostics/recovery"=>c"recovery-v1.json",
         "/api/v1/phones"=>c"phones-v1.json",
         _=>return None,
@@ -478,8 +495,10 @@ mod tests {
     const AUDIO:&str=r#"{"schema_version":1,"sampled_at":"2026-11-24T07:10:00Z","stream":"active","output_route":"headunit","input_route":"unknown","sample_rate_hz":48000,"channels":2,"buffer_ms":null,"underruns":null,"overruns":null,"ducking":"unknown"}"#;
     const RECOVERY:&str=r#"{"schema_version":1,"sampled_at":"2026-11-24T07:10:00Z","boot_medium":"unknown","active_slot":"unknown","fallback_slot":"unknown","image_integrity":"unknown","recovery_tested":"unknown","fallback_available":null,"last_boot":"unknown"}"#;
     const PHONES:&str=r#"{"schema_version":1,"sampled_at":"2026-11-24T07:10:00Z","session":"connected","slots":[{"slot":1,"state":"connected","priority":null,"can_select":false}]}"#;
-    const PATHS:[&str;5]=["/api/v1/diagnostics/usb","/api/v1/diagnostics/audio",
-        "/api/v1/diagnostics/health","/api/v1/diagnostics/recovery","/api/v1/phones"];
+    const SYSTEM:&str=r#"{"schema_version":1,"sampled_at":"2026-11-24T07:10:00Z","mem_total_bytes":67108864,"mem_available_bytes":33554432,"swap_total_bytes":0,"swap_free_bytes":0,"process_rss_bytes":8388608,"process_rss_peak_bytes":10485760,"uptime_seconds":422,"load_1":0.53,"load_5":1.25,"load_15":2.5}"#;
+    const PATHS:[&str;6]=["/api/v1/diagnostics/usb","/api/v1/diagnostics/audio",
+        "/api/v1/diagnostics/health","/api/v1/diagnostics/recovery","/api/v1/phones",
+        "/api/v1/diagnostics/system"];
 
     fn context<'a>() -> DeviceToolsContext<'a> {
         DeviceToolsContext {expected_local_host:"192.168.50.2:8080",
@@ -553,7 +572,7 @@ mod tests {
     #[test]
     fn typed_strict_schema_all_sources() {
         let ctx=context();
-        for (path,raw) in [(PATHS[0],USB),(PATHS[1],AUDIO),(PATHS[3],RECOVERY),(PATHS[4],PHONES)] {
+        for (path,raw) in [(PATHS[0],USB),(PATHS[1],AUDIO),(PATHS[3],RECOVERY),(PATHS[4],PHONES),(PATHS[5],SYSTEM)] {
             assert!(validated(raw.as_bytes(),path,&ctx).is_ok(),"{path}");
             let extra=raw.replacen("{","{\"device_name\":\"private\",",1);
             let duplicate=raw.replacen("{","{\"schema_version\":1,",1);
@@ -570,6 +589,7 @@ mod tests {
         assert!(validated(AUDIO.replace(",\"buffer_ms\":null","").as_bytes(),PATHS[1],&ctx).is_err());
         assert!(validated(RECOVERY.replace(",\"fallback_available\":null","").as_bytes(),PATHS[3],&ctx).is_err());
         assert!(validated(PHONES.replace(",\"priority\":null","").as_bytes(),PATHS[4],&ctx).is_err());
+        assert!(validated(SYSTEM.replace(",\"load_15\":2.5","").as_bytes(),PATHS[5],&ctx).is_err());
     }
     #[test]
     fn reject_unverified_recovery_selectable_or_identifying_phone() {
@@ -922,6 +942,138 @@ mod tests {
         fs::set_permissions(&file,fs::Permissions::from_mode(0o600)).unwrap();
         ctx.now_unix+=61;
         assert_eq!(route_request_with_tools(&req,Some(&mut ctx)).code,"503 Service Unavailable");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn system_diagnostics_strict_schema_bounds_and_epoch_clock() {
+        let path = "/api/v1/diagnostics/system";
+        let ctx = context();
+        assert!(validated(SYSTEM.as_bytes(), path, &ctx).is_ok());
+        let nulls = SYSTEM
+            .replace("67108864", "null").replace("33554432", "null")
+            .replace("\"swap_total_bytes\":0", "\"swap_total_bytes\":null")
+            .replace("\"swap_free_bytes\":0", "\"swap_free_bytes\":null")
+            .replace("8388608", "null").replace("10485760", "null")
+            .replace("422", "null").replace("0.53", "null")
+            .replace("1.25", "null").replace("2.5", "null");
+        assert!(validated(nulls.as_bytes(), path, &ctx).is_ok());
+        for invalid in [
+            SYSTEM.replace(",\"load_15\":2.5", ""),
+            SYSTEM.replacen("{", "{\"extra\":1,", 1),
+            SYSTEM.replacen("{", "{\"schema_version\":1,", 1),
+            SYSTEM.replace("\"schema_version\":1", "\"schema_version\":2"),
+            SYSTEM.replace("67108864", "1099511627777"),
+            SYSTEM.replace("67108864", "-1"),
+            SYSTEM.replace("67108864", "67108864.5"),
+            SYSTEM.replace("422", "100000000001"),
+            SYSTEM.replace("0.53", "100000.01"),
+            SYSTEM.replace("0.53", "-0.01"),
+            SYSTEM.replace("0.53", "\"0.53\""),
+            SYSTEM.replace("0.53", "true"),
+            SYSTEM.replace(STAMP, "2026-11-24T07:08:59Z"),
+            SYSTEM.replace(STAMP, "2026-11-24T07:10:06Z"),
+        ] {
+            assert!(validated(invalid.as_bytes(), path, &ctx).is_err(), "{invalid}");
+        }
+        assert!(validated(b"{", path, &ctx).is_err());
+        assert!(validated(&alloc::vec![b' '; LIMIT + 1], path, &ctx).is_err());
+
+        // Unsynced devices start at 1970 + uptime; relative freshness and
+        // same-boot origin still apply, and the year is bounded to 1970..=2200.
+        let mut epoch_ctx = context();
+        epoch_ctx.now_unix = 30;
+        epoch_ctx.now_monotonic_ms = 30_000;
+        let epoch = SYSTEM.replace(STAMP, &utc_sample(30).unwrap());
+        assert!(validated(epoch.as_bytes(), path, &epoch_ctx).is_ok());
+        epoch_ctx.now_monotonic_ms = 10_000; // boot epoch 20: sample before boot
+        assert!(validated(SYSTEM.replace(STAMP, "1970-01-01T00:00:19Z").as_bytes(), path, &epoch_ctx).is_err());
+        assert!(validated(SYSTEM.replace(STAMP, "1970-01-01T00:00:36Z").as_bytes(), path, &epoch_ctx).is_err());
+        assert!(validated(SYSTEM.replace(STAMP, "1969-12-31T23:59:59Z").as_bytes(), path, &epoch_ctx).is_err());
+        let y2200 = parse_rfc3339("2200-01-01T00:00:00Z").unwrap();
+        epoch_ctx.now_unix = y2200;
+        epoch_ctx.now_monotonic_ms = 1_000_000;
+        assert!(validated(SYSTEM.replace(STAMP, "2200-01-01T00:00:00Z").as_bytes(), path, &epoch_ctx).is_ok());
+        epoch_ctx.now_unix = parse_rfc3339("2201-01-01T00:00:00Z").unwrap();
+        assert!(validated(SYSTEM.replace(STAMP, "2201-01-01T00:00:00Z").as_bytes(), path, &epoch_ctx).is_err());
+    }
+
+    #[test]
+    fn system_diagnostics_private_snapshot_route_fails_closed() {
+        use std::os::unix::fs::symlink;
+        use std::time::{Duration, SystemTime};
+        let path = "/api/v1/diagnostics/system";
+        let mut ctx = context();
+        let (now, ms) = read_boot_clock().unwrap();
+        ctx.now_unix = now;
+        ctx.now_monotonic_ms = ms;
+        let stamp = utc_sample(now).unwrap();
+        let dir = std::env::temp_dir().join(format!(
+            "catplay-system-source-{}-{}", std::process::id(), ms
+        ));
+        fs::create_dir(&dir).unwrap();
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+        let file = dir.join("system-v1.json");
+        let fresh = SYSTEM.replace(STAMP, &stamp);
+        fs::write(&file, &fresh).unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+        let name = std::ffi::CString::new(dir.to_str().unwrap()).unwrap();
+        ctx.snapshot_dir = Some(&name);
+        let request = request(path);
+        let req = parse_http_request(&request).unwrap();
+        assert_eq!(route_request(&req).code, "503 Service Unavailable");
+        let resp = route_request_with_tools(&req, Some(&mut ctx));
+        assert_eq!(resp.code, "200 OK");
+        let d: System = decode(resp.body.as_ref()).unwrap();
+        assert_eq!(d.mem_total_bytes, Some(67_108_864));
+        assert_eq!(d.mem_available_bytes, Some(33_554_432));
+        assert_eq!(d.process_rss_bytes, Some(8_388_608));
+        assert_eq!(d.process_rss_peak_bytes, Some(10_485_760));
+        assert_eq!(d.uptime_seconds, Some(422));
+        assert_eq!(d.load_1, Some(0.53));
+        assert_eq!(d.load_5, Some(1.25));
+        assert_eq!(d.load_15, Some(2.5));
+        assert_eq!(d.sampled_at, stamp);
+
+        let post = format!(
+            "POST {path} HTTP/1.1\r\nHost: 192.168.50.2:8080\r\nContent-Length: 0\r\n\r\n"
+        );
+        let post = route_request_with_tools(&parse_http_request(post.as_bytes()).unwrap(), Some(&mut ctx));
+        assert_eq!(post.code, "405 Method Not Allowed");
+        assert_eq!(post.allowed_methods, "GET");
+
+        for bad in [
+            fresh.replace("\"schema_version\":1", "\"schema_version\":2"),
+            fresh.replacen("{", "{\"extra\":1,", 1),
+            fresh.replace(",\"load_15\":2.5", ""),
+            "{".to_string(),
+        ] {
+            fs::write(&file, bad).unwrap();
+            assert_eq!(route_request_with_tools(&req, Some(&mut ctx)).code, "503 Service Unavailable");
+        }
+        fs::write(&file, &fresh).unwrap();
+        ctx.now_unix = now + 61;
+        assert_eq!(route_request_with_tools(&req, Some(&mut ctx)).code, "503 Service Unavailable");
+        ctx.now_unix = now;
+
+        // Unsafe directory mode and symlink substitution are rejected.
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(route_request_with_tools(&req, Some(&mut ctx)).code, "503 Service Unavailable");
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+        let victim = dir.join("victim.json");
+        fs::rename(&file, &victim).unwrap();
+        symlink(&victim, &file).unwrap();
+        assert_eq!(route_request_with_tools(&req, Some(&mut ctx)).code, "503 Service Unavailable");
+
+        // Full route accepts an epoch timestamp when mtime/freshness/same-boot agree.
+        fs::remove_file(&file).unwrap();
+        fs::write(&file, SYSTEM.replace(STAMP, "1970-01-01T00:00:30Z")).unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+        fs::File::open(&file).unwrap()
+            .set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(30)).unwrap();
+        ctx.now_unix = 30;
+        ctx.now_monotonic_ms = 30_000;
+        assert_eq!(route_request_with_tools(&req, Some(&mut ctx)).code, "200 OK");
         fs::remove_dir_all(dir).unwrap();
     }
 }

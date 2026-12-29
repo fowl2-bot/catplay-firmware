@@ -44,6 +44,11 @@ network listener, dashboard asset change or catplay runtime change was made.
 - `GET /api/v1/diagnostics/headunit`: `headunit-v1.json` (fresh active-session observation; #1109 rev2 heartbeat refreshes while car remains active and disconnect/reconnect clears it).
 - `GET /api/v1/diagnostics/audio`: `audio-v1.json` (strict DTO/freshness).
 - `GET /api/v1/diagnostics/audio/pipeline`: `audio-pipeline-v1.json`.
+- `GET /api/v1/diagnostics/system`: strict 12-key DTO/range/freshness and
+  same-boot/private-permission validation of `/run/catplay/system-v1.json`;
+  the firmware route is wired and returns 503 until the companion CatPlay
+  runtime exporter publishes a bounded atomic `system-v1.json` (see runtime
+  repo note).
 - `GET /api/v1/diagnostics/health`: live host `CLOCK_REALTIME` +
   `CLOCK_BOOTTIME`; uptime only, other fields remain unknown/null.
 - `GET /api/v1/phones`: session-only projection derived from validated
@@ -54,15 +59,6 @@ network listener, dashboard asset change or catplay runtime change was made.
 
 ## Exact remaining producer gaps (not fabricated)
 
-- `/api/v1/diagnostics/system`: no firmware route exists in `src/web/` and the
-  pinned CatPlay runtime `RuntimeSnapshotPublisher` does not publish a
-  `system-v1.json`. The runtime repo contains
-  `c2a/catplay_c2a/src/system_diagnostics.rs` (reads `/proc` meminfo,
-  self status RSS, loadavg, uptime) but its `status_export.rs` publisher does
-  not call/export it. Needed outside this workspace: publish a bounded atomic
-  `system-v1.json` from the runtime reconcile loop and add a strict firmware
-  consumer route. Reading `/proc` from the web process instead would report
-  the wrong process RSS and is not substituted.
 - `/api/v1/diagnostics/wifi`: the strict DTO/consumer and
   `WifiDiagnosticsV1::from_platform_radio` exist, and `platform_radio` is now
   grounded with `Radio::detect()`, but no `wifi-v1.json` producer exists in
@@ -107,7 +103,10 @@ CatPlay runtime `8fba0bf4fdeec8123d3a071b30026959649e1fc6` to publish
 `status-v1`, `events-v1`, `headunit-v1`, `audio-v1` and
 `audio-pipeline-v1` via `RuntimeSnapshotPublisher`; its `main_init.rs`
 `snapshot_opt_in()` accepts exactly `"1"`. No runtime schema change is needed
-for those five. If the dashboard System section must show live data, the
-runtime repo needs a new bounded `system-v1.json` publication integrated with
-`system_diagnostics.rs`; firmware then needs a matching route/DTO. No other
+for those five. For live System diagnostics the companion runtime repo still
+needs a new bounded atomic `system-v1.json` publication integrated with
+`system_diagnostics.rs` (its `status_export.rs` publisher does not call/export
+it at the pinned runtime commit); the matching firmware route/DTO now exists
+and stays 503 until that producer runs. Reading `/proc` from the web process
+instead would report the wrong process RSS and is not substituted. No other
 runtime change is required for the wired endpoints.

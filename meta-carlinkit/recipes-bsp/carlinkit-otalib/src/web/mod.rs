@@ -60,7 +60,8 @@ fn optional_read_only_path(path: &str) -> bool {
         "/api/v1/diagnostics/wifi" | "/api/v1/firmware" |
         "/api/v1/diagnostics/usb" | "/api/v1/diagnostics/audio" |
         "/api/v1/diagnostics/audio/pipeline" | "/api/v1/diagnostics/health" |
-        "/api/v1/diagnostics/recovery" | "/api/v1/phones")
+        "/api/v1/diagnostics/system" | "/api/v1/diagnostics/recovery" |
+        "/api/v1/phones")
 }
 
 struct HttpRequest<'a> {
@@ -872,7 +873,7 @@ mod tests {
         for path in [
             "/api/v1/events", "/api/v1/diagnostics/headunit",
             "/api/v1/diagnostics/audio", "/api/v1/diagnostics/audio/pipeline",
-            "/api/v1/phones",
+            "/api/v1/diagnostics/system", "/api/v1/phones",
         ] {
             call(&mut server, "GET", path, &same, "HTTP/1.1 503");
         }
@@ -901,6 +902,8 @@ mod tests {
             &r#"{"schema_version":1,"sampled_at":"STAMP","sample_rate_hz":44100,"channels":2,"source_queued_ms":61,"output_queued_ms":42,"source_capacity_ms":171,"output_capacity_ms":42,"source_overflow_samples":0,"output_overflow_samples":3,"transferred_timeline_samples":4096,"transfer_ready":true}"#
                 .replace("STAMP", &stamp),
         );
+        let system_template = r#"{"schema_version":1,"sampled_at":"STAMP","mem_total_bytes":67108864,"mem_available_bytes":33554432,"swap_total_bytes":0,"swap_free_bytes":0,"process_rss_bytes":8388608,"process_rss_peak_bytes":10485760,"uptime_seconds":422,"load_1":0.53,"load_5":1.25,"load_15":2.5}"#;
+        write_private("system-v1.json", &system_template.replace("STAMP", &stamp));
 
         let events_out = call(&mut server, "GET", "/api/v1/events", &good, "HTTP/1.1 200");
         assert!(events_out.contains(r#""seq":1"#), "{events_out}");
@@ -910,6 +913,21 @@ mod tests {
         assert!(audio_out.contains(r#""stream":"active""#), "{audio_out}");
         let pipeline_out = call(&mut server, "GET", "/api/v1/diagnostics/audio/pipeline", &good, "HTTP/1.1 200");
         assert!(pipeline_out.contains(r#""source_queued_ms":61"#), "{pipeline_out}");
+        let system_out = call(&mut server, "GET", "/api/v1/diagnostics/system", &good, "HTTP/1.1 200");
+        assert!(system_out.contains("\r\nDate: "), "{system_out}");
+        assert!(system_out.contains(r#""mem_total_bytes":67108864"#), "{system_out}");
+        assert!(system_out.contains(r#""load_15":2.5"#), "{system_out}");
+        let system_body = system_out.split_once("\r\n\r\n").unwrap().1;
+        let system_doc: serde_json::Value = serde_json::from_str(system_body).unwrap();
+        let system_obj = system_doc.as_object().unwrap();
+        assert_eq!(system_obj.len(), 12);
+        for key in [
+            "schema_version", "sampled_at", "mem_total_bytes", "mem_available_bytes",
+            "swap_total_bytes", "swap_free_bytes", "process_rss_bytes",
+            "process_rss_peak_bytes", "uptime_seconds", "load_1", "load_5", "load_15",
+        ] {
+            assert!(system_obj.contains_key(key), "missing {key}");
+        }
         let phones_out = call(&mut server, "GET", "/api/v1/phones", &good, "HTTP/1.1 200");
         assert!(phones_out.contains(r#""session":"connected""#), "{phones_out}");
         assert!(phones_out.contains(r#""can_select":false"#), "{phones_out}");
@@ -923,6 +941,7 @@ mod tests {
             call(&mut server, "GET", path, &same, "HTTP/1.1 503");
         }
         call(&mut server, "POST", "/api/v1/events", &same, "HTTP/1.1 405");
+        call(&mut server, "POST", "/api/v1/diagnostics/system", &same, "HTTP/1.1 405");
         call(&mut server, "POST", "/api/v1/phones/identifiers", &same, "HTTP/1.1 403");
         call(&mut server, "POST", "/api/v1/phones/select", &same, "HTTP/1.1 403");
         call(&mut server, "GET", "/api/v1/phones", "Host: evil.example\r\n", "HTTP/1.1 403");
@@ -935,6 +954,10 @@ mod tests {
         call(&mut server, "GET", "/api/v1/phones", &good, "HTTP/1.1 200");
         write_private("headunit-v1.json", &r#"{"schema_version":1,"car_observed_at":"2000-01-01T00:00:00Z","displays":[],"displays_truncated":false,"hid_devices_count":1,"hid_devices_truncated":false,"car_enabled":{"alt_screen":true,"hevc":false,"view_areas":true,"corner_masks":false,"vehicle_state_protocol":true,"session_management":false},"phone_negotiated":null}"#);
         call(&mut server, "GET", "/api/v1/diagnostics/headunit", &good, "HTTP/1.1 503");
+        write_private("system-v1.json", &system_template.replace("STAMP", "2000-01-01T00:00:00Z"));
+        call(&mut server, "GET", "/api/v1/diagnostics/system", &good, "HTTP/1.1 503");
+        write_private("system-v1.json", &system_template.replace("STAMP", &stamp));
+        call(&mut server, "GET", "/api/v1/diagnostics/system", &good, "HTTP/1.1 200");
 
         // A broken USB source must not fall back to a stale snapshot or invented data.
         fs::write(udc.join("state"), b"").unwrap();
@@ -956,6 +979,7 @@ mod tests {
         }
         assert!(!config.accepts([192,168,50,3], [192,168,50,100]));
         assert!(WebServer::bind(0, Some(c"catplay-none"), Some(config)).is_err());
+        assert!(super::optional_read_only_path("/api/v1/diagnostics/system"));
         for path in ["/props", "/api/v1/actions", "/api/v1/phones/identifiers",
             "/api/v1/phones/select", "/api/v1/diagnostics/new"] {
             assert!(!super::optional_read_only_path(path));

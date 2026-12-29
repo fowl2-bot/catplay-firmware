@@ -41,6 +41,8 @@ struct LocalDiagnostics {
     ip: [u8; 4],
     snapshot_dir: &'static CStr,
     expected_uid: libc::uid_t,
+    /// Optional resolved real sysfs UDC directory (fixed class entry only).
+    usb_udc_dir: Option<&'static CStr>,
 }
 
 impl LocalDiagnostics {
@@ -84,6 +86,7 @@ impl WebServer {
     pub fn new_local_diagnostics(port: u16) -> Result<Self, Errno> {
         Self::bind(port, Some(c"wlan0"), Some(LocalDiagnostics {
             ip: [192, 168, 50, 2], snapshot_dir: c"/run/catplay", expected_uid: 0,
+            usb_udc_dir: tools::resolve_production_udc_dir(),
         }))
     }
 
@@ -252,9 +255,11 @@ impl WebServer {
             };
             let mut ctx = tools::DeviceToolsContext {
                 expected_local_host: &host, now_unix, now_monotonic_ms,
-                snapshot_dir: Some(config.snapshot_dir), usb_udc_dir: None,
-                phone_session_only: false, phone_identifiers_enabled: false,
-                expected_uid: config.expected_uid, platform_radio: None, event_ring: None,
+                snapshot_dir: Some(config.snapshot_dir),
+                usb_udc_dir: config.usb_udc_dir,
+                phone_session_only: true, phone_identifiers_enabled: false,
+                expected_uid: config.expected_uid,
+                platform_radio: Some(crate::Radio::detect()), event_ring: None,
                 headunit_json: None, wifi_json: None, firmware_json: None, actions: None,
             };
             return route_request_with_context(req, Some(&mut ctx), Some(&mut self.props));
@@ -669,6 +674,7 @@ mod tests {
         let mut server = WebServer::bind(0, Some(c"lo"), Some(LocalDiagnostics {
             ip: [127, 0, 0, 1], snapshot_dir: std::boxed::Box::leak(dir.into_boxed_c_str()),
             expected_uid: unsafe { libc::geteuid() },
+            usb_udc_dir: None,
         })).unwrap();
         let (ip, port) = socket_ipv4(server.listen_fd.fd, false).unwrap();
         assert_eq!(ip, [127, 0, 0, 1]);
@@ -767,9 +773,139 @@ mod tests {
     }
 
     #[test]
+    fn local_diagnostics_supported_sources_and_fail_closed() {
+        let (now, boot_ms) = super::tools::read_boot_clock().unwrap();
+        let tmp = TempSnapshot(std::env::temp_dir().join(std::format!(
+            "catplay-live-wiring-{}-{}", std::process::id(), boot_ms)));
+        fs::create_dir(&tmp.0).unwrap();
+        fs::set_permissions(&tmp.0, fs::Permissions::from_mode(0o700)).unwrap();
+        let dir = std::ffi::CString::new(tmp.0.to_str().unwrap()).unwrap();
+
+        let udc = tmp.0.join("udc");
+        fs::create_dir(&udc).unwrap();
+        fs::set_permissions(&udc, fs::Permissions::from_mode(0o700)).unwrap();
+        fs::write(udc.join("state"), b"configured\n").unwrap();
+        fs::write(udc.join("current_speed"), b"high-speed\n").unwrap();
+        let udc_c = std::ffi::CString::new(udc.to_str().unwrap()).unwrap();
+        let udc_leak = std::boxed::Box::leak(udc_c.into_boxed_c_str());
+
+        let mut server = WebServer::bind(0, Some(c"lo"), Some(LocalDiagnostics {
+            ip: [127, 0, 0, 1], snapshot_dir: std::boxed::Box::leak(dir.into_boxed_c_str()),
+            expected_uid: unsafe { libc::geteuid() }, usb_udc_dir: Some(udc_leak),
+        })).unwrap();
+        let (_, port) = socket_ipv4(server.listen_fd.fd, false).unwrap();
+        let host = std::format!("127.0.0.1:{port}");
+        let good = std::format!("Host: {host}\r\n");
+        let same = std::format!("{good}Origin: http://{host}\r\n");
+        let call = |server: &mut WebServer, method: &str, path: &str, headers: &str, expected: &str| {
+            let raw = std::format!("{method} {path} HTTP/1.1\r\n{headers}\r\n");
+            let mut client = TcpStream::connect(("127.0.0.1", port)).unwrap();
+            client.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
+            client.write_all(raw.as_bytes()).unwrap();
+            let fd = unsafe { libc::accept(server.listen_fd.fd, core::ptr::null_mut(), core::ptr::null_mut()) };
+            assert!(fd >= 0);
+            let accepted = SocketFd::new(fd);
+            server.handle_client(fd);
+            drop(accepted);
+            let mut out = std::string::String::new();
+            client.read_to_string(&mut out).unwrap();
+            assert!(out.starts_with(expected), "{out}");
+            assert!(out.contains("Cache-Control: no-store"), "{out}");
+            assert!(!out.contains("Access-Control-Allow-Origin"), "{out}");
+            assert!(!out.contains(tmp.0.to_str().unwrap()), "{out}");
+            out
+        };
+
+        let timestamp = time::OffsetDateTime::from_unix_timestamp(now).unwrap();
+        let stamp = std::format!("{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z",
+            timestamp.year(), timestamp.month() as u8, timestamp.day(), timestamp.hour(),
+            timestamp.minute(), timestamp.second());
+        let write_private = |name: &str, body: &str| {
+            let path = tmp.0.join(name);
+            fs::write(&path, body).unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        };
+
+        for path in [
+            "/api/v1/events", "/api/v1/diagnostics/headunit",
+            "/api/v1/diagnostics/audio", "/api/v1/diagnostics/audio/pipeline",
+            "/api/v1/phones",
+        ] {
+            call(&mut server, "GET", path, &same, "HTTP/1.1 503");
+        }
+        // Health comes from the real host boot clock without a producer file.
+        call(&mut server, "GET", "/api/v1/diagnostics/health", &good, "HTTP/1.1 200");
+        // Live USB attributes come only from the explicitly wired real directory.
+        let usb_out = call(&mut server, "GET", "/api/v1/diagnostics/usb", &good, "HTTP/1.1 200");
+        assert!(usb_out.contains(r#""enumeration":"configured""#), "{usb_out}");
+        assert!(usb_out.contains(r#""speed":"high""#), "{usb_out}");
+
+        let status_template = r#"{"schema_version":1,"captured_at":"STAMP","source":{"availability":"available","last_transition_at":null},"revisions":{"engine":"v851se","firmware":null},"links":{"car_usb":"connected","phone_session":"connected","bluetooth":"unknown","wifi":"unknown"},"displays":{"main":"unknown","alternate":"unsupported","negotiated":{"width_px":null,"height_px":null,"max_fps":null,"dpi":null}},"platform":{"board_id":"v851se","soc":"Allwinner-V851S","radio":null,"ram_bytes":67108864},"acceptance":{"target_artifacts_verified":true,"root_medium_verified":false,"recovery_verified":null},"last_error":{"code":null,"origin":null}}"#;
+        write_private("status-v1.json", &status_template.replace("STAMP", &stamp));
+        write_private("events-v1.json", r#"{"schema_version":1,"truncated":false,"events":[{"seq":1,"uptime_ms":1,"source":"usb","state":"connected","reason":"none"}]}"#);
+        write_private(
+            "headunit-v1.json",
+            &r#"{"schema_version":1,"car_observed_at":"STAMP","displays":[],"displays_truncated":false,"hid_devices_count":1,"hid_devices_truncated":false,"car_enabled":{"alt_screen":true,"hevc":false,"view_areas":true,"corner_masks":false,"vehicle_state_protocol":true,"session_management":false},"phone_negotiated":null}"#
+                .replace("STAMP", &stamp),
+        );
+        write_private(
+            "audio-v1.json",
+            &r#"{"schema_version":1,"sampled_at":"STAMP","stream":"active","output_route":"headunit","input_route":"unknown","ducking":"unknown","sample_rate_hz":44100,"channels":2,"buffer_ms":null,"underruns":null,"overruns":null}"#
+                .replace("STAMP", &stamp),
+        );
+        write_private(
+            "audio-pipeline-v1.json",
+            &r#"{"schema_version":1,"sampled_at":"STAMP","sample_rate_hz":44100,"channels":2,"source_queued_ms":61,"output_queued_ms":42,"source_capacity_ms":171,"output_capacity_ms":42,"source_overflow_samples":0,"output_overflow_samples":3,"transferred_timeline_samples":4096,"transfer_ready":true}"#
+                .replace("STAMP", &stamp),
+        );
+
+        let events_out = call(&mut server, "GET", "/api/v1/events", &good, "HTTP/1.1 200");
+        assert!(events_out.contains(r#""seq":1"#), "{events_out}");
+        let headunit_out = call(&mut server, "GET", "/api/v1/diagnostics/headunit", &good, "HTTP/1.1 200");
+        assert!(headunit_out.contains(r#""hid_devices_count":1"#), "{headunit_out}");
+        let audio_out = call(&mut server, "GET", "/api/v1/diagnostics/audio", &good, "HTTP/1.1 200");
+        assert!(audio_out.contains(r#""stream":"active""#), "{audio_out}");
+        let pipeline_out = call(&mut server, "GET", "/api/v1/diagnostics/audio/pipeline", &good, "HTTP/1.1 200");
+        assert!(pipeline_out.contains(r#""source_queued_ms":61"#), "{pipeline_out}");
+        let phones_out = call(&mut server, "GET", "/api/v1/phones", &good, "HTTP/1.1 200");
+        assert!(phones_out.contains(r#""session":"connected""#), "{phones_out}");
+        assert!(phones_out.contains(r#""can_select":false"#), "{phones_out}");
+        assert!(!phones_out.contains("device_id") && !phones_out.contains("phone_name"), "{phones_out}");
+
+        // Unsupported producers and write/action surfaces stay fail-closed.
+        for path in [
+            "/api/v1/diagnostics/wifi", "/api/v1/firmware",
+            "/api/v1/diagnostics/recovery", "/api/v1/actions",
+        ] {
+            call(&mut server, "GET", path, &same, "HTTP/1.1 503");
+        }
+        call(&mut server, "POST", "/api/v1/events", &same, "HTTP/1.1 405");
+        call(&mut server, "POST", "/api/v1/phones/identifiers", &same, "HTTP/1.1 403");
+        call(&mut server, "POST", "/api/v1/phones/select", &same, "HTTP/1.1 403");
+        call(&mut server, "GET", "/api/v1/phones", "Host: evil.example\r\n", "HTTP/1.1 403");
+        call(&mut server, "GET", "/api/v1/phones", &std::format!("{good}Origin: http://evil.example\r\n"), "HTTP/1.1 403");
+
+        // Stale producer data fails closed without leaking paths.
+        write_private("status-v1.json", &status_template.replace("STAMP", "2000-01-01T00:00:00Z"));
+        call(&mut server, "GET", "/api/v1/phones", &good, "HTTP/1.1 503");
+        write_private("status-v1.json", &status_template.replace("STAMP", &stamp));
+        call(&mut server, "GET", "/api/v1/phones", &good, "HTTP/1.1 200");
+        write_private("headunit-v1.json", &r#"{"schema_version":1,"car_observed_at":"2000-01-01T00:00:00Z","displays":[],"displays_truncated":false,"hid_devices_count":1,"hid_devices_truncated":false,"car_enabled":{"alt_screen":true,"hevc":false,"view_areas":true,"corner_masks":false,"vehicle_state_protocol":true,"session_management":false},"phone_negotiated":null}"#);
+        call(&mut server, "GET", "/api/v1/diagnostics/headunit", &good, "HTTP/1.1 503");
+
+        // A broken USB source must not fall back to a stale snapshot or invented data.
+        fs::write(udc.join("state"), b"").unwrap();
+        call(&mut server, "GET", "/api/v1/diagnostics/usb", &good, "HTTP/1.1 503");
+        let uid = server.diagnostics.as_ref().unwrap().expected_uid;
+        server.diagnostics.as_mut().unwrap().expected_uid = uid.wrapping_add(1);
+        write_private("audio-v1.json", &r#"{"schema_version":1,"sampled_at":"STAMP","stream":"active","output_route":"headunit","input_route":"unknown","ducking":"unknown","sample_rate_hz":44100,"channels":2,"buffer_ms":null,"underruns":null,"overruns":null}"#.replace("STAMP", &stamp));
+        call(&mut server, "GET", "/api/v1/diagnostics/audio", &good, "HTTP/1.1 503");
+    }
+
+    #[test]
     fn diagnostics_scope_is_exact() {
         let config = LocalDiagnostics { ip: [192, 168, 50, 2],
-            snapshot_dir: c"/run/catplay", expected_uid: 0 };
+            snapshot_dir: c"/run/catplay", expected_uid: 0, usb_udc_dir: None };
         assert!(config.accepts(config.ip, [192, 168, 50, 100]));
         for peer in [[192,168,50,0], [192,168,50,2], [192,168,50,255],
             [192,168,52,100], [10,0,0,1], [127,0,0,1]] {

@@ -15,14 +15,41 @@
 catplay_bin=/usr/bin/catplay_c2a
 pidfile=/var/run/catplay.pid
 logfile=/var/log/catplay.log
+snapshot_dir=/run/catplay
+snapshot_export_env=""
+
+# The CatPlay runtime only exports private telemetry when explicitly opted in
+# and when /run/catplay already exists as a private 0700 root-owned directory.
+# Keep preparation failure non-fatal: CarPlay still runs without telemetry if
+# the directory cannot be safely created (never widen the directory mode).
+prepare_snapshot_export() {
+    snapshot_export_env=""
+    if [ -L "$snapshot_dir" ]; then
+        echo "catplay: WARN: private snapshot directory $snapshot_dir is a symlink; continuing without telemetry export" >>"$logfile" 2>&1 || true
+        return 0
+    fi
+    if mkdir -p "$snapshot_dir" 2>/dev/null \
+        && [ -d "$snapshot_dir" ] && [ ! -L "$snapshot_dir" ] \
+        && chmod 0700 "$snapshot_dir" 2>/dev/null \
+        && chown 0:0 "$snapshot_dir" 2>/dev/null; then
+        snapshot_export_env="CATPLAY_PRIVATE_SNAPSHOT_EXPORT=1 "
+    else
+        echo "catplay: WARN: private snapshot directory $snapshot_dir is unavailable (need 0700 root:root); continuing without telemetry export" >>"$logfile" 2>&1 || true
+    fi
+}
+
+start_catplay() {
+    prepare_snapshot_export
+    start-stop-daemon --start --quiet \
+        --background \
+        --make-pidfile --pidfile "$pidfile" \
+        --startas /bin/sh -- -c "${snapshot_export_env}exec $catplay_bin >>'$logfile' 2>&1"
+}
 
 case "$1" in
     start)
         echo -n "Starting catplay: "
-        start-stop-daemon --start --quiet \
-            --background \
-            --make-pidfile --pidfile "$pidfile" \
-            --startas /bin/sh -- -c "exec $catplay_bin >>'$logfile' 2>&1"
+        start_catplay
         echo "."
         ;;
     stop)
@@ -35,10 +62,7 @@ case "$1" in
         start-stop-daemon --stop --quiet --pidfile "$pidfile"
         echo "."
         echo -n "Starting catplay: "
-        start-stop-daemon --start --quiet \
-            --background \
-            --make-pidfile --pidfile "$pidfile" \
-            --startas /bin/sh -- -c "exec $catplay_bin >>'$logfile' 2>&1"
+        start_catplay
         echo "."
         ;;
     reload)

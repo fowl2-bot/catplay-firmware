@@ -237,6 +237,78 @@ fn sample_udc(dir: &CStr, sampled_at: &str) -> Result<Vec<u8>, ()> {
     }
     usb_from_udc(sampled_at, &state, &speed)
 }
+/// Resolve a fixed kernel `/sys/class/udc/<name>` class symlink to its real
+/// sysfs device directory. The class root and name are compile-time constants
+/// in production; only the kernel-created class symlink is followed, and the
+/// resolved canonical path must remain under `/sys/devices/`.
+fn resolve_udc_dir(
+    class_dir: &CStr,
+    name: &CStr,
+    allowed_prefix: &[u8],
+) -> Result<alloc::ffi::CString, ()> {
+    let name_bytes = name.to_bytes();
+    if name_bytes.is_empty()
+        || name_bytes.len() > 64
+        || name_bytes.iter().any(|&b| b == b'/' || b == 0)
+    {
+        return Err(());
+    }
+    let root = OwnedFd(unsafe {
+        libc::open(
+            class_dir.as_ptr(),
+            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+        )
+    });
+    if root.0 < 0 {
+        return Err(());
+    }
+    let dir = OwnedFd(unsafe {
+        libc::openat(
+            root.0,
+            name.as_ptr(),
+            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC,
+        )
+    });
+    if dir.0 < 0 {
+        return Err(());
+    }
+    let link = format!("/proc/self/fd/{}", dir.0);
+    let link_c = alloc::ffi::CString::new(link.as_bytes()).map_err(|_| ())?;
+    let mut buf = [0u8; 256];
+    let n = unsafe {
+        libc::readlink(link_c.as_ptr(), buf.as_mut_ptr().cast(), buf.len())
+    };
+    if n <= 0 || n as usize >= buf.len() {
+        return Err(());
+    }
+    let path = &buf[..n as usize];
+    if !path.starts_with(allowed_prefix)
+        || !path.iter().all(|&b| {
+            b.is_ascii() && b != 0 && b != b'\n' && b != b'\\'
+        })
+    {
+        return Err(());
+    }
+    let text = core::str::from_utf8(path).map_err(|_| ())?;
+    if text.split('/').any(|part| part == "." || part == "..") {
+        return Err(());
+    }
+    alloc::ffi::CString::new(text).map_err(|_| ())
+}
+
+/// Production V851SE Yunlian UDC is the fixed kernel class entry
+/// `musb-hdrc.2.auto`. If it cannot be resolved to a real sysfs directory,
+/// USB diagnostics remain unavailable (503) rather than using a guessed path.
+pub(super) fn resolve_production_udc_dir() -> Option<&'static CStr> {
+    let resolved = resolve_udc_dir(
+        c"/sys/class/udc",
+        c"musb-hdrc.2.auto",
+        b"/sys/devices/",
+    )
+    .ok()?;
+    Some(alloc::boxed::Box::leak(resolved.into_boxed_c_str()))
+}
+
 fn utc_sample(now: i64) -> Result<String, ()> {
     let dt=OffsetDateTime::from_unix_timestamp(now).map_err(|_| ())?;
     if !(2000..=2200).contains(&dt.year()) {return Err(());}
@@ -757,6 +829,44 @@ mod tests {
         assert_eq!(route_request_with_tools(&req,Some(&mut ctx)).code,"503 Service Unavailable");
         fs::remove_dir_all(dir).unwrap();
     }
+    #[test]
+    fn production_udc_class_resolution_requires_real_sysfs_device_directory() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let base = std::env::temp_dir().join(format!(
+            "catplay-udc-resolve-{}-{}",
+            std::process::id(),
+            read_boot_clock().unwrap().1
+        ));
+        let class = base.join("class/udc");
+        let device = base.join("devices/platform/soc/4100000.usb/musb-hdrc.2.auto");
+        fs::create_dir_all(&class).unwrap();
+        fs::create_dir_all(&device).unwrap();
+        fs::write(device.join("state"), b"configured\n").unwrap();
+        fs::write(device.join("current_speed"), b"high-speed\n").unwrap();
+        let entry = class.join("musb-hdrc.2.auto");
+        symlink(&device, &entry).unwrap();
+        let class_c = std::ffi::CString::new(class.to_str().unwrap()).unwrap();
+        let name = c"musb-hdrc.2.auto";
+        let prefix = std::format!("{}/devices/", base.to_str().unwrap());
+        let resolved = resolve_udc_dir(&class_c, name, prefix.as_bytes()).unwrap();
+        let d: Usb = decode(&sample_udc(&resolved, STAMP).unwrap()).unwrap();
+        assert_eq!(d.enumeration, "configured");
+        assert_eq!(d.speed, "high");
+
+        // A target outside the expected sysfs subtree, missing entry, or
+        // non-constant path-like name must remain unavailable.
+        let outside = base.join("outside");
+        fs::create_dir_all(&outside).unwrap();
+        let bad_entry = class.join("outside");
+        symlink(&outside, &bad_entry).unwrap();
+        assert!(resolve_udc_dir(&class_c, c"outside", prefix.as_bytes()).is_err());
+        assert!(resolve_udc_dir(&class_c, c"missing", prefix.as_bytes()).is_err());
+        assert!(resolve_udc_dir(&class_c, c"../udc", prefix.as_bytes()).is_err());
+        assert!(resolve_udc_dir(&class_c, c"", prefix.as_bytes()).is_err());
+        fs::set_permissions(&device, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::remove_dir_all(&base).unwrap();
+    }
+
     #[test]
     fn actual_private_snapshot_route_permissions_and_freshness() {
         let mut ctx=context();

@@ -352,7 +352,7 @@ class UsbAdmissionFeedbackContracts(unittest.TestCase):
         self.assertNotIn("AdminAuthority", web)
         self.assertNotIn("authority.authorizes(req)", web)
         self.assertIn("pub fn start_web_best_effort()", boot)
-        self.assertIn("WebServer::new(WEB_PORT)", boot)
+        self.assertIn("WebServer::new_local_diagnostics(WEB_PORT)", boot)
         self.assertGreaterEqual(boot.count("Self::start_web_best_effort();"), 1)
         self.assertIn("SshMode::from_state(false, Self::persisted_ssh_enabled())", boot)
         self.assertIn("fn persisted_ssh_enabled()", boot)

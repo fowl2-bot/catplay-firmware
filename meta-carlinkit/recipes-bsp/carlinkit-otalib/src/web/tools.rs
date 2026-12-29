@@ -17,6 +17,10 @@ mod deep;
 
 pub(super) fn read_boot_clock() -> Result<(i64, u64), ()> { deep::read_boot_clock() }
 
+pub(super) fn resolve_production_udc_dir() -> Option<&'static CStr> {
+    deep::resolve_production_udc_dir()
+}
+
 extern crate alloc;
 extern crate libc;
 

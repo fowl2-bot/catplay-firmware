@@ -1,0 +1,91 @@
+# ISSUE-1108 — live WebUI/dashboard telemetry wiring
+
+Offline firmware-side wiring and host tests only; no device, flash, reboot,
+network listener, dashboard asset change or catplay runtime change was made.
+
+## Wired on the firmware side
+
+- `meta-catplay/recipes-apps/files/catplay.sh`: before starting
+  `/usr/bin/catplay_c2a`, creates `/run/catplay` (`mkdir -p`), enforces mode
+  `0700` and owner `0:0`, and exports `CATPLAY_PRIVATE_SNAPSHOT_EXPORT=1` only
+  when preparation succeeds. A preparation failure is logged to the CatPlay
+  log and the daemon still starts without telemetry; the private-dir guard is
+  never widened.
+- `meta-carlinkit/.../boot/catplay/catplay_boot.rs`: best-effort boot-time
+  preparation of `/run/catplay` with `O_NOFOLLOW` directory verification,
+  `fchmod 0700`, `fchown 0:0`; logs a warning and omits the opt-in env on
+  failure, then still starts CatPlay. Rootfs `c2a-overlay-init` mounts `/run`
+  as tmpfs in both C and shell boot paths before daemon start.
+- `meta-carlinkit/.../boot/boot_ultra.rs`: `start_web_best_effort` now calls
+  `WebServer::new_local_diagnostics(WEB_PORT)`. In the Yunlian boot flow
+  `run_yunlian_boot_flow` completes `start_radio` (which sets
+  `wlan0 192.168.50.2/24` and starts hostapd) before it returns; the web
+  server is started after that return and remains best-effort/fork-isolated.
+- `meta-carlinkit/.../web/mod.rs`: the AP-bound local-diagnostics context
+  keeps the existing `/run/catplay` snapshot directory, expected UID `0`,
+  host/peer/merge/MALFORMED fail-closed checks, and supplies
+  `phone_session_only: true`, `phone_identifiers_enabled: false`,
+  `platform_radio: Some(Radio::detect())`, and a real, safely resolved UDC
+  sysfs directory when available. `phone-identifiers` disclosure stays
+  disabled/403; phones only expose the anonymous current-session projection
+  from `status-v1.json`.
+- `meta-carlinkit/.../web/tools/deep.rs`: production UDC resolution opens the
+  fixed `/sys/class/udc/musb-hdrc.2.auto` class entry, resolves its kernel
+  symlink via `/proc/self/fd`, requires the canonical path to remain under
+  `/sys/devices/` with no `..`/`.` components, and leaves USB at 503 if any
+  check fails. USB then reads only `state` and `current_speed` via the
+  existing bounded, no-follow, read-only UDC sample path.
+
+## Sources returning 200 once the runtime exporter runs
+
+- `GET /api/v1/status`: fresh private `/run/catplay/status-v1.json` (same
+  existing schema/ownership/mtime checks).
+- `GET /api/v1/events`: `events-v1.json` (same-boot + freshness gates).
+- `GET /api/v1/diagnostics/headunit`: `headunit-v1.json` (fresh handshake).
+- `GET /api/v1/diagnostics/audio`: `audio-v1.json` (strict DTO/freshness).
+- `GET /api/v1/diagnostics/audio/pipeline`: `audio-pipeline-v1.json`.
+- `GET /api/v1/diagnostics/health`: live host `CLOCK_REALTIME` +
+  `CLOCK_BOOTTIME`; uptime only, other fields remain unknown/null.
+- `GET /api/v1/phones`: session-only projection derived from validated
+  `status-v1.json`; no pairing inventory, identifiers or selection.
+- `GET /api/v1/diagnostics/usb`: only when the fixed UDC class entry resolves
+  to a real `/sys/devices/...` directory; unknown tokens stay unknown, and a
+  failed live read returns 503 without falling back to stale snapshot data.
+
+## Exact remaining producer gaps (not fabricated)
+
+- `/api/v1/diagnostics/system`: no firmware route exists in `src/web/` and the
+  pinned CatPlay runtime `RuntimeSnapshotPublisher` does not publish a
+  `system-v1.json`. The runtime repo contains
+  `c2a/catplay_c2a/src/system_diagnostics.rs` (reads `/proc` meminfo,
+  self status RSS, loadavg, uptime) but its `status_export.rs` publisher does
+  not call/export it. Needed outside this workspace: publish a bounded atomic
+  `system-v1.json` from the runtime reconcile loop and add a strict firmware
+  consumer route. Reading `/proc` from the web process instead would report
+  the wrong process RSS and is not substituted.
+- `/api/v1/diagnostics/wifi`: the strict DTO/consumer and
+  `WifiDiagnosticsV1::from_platform_radio` exist, and `platform_radio` is now
+  grounded with `Radio::detect()`, but no `wifi-v1.json` producer exists in
+  the runtime or firmware tree (no measured channel/client/retry/disconnect
+  source wired). Stays 503 until a source-owned producer exists.
+- `/api/v1/firmware`: strict DTO/consumer exists, but no producer exists for
+  image version, kernel release, rootfs version, build id or storage
+  statistics. Stays 503 rather than guessing from host paths.
+- `/api/v1/diagnostics/recovery`: only the all-unknown DTO is accepted and no
+  verified recovery/slot/image-integrity producer exists. Stays 503.
+- `/api/v1/actions` and `POST /api/v1/actions/{id}`: controller/preconditions
+  remain unwired and handlers unverified; `GET` stays 503 and `POST` 403.
+- `/api/v1/phones/identifiers`: remains disabled (`403` POST / non-GET) and
+  no identifier snapshot producer is required for the anonymous dashboard.
+
+## Runtime repo note (outside this workspace)
+
+The exporter env/dir wiring above is sufficient for the existing pinned
+CatPlay runtime `8fba0bf4fdeec8123d3a071b30026959649e1fc6` to publish
+`status-v1`, `events-v1`, `headunit-v1`, `audio-v1` and
+`audio-pipeline-v1` via `RuntimeSnapshotPublisher`; its `main_init.rs`
+`snapshot_opt_in()` accepts exactly `"1"`. No runtime schema change is needed
+for those five. If the dashboard System section must show live data, the
+runtime repo needs a new bounded `system-v1.json` publication integrated with
+`system_diagnostics.rs`; firmware then needs a matching route/DTO. No other
+runtime change is required for the wired endpoints.

@@ -1139,9 +1139,9 @@ impl BootUltra {
     /// path regardless of CarPlay/recovery outcome. Failures are logged only:
     /// the web server can never block or tear down CarPlay or recovery USB.
     pub fn start_web_best_effort() {
-        match crate::web::WebServer::new(WEB_PORT) {
+        match crate::web::WebServer::new_local_diagnostics(WEB_PORT) {
             Ok(server) => match server.run_forked() {
-                Ok(()) => dmesg!("[boot] Web UI listening on port {WEB_PORT}"),
+                Ok(()) => dmesg!("[boot] Web UI listening on port {WEB_PORT} (AP 192.168.50.2 local diagnostics)"),
                 Err(err) => dmesg!("[boot] ERROR: Web UI fork failed: errno {}", err.0),
             },
             Err(err) => dmesg!("[boot] ERROR: Web UI bind failed: errno {}", err.0),

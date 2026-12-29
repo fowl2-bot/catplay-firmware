@@ -561,16 +561,21 @@ fn flasher_boot(
 // The ARM zImage decompresses to physical 0x40008000..~0x40859000 (including
 // BSS) and then self-relocates its compressed image, stack and 64 KiB malloc
 // area to ~0x40859400..~0x40bf4000. PHRAM therefore starts above that
-// footprint. The test DTB/uEnv live between PHRAM and the FIT, the FIT stays
-// at the production-proven 0x42400000 address. The test FIT's embedded FDT
-// image uses 0x43200000 (above a large ~12.6 MiB FIT; the production FDT load
-// 0x43000000 would overlap that FIT), while the external test DTB stays at
-// 0x41900000. Initrd/FDT relocate above the FIT just below the relocated
-// U-Boot reserve at ~0x43c84000.
+// footprint. The test DTB/uEnv live between PHRAM and the FIT. U-Boot proper
+// is built with CONFIG_PRE_CONSOLE_BUFFER=y and
+// CONFIG_PRE_CON_BUF_ADDR=0x4f000000; on 64 MiB DRAM that address aliases to
+// 0x43000000, so early pre-console writes corrupt any FIT spanning that
+// address. Keep the 12.6 MiB rev/4 FIT at 0x42100000 (ending ~0x42d0d4f3,
+// ~3 MiB below the alias, and above the ~0x42049a18 end of U-Boot proper+BSS).
+// The test FIT's embedded FDT image uses 0x43200000 (above the alias and the
+// FIT; the production FDT load 0x43000000 would overlap), while the external
+// test DTB stays at 0x41900000. Initrd/FDT relocate above the FIT just below
+// the relocated U-Boot reserve at ~0x43c84000.
 const PHRAM_REGION_START: u32 = 0x40c4_0000;
 const PHRAM_REGION_SIZE: usize = 0xbc_0000; // 11.75 MiB = 94 x 128 KiB PEBs
 const PHRAM_ERASE_SIZE: u32 = 0x2_0000;
-const PHRAM_FIT_ADDR: u32 = 0x4240_0000;
+const PHRAM_FIT_ADDR: u32 = 0x4210_0000;
+const PHRAM_PRECON_ALIAS_START: u32 = 0x4300_0000;
 const PHRAM_FIT_FDT_ADDR: u32 = 0x4320_0000;
 const PHRAM_DTB_ADDR: u32 = 0x4190_0000;
 const PHRAM_UENV_ADDR: u32 = 0x41a0_0000;
@@ -704,6 +709,16 @@ fn make_phram_dtb(dtc: &str, product_dtb: &str, out_dtb: &str) -> Result<(), Str
     Ok(())
 }
 
+fn validate_fit_layout(fit_addr: u32, fit_size: usize) -> Result<(), String> {
+    let fit_end = fit_addr as usize + fit_size;
+    if fit_end > PHRAM_PRECON_ALIAS_START as usize {
+        return Err(format!(
+            "FIT 0x{fit_addr:08x}..0x{fit_end:08x} spans pre-console alias 0x{PHRAM_PRECON_ALIAS_START:08x} (CONFIG_PRE_CON_BUF_ADDR=0x4f000000 on 64 MiB DRAM)"
+        ));
+    }
+    Ok(())
+}
+
 fn phram_boot(
     xfel: &str,
     helper: &str,
@@ -752,9 +767,12 @@ fn phram_boot(
     if fit_size == 0 || fit_size > PHRAM_FIT_MAX {
         return Err(format!("FIT size {fit_size} outside 1..={PHRAM_FIT_MAX}"));
     }
+    validate_fit_layout(PHRAM_FIT_ADDR, fit_size)?;
     if PHRAM_FIT_ADDR as usize + fit_size > PHRAM_FIT_FDT_ADDR as usize {
         return Err("FIT would collide with test FIT embedded FDT load address".to_string());
     }
+    // Note: the pre-console alias guard above is checked first; FIT_FDT_ADDR
+    // (0x43200000) sits beyond that alias boundary on purpose.
     if PHRAM_FIT_ADDR as usize + fit_size > PHRAM_UBOOT_LOW as usize {
         return Err("FIT would collide with relocated U-Boot".to_string());
     }
@@ -1196,7 +1214,10 @@ fn main() -> ExitCode {
 
 #[cfg(test)]
 mod tests {
-    use super::{PHRAM_CMDLINE, transform_phram_dts};
+    use super::{
+        PHRAM_CMDLINE, PHRAM_FIT_ADDR, PHRAM_PRECON_ALIAS_START, transform_phram_dts,
+        validate_fit_layout,
+    };
 
     const SAMPLE: &str = "/dts-v1/;
 / {
@@ -1232,5 +1253,14 @@ mod tests {
     #[test]
     fn test_dtb_transform_rejects_missing_spi_node() {
         assert!(transform_phram_dts("/dts-v1/;\n/ {\n\tchosen {\n\t\tbootargs = \"x\";\n\t};\n};\n").is_err());
+    }
+
+    #[test]
+    fn test_fit_layout_rejects_preconsole_alias_overlap() {
+        let max_fit = (PHRAM_PRECON_ALIAS_START - PHRAM_FIT_ADDR) as usize;
+        assert!(validate_fit_layout(PHRAM_FIT_ADDR, max_fit).is_ok());
+        assert!(validate_fit_layout(PHRAM_FIT_ADDR, max_fit + 1).is_err());
+        assert!(validate_fit_layout(0x4240_0000, 12_637_427).is_err());
+        assert!(validate_fit_layout(PHRAM_FIT_ADDR, 12_637_427).is_ok());
     }
 }

@@ -63,13 +63,16 @@ variant without a shell helper:
   assembles a test FIT using the test kernel and the unmodified production DTB
   and EROFS ramdisk.
 - `phram-boot <xfel-bin> <helper-spl> <proper> <fit> <persist-ubi> <test-dtb> <out-dir>`
-  uploads the FIT at `0x42400000`, the padded (`0xFF` tail) `persist.ubi` at
+  uploads the FIT at `0x42100000`, the padded (`0xFF` tail) `persist.ubi` at
   `0x40c40000`, U-Boot proper at `0x42000000`, uEnv at `0x41a00000`, and the
   test DTB at `0x41900000`, verifying every readback SHA-256, then executes
   U-Boot proper once. The uEnv boots with the normal product cmdline plus
   `phram.phram=persist,0x40c40000,0xbc0000,0x20000` (no `c2a_no_ovl`). The
-  FIT stays at the production-proven `0x42400000` address below the FIT FDT
-  load address (`0x43200000`); the PHRAM region sits above the ARM zImage
+  FIT starts at `0x42100000` above U-Boot proper+BSS and must end at or below
+  `0x43000000`: U-Boot's `CONFIG_PRE_CON_BUF_ADDR=0x4f000000` aliases to
+  `0x43000000` on 64 MiB DRAM, so early pre-console writes would corrupt a FIT
+  spanning that address (the tool rejects such layouts). The FIT stays below
+  the FIT FDT load address (`0x43200000`); the PHRAM region sits above the ARM zImage
   decompression/self-relocation footprint (`~0x40008000..~0x40bf4000`), and
   `initrd_high`/`fdt_high` are raised to `0x43c00000` so the initrd and FDT
   relocate above the FIT just below the relocated-U-Boot reserve.

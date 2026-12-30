@@ -175,9 +175,9 @@ fn system_valid(d: &System) -> bool {
             .all(|v| v.is_none_or(|n| n.is_finite() && (0.0..=MAX_SYSTEM_LOAD).contains(&n)))
 }
 fn recovery_valid(d: &Recovery) -> bool {
-    // No target recovery/slot evidence producer exists. Do not accept asserted
-    // recovery or image verification merely because a private JSON says so.
-    d.boot_medium == "unknown" && d.active_slot == "unknown"
+    // Only the live-observed boot medium may be asserted; no target slot,
+    // image verification or recovery-test evidence producer exists yet.
+    choice(&d.boot_medium, &["unknown", "nand"]) && d.active_slot == "unknown"
         && d.fallback_slot == "unknown" && d.image_integrity == "unknown"
         && d.recovery_tested == "unknown" && d.fallback_available.is_none()
         && d.last_boot == "unknown"
@@ -327,6 +327,201 @@ pub(super) fn resolve_production_udc_dir() -> Option<&'static CStr> {
     Some(alloc::boxed::Box::leak(resolved.into_boxed_c_str()))
 }
 
+fn read_bounded_regular(path: &CStr, max: usize) -> Result<Vec<u8>, ()> {
+    let fd = OwnedFd(unsafe {
+        libc::open(
+            path.as_ptr(),
+            libc::O_RDONLY | libc::O_CLOEXEC | libc::O_NOFOLLOW | libc::O_NONBLOCK,
+        )
+    });
+    if fd.0 < 0 {
+        return Err(());
+    }
+    let st = fstat_fd(fd.0)?;
+    if (st.st_mode & libc::S_IFMT) != libc::S_IFREG {
+        return Err(());
+    }
+    let mut buf = Vec::new();
+    let mut chunk = [0u8; 256];
+    loop {
+        let n = unsafe { libc::read(fd.0, chunk.as_mut_ptr().cast(), chunk.len()) };
+        if n < 0 {
+            return Err(());
+        }
+        if n == 0 {
+            break;
+        }
+        let n = n as usize;
+        if buf.len() + n > max {
+            return Err(());
+        }
+        buf.extend_from_slice(&chunk[..n]);
+    }
+    Ok(buf)
+}
+
+fn hostapd_channel_frequency(raw: &[u8]) -> (Option<u16>, Option<u16>) {
+    let Ok(text) = core::str::from_utf8(raw) else {
+        return (None, None);
+    };
+    let mut channel = None;
+    let mut hw_mode = None;
+    for line in text.lines() {
+        let line = line.trim();
+        if let Some(value) = line.strip_prefix("channel=") {
+            if let Ok(ch) = value.trim().parse::<u16>() {
+                if (1..=196).contains(&ch) {
+                    channel = Some(ch);
+                }
+            }
+        } else if let Some(value) = line.strip_prefix("hw_mode=") {
+            hw_mode = value.trim().chars().next();
+        }
+    }
+    let Some(ch) = channel else {
+        return (None, None);
+    };
+    let frequency_mhz = match hw_mode {
+        Some('a') | Some('A') => {
+            if (32..=177).contains(&ch) {
+                Some(5000 + ch * 5)
+            } else {
+                None
+            }
+        }
+        Some('b') | Some('B') | Some('g') | Some('G') => match ch {
+            1..=13 => Some(2407 + ch * 5),
+            14 => Some(2484),
+            _ => None,
+        },
+        None => {
+            if (1..=13).contains(&ch) {
+                Some(2407 + ch * 5)
+            } else if (32..=177).contains(&ch) {
+                Some(5000 + ch * 5)
+            } else {
+                None
+            }
+        }
+        _ => None,
+    };
+    (Some(ch), frequency_mhz)
+}
+
+/// Production-only live Wi-Fi sample from the actual interface state and the
+/// runtime hostapd configuration. Unmeasured counters stay null.
+pub(super) fn wifi_from_host(ctx: &DeviceToolsContext<'_>) -> Result<Vec<u8>, ()> {
+    let radio = ctx.platform_radio.ok_or(())?;
+    let stamp = utc_sample(ctx.now_unix)?;
+    if matches!(radio, crate::Radio::Offline | crate::Radio::Unknown) {
+        return WifiDiagnosticsV1::from_platform_radio(radio, &stamp, None)?.to_json_bytes();
+    }
+    let interface_up = read_bounded_regular(c"/sys/class/net/wlan0/operstate", 32)
+        .ok()
+        .and_then(|raw| core::str::from_utf8(&raw).ok().map(|s| s.trim() == "up"))
+        .unwrap_or(false);
+    let hostapd_alive = crate::SystemUtil::proc_count_comm("/proc", "hostapd")
+        .is_ok_and(|count| count > 0);
+    let sample = if interface_up && hostapd_alive {
+        let (channel, frequency_mhz) = read_bounded_regular(c"/etc/hostapd.conf", 8192)
+            .map(|raw| hostapd_channel_frequency(&raw))
+            .unwrap_or((None, None));
+        WifiPlatformSample {
+            state: WifiState::Connected,
+            mode: WifiMode::Ap,
+            channel,
+            frequency_mhz,
+            signal_dbm: None,
+            client_count: None,
+            tx_retries: None,
+            disconnects: None,
+        }
+    } else {
+        WifiPlatformSample {
+            state: WifiState::Disconnected,
+            mode: WifiMode::Unknown,
+            channel: None,
+            frequency_mhz: None,
+            signal_dbm: None,
+            client_count: None,
+            tx_retries: None,
+            disconnects: None,
+        }
+    };
+    WifiDiagnosticsV1::from_platform_radio(radio, &stamp, Some(sample))?.to_json_bytes()
+}
+
+/// Production-only firmware/storage metadata from the running rootfs and
+/// actual persist mount accounting. Missing fields stay null.
+pub(super) fn firmware_from_host(ctx: &DeviceToolsContext<'_>) -> Result<Vec<u8>, ()> {
+    let stamp = utc_sample(ctx.now_unix)?;
+    let version = read_bounded_regular(c"/etc/version", 64)
+        .ok()
+        .and_then(|raw| core::str::from_utf8(&raw).ok().map(|s| String::from(s.trim())))
+        .filter(|s| valid_firmware_label(s));
+    let kernel = read_bounded_regular(c"/proc/sys/kernel/osrelease", 128)
+        .ok()
+        .and_then(|raw| core::str::from_utf8(&raw).ok().map(|s| String::from(s.trim())))
+        .filter(|s| valid_firmware_label(s));
+    let firmware_version = version.as_deref().map(|v| format!("c2a-{v}"));
+    let rootfs_version = version.as_deref().map(|v| format!("erofs-{v}"));
+    let build_id = version.clone();
+    let mut st: libc::statvfs = unsafe { core::mem::zeroed() };
+    let ok = unsafe { libc::statvfs(c"/persist".as_ptr(), &mut st) } == 0;
+    let (storage_total_bytes, storage_free_bytes) = if ok && st.f_frsize > 0 {
+        let total = (st.f_blocks as u64).checked_mul(st.f_frsize as u64);
+        let free = (st.f_bavail as u64).checked_mul(st.f_frsize as u64);
+        match (total, free) {
+            (Some(t), Some(f)) if t > 0 && f <= t => (Some(t), Some(f)),
+            _ => (None, None),
+        }
+    } else {
+        (None, None)
+    };
+    FirmwareInfoV1::build(
+        &stamp,
+        firmware_version.as_deref(),
+        kernel.as_deref(),
+        rootfs_version.as_deref(),
+        build_id.as_deref(),
+        storage_total_bytes,
+        storage_free_bytes,
+        UpdateState::Unknown,
+    )?
+    .to_json_bytes()
+}
+
+/// Production-only boot-medium evidence. Must not assert an active slot,
+/// verified image or tested recovery without a source that proves them.
+pub(super) fn recovery_from_host(ctx: &DeviceToolsContext<'_>) -> Result<Vec<u8>, ()> {
+    let stamp = utc_sample(ctx.now_unix)?;
+    let is_board = crate::boot::boot_platform::BootPlatform::detect()
+        == crate::boot::boot_platform::BootPlatform::V851SeYunlian;
+    let mtd_has_fit = read_bounded_regular(c"/proc/mtd", 4096).ok().is_some_and(|raw| {
+        raw.split(|b| *b == b'\n')
+            .any(|line| line.windows(5).any(|w| w == b"fit_a"))
+    });
+    if !(is_board && mtd_has_fit) {
+        return Err(());
+    }
+    let boot_medium = "nand";
+    let doc = Recovery {
+        schema_version: 1,
+        sampled_at: stamp,
+        boot_medium: String::from(boot_medium),
+        active_slot: String::from("unknown"),
+        fallback_slot: String::from("unknown"),
+        image_integrity: String::from("unknown"),
+        recovery_tested: String::from("unknown"),
+        fallback_available: None,
+        last_boot: String::from("unknown"),
+    };
+    if !recovery_valid(&doc) {
+        return Err(());
+    }
+    encode(&doc)
+}
+
 fn utc_sample(now: i64) -> Result<String, ()> {
     let dt=OffsetDateTime::from_unix_timestamp(now).map_err(|_| ())?;
     // An unsynced V851SE boots at 1970 + uptime; represent it honestly and
@@ -448,10 +643,13 @@ pub(super) fn route(req:&HttpRequest<'_>, tools:Option<&mut DeviceToolsContext<'
             && o!=format!("https://{}",ctx.expected_local_host)) {
         return Some(RouteResponse::json("403 Forbidden",b"{\"error\":\"forbidden\"}"));
     }
-    // Health currently has only the real boot clock. Other snapshots require
-    // an explicit, source-owned publisher; absent means 503, not invented data.
+    // Health uses the real boot clock; recovery boot-medium is live-probed
+    // only in the explicit production context. Other snapshots require an
+    // explicit source-owned publisher; absent means 503, not invented data.
     let result=if req.path=="/api/v1/diagnostics/health" {
         health_from_boot_clock(ctx.now_unix,ctx.now_monotonic_ms)
+    } else if req.path=="/api/v1/diagnostics/recovery" && ctx.live_host_diagnostics {
+        recovery_from_host(ctx)
     } else if req.path=="/api/v1/diagnostics/usb" && ctx.usb_udc_dir.is_some() {
         // Prefer the explicit live source. Never mask a failed read using a stale snapshot.
         ctx.usb_udc_dir.ok_or(()).and_then(|dir| utc_sample(ctx.now_unix).and_then(|stamp| sample_udc(dir,&stamp)))
@@ -504,6 +702,7 @@ mod tests {
         DeviceToolsContext {expected_local_host:"192.168.50.2:8080",
             now_unix:parse_rfc3339(STAMP).unwrap(),now_monotonic_ms:50_000,
             snapshot_dir:None,usb_udc_dir:None,phone_session_only:false,phone_identifiers_enabled:false,expected_uid:unsafe {libc::geteuid()},platform_radio:None,
+            live_host_diagnostics:false,
             event_ring:None,headunit_json:None,wifi_json:None,firmware_json:None,actions:None}
     }
     fn request(path:&str)->Vec<u8> {
@@ -1075,5 +1274,32 @@ mod tests {
         ctx.now_monotonic_ms = 30_000;
         assert_eq!(route_request_with_tools(&req, Some(&mut ctx)).code, "200 OK");
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn hostapd_channel_frequency_maps_declared_band_without_guessing() {
+        assert_eq!(hostapd_channel_frequency(b"interface=wlan0\nchannel=44\nhw_mode=a\n"), (Some(44), Some(5220)));
+        assert_eq!(hostapd_channel_frequency(b"channel=6\nhw_mode=g\n"), (Some(6), Some(2437)));
+        assert_eq!(hostapd_channel_frequency(b"channel=14\nhw_mode=b\n"), (Some(14), Some(2484)));
+        assert_eq!(hostapd_channel_frequency(b"channel=44\nhw_mode=g\n"), (Some(44), None));
+        assert_eq!(hostapd_channel_frequency(b"channel=6\nhw_mode=a\n"), (Some(6), None));
+        assert_eq!(hostapd_channel_frequency(b"channel=0\nhw_mode=a\n"), (None, None));
+        assert_eq!(hostapd_channel_frequency(b"not utf8 \xff"), (None, None));
+    }
+
+    #[test]
+    fn recovery_producer_only_asserts_observed_boot_medium() {
+        let ctx = context();
+        let nand = RECOVERY.replace(r#""boot_medium":"unknown""#, r#""boot_medium":"nand""#);
+        assert!(validated(nand.as_bytes(), PATHS[3], &ctx).is_ok());
+        for bad in [
+            RECOVERY.replace(r#""boot_medium":"unknown""#, r#""boot_medium":"sd""#),
+            nand.replace(r#""active_slot":"unknown""#, r#""active_slot":"a""#),
+            nand.replace(r#""image_integrity":"unknown""#, r#""image_integrity":"verified""#),
+            nand.replace(r#""recovery_tested":"unknown""#, r#""recovery_tested":"observed""#),
+            nand.replace(r#""fallback_available":null"#, r#""fallback_available":true"#),
+        ] {
+            assert!(validated(bad.as_bytes(), PATHS[3], &ctx).is_err(), "{bad}");
+        }
     }
 }

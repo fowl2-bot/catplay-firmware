@@ -52,6 +52,20 @@ network listener, dashboard asset change or catplay runtime change was made.
   until the exporter runs, the route remains fail-closed 503.
 - `GET /api/v1/diagnostics/health`: live host `CLOCK_REALTIME` +
   `CLOCK_BOOTTIME`; uptime only, other fields remain unknown/null.
+- `GET /api/v1/diagnostics/wifi`: production-only live probe (explicit
+  `live_sources` context): platform `Radio::detect()`; interface
+  `/sys/class/net/wlan0/operstate`; hostapd process presence; channel and
+  frequency derived from the running `/etc/hostapd.conf` channel/hw_mode.
+  Mode/state/channel/frequency are real; signal, client count, tx retries and
+  disconnects stay null until a measured source exists.
+- `GET /api/v1/firmware`: production-only live metadata from `/etc/version`
+  (image/rootfs/build marker), `/proc/sys/kernel/osrelease` (kernel) and
+  `statvfs("/persist")` (real capacity/free bytes); update state remains
+  `unknown` until an updater exists.
+- `GET /api/v1/diagnostics/recovery`: production-only boot-medium probe when
+  board identity matches V851SE Yunlian and `/proc/mtd` contains `fit_a`;
+  reports `boot_medium: "nand"` only. Slot, image integrity, recovery-test and
+  fallback fields remain unknown/null.
 - `GET /api/v1/phones`: session-only projection derived from validated
   `status-v1.json`; no pairing inventory, identifiers or selection.
 - `GET /api/v1/diagnostics/usb`: only when the fixed UDC class entry resolves
@@ -60,16 +74,16 @@ network listener, dashboard asset change or catplay runtime change was made.
 
 ## Exact remaining producer gaps (not fabricated)
 
-- `/api/v1/diagnostics/wifi`: the strict DTO/consumer and
-  `WifiDiagnosticsV1::from_platform_radio` exist, and `platform_radio` is now
-  grounded with `Radio::detect()`, but no `wifi-v1.json` producer exists in
-  the runtime or firmware tree (no measured channel/client/retry/disconnect
-  source wired). Stays 503 until a source-owned producer exists.
-- `/api/v1/firmware`: strict DTO/consumer exists, but no producer exists for
-  image version, kernel release, rootfs version, build id or storage
-  statistics. Stays 503 rather than guessing from host paths.
-- `/api/v1/diagnostics/recovery`: only the all-unknown DTO is accepted and no
-  verified recovery/slot/image-integrity producer exists. Stays 503.
+- `/api/v1/diagnostics/wifi`: measured client count, signal, tx retries and
+  disconnect counters still need a real source (hostapd control interface or
+  nl80211); currently null while AP state/channel/frequency are live.
+- `/api/v1/firmware`: update state remains `unknown` until an updater exists;
+  the `/etc/version` marker is the reproducible build timestamp, not a unique
+  release ID (SOURCE_DATE_EPOCH=420).
+- `/api/v1/diagnostics/recovery`: active/fallback slot, image integrity,
+  recovery-test evidence and last-boot classification still need a verified
+  producer (U-Boot slot reporting and integrity evidence); only boot medium is
+  asserted today.
 - `/api/v1/actions` and `POST /api/v1/actions/{id}`: controller/preconditions
   remain unwired and handlers unverified; `GET` stays 503 and `POST` 403.
 - `/api/v1/phones/identifiers`: remains disabled (`403` POST / non-GET) and

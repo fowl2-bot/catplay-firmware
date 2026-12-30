@@ -43,6 +43,8 @@ struct LocalDiagnostics {
     expected_uid: libc::uid_t,
     /// Optional resolved real sysfs UDC directory (fixed class entry only).
     usb_udc_dir: Option<&'static CStr>,
+    /// Explicit production-only live host probes (firmware/wifi/recovery).
+    live_sources: bool,
 }
 
 impl LocalDiagnostics {
@@ -88,6 +90,7 @@ impl WebServer {
         Self::bind(port, Some(c"wlan0"), Some(LocalDiagnostics {
             ip: [192, 168, 50, 2], snapshot_dir: c"/run/catplay", expected_uid: 0,
             usb_udc_dir: tools::resolve_production_udc_dir(),
+            live_sources: true,
         }))
     }
 
@@ -260,7 +263,9 @@ impl WebServer {
                 usb_udc_dir: config.usb_udc_dir,
                 phone_session_only: true, phone_identifiers_enabled: false,
                 expected_uid: config.expected_uid,
-                platform_radio: Some(crate::Radio::detect()), event_ring: None,
+                platform_radio: Some(crate::Radio::detect()),
+                live_host_diagnostics: config.live_sources,
+                event_ring: None,
                 headunit_json: None, wifi_json: None, firmware_json: None, actions: None,
             };
             return route_request_with_context(req, Some(&mut ctx), Some(&mut self.props));
@@ -718,6 +723,7 @@ mod tests {
             ip: [127, 0, 0, 1], snapshot_dir: std::boxed::Box::leak(dir.into_boxed_c_str()),
             expected_uid: unsafe { libc::geteuid() },
             usb_udc_dir: None,
+            live_sources: false,
         })).unwrap();
         let (ip, port) = socket_ipv4(server.listen_fd.fd, false).unwrap();
         assert_eq!(ip, [127, 0, 0, 1]);
@@ -835,6 +841,7 @@ mod tests {
         let mut server = WebServer::bind(0, Some(c"lo"), Some(LocalDiagnostics {
             ip: [127, 0, 0, 1], snapshot_dir: std::boxed::Box::leak(dir.into_boxed_c_str()),
             expected_uid: unsafe { libc::geteuid() }, usb_udc_dir: Some(udc_leak),
+            live_sources: false,
         })).unwrap();
         let (_, port) = socket_ipv4(server.listen_fd.fd, false).unwrap();
         let host = std::format!("127.0.0.1:{port}");
@@ -971,7 +978,8 @@ mod tests {
     #[test]
     fn diagnostics_scope_is_exact() {
         let config = LocalDiagnostics { ip: [192, 168, 50, 2],
-            snapshot_dir: c"/run/catplay", expected_uid: 0, usb_udc_dir: None };
+            snapshot_dir: c"/run/catplay", expected_uid: 0, usb_udc_dir: None,
+            live_sources: true };
         assert!(config.accepts(config.ip, [192, 168, 50, 100]));
         for peer in [[192,168,50,0], [192,168,50,2], [192,168,50,255],
             [192,168,52,100], [10,0,0,1], [127,0,0,1]] {

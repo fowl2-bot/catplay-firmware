@@ -1186,6 +1186,9 @@ pub struct DeviceToolsContext<'a> {
     pub phone_identifiers_enabled: bool,
     pub expected_uid: libc::uid_t,
     pub platform_radio: Option<Radio>,
+    // Explicit production-only live host probes (firmware/wifi/recovery).
+    // Host tests leave this false and remain snapshot-only/fail-closed.
+    pub live_host_diagnostics: bool,
     pub event_ring: Option<&'a EventRing>,
     pub headunit_json: Option<&'a [u8]>,
     pub wifi_json: Option<&'a [u8]>,
@@ -1380,14 +1383,36 @@ pub(super) fn route(
                 b"{\"error\":\"unavailable\"}",
             ));
         };
-        let bytes = load_bytes_or_snapshot(
-            ctx.wifi_json,
-            ctx,
-            c"wifi-v1.json",
-            Some(ctx.now_unix),
-            MAX_WIFI_BYTES,
-        )
-        .ok();
+        let bytes = if ctx.wifi_json.is_some() {
+            load_bytes_or_snapshot(
+                ctx.wifi_json,
+                ctx,
+                c"wifi-v1.json",
+                Some(ctx.now_unix),
+                MAX_WIFI_BYTES,
+            )
+            .ok()
+        } else if ctx.live_host_diagnostics {
+            deep::wifi_from_host(ctx).ok().or_else(|| {
+                load_bytes_or_snapshot(
+                    None,
+                    ctx,
+                    c"wifi-v1.json",
+                    Some(ctx.now_unix),
+                    MAX_WIFI_BYTES,
+                )
+                .ok()
+            })
+        } else {
+            load_bytes_or_snapshot(
+                None,
+                ctx,
+                c"wifi-v1.json",
+                Some(ctx.now_unix),
+                MAX_WIFI_BYTES,
+            )
+            .ok()
+        };
         return Some(
             match bytes.filter(|b| validate_wifi_json(b, ctx.now_unix, ctx.platform_radio).is_ok()) {
                 Some(valid) => ok_json_bytes(valid),
@@ -1408,14 +1433,36 @@ pub(super) fn route(
                 b"{\"error\":\"unavailable\"}",
             ));
         };
-        let bytes = load_bytes_or_snapshot(
-            ctx.firmware_json,
-            ctx,
-            c"firmware-v1.json",
-            Some(ctx.now_unix),
-            MAX_FIRMWARE_BYTES,
-        )
-        .ok();
+        let bytes = if ctx.firmware_json.is_some() {
+            load_bytes_or_snapshot(
+                ctx.firmware_json,
+                ctx,
+                c"firmware-v1.json",
+                Some(ctx.now_unix),
+                MAX_FIRMWARE_BYTES,
+            )
+            .ok()
+        } else if ctx.live_host_diagnostics {
+            deep::firmware_from_host(ctx).ok().or_else(|| {
+                load_bytes_or_snapshot(
+                    None,
+                    ctx,
+                    c"firmware-v1.json",
+                    Some(ctx.now_unix),
+                    MAX_FIRMWARE_BYTES,
+                )
+                .ok()
+            })
+        } else {
+            load_bytes_or_snapshot(
+                None,
+                ctx,
+                c"firmware-v1.json",
+                Some(ctx.now_unix),
+                MAX_FIRMWARE_BYTES,
+            )
+            .ok()
+        };
         return Some(
             match bytes.filter(|b| validate_firmware_json(b, ctx.now_unix).is_ok()) {
                 Some(valid) => ok_json_bytes(valid),
@@ -1494,6 +1541,7 @@ mod tests {
             phone_identifiers_enabled: false,
             expected_uid: unsafe { libc::geteuid() },
             platform_radio: None,
+            live_host_diagnostics: false,
             event_ring: None,
             headunit_json: None,
             wifi_json: None,

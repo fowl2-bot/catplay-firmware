@@ -72,14 +72,15 @@ SRC_URI += "\
     file://src/web/assets/admin.html \
     file://src/web/assets/admin.html.br \
     file://src/web/assets/admin.html.gz \
-    file://src/web/assets/assets/admin-B9Vc0PrT.js \
-    file://src/web/assets/assets/admin-B9Vc0PrT.js.br \
-    file://src/web/assets/assets/admin-B9Vc0PrT.js.gz \
+    file://src/web/assets/assets/admin-CoU2kEdz.js \
+    file://src/web/assets/assets/admin-CoU2kEdz.js.br \
+    file://src/web/assets/assets/admin-CoU2kEdz.js.gz \
     \
     file://build.rs \
     file://Cargo.toml \
     file://Cargo.lock \
     file://props.tsv \
+    file://build-info \
 "
 
 #RUSTFLAGS = "-C link-args=-lc -C target-feature=+crt-static"
@@ -94,6 +95,7 @@ DEPENDS:append:armv5 = "gcc-runtime"
 inherit c2a-rust-app
 do_install:append() {
     install -Dm 0644 ${UNPACKDIR}/props.tsv ${D}${sysconfdir}/carlinkit/props.tsv
+    install -Dm 0644 ${UNPACKDIR}/build-info ${D}${sysconfdir}/carlinkit/build-info
 }
 
-FILES:${PN} += "${sysconfdir}/carlinkit/props.tsv"
+FILES:${PN} += "${sysconfdir}/carlinkit/props.tsv ${sysconfdir}/carlinkit/build-info"

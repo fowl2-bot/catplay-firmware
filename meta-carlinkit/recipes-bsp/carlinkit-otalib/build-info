@@ -1,0 +1,4 @@
+# Reviewed build metadata reported read-only by /api/v1/firmware.
+# Update together with the integration artifact/version.
+rootfs_version=erofs-2026.12.30
+build_id=catplay-2026.12.30

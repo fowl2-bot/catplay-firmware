@@ -33,6 +33,7 @@ pub struct WebServer {
     listen_fd: SocketFd,
     diagnostics: Option<LocalDiagnostics>,
     props: props::PropStore,
+    actions: Option<tools::QuickActionsController>,
 }
 
 /// Never inferred from HTTP headers or the wildcard listener.
@@ -45,6 +46,8 @@ struct LocalDiagnostics {
     usb_udc_dir: Option<&'static CStr>,
     /// Explicit production-only live host probes (firmware/wifi/recovery).
     live_sources: bool,
+    /// Enable real local quick-action handlers (production local listener only).
+    actions_enabled: bool,
 }
 
 impl LocalDiagnostics {
@@ -63,7 +66,7 @@ fn optional_read_only_path(path: &str) -> bool {
         "/api/v1/diagnostics/usb" | "/api/v1/diagnostics/audio" |
         "/api/v1/diagnostics/audio/pipeline" | "/api/v1/diagnostics/health" |
         "/api/v1/diagnostics/system" | "/api/v1/diagnostics/recovery" |
-        "/api/v1/diagnostics/logs" | "/api/v1/phones")
+        "/api/v1/diagnostics/logs" | "/api/v1/phones" | "/api/v1/actions")
 }
 
 struct HttpRequest<'a> {
@@ -91,6 +94,7 @@ impl WebServer {
             ip: [192, 168, 50, 2], snapshot_dir: c"/run/catplay", expected_uid: 0,
             usb_udc_dir: tools::resolve_production_udc_dir(),
             live_sources: true,
+            actions_enabled: true,
         }))
     }
 
@@ -138,10 +142,22 @@ impl WebServer {
                 return Err(Errno(e));
             }
 
+            let actions = diagnostics.filter(|d| d.actions_enabled).map(|_| {
+                let mut ctrl = tools::QuickActionsController::new(
+                    tools::ActionPreconditions::for_platform(
+                        &crate::boot::boot_platform::BootPlatform::detect(),
+                    ),
+                );
+                for action in tools::QuickActionId::ALL {
+                    ctrl.enable_handler(action, true);
+                }
+                ctrl
+            });
             Ok(Self {
                 listen_fd: SocketFd::new(fd),
                 diagnostics,
                 props: props::PropStore::load(),
+                actions,
             })
         }
     }
@@ -250,7 +266,9 @@ impl WebServer {
             if is_props {
                 return route_request_with_context(req, None, Some(&mut self.props));
             }
-            if req.method != "GET" || !optional_read_only_path(req.path) {
+            let is_action = req.path == "/api/v1/actions"
+                || req.path.starts_with("/api/v1/actions/");
+            if (req.method != "GET" || !optional_read_only_path(req.path)) && !is_action {
                 return route_request_with_context(req, None, None);
             }
             let Ok((now_unix, now_monotonic_ms)) = tools::read_boot_clock() else {
@@ -265,7 +283,8 @@ impl WebServer {
                 platform_radio: Some(crate::Radio::detect()),
                 live_host_diagnostics: config.live_sources,
                 event_ring: None,
-                headunit_json: None, wifi_json: None, firmware_json: None, actions: None,
+                headunit_json: None, wifi_json: None, firmware_json: None,
+                actions: self.actions.as_mut(),
             };
             return route_request_with_context(req, Some(&mut ctx), Some(&mut self.props));
         }
@@ -723,6 +742,7 @@ mod tests {
             expected_uid: unsafe { libc::geteuid() },
             usb_udc_dir: None,
             live_sources: false,
+            actions_enabled: false,
         })).unwrap();
         let (ip, port) = socket_ipv4(server.listen_fd.fd, false).unwrap();
         assert_eq!(ip, [127, 0, 0, 1]);
@@ -841,6 +861,7 @@ mod tests {
             ip: [127, 0, 0, 1], snapshot_dir: std::boxed::Box::leak(dir.into_boxed_c_str()),
             expected_uid: unsafe { libc::geteuid() }, usb_udc_dir: Some(udc_leak),
             live_sources: false,
+            actions_enabled: false,
         })).unwrap();
         let (_, port) = socket_ipv4(server.listen_fd.fd, false).unwrap();
         let host = std::format!("127.0.0.1:{port}");
@@ -978,7 +999,7 @@ mod tests {
     fn diagnostics_scope_is_exact() {
         let config = LocalDiagnostics { ip: [192, 168, 50, 2],
             snapshot_dir: c"/run/catplay", expected_uid: 0, usb_udc_dir: None,
-            live_sources: true };
+            live_sources: true, actions_enabled: false };
         assert!(config.accepts(config.ip, [192, 168, 50, 100]));
         for peer in [[192,168,50,0], [192,168,50,2], [192,168,50,255],
             [192,168,52,100], [10,0,0,1], [127,0,0,1]] {
@@ -987,7 +1008,8 @@ mod tests {
         assert!(!config.accepts([192,168,50,3], [192,168,50,100]));
         assert!(WebServer::bind(0, Some(c"catplay-none"), Some(config)).is_err());
         assert!(super::optional_read_only_path("/api/v1/diagnostics/system"));
-        for path in ["/props", "/api/v1/actions", "/api/v1/phones/identifiers",
+        assert!(super::optional_read_only_path("/api/v1/actions"));
+        for path in ["/props", "/api/v1/phones/identifiers",
             "/api/v1/phones/select", "/api/v1/diagnostics/new"] {
             assert!(!super::optional_read_only_path(path));
         }
@@ -1034,7 +1056,7 @@ mod tests {
         assert!(matches!(response.body, Cow::Borrowed(_)));
         let html = core::str::from_utf8(response.body.as_ref()).unwrap();
         assert!(html.contains("CatPlay"));
-        assert!(html.contains("./assets/admin-B9Vc0PrT.js"));
+        assert!(html.contains("./assets/admin-CoU2kEdz.js"));
         assert!(!html.contains("innerHTML"));
         assert!(!html.contains("PUT /prop/"));
     }
@@ -1191,7 +1213,7 @@ mod tests {
     fn static_asset_socketpair_headers_body_and_policy() {
         for (path, accept, encoding, mime, body) in [
             ("/", "gzip, deflate", Some("gzip"), "text/html; charset=utf-8", super::assets::select("/", Some("gzip")).unwrap().unwrap().bytes),
-            ("/assets/admin-B9Vc0PrT.js", "br;q=1,gzip;q=0.4", Some("br"), "text/javascript; charset=utf-8", super::assets::select("/assets/admin-B9Vc0PrT.js", Some("br")).unwrap().unwrap().bytes),
+            ("/assets/admin-CoU2kEdz.js", "br;q=1,gzip;q=0.4", Some("br"), "text/javascript; charset=utf-8", super::assets::select("/assets/admin-CoU2kEdz.js", Some("br")).unwrap().unwrap().bytes),
         ] {
             let raw = std::format!("GET {path} HTTP/1.1\r\nHost: 192.168.50.2:8080\r\nAccept-Encoding: {accept}\r\n\r\n");
             let req = parse_http_request(raw.as_bytes()).unwrap();

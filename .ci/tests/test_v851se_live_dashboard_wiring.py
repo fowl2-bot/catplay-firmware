@@ -152,7 +152,8 @@ class LiveDashboardWiringTests(unittest.TestCase):
             "headunit_json: None",
             "wifi_json: None",
             "firmware_json: None",
-            "actions: None",
+            "actions: self.actions.as_mut()",
+            "actions_enabled: true",
         ):
             with self.subTest(token=token):
                 self.assertIn(token, web)

@@ -233,7 +233,20 @@ fn phones_valid(d: &Phones) -> bool {
 // this producer with an actual read. No role, VBUS or counters inferred from
 // link status. No enumeration/reset or other writes. Unknown values stay unknown.
 #[allow(dead_code)]
-pub(super) fn usb_from_udc(sampled_at:&str, state:&str, speed:&str)->Result<Vec<u8>,()> {
+fn usb_role_from_sysfs(raw: Option<&[u8]>) -> &'static str {
+    match raw.and_then(|b| core::str::from_utf8(b).ok()).map(str::trim) {
+        Some("device") => "device",
+        Some("host") => "host",
+        _ => "unknown",
+    }
+}
+
+pub(super) fn usb_from_udc_role(
+    sampled_at: &str,
+    state: &str,
+    speed: &str,
+    role_raw: Option<&[u8]>,
+) -> Result<Vec<u8>, ()> {
     parse_rfc3339(sampled_at)?;
     let enumeration=match state.trim() {
         "not attached" => "detached",
@@ -245,8 +258,12 @@ pub(super) fn usb_from_udc(sampled_at:&str, state:&str, speed:&str)->Result<Vec<
         "super-speed"|"super-speed-plus"=>"super",_=>"unknown",
     };
     encode(&Usb {schema_version:1,sampled_at:String::from(sampled_at),
-        role:String::from("unknown"),enumeration:String::from(enumeration),speed:String::from(if enumeration == "detached" || enumeration == "unknown" {"unknown"} else {speed}),
+        role:String::from(usb_role_from_sysfs(role_raw)),enumeration:String::from(enumeration),speed:String::from(if enumeration == "detached" || enumeration == "unknown" {"unknown"} else {speed}),
         vbus_present:None,advertised_ma:None,resets:None,disconnects:None,protocol_errors:None,last_failure:None})
+}
+
+pub(super) fn usb_from_udc(sampled_at:&str, state:&str, speed:&str)->Result<Vec<u8>,()> {
+    usb_from_udc_role(sampled_at, state, speed, None)
 }
 
 // A source owner must explicitly identify the actual controller and pass its
@@ -283,7 +300,8 @@ fn sample_udc(dir: &CStr, sampled_at: &str) -> Result<Vec<u8>, ()> {
     if state != read_udc_token(dir.0, c"state")? || speed != read_udc_token(dir.0, c"current_speed")? {
         return Err(());
     }
-    usb_from_udc(sampled_at, &state, &speed)
+    let role = read_bounded_regular(c"/sys/class/usb_role/4100000.usb-role-switch/role", 32).ok();
+    usb_from_udc_role(sampled_at, &state, &speed, role.as_deref())
 }
 /// Resolve a fixed kernel `/sys/class/udc/<name>` class symlink to its real
 /// sysfs device directory. The class root and name are compile-time constants
@@ -560,6 +578,24 @@ pub(super) fn wifi_from_host(ctx: &DeviceToolsContext<'_>) -> Result<Vec<u8>, ()
     WifiDiagnosticsV1::from_platform_radio(radio, &stamp, Some(sample))?.to_json_bytes()
 }
 
+fn parse_build_info(raw: Option<&[u8]>) -> (Option<String>, Option<String>) {
+    let Some(text) = raw.and_then(|b| core::str::from_utf8(b).ok()) else {
+        return (None, None);
+    };
+    let mut rootfs = None;
+    let mut build = None;
+    for line in text.lines() {
+        if let Some(value) = line.strip_prefix("rootfs_version=") {
+            if rootfs.is_some() || !valid_firmware_label(value) { return (None, None); }
+            rootfs = Some(String::from(value));
+        } else if let Some(value) = line.strip_prefix("build_id=") {
+            if build.is_some() || !valid_firmware_label(value) { return (None, None); }
+            build = Some(String::from(value));
+        }
+    }
+    (rootfs, build)
+}
+
 /// Production-only firmware/storage metadata from the running rootfs and
 /// actual persist mount accounting. Missing fields stay null.
 pub(super) fn firmware_from_host(ctx: &DeviceToolsContext<'_>) -> Result<Vec<u8>, ()> {
@@ -572,12 +608,12 @@ pub(super) fn firmware_from_host(ctx: &DeviceToolsContext<'_>) -> Result<Vec<u8>
         .ok()
         .and_then(|raw| core::str::from_utf8(&raw).ok().map(|s| String::from(s.trim())))
         .filter(|s| valid_firmware_label(s));
-    // /etc/version is one reproducible build-time marker, not separate
-    // firmware/rootfs/build measurements. Report it once, raw; the other
-    // version labels stay null until real independent sources exist.
+    // /etc/version is the raw image build marker. Separate rootfs/build labels
+    // come from the reviewed /etc/carlinkit/build-info artifact file installed
+    // by the firmware recipe (not synthesized from the same timestamp).
     let firmware_version = version.clone();
-    let rootfs_version: Option<String> = None;
-    let build_id: Option<String> = None;
+    let build_info = read_bounded_regular(c"/etc/carlinkit/build-info", 256).ok();
+    let (rootfs_version, build_id) = parse_build_info(build_info.as_deref());
     let mut st: libc::statvfs = unsafe { core::mem::zeroed() };
     let ok = unsafe { libc::statvfs(c"/persist".as_ptr(), &mut st) } == 0;
     let (storage_total_bytes, storage_free_bytes) = if ok && st.f_frsize > 0 {
@@ -693,6 +729,22 @@ fn parse_cmdline_boot_evidence(raw: &[u8]) -> (Option<&'static str>, Option<bool
     (slot, fallback)
 }
 
+/// U-Boot appends this token only after selecting a FIT slot and before bootm;
+/// bootm runs with verify=yes, so a running kernel with the token came from a
+/// FIT whose hash/CRC verification passed. Missing/duplicate/other values are
+/// unknown (a failed slot never reaches userspace).
+fn parse_cmdline_image_integrity(raw: &[u8]) -> Option<&'static str> {
+    let text = core::str::from_utf8(raw).ok()?;
+    let mut seen = false;
+    for token in text.split_ascii_whitespace() {
+        if let Some(value) = token.strip_prefix("c2a.image_integrity=") {
+            if seen || value != "verified" { return None; }
+            seen = true;
+        }
+    }
+    seen.then_some("verified")
+}
+
 /// Production-only recovery evidence: exact /proc/mtd partition labels and
 /// the boot slot tokens appended by U-Boot. Image integrity is never guessed.
 fn recovery_from_evidence(
@@ -712,6 +764,9 @@ fn recovery_from_evidence(
     let (slot, fallback) = cmdline_raw
         .map(parse_cmdline_boot_evidence)
         .unwrap_or((None, None));
+    let image_integrity = cmdline_raw
+        .and_then(parse_cmdline_image_integrity)
+        .unwrap_or("unknown");
     let active_slot = slot.unwrap_or("unknown");
     let fallback_slot = match active_slot {
         "a" if has_fit_b => "b",
@@ -736,7 +791,7 @@ fn recovery_from_evidence(
         boot_medium: String::from("nand"),
         active_slot: String::from(active_slot),
         fallback_slot: String::from(fallback_slot),
-        image_integrity: String::from("unknown"),
+        image_integrity: String::from(image_integrity),
         recovery_tested: String::from(recovery_tested),
         fallback_available,
         last_boot: String::from(last_boot),
@@ -1176,12 +1231,21 @@ fn watchdog_boot_reason_from_sysfs(raw: Option<&[u8]>) -> &'static str {
     if bits.is_some_and(|value| value & WDIOF_CARDRESET != 0) { "watchdog" } else { "unknown" }
 }
 
+fn service_restarts_from_raw(raw: Option<&[u8]>) -> Option<u64> {
+    let text = core::str::from_utf8(raw?).ok()?.trim();
+    if text.is_empty() || text.len() > 12 || !text.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    text.parse::<u64>().ok().filter(|n| *n <= 100_000_000)
+}
+
 fn health_from_host_parts(
     now: i64,
     boot_ms: u64,
     soc_temp_mc: Option<i32>,
     watchdog_state: Option<&[u8]>,
     watchdog_bootstatus: Option<&[u8]>,
+    service_restarts: Option<u64>,
 ) -> Result<Vec<u8>, ()> {
     let sampled_at = utc_sample(now)?;
     let d = Health {
@@ -1191,7 +1255,7 @@ fn health_from_host_parts(
         watchdog: String::from(watchdog_state_from_sysfs(watchdog_state)),
         uptime_seconds: Some(boot_ms / 1000),
         soc_temp_mc,
-        service_restarts: None,
+        service_restarts,
         brownouts: None,
     };
     if !health_valid(&d, boot_ms) { return Err(()); }
@@ -1208,12 +1272,14 @@ pub(super) fn health_from_host(ctx: &DeviceToolsContext<'_>) -> Result<Vec<u8>, 
     let watchdog_state = read_bounded_regular(c"/sys/class/watchdog/watchdog0/state", 64).ok();
     let watchdog_bootstatus =
         read_bounded_regular(c"/sys/class/watchdog/watchdog0/bootstatus", 64).ok();
+    let restart_raw = read_bounded_regular(c"/run/c2a_service_restarts", 32).ok();
     health_from_host_parts(
         ctx.now_unix,
         ctx.now_monotonic_ms,
         soc_temp_mc,
         watchdog_state.as_deref(),
         watchdog_bootstatus.as_deref(),
+        service_restarts_from_raw(restart_raw.as_deref()),
     )
 }
 // The engine already publishes a generation-guarded current session in
@@ -1538,6 +1604,10 @@ mod tests {
         assert_eq!(d.watchdog,"unknown");assert_eq!(d.last_boot_reason,"unknown");
         let d:Usb=decode(&usb_from_udc(STAMP,"configured\n","high-speed\n").unwrap()).unwrap();
         assert_eq!(d.enumeration,"configured");assert_eq!(d.speed,"high");
+        assert_eq!(d.role,"unknown");
+        let d:Usb=decode(&usb_from_udc_role(STAMP,"configured\n","high-speed\n",Some(b"device\n")).unwrap()).unwrap();
+        assert_eq!(d.role,"device");
+        let d:Usb=decode(&usb_from_udc_role(STAMP,"configured\n","high-speed\n",Some(b"garbage\n")).unwrap()).unwrap();
         assert_eq!(d.role,"unknown");
         assert!(d.vbus_present.is_none() && d.resets.is_none() && d.advertised_ma.is_none());
         let d:Usb=decode(&usb_from_udc(STAMP,"private string","unrecognized").unwrap()).unwrap();
@@ -2146,17 +2216,18 @@ mod tests {
     fn health_host_producer_only_maps_bounded_sysfs_evidence() {
         let temp = Some(48_500);
         let doc: Health = decode(
-            &health_from_host_parts(100, 50_000, temp, Some(b"active\n"), Some(b"0x20\n")).unwrap()
+            &health_from_host_parts(100, 50_000, temp, Some(b"active\n"), Some(b"0x20\n"), Some(3)).unwrap()
         ).unwrap();
         assert_eq!(doc.sampled_at, utc_sample(100).unwrap());
         assert_eq!(doc.uptime_seconds, Some(50));
         assert_eq!(doc.soc_temp_mc, Some(48_500));
         assert_eq!(doc.watchdog, "armed");
         assert_eq!(doc.last_boot_reason, "watchdog");
-        assert!(doc.service_restarts.is_none() && doc.brownouts.is_none());
+        assert_eq!(doc.service_restarts, Some(3));
+        assert!(doc.brownouts.is_none());
 
         let inactive: Health = decode(
-            &health_from_host_parts(100, 50_000, None, Some(b"inactive\n"), Some(b"32")).unwrap()
+            &health_from_host_parts(100, 50_000, None, Some(b"inactive\n"), Some(b"32"), Some(0)).unwrap()
         ).unwrap();
         assert_eq!(inactive.watchdog, "not_armed");
         assert_eq!(inactive.last_boot_reason, "watchdog");
@@ -2167,7 +2238,7 @@ mod tests {
             (Some(&b"unhealthy\n"[..]), Some(&b"0x80\n"[..])),
         ] {
             let doc: Health =
-                decode(&health_from_host_parts(100, 50_000, None, state, reason).unwrap()).unwrap();
+                decode(&health_from_host_parts(100, 50_000, None, state, reason, None).unwrap()).unwrap();
             assert_eq!(doc.watchdog, "unknown");
             assert_eq!(doc.last_boot_reason, "unknown");
             assert!(doc.soc_temp_mc.is_none());
@@ -2235,6 +2306,13 @@ mtd1: 01000000 00020000 \"other\"\n";
         assert_eq!(parse_cmdline_boot_evidence(b"c2a.boot_slot=fit_c"), (None, None));
         assert_eq!(parse_cmdline_boot_evidence(b"c2a.boot_fallback=yes"), (None, None));
         assert_eq!(parse_cmdline_boot_evidence(&[0xff, 0xfe]), (None, None));
+        assert_eq!(parse_cmdline_image_integrity(b"console=ttyS0 c2a.image_integrity=verified"), Some("verified"));
+        assert_eq!(parse_cmdline_image_integrity(b"console=ttyS0"), None);
+        assert_eq!(parse_cmdline_image_integrity(b"c2a.image_integrity=failed"), None);
+        assert_eq!(parse_cmdline_image_integrity(b"c2a.image_integrity=verified c2a.image_integrity=verified"), None);
+        assert_eq!(parse_build_info(Some(b"rootfs_version=erofs-2026.12.30\nbuild_id=catplay-2026.12.30\n")),
+            (Some(String::from("erofs-2026.12.30")), Some(String::from("catplay-2026.12.30"))));
+        assert_eq!(parse_build_info(Some(b"rootfs_version=bad/name\n")), (None, None));
 
         let decode_doc = |raw: Vec<u8>| -> Recovery { decode(&raw).unwrap() };
         let doc = decode_doc(
@@ -2270,6 +2348,26 @@ mtd1: 01000000 00020000 \"other\"\n";
         assert_eq!(doc.recovery_tested, "observed");
         assert_eq!(doc.last_boot, "fallback");
 
+        let doc = decode_doc(
+            recovery_from_evidence(
+                String::from(STAMP),
+                true,
+                Some(mtd_both),
+                Some(b"c2a.boot_slot=fit_a c2a.boot_fallback=0 c2a.image_integrity=verified"),
+            )
+            .unwrap(),
+        );
+        assert_eq!(doc.image_integrity, "verified");
+        let doc = decode_doc(
+            recovery_from_evidence(
+                String::from(STAMP),
+                true,
+                Some(mtd_both),
+                Some(b"c2a.boot_slot=fit_a c2a.boot_fallback=0 c2a.image_integrity=failed"),
+            )
+            .unwrap(),
+        );
+        assert_eq!(doc.image_integrity, "unknown");
         let doc = decode_doc(
             recovery_from_evidence(String::from(STAMP), true, Some(mtd_both), None).unwrap(),
         );

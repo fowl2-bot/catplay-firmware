@@ -287,20 +287,20 @@ static void test_bootargs_evidence(void)
 		       "console=ttyS0,115200  root=/dev/initrd\tquiet c2a.boot_slot=fit_b c2a.boot_fallback=1",
 		       SUNXI_AB_BOOT_SLOT_A, out, sizeof(out)) == 0);
 	assert(strcmp(out,
-		      "console=ttyS0,115200 root=/dev/initrd quiet c2a.boot_slot=fit_a c2a.boot_fallback=0") == 0);
+		      "console=ttyS0,115200 root=/dev/initrd quiet c2a.boot_slot=fit_a c2a.boot_fallback=0 c2a.image_integrity=verified") == 0);
 
 	/* Fallback boot records fit_b and fallback=1. */
 	assert(sunxi_ab_format_bootargs("console=ttyS0 c2a.boot_slot=fit_a",
 					SUNXI_AB_BOOT_SLOT_B, out, sizeof(out)) == 0);
-	assert(strcmp(out, "console=ttyS0 c2a.boot_slot=fit_b c2a.boot_fallback=1") == 0);
+	assert(strcmp(out, "console=ttyS0 c2a.boot_slot=fit_b c2a.boot_fallback=1 c2a.image_integrity=verified") == 0);
 
 	/* NULL/empty base still records direct slot evidence only. */
 	assert(sunxi_ab_format_bootargs(NULL, SUNXI_AB_BOOT_SLOT_A,
 					out, sizeof(out)) == 0);
-	assert(strcmp(out, "c2a.boot_slot=fit_a c2a.boot_fallback=0") == 0);
+	assert(strcmp(out, "c2a.boot_slot=fit_a c2a.boot_fallback=0 c2a.image_integrity=verified") == 0);
 	assert(sunxi_ab_format_bootargs("", SUNXI_AB_BOOT_SLOT_A,
 					out, sizeof(out)) == 0);
-	assert(strcmp(out, "c2a.boot_slot=fit_a c2a.boot_fallback=0") == 0);
+	assert(strcmp(out, "c2a.boot_slot=fit_a c2a.boot_fallback=0 c2a.image_integrity=verified") == 0);
 
 	/* Unknown/NONE strips stale evidence and appends no new marker. */
 	assert(sunxi_ab_format_bootargs("console=ttyS0 c2a.boot_slot=fit_b",
@@ -310,7 +310,7 @@ static void test_bootargs_evidence(void)
 	/* Prefix collisions are not treated as our evidence tokens. */
 	assert(sunxi_ab_format_bootargs("c2a.boot_slot_extra=1 c2a.boot_fallback_extra=1",
 					SUNXI_AB_BOOT_SLOT_A, out, sizeof(out)) == 0);
-	assert(strcmp(out, "c2a.boot_slot_extra=1 c2a.boot_fallback_extra=1 c2a.boot_slot=fit_a c2a.boot_fallback=0") == 0);
+	assert(strcmp(out, "c2a.boot_slot_extra=1 c2a.boot_fallback_extra=1 c2a.boot_slot=fit_a c2a.boot_fallback=0 c2a.image_integrity=verified") == 0);
 
 	/* Empty output buffer and too-small/overflowing buffers fail closed. */
 	assert(sunxi_ab_format_bootargs("console=ttyS0", SUNXI_AB_BOOT_SLOT_A,
@@ -318,17 +318,17 @@ static void test_bootargs_evidence(void)
 	assert(sunxi_ab_format_bootargs("console=ttyS0", SUNXI_AB_BOOT_SLOT_A,
 					out, 10) == -1);
 	assert(sunxi_ab_format_bootargs("console=ttyS0", SUNXI_AB_BOOT_SLOT_A,
-					out, sizeof("c2a.boot_slot=fit_a c2a.boot_fallback=0")) == -1);
+					out, sizeof("c2a.boot_slot=fit_a c2a.boot_fallback=0 c2a.image_integrity=verified")) == -1);
 	assert(sunxi_ab_format_bootargs("console=ttyS0", SUNXI_AB_BOOT_SLOT_A,
-					out, sizeof("console=ttyS0 c2a.boot_slot=fit_a c2a.boot_fallback=0")) == 0);
-	assert(strcmp(out, "console=ttyS0 c2a.boot_slot=fit_a c2a.boot_fallback=0") == 0);
+					out, sizeof("console=ttyS0 c2a.boot_slot=fit_a c2a.boot_fallback=0 c2a.image_integrity=verified")) == 0);
+	assert(strcmp(out, "console=ttyS0 c2a.boot_slot=fit_a c2a.boot_fallback=0 c2a.image_integrity=verified") == 0);
 
 	/* Slot marker maps exact partition names and clears on unknown/NULL. */
 	sunxi_ab_mark_boot_slot("fit_b");
 	assert(g_sunxi_ab_boot_slot == SUNXI_AB_BOOT_SLOT_B);
 	assert(sunxi_ab_format_bootargs("", g_sunxi_ab_boot_slot,
 					out, sizeof(out)) == 0);
-	assert(strcmp(out, "c2a.boot_slot=fit_b c2a.boot_fallback=1") == 0);
+	assert(strcmp(out, "c2a.boot_slot=fit_b c2a.boot_fallback=1 c2a.image_integrity=verified") == 0);
 	sunxi_ab_mark_boot_slot("fit_a");
 	assert(g_sunxi_ab_boot_slot == SUNXI_AB_BOOT_SLOT_A);
 	sunxi_ab_mark_boot_slot("fit_c");

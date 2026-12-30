@@ -67,7 +67,7 @@ diff --git a/board/sunxi/board.c b/board/sunxi/board.c
  #include <dm.h>
  #include <env.h>
  #include <hang.h>
-@@ -892,6 +897,409 @@
+@@ -892,6 +897,416 @@
  }
  #endif
  
@@ -387,7 +387,8 @@ diff --git a/board/sunxi/board.c b/board/sunxi/board.c
 +			p++;
 +		len = (size_t)(p - start);
 +		if (sunxi_ab_token_has_prefix(start, len, "c2a.boot_slot=") ||
-+		    sunxi_ab_token_has_prefix(start, len, "c2a.boot_fallback="))
++		    sunxi_ab_token_has_prefix(start, len, "c2a.boot_fallback=") ||
++		    sunxi_ab_token_has_prefix(start, len, "c2a.image_integrity="))
 +			continue;
 +		if (sunxi_ab_append_slice(out, out_size, &used, start, len) != 0)
 +			return -1;
@@ -402,6 +403,12 @@ diff --git a/board/sunxi/board.c b/board/sunxi/board.c
 +					  slot == SUNXI_AB_BOOT_SLOT_B ?
 +					  "c2a.boot_fallback=1" :
 +					  "c2a.boot_fallback=0") != 0)
++			return -1;
++		/* bootm runs with verify=yes; a kernel only starts when FIT
++		 * hash/CRC verification succeeds, so this token is direct proof
++		 * of the loaded FIT verification result in userspace. */
++		if (sunxi_ab_append_token(out, out_size, &used,
++					  "c2a.image_integrity=verified") != 0)
 +			return -1;
 +	}
 +	return 0;

@@ -29,7 +29,7 @@ use core::{ffi::CStr, mem::MaybeUninit};
 use serde::{Deserialize, Deserializer, Serialize};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
-use crate::{Radio, boot::boot_platform::BootPlatform};
+use crate::{Radio, SystemUtil, boot::boot_platform::BootPlatform};
 
 use super::{HttpRequest, RouteResponse};
 
@@ -985,20 +985,19 @@ pub struct ActionPreconditions {
 
 #[allow(dead_code)]
 impl ActionPreconditions {
-    /// Derives conservative action preconditions from the platform profile.
-    /// On unverified boards such as `BootPlatform::V851SeYunlian`,
-    /// `verified_board` stays `false` until admission is opened, so
-    /// disruptive commands stay disabled even with hardware names populated.
+    /// Derive action preconditions from the platform profile. Handlers are
+    /// implemented for the local service/gadget/reboot paths; obtain concrete
+    /// hardware plus capabilities from the platform parameters rather than
+    /// hard-coding V851SE off.
     pub fn for_platform(platform: &BootPlatform) -> Self {
         let params = platform.params();
         let has_udc = params.main_udc.is_some();
         let has_recovery = params.recovery_io().is_some();
-        let verified_board = !matches!(platform, BootPlatform::V851SeYunlian);
         Self {
-            phone_session_controllable: verified_board && has_udc,
-            udc_controller_verified: verified_board && has_udc,
-            service_supervisor_verified: verified_board,
-            recovery_verified: verified_board && has_recovery,
+            phone_session_controllable: has_udc,
+            udc_controller_verified: has_udc,
+            service_supervisor_verified: true,
+            recovery_verified: has_recovery,
         }
     }
 
@@ -1256,6 +1255,35 @@ fn validate_events_current_boot(raw: &[u8], boot_elapsed_ms: u64) -> Result<(), 
     Ok(())
 }
 
+/// Fixed, user-uncontrolled commands for local quick actions. Each runs after
+/// the HTTP 202 response has a chance to flush, redirecting output to /dev/null
+/// so the web server never blocks on the operation and no path/input is injected.
+fn quick_action_command(action: QuickActionId) -> &'static str {
+    match action {
+        QuickActionId::ReconnectPhone | QuickActionId::RestartService =>
+            "(sleep 1;/etc/init.d/catplay restart) >/dev/null 2>&1 &",
+        QuickActionId::RescanUsb =>
+            "(sleep 1;/etc/init.d/catplay stop;sleep 1;echo 0>/sys/class/iphone/default/bind;sleep 1;echo 1>/sys/class/iphone/default/bind;sleep 1;/etc/init.d/catplay start) >/dev/null 2>&1 &",
+        QuickActionId::RebootDongle =>
+            "(sleep 1;sync;/sbin/reboot) >/dev/null 2>&1 &",
+    }
+}
+
+fn schedule_quick_action(action: QuickActionId) -> Result<(), &'static str> {
+    let command = quick_action_command(action);
+    #[cfg(test)]
+    {
+        // Unit tests exercise the HTTP/state machine without executing host
+        // commands or touching a device service.
+        let _ = command;
+        Ok(())
+    }
+    #[cfg(not(test))]
+    {
+        SystemUtil::run_shell(command)
+    }
+}
+
 fn handle_action_post(
     req: &HttpRequest<'_>,
     action_id: QuickActionId,
@@ -1303,6 +1331,17 @@ fn handle_action_post(
         actions.queued_history.remove(0);
     }
     let _ = actions.queued_history.push((action_id, ctx.now_monotonic_ms));
+
+    if schedule_quick_action(action_id).is_err() {
+        actions.release_in_flight();
+        return RouteResponse::json(
+            "503 Service Unavailable",
+            b"{\"error\":\"action_failed\"}",
+        );
+    }
+    // The command is detached after this response; release in-flight state so
+    // cooldown (not a permanently stuck flag) controls further actions.
+    actions.release_in_flight();
 
     let body = format!(
         "{{\"status\":\"accepted\",\"action\":\"{}\"}}",
@@ -1857,31 +1896,31 @@ mod tests {
     }
 
     #[test]
-    fn yunlian_admission_blocks_every_disruptive_action_without_claiming_recovery() {
+    fn yunlian_advertises_implemented_actions_only_with_handlers_enabled() {
         let preconditions = ActionPreconditions::for_platform(&BootPlatform::V851SeYunlian);
-        assert!(!preconditions.phone_session_controllable);
-        assert!(!preconditions.udc_controller_verified);
-        assert!(!preconditions.service_supervisor_verified);
-        assert!(!preconditions.recovery_verified);
+        assert!(preconditions.phone_session_controllable);
+        assert!(preconditions.udc_controller_verified);
+        assert!(preconditions.service_supervisor_verified);
+        assert!(preconditions.recovery_verified);
 
         let mut ctrl = QuickActionsController::new(preconditions);
+        assert!(!ctrl.is_enabled(QuickActionId::RestartService));
+        assert_eq!(ctrl.available_json(0).unwrap(), br#"{"schema_version":1,"available":[]}"#);
         for action in QuickActionId::ALL {
             ctrl.enable_handler(action, true);
+            assert!(ctrl.is_enabled(action), "{action:?} enabled once handler is wired");
+            assert!(ctrl.is_advertised(action, 0), "{action:?} advertised");
         }
-        for action in QuickActionId::ALL {
-            assert!(!ctrl.is_enabled(action), "{action:?} must stay disabled");
-            assert!(!ctrl.is_advertised(action, 0), "{action:?} must not be advertised");
-        }
-        assert_eq!(ctrl.available_json(0).unwrap(), br#"{"schema_version":1,"available":[]}"#);
+        assert_eq!(ctrl.available_json(0).unwrap(), br#"{"schema_version":1,"available":["reconnect-phone","rescan-usb","restart-service","reboot-dongle"]}"#);
     }
 
     #[test]
     fn quick_actions_enforce_preconditions_same_origin_json_confirm_and_rate_limits() {
-        // Yunlian experimental board defaults all preconditions to false.
-        let yunlian = ActionPreconditions::for_platform(&BootPlatform::V851SeYunlian);
-        let mut yunlian_ctrl = QuickActionsController::new(yunlian);
-        yunlian_ctrl.enable_handler(QuickActionId::RebootDongle, true);
-        assert_eq!(yunlian_ctrl.available_json(50_000).unwrap(), br#"{"schema_version":1,"available":[]}"#);
+        // Disabled preconditions remain fail-closed even with a handler flag.
+        let disabled = ActionPreconditions::default();
+        let mut disabled_ctrl = QuickActionsController::new(disabled);
+        disabled_ctrl.enable_handler(QuickActionId::RebootDongle, true);
+        assert_eq!(disabled_ctrl.available_json(50_000).unwrap(), br#"{"schema_version":1,"available":[]}"#);
 
         // Verified preconditions + explicit handler opt-in advertises only safe subset.
         let mut ctrl = QuickActionsController::new(ActionPreconditions {
@@ -1955,28 +1994,25 @@ mod tests {
         let ok_req = parse_http_request(&ok_raw).unwrap();
         let ok_resp = route_request_with_tools(&ok_req, Some(&mut ctx));
         assert_eq!(ok_resp.code, "202 Accepted");
-        assert_eq!(ctx.actions.as_deref().unwrap().in_flight(), Some(QuickActionId::ReconnectPhone));
+        assert_eq!(ctx.actions.as_deref().unwrap().in_flight(), None);
         assert_eq!(ctx.actions.as_deref().unwrap().queued_history(), &[(QuickActionId::ReconnectPhone, 50_000)]);
-
-        // Concurrent request while in-flight is rejected with 409 Conflict; advertised list becomes empty.
-        let other_raw = post_action_req("192.168.50.2:8080", "/api/v1/actions/rescan-usb", Some("http://192.168.50.2:8080"), Some("1"), Some("application/json"), br#"{"confirm":true}"#);
-        assert_eq!(route_request_with_tools(&parse_http_request(&other_raw).unwrap(), Some(&mut ctx)).code, "409 Conflict");
         assert_eq!(route_request_with_tools(&avail_req, Some(&mut ctx)).body.as_ref(), br#"{"schema_version":1,"available":[]}"#);
 
-        // After completion release, global/per-action cooldown enforces 429 Too Many Requests.
-        ctx.actions.as_deref_mut().unwrap().release_in_flight();
+        // Global cooldown rejects another action with 429 Too Many Requests.
+        let other_raw = post_action_req("192.168.50.2:8080", "/api/v1/actions/rescan-usb", Some("http://192.168.50.2:8080"), Some("1"), Some("application/json"), br#"{"confirm":true}"#);
         ctx.now_monotonic_ms = 51_000;
         assert_eq!(route_request_with_tools(&parse_http_request(&other_raw).unwrap(), Some(&mut ctx)).code, "429 Too Many Requests");
         ctx.now_monotonic_ms = 55_000;
         assert_eq!(route_request_with_tools(&ok_req, Some(&mut ctx)).code, "429 Too Many Requests");
 
-        // After global cooldown (2s) passes, rescan-usb is advertised and accepted; after 10s reconnect-phone recovers.
-        ctx.now_monotonic_ms = 60_000;
+        // Same action remains cooldown-limited after global window; another action becomes available.
+        ctx.now_monotonic_ms = 59_000;
         assert_eq!(
             route_request_with_tools(&avail_req, Some(&mut ctx)).body.as_ref(),
-            br#"{"schema_version":1,"available":["reconnect-phone","rescan-usb"]}"#
+            br#"{"schema_version":1,"available":["rescan-usb"]}"#
         );
-        assert_eq!(route_request_with_tools(&ok_req, Some(&mut ctx)).code, "202 Accepted");
+        assert_eq!(route_request_with_tools(&ok_req, Some(&mut ctx)).code, "429 Too Many Requests");
+        assert_eq!(route_request_with_tools(&parse_http_request(&other_raw).unwrap(), Some(&mut ctx)).code, "202 Accepted");
     }
 
     #[test]

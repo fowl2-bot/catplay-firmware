@@ -45,6 +45,7 @@ pub const WIFI_SSH_IFACE: &str = "wlan0";
 const TRANSITION_LOCK_PATH: &str = "/tmp/carlinkit_ssh_recovery.lock";
 const DROPBEAR_PIDFILE_PATH: &str = "/var/run/dropbear.pid";
 const CATPLAY_PIDFILE_PATH: &str = "/var/run/catplay.pid";
+const SERVICE_RESTARTS_PATH: &str = "/run/c2a_service_restarts";
 const DROPBEAR_START_ATTEMPTS: usize = 2;
 const DROPBEAR_START_TIMEOUT: Duration = Duration::from_secs(12);
 const DROPBEAR_STOP_WAIT_STEPS: usize = 20;
@@ -235,13 +236,16 @@ impl BootUltra {
         Some(pid)
     }
 
-    fn catplay_process_alive() -> bool {
+    fn catplay_pid() -> Option<libc::pid_t> {
         Self::pidfile_process_matches_in(
             "/proc",
             CATPLAY_PIDFILE_PATH,
             SystemUtil::proc_cmdline_is_catplay,
         )
-        .is_some()
+    }
+
+    fn catplay_process_alive() -> bool {
+        Self::catplay_pid().is_some()
     }
 
     fn run_yunlian_boot_flow(
@@ -1068,7 +1072,24 @@ impl BootUltra {
         let mut recovery_child: Option<libc::pid_t> = None;
         let mut healthy_streak: u32 = 0;
         let mut fel_marker_cleared = false;
+        let mut last_catplay_pid = Self::catplay_pid();
+        let mut service_restarts: u64 = 0;
+        let _ = SystemUtil::write_file(SERVICE_RESTARTS_PATH, "0");
         loop {
+            let current_catplay_pid = Self::catplay_pid();
+            if let (Some(old), Some(new)) = (last_catplay_pid, current_catplay_pid) {
+                if old != new {
+                    service_restarts = service_restarts.saturating_add(1).min(100_000_000);
+                    if let Ok(text) = format!(24; "{}", service_restarts) {
+                        if let Err(err) = SystemUtil::write_file(SERVICE_RESTARTS_PATH, text.as_str()) {
+                            dmesg!("<4>[supervisor] WARN: restart counter write failed: {err}");
+                        }
+                    }
+                }
+            }
+            if current_catplay_pid.is_some() {
+                last_catplay_pid = current_catplay_pid;
+            }
             let Some(now) = monotonic_ms() else {
                 dmesg!("[supervisor] ERROR: monotonic clock unavailable; stopping feeds");
                 Self::stop_feeding_forever(recovery_child.take());

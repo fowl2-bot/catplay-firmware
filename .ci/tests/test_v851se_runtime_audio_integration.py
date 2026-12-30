@@ -14,6 +14,7 @@ P5 = FILES / "0005-catplay-991-carready-and-perf.patch"
 P6 = FILES / "0006-catplay-1109-audio-fallback-heartbeat.patch"
 P7 = FILES / "0007-catplay-1108-system-v1-exporter.patch"
 P8 = FILES / "0008-catplay-1109-aac-eld-realtime.patch"
+P9 = FILES / "0009-catplay-1110-ui-pairing-oem-icon.patch"
 
 
 class RuntimeAudioIntegrationTests(unittest.TestCase):
@@ -108,6 +109,36 @@ class RuntimeAudioIntegrationTests(unittest.TestCase):
         self.assertLess(
             text.index("file://0007-catplay-1108-system-v1-exporter.patch"),
             text.index("file://0008-catplay-1109-aac-eld-realtime.patch"),
+        )
+
+
+    def test_patch_0009_wraps_pairing_prompt_and_supplies_oem_icons(self):
+        body = P9.read_text()
+        for token in (
+            "c2a/catplay_c2a/src/ui/ui_state.rs",
+            "c2a/catplay_fb/src/renderer.rs",
+            "c2a/catplay_c2a/src/proxy_rpc/car_manager.rs",
+            "TEXT_MAX_SCREEN_FRACTION",
+            "fn pairing_ops",
+            "Press any key to pair:",
+            "CATPLAY_OEM_ICON_PNG",
+            "oem_icons: vec![catplay_oem_icon()]",
+            "oem_icon: Some(PlistByteArray::from(CATPLAY_OEM_ICON_PNG.to_vec()))",
+            "catplay_oem_icon_is_a_valid_104px_png",
+            "modern_oem_icons_use_camelcase_wire_fields",
+            "pairing_prompt_wraps_and_stays_on_screen",
+            "Upstream-Status: Pending",
+        ):
+            with self.subTest(token=token):
+                self.assertIn(token, body)
+
+    def test_recipe_applies_0009_after_0008(self):
+        text = BBAPPEND.read_text()
+        self.assertIn('file://0008-catplay-1109-aac-eld-realtime.patch', text)
+        self.assertIn('file://0009-catplay-1110-ui-pairing-oem-icon.patch', text)
+        self.assertLess(
+            text.index("file://0008-catplay-1109-aac-eld-realtime.patch"),
+            text.index("file://0009-catplay-1110-ui-pairing-oem-icon.patch"),
         )
 
 

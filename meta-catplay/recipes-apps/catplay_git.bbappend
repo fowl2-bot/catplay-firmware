@@ -37,6 +37,10 @@ SRC_URI:append:v851se = " file://0007-catplay-1108-system-v1-exporter.patch"
 # #1109 rev3 (2026-12-30): advertise AAC-ELD realtime formats matching the
 # filtered car PCM layouts so iOS 27 creates the CarPlay audio output route.
 SRC_URI:append:v851se = " file://0008-catplay-1109-aac-eld-realtime.patch"
+# #1110 UI fixes (2026-12-30): wrap/shrink pairing overlay text and publish the
+# CatPlay PNG in both legacy oemIcon and modern oemIcons for the return-to-car
+# button (iOS 27 ignores the car-only legacy icon and shows it transparent).
+SRC_URI:append:v851se = " file://0009-catplay-1110-ui-pairing-oem-icon.patch"
 
 # #991 8fba0bf4 feature switches: forward declared catplay_c2a features.
 # Risky/experimental features default off in v851se-yunlian.conf; enabling

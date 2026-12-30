@@ -16,9 +16,9 @@
     }
   },
   "dashboard": {
-    "commit": "2e19a58c2a7920abb88d1374847afdf7e6521847",
+    "commit": "f85c07f64542fdc35d3e79f3d6d7e2d2908801fe",
     "branch": "main",
     "node": "24.24.0",
-    "asset_manifest_sha256": "d1fc6d0ff5e0f5f8de3bfd36f8ca2af60a6bcc199c7014c9faee9e5fff41fa8f"
+    "asset_manifest_sha256": "0b5a0dda1d466ddc2df5a8e15e80c4c553b276441804ebc3654cea361d63f7aa"
   }
 }

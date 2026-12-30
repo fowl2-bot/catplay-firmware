@@ -1,7 +1,7 @@
 //! Embedded, precompressed, immutable mobile dashboard. No filesystem reads,
 //! Node/Vite/Brotli/gzip encoder, runtime compression or client-controlled path.
 //!
-//! SOURCE PIN: catplay orch/ws-3187-116wfy@6d360d8eecce6b339299a204baeb307c4c2dbf1d (#1110 webui completion)
+//! SOURCE PIN: catplay main@36dcc3665b6609d048fb47c2f9aafc059843235d (#1110 webui completion)
 //! SHA-256/size for all variants: assets/asset-manifest.json, checked offline.
 
 struct Source {
@@ -189,8 +189,8 @@ mod tests {
 
     #[test]
     fn immutable_paths_and_sizes_match_built_bundle() {
-        assert_eq!(HTML.identity.len(), 36126);
-        assert_eq!(HTML.br.len(), 7996);
+        assert_eq!(HTML.identity.len(), 36129);
+        assert_eq!(HTML.br.len(), 8005);
         assert_eq!(HTML.gzip.len(), 9527);
         assert_eq!(JS.identity.len(), 65409);
         assert_eq!(JS.br.len(), 17022);

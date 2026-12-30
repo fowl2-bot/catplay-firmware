@@ -74,9 +74,9 @@ Offline firmware embed only; no hardware, flash, reboot or live-call action.
 ## WebUI completion — remove impossible features, show only measured data (2026-12-30)
 
 - Dashboard source: catplay `orch/ws-3187-116wfy` @
-  `6d360d8eecce6b339299a204baeb307c4c2dbf1d` (parent runtime/UI commit
+  `36dcc3665b6609d048fb47c2f9aafc059843235d` (`main`; parent dashboard commit `6d360d8e`, parent runtime/UI commit
   `c298c0ad`; asset manifest sha256
-  `e8ac7252f1a4baeeb747779d212a44ef071822dbd5f4b06cd4e33138fc5c8782`).
+  `aa987c4e4c3e5a5466bc8be045292082f1871c31825f43fef777f909b1d98963`).
 - Removed features that the V851SE firmware does not implement instead of
   showing permanently disabled/unknown controls:
   - Quick actions section and its JS module (backend never wires verified

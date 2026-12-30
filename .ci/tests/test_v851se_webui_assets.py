@@ -14,12 +14,12 @@ ROOT = Path(__file__).resolve().parents[2]
 CRATE = ROOT / "meta-carlinkit/recipes-bsp/carlinkit-otalib"
 ASSETS = CRATE / "src/web/assets"
 JS = "/assets/admin-B9Vc0PrT.js"
-SOURCE_SHA = "6d360d8eecce6b339299a204baeb307c4c2dbf1d"
+SOURCE_SHA = "36dcc3665b6609d048fb47c2f9aafc059843235d"
 PINNED = {
     '/admin.html': {
-        "identity": (36126, "8e9cc943be1192e844d4e8a1d1bd43c38ddafcab46498b3986eb8a14f9c441c2"),
-        "br": (7996, "1794b12ca6dd22843b260aea3e9cc0181f8c33c0c0221c02c1ac1c529dad6674"),
-        "gzip": (9527, "ea60661aa607f1f103509f73b111a4ee98ffe50b153e4d90a8def27605b4e290"),
+        "identity": (36129, "29e410d8ba40d6d504f62779a76fa3714123ca5c7cf1560ae924f417350bc84c"),
+        "br": (8005, "409503caa5af48859e0fc1a7cc16f2171790fc1f843d33694a0a2f3c46fe5c47"),
+        "gzip": (9527, "7e5c972de8b6693f94478cc22a26b4fe7645a269fc7505ff5375566a5a670e56"),
     },
     '/assets/admin-B9Vc0PrT.js': {
         "identity": (65409, "6149e1d00e408001ee096f16a12ab007d7eba70b82badb5e5eb35e1ef43487c4"),

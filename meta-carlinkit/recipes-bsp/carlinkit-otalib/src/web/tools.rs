@@ -52,6 +52,10 @@ const FUTURE_SLOP_SECS: i64 = 5;
 const COOLDOWN_NON_REBOOT_MS: u64 = 10_000;
 const COOLDOWN_DISRUPTIVE_MS: u64 = 30_000;
 const COOLDOWN_GLOBAL_MS: u64 = 2_000;
+/// Watchdog fallback only: a quick-action child still running this long after
+/// spawn (normal sequences take about 1-5s) has its process group killed. The
+/// guard is still released only once the child is actually reaped.
+const QUICK_ACTION_WATCHDOG_MS: u64 = 120_000;
 
 #[derive(Debug)]
 struct RequiredNullable<T> {
@@ -978,6 +982,27 @@ impl QuickActionId {
     }
 }
 
+/// Owned quick-action child holding the global in-flight guard.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+struct InFlightAction {
+    action: QuickActionId,
+    pid: i32,
+    started_ms: u64,
+    watchdog_killed: bool,
+}
+
+/// Test double for the owned child: tests decide when it "completes".
+#[cfg(test)]
+#[derive(Debug, Default)]
+struct SimChild {
+    spawn_fails: bool,
+    running: bool,
+    next_pid: i32,
+    spawned: std::vec::Vec<(QuickActionId, &'static str)>,
+    kills: u32,
+    polls: u32,
+}
+
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub struct ActionPreconditions {
     pub phone_session_controllable: bool,
@@ -1020,10 +1045,13 @@ impl ActionPreconditions {
 pub struct QuickActionsController {
     preconditions: ActionPreconditions,
     implemented_handlers: [bool; 4],
-    in_flight: Option<QuickActionId>,
+    /// Action whose owned shell child has not been reaped yet.
+    in_flight: Option<InFlightAction>,
     last_accepted_ms: [Option<u64>; 4],
     last_any_action_ms: Option<u64>,
     queued_history: heapless::Vec<(QuickActionId, u64), 16>,
+    #[cfg(test)]
+    sim: SimChild,
 }
 
 #[allow(dead_code)]
@@ -1036,6 +1064,8 @@ impl QuickActionsController {
             last_accepted_ms: [None; 4],
             last_any_action_ms: None,
             queued_history: heapless::Vec::new(),
+            #[cfg(test)]
+            sim: SimChild::default(),
         }
     }
 
@@ -1065,12 +1095,75 @@ impl QuickActionsController {
         self.is_enabled(action) && self.in_flight.is_none() && !self.is_in_cooldown(action, now_ms)
     }
 
-    pub fn release_in_flight(&mut self) {
-        self.in_flight = None;
+    pub fn in_flight(&self) -> Option<QuickActionId> {
+        self.in_flight.map(|f| f.action)
     }
 
-    pub fn in_flight(&self) -> Option<QuickActionId> {
-        self.in_flight
+    /// Release the guard only when the owned child has exited (non-blocking
+    /// waitpid). Called at the start of every actions request. If the child
+    /// outlives the watchdog fallback its process group is killed once; the
+    /// guard stays held until a later poll reaps it.
+    pub fn poll_in_flight(&mut self, now_ms: u64) {
+        let Some(mut f) = self.in_flight else {
+            return;
+        };
+        if self.child_exited(f.pid) {
+            self.in_flight = None;
+            return;
+        }
+        if !f.watchdog_killed
+            && now_ms >= f.started_ms
+            && now_ms - f.started_ms >= QUICK_ACTION_WATCHDOG_MS
+        {
+            self.kill_child(f.pid);
+            f.watchdog_killed = true;
+            self.in_flight = Some(f);
+        }
+    }
+
+    fn spawn_child(&mut self, action: QuickActionId) -> Result<i32, &'static str> {
+        let command = quick_action_command(action);
+        #[cfg(test)]
+        {
+            // Unit tests exercise the HTTP/state machine without executing
+            // host commands or touching a device service.
+            if self.sim.spawn_fails {
+                return Err("test spawn failure");
+            }
+            self.sim.spawned.push((action, command));
+            self.sim.running = true;
+            self.sim.next_pid += 1;
+            Ok(self.sim.next_pid)
+        }
+        #[cfg(not(test))]
+        {
+            SystemUtil::spawn_shell(command)
+        }
+    }
+
+    fn child_exited(&mut self, pid: i32) -> bool {
+        #[cfg(test)]
+        {
+            let _ = pid;
+            self.sim.polls += 1;
+            !self.sim.running
+        }
+        #[cfg(not(test))]
+        {
+            SystemUtil::try_reap_child(pid).is_some()
+        }
+    }
+
+    fn kill_child(&mut self, pid: i32) {
+        #[cfg(test)]
+        {
+            let _ = pid;
+            self.sim.kills += 1;
+        }
+        #[cfg(not(test))]
+        {
+            SystemUtil::kill_child_group(pid);
+        }
     }
 
     pub fn queued_history(&self) -> &[(QuickActionId, u64)] {
@@ -1264,32 +1357,21 @@ fn validate_events_current_boot(raw: &[u8], boot_elapsed_ms: u64) -> Result<(), 
     Ok(())
 }
 
-/// Fixed, user-uncontrolled commands for local quick actions. Each runs after
-/// the HTTP 202 response has a chance to flush, redirecting output to /dev/null
-/// so the web server never blocks on the operation and no path/input is injected.
+/// Fixed, user-uncontrolled commands for local quick actions. Each runs as an
+/// owned `/bin/sh -c` child (no trailing `&`) after the HTTP 202 response has
+/// a chance to flush, with output on /dev/null. The web server never waits on
+/// it; the next actions request reaps it with a non-blocking waitpid, which is
+/// what releases the in-flight guard. No path/input is injected.
+/// Keep a space between a value and `>`: `echo 0>file` is parsed by the shell
+/// as an fd-0 redirect and writes nothing to the file.
 fn quick_action_command(action: QuickActionId) -> &'static str {
     match action {
         QuickActionId::ReconnectPhone | QuickActionId::RestartService =>
-            "(sleep 1;/etc/init.d/catplay restart) >/dev/null 2>&1 &",
+            "(sleep 1;/etc/init.d/catplay restart) >/dev/null 2>&1",
         QuickActionId::RescanUsb =>
-            "(sleep 1;/etc/init.d/catplay stop;sleep 1;echo 0>/sys/class/iphone/default/bind;sleep 1;echo 1>/sys/class/iphone/default/bind;sleep 1;/etc/init.d/catplay start) >/dev/null 2>&1 &",
+            "(sleep 1;/etc/init.d/catplay stop;sleep 1;echo 0 > /sys/class/iphone/default/bind;sleep 1;echo 1 > /sys/class/iphone/default/bind;sleep 1;/etc/init.d/catplay start) >/dev/null 2>&1",
         QuickActionId::RebootDongle =>
-            "(sleep 1;sync;/sbin/reboot) >/dev/null 2>&1 &",
-    }
-}
-
-fn schedule_quick_action(action: QuickActionId) -> Result<(), &'static str> {
-    let command = quick_action_command(action);
-    #[cfg(test)]
-    {
-        // Unit tests exercise the HTTP/state machine without executing host
-        // commands or touching a device service.
-        let _ = command;
-        Ok(())
-    }
-    #[cfg(not(test))]
-    {
-        SystemUtil::run_shell(command)
+            "(sleep 1;sync;/sbin/reboot) >/dev/null 2>&1",
     }
 }
 
@@ -1326,6 +1408,7 @@ fn handle_action_post(
     if !actions.is_enabled(action_id) {
         return RouteResponse::json("403 Forbidden", b"{\"error\":\"forbidden\"}");
     }
+    actions.poll_in_flight(ctx.now_monotonic_ms);
     if actions.in_flight.is_some() {
         return RouteResponse::json("409 Conflict", b"{\"error\":\"action_in_progress\"}");
     }
@@ -1333,7 +1416,6 @@ fn handle_action_post(
         return RouteResponse::json("429 Too Many Requests", b"{\"error\":\"rate_limited\"}");
     }
 
-    actions.in_flight = Some(action_id);
     actions.last_accepted_ms[action_id.index()] = Some(ctx.now_monotonic_ms);
     actions.last_any_action_ms = Some(ctx.now_monotonic_ms);
     if actions.queued_history.is_full() {
@@ -1341,16 +1423,21 @@ fn handle_action_post(
     }
     let _ = actions.queued_history.push((action_id, ctx.now_monotonic_ms));
 
-    if schedule_quick_action(action_id).is_err() {
-        actions.release_in_flight();
+    let Ok(pid) = actions.spawn_child(action_id) else {
+        // Nothing was spawned, so there is nothing to hold the guard for.
+        actions.in_flight = None;
         return RouteResponse::json(
             "503 Service Unavailable",
             b"{\"error\":\"action_failed\"}",
         );
-    }
-    // The command is detached after this response; release in-flight state so
-    // cooldown (not a permanently stuck flag) controls further actions.
-    actions.release_in_flight();
+    };
+    // Hold the global guard until the child is reaped (see poll_in_flight).
+    actions.in_flight = Some(InFlightAction {
+        action: action_id,
+        pid,
+        started_ms: ctx.now_monotonic_ms,
+        watchdog_killed: false,
+    });
 
     let body = format!(
         "{{\"status\":\"accepted\",\"action\":\"{}\"}}",
@@ -1531,12 +1618,13 @@ pub(super) fn route(
                 b"{\"error\":\"unavailable\"}",
             ));
         };
-        let Some(actions) = ctx.actions.as_deref() else {
+        let Some(actions) = ctx.actions.as_deref_mut() else {
             return Some(RouteResponse::json(
                 "503 Service Unavailable",
                 b"{\"error\":\"unavailable\"}",
             ));
         };
+        actions.poll_in_flight(ctx.now_monotonic_ms);
         return Some(match actions.available_json(ctx.now_monotonic_ms) {
             Ok(bytes) => ok_json_bytes(bytes),
             Err(()) => RouteResponse::json("503 Service Unavailable", b"{\"error\":\"unavailable\"}"),
@@ -2005,14 +2093,20 @@ mod tests {
         let ok_req = parse_http_request(&ok_raw).unwrap();
         let ok_resp = route_request_with_tools(&ok_req, Some(&mut ctx));
         assert_eq!(ok_resp.code, "202 Accepted");
-        assert_eq!(ctx.actions.as_deref().unwrap().in_flight(), None);
+        assert_eq!(ctx.actions.as_deref().unwrap().in_flight(), Some(QuickActionId::ReconnectPhone));
+        assert_eq!(
+            ctx.actions.as_deref().unwrap().sim.spawned,
+            std::vec![(QuickActionId::ReconnectPhone, quick_action_command(QuickActionId::ReconnectPhone))]
+        );
         assert_eq!(ctx.actions.as_deref().unwrap().queued_history(), &[(QuickActionId::ReconnectPhone, 50_000)]);
         assert_eq!(route_request_with_tools(&avail_req, Some(&mut ctx)).body.as_ref(), br#"{"schema_version":1,"available":[]}"#);
 
-        // Global cooldown rejects another action with 429 Too Many Requests.
+        // The running child holds the global guard: another action gets 409.
         let other_raw = post_action_req("192.168.50.2:8080", "/api/v1/actions/rescan-usb", Some("http://192.168.50.2:8080"), Some("1"), Some("application/json"), br#"{"confirm":true}"#);
         ctx.now_monotonic_ms = 51_000;
-        assert_eq!(route_request_with_tools(&parse_http_request(&other_raw).unwrap(), Some(&mut ctx)).code, "429 Too Many Requests");
+        assert_eq!(route_request_with_tools(&parse_http_request(&other_raw).unwrap(), Some(&mut ctx)).code, "409 Conflict");
+        // Once the child is reaped, cooldowns apply.
+        ctx.actions.as_deref_mut().unwrap().sim.running = false;
         ctx.now_monotonic_ms = 55_000;
         assert_eq!(route_request_with_tools(&ok_req, Some(&mut ctx)).code, "429 Too Many Requests");
 
@@ -2024,6 +2118,249 @@ mod tests {
         );
         assert_eq!(route_request_with_tools(&ok_req, Some(&mut ctx)).code, "429 Too Many Requests");
         assert_eq!(route_request_with_tools(&parse_http_request(&other_raw).unwrap(), Some(&mut ctx)).code, "202 Accepted");
+    }
+
+    fn all_actions_ctrl() -> QuickActionsController {
+        let mut ctrl = QuickActionsController::new(ActionPreconditions {
+            phone_session_controllable: true,
+            udc_controller_verified: true,
+            service_supervisor_verified: true,
+            recovery_verified: true,
+        });
+        for action in QuickActionId::ALL {
+            ctrl.enable_handler(action, true);
+        }
+        ctrl
+    }
+
+    fn confirmed_post(action: &str) -> Vec<u8> {
+        post_action_req(
+            "192.168.50.2:8080",
+            &format!("/api/v1/actions/{action}"),
+            Some("http://192.168.50.2:8080"),
+            Some("1"),
+            Some("application/json"),
+            br#"{"confirm":true}"#,
+        )
+    }
+
+    fn post_code(raw: &[u8], ctx: &mut DeviceToolsContext<'_>) -> &'static str {
+        route_request_with_tools(&parse_http_request(raw).unwrap(), Some(ctx)).code
+    }
+
+    #[test]
+    fn quick_action_commands_have_no_digit_adjacent_redirects_and_fit_run_shell() {
+        for action in QuickActionId::ALL {
+            let command = quick_action_command(action);
+            // run_shell copies into CString<256> (255 bytes + NUL).
+            assert!(command.len() < 256, "{action:?} command is {} bytes", command.len());
+            // The only intended fd redirect is ` 2>&1`. Any other digit
+            // directly before `>`/`<` would be parsed as an fd number.
+            let stripped = command.replace(" 2>&1", "");
+            // Owned child: no backgrounding, so waitpid sees completion.
+            assert!(!stripped.contains('&'), "{action:?} backgrounds work: {command:?}");
+            let bytes = stripped.as_bytes();
+            for (i, b) in bytes.iter().enumerate() {
+                if (*b == b'>' || *b == b'<') && i > 0 {
+                    assert!(
+                        !bytes[i - 1].is_ascii_digit(),
+                        "{action:?}: digit-adjacent redirect at byte {i} in {command:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// Run the real rescan-usb command with `/bin/sh`, with the sysfs bind
+    /// path, the init script and `sleep` swapped for harmless files in a
+    /// private temp directory. Only text substitution of those three tokens
+    /// is done, so the redirect syntax under test is unchanged.
+    #[test]
+    fn rescan_usb_command_writes_bind_values_under_real_sh() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!(
+            "catplay-rescan-sh-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir(&dir).unwrap();
+        let bind = dir.join("bind");
+        let log = dir.join("log");
+        let init = dir.join("catplay");
+        let tick = dir.join("tick");
+        let write_script = |path: &std::path::Path, body: String| {
+            std::fs::write(path, body).unwrap();
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
+        };
+        write_script(&init, format!("#!/bin/sh\necho \"init $1\" >> '{}'\n", log.display()));
+        // Record the bind file content at each former `sleep 1` step.
+        write_script(
+            &tick,
+            format!(
+                "#!/bin/sh\nif [ -e '{b}' ]; then echo \"bind=$(cat '{b}')\" >> '{l}'; else echo bind=absent >> '{l}'; fi\n",
+                b = bind.display(),
+                l = log.display()
+            ),
+        );
+
+        let original = quick_action_command(QuickActionId::RescanUsb);
+        let command = original
+            .replace("/sys/class/iphone/default/bind", &bind.display().to_string())
+            .replace("/etc/init.d/catplay", &init.display().to_string())
+            .replace("sleep 1", &tick.display().to_string());
+        assert!(!command.contains("/sys/") && !command.contains("/etc/"));
+
+        let status = std::process::Command::new("/bin/sh")
+            .arg("-c")
+            .arg(&command)
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .status()
+            .unwrap();
+        let log_text = std::fs::read_to_string(&log).unwrap_or_default();
+        let bind_text = std::fs::read_to_string(&bind).ok();
+        let _ = std::fs::remove_dir_all(&dir);
+
+        assert!(status.success(), "sh failed: {status:?}");
+        assert_eq!(
+            log_text,
+            "bind=absent\ninit stop\nbind=absent\nbind=0\nbind=1\ninit start\n",
+            "command: {command}"
+        );
+        assert_eq!(bind_text.as_deref(), Some("1\n"));
+    }
+
+    fn actions_body(ctx: &mut DeviceToolsContext<'_>) -> Vec<u8> {
+        route_request_with_tools(&parse_http_request(&get_req("/api/v1/actions")).unwrap(), Some(ctx))
+            .body
+            .into_owned()
+    }
+
+    #[test]
+    fn quick_action_guard_is_held_until_child_completes_not_a_timer() {
+        let mut ctrl = all_actions_ctrl();
+        let mut ctx = base_ctx();
+        ctx.actions = Some(&mut ctrl);
+
+        assert_eq!(post_code(&confirmed_post("rescan-usb"), &mut ctx), "202 Accepted");
+        // Long-running work (slow sync/service): the guard stays held well
+        // past any fixed sequence estimate, for every other action.
+        for (t, other) in [
+            (51_000, "reconnect-phone"),
+            (57_000, "restart-service"),
+            (80_000, "reboot-dongle"),
+            (169_999, "rescan-usb"),
+        ] {
+            ctx.now_monotonic_ms = t;
+            assert_eq!(post_code(&confirmed_post(other), &mut ctx), "409 Conflict", "{other} at {t}");
+            assert_eq!(actions_body(&mut ctx), br#"{"schema_version":1,"available":[]}"#);
+        }
+        {
+            let a = ctx.actions.as_deref().unwrap();
+            assert_eq!(a.in_flight(), Some(QuickActionId::RescanUsb));
+            assert_eq!(a.queued_history(), &[(QuickActionId::RescanUsb, 50_000)]);
+            assert_eq!(a.sim.spawned.len(), 1, "rejected overlaps must not spawn");
+            assert_eq!(a.sim.kills, 0);
+            assert!(a.sim.polls >= 8, "each request polls the child");
+        }
+
+        // Completion releases the guard on the next request.
+        ctx.actions.as_deref_mut().unwrap().sim.running = false;
+        assert_eq!(
+            actions_body(&mut ctx),
+            br#"{"schema_version":1,"available":["reconnect-phone","rescan-usb","restart-service","reboot-dongle"]}"#
+        );
+        assert_eq!(ctx.actions.as_deref().unwrap().in_flight(), None);
+        assert_eq!(post_code(&confirmed_post("restart-service"), &mut ctx), "202 Accepted");
+        assert_eq!(ctx.actions.as_deref().unwrap().in_flight(), Some(QuickActionId::RestartService));
+
+        // A completed child with no further time passing releases at once.
+        ctx.actions.as_deref_mut().unwrap().sim.running = false;
+        ctx.now_monotonic_ms = 172_000;
+        assert_eq!(post_code(&confirmed_post("reconnect-phone"), &mut ctx), "202 Accepted");
+        assert_eq!(ctx.actions.as_deref().unwrap().sim.spawned.len(), 3);
+    }
+
+    #[test]
+    fn quick_action_watchdog_kills_hung_child_but_guard_waits_for_reap() {
+        let mut ctrl = all_actions_ctrl();
+        let mut ctx = base_ctx();
+        ctx.actions = Some(&mut ctrl);
+
+        assert_eq!(post_code(&confirmed_post("restart-service"), &mut ctx), "202 Accepted");
+        ctx.now_monotonic_ms = 50_000 + QUICK_ACTION_WATCHDOG_MS - 1;
+        assert_eq!(post_code(&confirmed_post("reconnect-phone"), &mut ctx), "409 Conflict");
+        assert_eq!(ctx.actions.as_deref().unwrap().sim.kills, 0);
+
+        ctx.now_monotonic_ms = 50_000 + QUICK_ACTION_WATCHDOG_MS;
+        assert_eq!(post_code(&confirmed_post("reconnect-phone"), &mut ctx), "409 Conflict");
+        assert_eq!(ctx.actions.as_deref().unwrap().sim.kills, 1);
+        // Killed once only; still held while not yet reaped.
+        ctx.now_monotonic_ms += 5_000;
+        assert_eq!(post_code(&confirmed_post("reconnect-phone"), &mut ctx), "409 Conflict");
+        assert_eq!(ctx.actions.as_deref().unwrap().sim.kills, 1);
+
+        ctx.actions.as_deref_mut().unwrap().sim.running = false;
+        assert_eq!(post_code(&confirmed_post("reconnect-phone"), &mut ctx), "202 Accepted");
+
+        // A clock reading before the spawn time never triggers the watchdog.
+        ctx.now_monotonic_ms = 1_000;
+        assert_eq!(post_code(&confirmed_post("rescan-usb"), &mut ctx), "409 Conflict");
+        assert_eq!(ctx.actions.as_deref().unwrap().sim.kills, 1);
+    }
+
+    #[test]
+    fn quick_action_spawn_failure_releases_in_flight_guard_immediately() {
+        let mut ctrl = all_actions_ctrl();
+        ctrl.sim.spawn_fails = true;
+        let mut ctx = base_ctx();
+        ctx.actions = Some(&mut ctrl);
+
+        let resp = route_request_with_tools(&parse_http_request(&confirmed_post("rescan-usb")).unwrap(), Some(&mut ctx));
+        assert_eq!(resp.code, "503 Service Unavailable");
+        assert_eq!(resp.body.as_ref(), br#"{"error":"action_failed"}"#);
+        assert_eq!(ctx.actions.as_deref().unwrap().in_flight(), None);
+
+        // Not blocked by the guard (409); only the existing global cooldown (429).
+        ctx.now_monotonic_ms = 51_000;
+        assert_eq!(post_code(&confirmed_post("reconnect-phone"), &mut ctx), "429 Too Many Requests");
+        ctx.actions.as_deref_mut().unwrap().sim.spawn_fails = false;
+        ctx.now_monotonic_ms = 52_000;
+        assert_eq!(post_code(&confirmed_post("reconnect-phone"), &mut ctx), "202 Accepted");
+        assert_eq!(ctx.actions.as_deref().unwrap().in_flight(), Some(QuickActionId::ReconnectPhone));
+    }
+
+    /// Real owned children through the production SystemUtil path, using
+    /// only harmless shell builtins/`sleep`: running, completion, failure
+    /// status and watchdog kill are all observed through non-blocking waitpid.
+    #[test]
+    fn system_util_owned_child_completion_is_observed_by_nonblocking_reap() {
+        let wait_exit = |pid: i32| -> Option<bool> {
+            for _ in 0..500 {
+                if let Some(ok) = SystemUtil::try_reap_child(pid) {
+                    return Some(ok);
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            None
+        };
+
+        let pid = SystemUtil::spawn_shell("sleep 1").unwrap();
+        assert_eq!(SystemUtil::try_reap_child(pid), None, "still running");
+        assert_eq!(wait_exit(pid), Some(true), "completion observed");
+        // Already reaped: ECHILD counts as exited, never as running.
+        assert_eq!(SystemUtil::try_reap_child(pid), Some(false));
+
+        let pid = SystemUtil::spawn_shell("exit 3").unwrap();
+        assert_eq!(wait_exit(pid), Some(false));
+
+        let pid = SystemUtil::spawn_shell("sleep 30").unwrap();
+        assert_eq!(SystemUtil::try_reap_child(pid), None);
+        SystemUtil::kill_child_group(pid);
+        assert_eq!(wait_exit(pid), Some(false), "killed child is reaped");
     }
 
     #[test]

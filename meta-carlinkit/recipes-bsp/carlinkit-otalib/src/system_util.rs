@@ -151,6 +151,14 @@ impl SystemUtil {
     }
 
     pub fn run_shell_timeout(command: &str, timeout: Duration) -> Result<(), &'static str> {
+        let pid = Self::spawn_shell(command)?;
+        Self::wait_child_bounded(pid, timeout)
+    }
+
+    /// Fork `/bin/sh -c command` as an owned child in its own process group,
+    /// with stdio on /dev/null and a fixed PATH/HOME environment, and return
+    /// its pid without waiting. The caller must reap it (`try_reap_child`).
+    pub fn spawn_shell(command: &str) -> Result<libc::pid_t, &'static str> {
         let mut cmd_c = CString::<256>::new();
         if cmd_c.extend_from_bytes(command.as_bytes()).is_err() {
             return Err("command too long");
@@ -207,7 +215,41 @@ impl SystemUtil {
                 libc::_exit(127);
             }
 
-            Self::wait_child_bounded(pid, timeout)
+            Ok(pid)
+        }
+    }
+
+    /// Non-blocking reap of an owned child. `None` while it is still running;
+    /// `Some(success)` once it has exited. ECHILD (already reaped, e.g. when
+    /// SIGCHLD is SIG_IGN) counts as exited, since a running child would still
+    /// be reported as a child with WNOHANG.
+    pub fn try_reap_child(pid: libc::pid_t) -> Option<bool> {
+        loop {
+            let mut status: libc::c_int = 0;
+            let ret = unsafe { libc::waitpid(pid, &mut status, libc::WNOHANG) };
+            if ret == pid {
+                return Some(libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 0);
+            }
+            if ret == 0 {
+                return None;
+            }
+            let errno = unsafe { *libc::__errno_location() };
+            if errno == libc::EINTR {
+                continue;
+            }
+            return Some(false);
+        }
+    }
+
+    /// SIGKILL an owned child and its process group (`spawn_shell` calls
+    /// setpgid). The child must still be reaped with `try_reap_child`.
+    pub fn kill_child_group(pid: libc::pid_t) {
+        if pid <= 0 {
+            return;
+        }
+        unsafe {
+            libc::kill(-pid, libc::SIGKILL);
+            libc::kill(pid, libc::SIGKILL);
         }
     }
 

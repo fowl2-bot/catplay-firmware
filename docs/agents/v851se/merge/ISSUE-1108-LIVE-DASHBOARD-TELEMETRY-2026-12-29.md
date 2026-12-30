@@ -75,8 +75,11 @@ network listener, dashboard asset change or catplay runtime change was made.
   `fallback_available` stays null (a partition label does not validate its
   image), and `recovery_tested` is `observed` only on a confirmed fallback
   boot (otherwise unknown). Duplicate/invalid/conflicting tokens fail closed
-  to unknown. `/api/v1/diagnostics/logs` redacts MAC/IP/SSID/name/ID fields
-  and reads a bounded tail that tolerates log growth during the read.
+  to unknown. `/api/v1/diagnostics/logs` applies best-effort redaction to
+  common MAC/IP/SSID/name/ID assignments (including quoted JSON/`Some(...)`
+  values, BlueZ/hyphen MAC forms and trailing sentence dots; IPv6 and
+  arbitrary free text are not guaranteed) and reads a bounded tail that
+  tolerates log growth during the read.
 - `GET /api/v1/phones`: session-only projection derived from validated
   `status-v1.json`; no pairing inventory, identifiers or selection.
 - `GET /api/v1/diagnostics/usb`: only when the fixed UDC class entry resolves

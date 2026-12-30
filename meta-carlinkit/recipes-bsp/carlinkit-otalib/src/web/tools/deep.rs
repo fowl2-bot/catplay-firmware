@@ -867,10 +867,17 @@ fn redact_log_line(line: &str) -> String {
 }
 
 fn redact_sensitive_assignments(line: &str) -> String {
+    // Longest first so "ssid" does not shadow "bssid" and "name" does not
+    // shadow "device_name". Names/SSIDs are redacted to end of line because
+    // free-form values may contain spaces.
     const KEYS: &[&str] = &[
         "bluetooth_name", "serial_number", "device_name", "phone_name", "wifi_name",
-        "mac_address", "ip_address", "device_id", "hostname", "bssid", "ssid",
-        "serial", "udid", "imei", "mac", "ip",
+        "mac_address", "ip_address", "device_id", "local_name", "hostname", "bssid",
+        "serial", "address", "alias", "ssid", "name", "udid", "imei", "mac", "ip",
+    ];
+    const TO_EOL_KEYS: &[&str] = &[
+        "bluetooth_name", "device_name", "phone_name", "wifi_name", "local_name",
+        "hostname", "address", "alias", "ssid", "name",
     ];
     let bytes = line.as_bytes();
     let mut out = String::with_capacity(line.len());
@@ -887,6 +894,10 @@ fn redact_sensitive_assignments(line: &str) -> String {
                     continue;
                 }
                 let mut j = i + k.len();
+                // JSON-style `"ssid":"..."` closes the key quote before ':'.
+                if j < bytes.len() && (bytes[j] == b'"' || bytes[j] == b'\'') {
+                    j += 1;
+                }
                 while j < bytes.len() && bytes[j] == b' ' {
                     j += 1;
                 }
@@ -900,26 +911,66 @@ fn redact_sensitive_assignments(line: &str) -> String {
                 if value >= bytes.len() {
                     continue;
                 }
-                let end = if bytes[value] == b'"' || bytes[value] == b'\'' {
+                let mut some_open = false;
+                if bytes[value..].starts_with(b"Some(") {
+                    some_open = true;
+                    value += 5;
+                    while value < bytes.len() && bytes[value] == b' ' {
+                        value += 1;
+                    }
+                    if value >= bytes.len() {
+                        continue;
+                    }
+                }
+                let to_eol = TO_EOL_KEYS.iter().any(|k| k.eq_ignore_ascii_case(key));
+                if bytes[value] == b'"' || bytes[value] == b'\'' {
                     let quote = bytes[value];
                     let mut x = value + 1;
                     while x < bytes.len() && bytes[x] != quote {
                         x += 1;
                     }
-                    if x < bytes.len() { x + 1 } else { x }
-                } else {
-                    let mut x = value;
-                    while x < bytes.len()
-                        && !bytes[x].is_ascii_whitespace()
-                        && !matches!(bytes[x], b',' | b';' | b'}' | b']' | b')')
-                    {
-                        x += 1;
+                    let closed = x < bytes.len();
+                    let mut end = if closed { x + 1 } else { x };
+                    if some_open {
+                        while end < bytes.len() && bytes[end] == b' ' {
+                            end += 1;
+                        }
+                        if end < bytes.len() && bytes[end] == b')' {
+                            end += 1;
+                        }
                     }
-                    x
-                };
-                out.push_str(&line[i..value]);
-                out.push_str("<redacted>");
-                consumed = Some(end);
+                    out.push_str(&line[i..value + 1]);
+                    out.push_str("<redacted>");
+                    if closed {
+                        out.push_str(&line[x..end]);
+                    }
+                    consumed = Some(end);
+                } else {
+                    let mut end = value;
+                    if some_open && !to_eol {
+                        while end < bytes.len() && bytes[end] != b')' {
+                            end += 1;
+                        }
+                        if end < bytes.len() {
+                            end += 1;
+                        }
+                    } else if to_eol {
+                        end = bytes.len();
+                    } else {
+                        while end < bytes.len()
+                            && !bytes[end].is_ascii_whitespace()
+                            && !matches!(bytes[end], b',' | b';' | b'}' | b']' | b')')
+                        {
+                            end += 1;
+                        }
+                        if some_open && end < bytes.len() && bytes[end] == b')' {
+                            end += 1;
+                        }
+                    }
+                    out.push_str(&line[i..value]);
+                    out.push_str("<redacted>");
+                    consumed = Some(end);
+                }
                 break;
             }
         }
@@ -941,15 +992,20 @@ fn redact_macs(line: &str) -> String {
     let mut i = 0usize;
     let mut last = 0usize;
     while i + 17 <= bytes.len() {
-        let ok = (0..17).all(|k| {
-            if k % 3 == 2 {
-                bytes[i + k] == b':'
-            } else {
-                is_hex(bytes[i + k])
-            }
-        });
-        let boundary = (i == 0 || !(is_hex(bytes[i - 1]) || bytes[i - 1] == b':'))
-            && (i + 17 == bytes.len() || !(is_hex(bytes[i + 17]) || bytes[i + 17] == b':'));
+        let sep = bytes[i + 2];
+        let ok = matches!(sep, b':' | b'-' | b'_')
+            && (0..17).all(|k| {
+                if k % 3 == 2 {
+                    bytes[i + k] == sep
+                } else {
+                    is_hex(bytes[i + k])
+                }
+            });
+        // Only reject adjacency to additional hex digits; colons, hyphens,
+        // underscores, quotes and punctuation can surround a MAC (BlueZ
+        // dev_AA_BB_... paths, "addr:AA:..." or "AA:...: connected").
+        let boundary = (i == 0 || !is_hex(bytes[i - 1]))
+            && (i + 17 == bytes.len() || !is_hex(bytes[i + 17]));
         if ok && boundary {
             out.push_str(&line[last..i]);
             out.push_str("<mac>");
@@ -995,8 +1051,17 @@ fn redact_ipv4s(line: &str) -> String {
                 pos += 1;
             }
         }
-        let before_ok = i == 0 || !(bytes[i - 1].is_ascii_digit() || bytes[i - 1] == b'.');
-        let after_ok = pos == bytes.len() || !(bytes[pos].is_ascii_digit() || bytes[pos] == b'.');
+        let dot_part_of_number = |at: usize| {
+            at < bytes.len()
+                && bytes[at] == b'.'
+                && at + 1 < bytes.len()
+                && bytes[at + 1].is_ascii_digit()
+        };
+        let before_ok = i == 0
+            || !(bytes[i - 1].is_ascii_digit()
+                || (bytes[i - 1] == b'.' && i >= 2 && bytes[i - 2].is_ascii_digit()));
+        let after_ok = pos == bytes.len()
+            || !(bytes[pos].is_ascii_digit() || dot_part_of_number(pos));
         if ok && groups == 4 && before_ok && after_ok {
             out.push_str(&line[last..i]);
             out.push_str("<ip>");
@@ -1025,14 +1090,19 @@ fn clean_log_stream(raw: &[u8], initial_truncated: bool) -> LogStream {
             lines.pop_front();
             truncated = true;
         }
-        lines.push_back(redact_log_line(&line));
+        let mut line = redact_log_line(&line);
+        if line.len() > MAX_LOG_LINE_BYTES {
+            line.truncate(MAX_LOG_LINE_BYTES);
+            truncated = true;
+        }
+        lines.push_back(line);
     }
     LogStream { truncated, lines: lines.into_iter().collect() }
 }
 
 /// Production-only export of the RAM-backed CatPlay and boot kernel log tails.
-/// Bounded in size; lines are ANSI-cleaned but otherwise unmodified for field
-/// diagnosis of failures such as audio negotiation.
+/// Bounded in size; lines are ANSI-cleaned with best-effort identifier
+/// redaction for field diagnosis of failures such as audio negotiation.
 pub(super) fn logs_from_host(ctx: &DeviceToolsContext<'_>) -> Result<Vec<u8>, ()> {
     let stamp = utc_sample(ctx.now_unix)?;
     let (catplay_raw, catplay_truncated) =
@@ -1946,12 +2016,35 @@ mod tests {
         let raw = b"hostapd: bssid=aa:bb:cc:dd:ee:ff ssid=HomeNet ip=192.168.50.23\nbluetooth: device_name=\"Alice iPhone\" serial=ABC123\nplain 1.2.3.4 and 255.255.255.0 10.0.0.1:8080\n";
         let stream = clean_log_stream(raw, false);
         assert_eq!(stream.lines, alloc::vec![
-            String::from("hostapd: bssid=<redacted> ssid=<redacted> ip=<redacted>"),
-            String::from("bluetooth: device_name=<redacted> serial=<redacted>"),
+            String::from("hostapd: bssid=<redacted> ssid=<redacted>"),
+            String::from("bluetooth: device_name=\"<redacted>\" serial=<redacted>"),
             String::from("plain <ip> and <ip> <ip>:8080"),
         ]);
         // Unrelated keys with the same substring are not over-redacted.
         assert_eq!(redact_log_line("interface=wlan0 client_count=2"), "interface=wlan0 client_count=2");
+        for (input, expected) in [
+            ("AA:BB:CC:DD:EE:FF: connected", "<mac>: connected"),
+            ("addr:AA:BB:CC:DD:EE:FF", "addr:<mac>"),
+            ("dev_AA_BB_CC_DD_EE_FF", "dev_<mac>"),
+            ("aa-bb-cc-dd-ee-ff", "<mac>"),
+            ("\"ssid\":\"Home\"", "\"ssid\":\"<redacted>\""),
+            ("ssid: Some(\"My Home\")", "ssid: Some(\"<redacted>\")"),
+            ("device_name=Alice iPhone", "device_name=<redacted>"),
+            ("alias=My Device", "alias=<redacted>"),
+            ("address=10.0.0.1", "address=<redacted>"),
+            ("host 192.168.50.23. end", "host <ip>. end"),
+        ] {
+            assert_eq!(redact_log_line(input), expected, "{input}");
+        }
+        // Redaction expansion is capped so one line cannot exceed the schema.
+        let mut long = String::from("x");
+        while long.len() < MAX_LOG_LINE_BYTES - 5 {
+            long.push('x');
+        }
+        long.push_str(" ip=1");
+        let stream = clean_log_stream(long.as_bytes(), false);
+        assert!(stream.truncated);
+        assert_eq!(stream.lines[0].len(), MAX_LOG_LINE_BYTES);
     }
 
     #[test]

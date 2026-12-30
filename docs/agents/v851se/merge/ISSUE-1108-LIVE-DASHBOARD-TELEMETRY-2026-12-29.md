@@ -88,9 +88,20 @@ network listener, dashboard asset change or catplay runtime change was made.
   identity matches V851SE Yunlian and `/proc/mtd` contains `fit_a` or `fit_b`;
   `boot_medium: "nand"`, active/fallback slot labels and last_boot/normal or
   fallback come from exact partition labels plus U-Boot `c2a.boot_slot=` /
-  `c2a.boot_fallback=` bootargs tokens. `image_integrity` stays unknown,
-  `fallback_available` stays null (a partition label does not validate its
-  image), and `recovery_tested` is `observed` only on a confirmed fallback
+  `c2a.boot_fallback=` bootargs tokens. `image_integrity` stays unknown.
+  `fallback_available` (#1111) comes only from validating the non-running
+  slot's FIT read-only the way U-Boot `catplay_ab_boot` boots it (`mtd read`
+  skipping bad blocks, `bootm` verify): default configuration, referenced
+  image types (kernel `arch=arm`) and every crc32 hash must match for `true`;
+  a definitive defect gives `false`; unknown active slot, missing/duplicate
+  fallback partition, read/ECC errors, unsupported hash algorithms, external
+  data or signatures stay null. A partition label alone never sets it. The
+  full read runs in a forked lowest-priority child at most once per 300 s
+  per web-server process (killed after 30 s), never on the web thread; a
+  verdict is served only while a 60 s-throttled head/tail fingerprint of the
+  FIT still matches and the verdict is under 600 s old, so a slot rewritten
+  by `ota` reads null until rescanned, and the first poll after start is
+  null. `recovery_tested` is `observed` only on a confirmed fallback
   boot (otherwise unknown). Duplicate/invalid/conflicting tokens fail closed
   to unknown. `/api/v1/diagnostics/logs` applies best-effort redaction to
   common MAC/IP/SSID/name/ID assignments (including quoted JSON/`Some(...)`
@@ -121,9 +132,11 @@ network listener, dashboard asset change or catplay runtime change was made.
   evidence remain unavailable until real independent sources exist; the
   `/etc/version` marker is the reproducible build timestamp, not a unique
   release ID (SOURCE_DATE_EPOCH=420).
-- `/api/v1/diagnostics/recovery`: image integrity and validated fallback
-  availability remain unknown/null until a real integrity/validation source
-  exists; fallback availability is not inferred from a partition label.
+- `/api/v1/diagnostics/recovery`: image integrity remains unknown until a
+  real integrity source exists. `fallback_available` is validated offline
+  against the production fitImage (sha256 `eac5bd3b…`, 12686211 bytes) and
+  in-memory corruptions only; the `/dev/mtdN` read path (bad-block mapping,
+  ECC stats, real NAND read time) is untested on hardware.
 - `/api/v1/actions` and `POST /api/v1/actions/{id}`: controller/preconditions
   remain unwired and handlers unverified; `GET` stays 503 and `POST` 403.
 - `/api/v1/phones/identifiers`: only the currently admitted phone is

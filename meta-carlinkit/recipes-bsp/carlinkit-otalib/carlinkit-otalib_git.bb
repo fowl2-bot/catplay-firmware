@@ -68,6 +68,7 @@ SRC_URI += "\
     file://src/web/tools.rs \
     file://src/web/tools/deep.rs \
     file://src/web/tools/wifi_monitor.rs \
+    file://src/web/tools/fit_check.rs \
     file://src/web/assets.rs \
     file://src/web/assets/asset-manifest.json \
     file://src/web/assets/admin.html \

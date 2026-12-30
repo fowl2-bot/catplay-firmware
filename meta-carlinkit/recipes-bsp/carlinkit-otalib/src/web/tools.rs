@@ -15,6 +15,8 @@
 
 mod deep;
 pub(super) mod wifi_monitor;
+mod fit_check;
+pub(super) use fit_check::FallbackScanner;
 
 pub(super) fn read_boot_clock() -> Result<(i64, u64), ()> { deep::read_boot_clock() }
 
@@ -1197,6 +1199,9 @@ pub struct DeviceToolsContext<'a> {
     pub wifi_json: Option<&'a [u8]>,
     pub firmware_json: Option<&'a [u8]>,
     pub actions: Option<&'a mut QuickActionsController>,
+    // Server-owned alternate FIT slot scanner for recovery `fallback_available`;
+    // None never reads NAND and reports null.
+    pub fallback_scanner: Option<&'a mut FallbackScanner>,
 }
 
 fn ok_json_bytes(body: Vec<u8>) -> RouteResponse {
@@ -1591,6 +1596,7 @@ mod tests {
             wifi_json: None,
             firmware_json: None,
             actions: None,
+            fallback_scanner: None,
         }
     }
 

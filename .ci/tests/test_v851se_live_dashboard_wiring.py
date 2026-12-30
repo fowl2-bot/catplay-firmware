@@ -178,6 +178,19 @@ class LiveDashboardWiringTests(unittest.TestCase):
         ):
             with self.subTest(token=token):
                 self.assertIn(token, deep)
+        # fallback_available: only from the server-owned background FIT scanner
+        # (production listener only); the web thread never runs the full read.
+        fit = (WEB / "tools/fit_check.rs").read_text()
+        recipe = (WEB.parents[1] / "carlinkit-otalib_git.bb").read_text()
+        self.assertIn("fallback_scanner: self.fallback_scanner.as_mut()", web)
+        self.assertIn("diagnostics.filter(|d| d.live_sources)\n                .map(|_| tools::FallbackScanner::new())", web)
+        self.assertIn("scanner.and_then(|s| s.lookup(now_ms, number, size))", deep)
+        self.assertNotIn("verify_mtd_slot", deep)
+        for token in ("libc::fork()", "libc::WNOHANG", "pub(super) const RECHECK_MS: u64 = 300_000;",
+                      "fn verify_mtd_slot("):
+            with self.subTest(token=token):
+                self.assertIn(token, fit)
+        self.assertIn("file://src/web/tools/fit_check.rs", recipe)
 
     def test_fresh_private_status_snapshot_returns_200_and_fail_closed_cases_503(self):
         now = datetime(2026, 12, 29, 0, 0, 0, tzinfo=timezone.utc)

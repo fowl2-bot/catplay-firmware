@@ -36,6 +36,8 @@ pub struct WebServer {
     actions: Option<tools::QuickActionsController>,
     /// Production-only nl80211 AP station-disconnect monitor (#1111).
     wifi_monitor: Option<tools::wifi_monitor::WifiDisconnectProducer>,
+    /// Production-only background alternate FIT slot validation (#1111).
+    fallback_scanner: Option<tools::FallbackScanner>,
 }
 
 /// Never inferred from HTTP headers or the wildcard listener.
@@ -158,12 +160,15 @@ impl WebServer {
             let wifi_monitor = diagnostics.filter(|d| d.live_sources).map(|_| {
                 tools::wifi_monitor::WifiDisconnectProducer::new(c"/sys/class/net/wlan0/ifindex")
             });
+            let fallback_scanner = diagnostics.filter(|d| d.live_sources)
+                .map(|_| tools::FallbackScanner::new());
             Ok(Self {
                 listen_fd: SocketFd::new(fd),
                 diagnostics,
                 props: props::PropStore::load(),
                 actions,
                 wifi_monitor,
+                fallback_scanner,
             })
         }
     }
@@ -316,6 +321,7 @@ impl WebServer {
                 event_ring: None,
                 headunit_json: None, wifi_json: None, firmware_json: None,
                 actions: self.actions.as_mut(),
+                fallback_scanner: self.fallback_scanner.as_mut(),
             };
             return route_request_with_context(req, Some(&mut ctx), Some(&mut self.props));
         }

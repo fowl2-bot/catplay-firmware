@@ -679,6 +679,42 @@ fn parse_mtd_fit_slots(raw: &[u8]) -> (bool, bool) {
     (fit_a, fit_b)
 }
 
+/// Device number and size of the one canonical /proc/mtd line whose quoted
+/// name is exactly `label`. Missing, duplicate or malformed entries are None.
+fn parse_mtd_slot(raw: &[u8], label: &[u8]) -> Option<(u32, u32)> {
+    let mut found = None;
+    for line in raw.split(|&b| b == b'\n') {
+        let mut fields = line
+            .split(|b| b.is_ascii_whitespace())
+            .filter(|f| !f.is_empty());
+        let (Some(dev), Some(size), Some(_erase), Some(name), None) = (
+            fields.next(),
+            fields.next(),
+            fields.next(),
+            fields.next(),
+            fields.next(),
+        ) else {
+            continue;
+        };
+        if name.len() != label.len() + 2 || name[0] != b'"' || name[name.len() - 1] != b'"'
+            || &name[1..name.len() - 1] != label
+        {
+            continue;
+        }
+        let number = dev.strip_prefix(b"mtd").and_then(|d| d.strip_suffix(b":"))
+            .filter(|d| !d.is_empty() && d.iter().all(|b| b.is_ascii_digit()))
+            .and_then(|d| core::str::from_utf8(d).ok()?.parse::<u32>().ok());
+        let size = (size.len() == 8 && size.iter().all(|b| b.is_ascii_hexdigit()))
+            .then(|| core::str::from_utf8(size).ok().and_then(|t| u32::from_str_radix(t, 16).ok()))
+            .flatten();
+        let (Some(number), Some(size)) = (number, size) else { continue };
+        if found.replace((number, size)).is_some() {
+            return None;
+        }
+    }
+    found
+}
+
 /// Parse only the two U-Boot evidence tokens from /proc/cmdline. Duplicate,
 /// invalid or mutually inconsistent tokens fail closed to unknown.
 fn parse_cmdline_boot_evidence(raw: &[u8]) -> (Option<&'static str>, Option<bool>) {
@@ -750,13 +786,26 @@ fn parse_cmdline_image_integrity(raw: &[u8]) -> Option<&'static str> {
     seen.then_some("verified")
 }
 
-/// Production-only recovery evidence: exact /proc/mtd partition labels and
-/// the boot slot tokens appended by U-Boot. Image integrity is never guessed.
+#[cfg(test)]
 fn recovery_from_evidence(
     stamp: String,
     is_board: bool,
     mtd_raw: Option<&[u8]>,
     cmdline_raw: Option<&[u8]>,
+) -> Result<Vec<u8>, ()> {
+    recovery_with_fallback_check(stamp, is_board, mtd_raw, cmdline_raw, |_, _| None)
+}
+
+/// Production-only recovery evidence: exact /proc/mtd partition labels and
+/// the boot slot tokens appended by U-Boot. Image integrity is never guessed.
+/// `check_fallback(mtd_number, size)` is the validated availability of the
+/// non-running FIT slot (see fit_check); None stays null.
+fn recovery_with_fallback_check(
+    stamp: String,
+    is_board: bool,
+    mtd_raw: Option<&[u8]>,
+    cmdline_raw: Option<&[u8]>,
+    check_fallback: impl FnOnce(u32, u32) -> Option<bool>,
 ) -> Result<Vec<u8>, ()> {
     if !is_board {
         return Err(());
@@ -780,9 +829,17 @@ fn recovery_from_evidence(
         _ => "unknown",
     };
     // A partition label in /proc/mtd proves only that the node exists, not
-    // that the other slot holds a bootable, valid image. Leave availability
-    // unknown until a validated image source exists.
-    let fallback_available: Option<bool> = None;
+    // that the other slot holds a bootable, valid image. Availability comes
+    // only from validating that slot's FIT the way U-Boot bootm verifies it;
+    // an unknown active slot, missing slot or unverifiable FIT stays null.
+    let fallback_label: Option<&[u8]> = match fallback_slot {
+        "a" => Some(b"fit_a"),
+        "b" => Some(b"fit_b"),
+        _ => None,
+    };
+    let fallback_available = fallback_label
+        .and_then(|label| parse_mtd_slot(mtd_raw, label))
+        .and_then(|(number, size)| check_fallback(number, size));
     let last_boot = match fallback {
         Some(true) => "fallback",
         Some(false) => "normal",
@@ -809,13 +866,16 @@ fn recovery_from_evidence(
 
 /// Production-only boot evidence. Must not assert an active slot, verified
 /// image or tested recovery without a source that proves them.
-pub(super) fn recovery_from_host(ctx: &DeviceToolsContext<'_>) -> Result<Vec<u8>, ()> {
+pub(super) fn recovery_from_host(ctx: &mut DeviceToolsContext<'_>) -> Result<Vec<u8>, ()> {
     let stamp = utc_sample(ctx.now_unix)?;
     let is_board = crate::boot::boot_platform::BootPlatform::detect()
         == crate::boot::boot_platform::BootPlatform::V851SeYunlian;
     let mtd = read_bounded_regular(c"/proc/mtd", 4096).ok();
     let cmdline = read_bounded_regular(c"/proc/cmdline", 4096).ok();
-    recovery_from_evidence(stamp, is_board, mtd.as_deref(), cmdline.as_deref())
+    let now_ms = ctx.now_monotonic_ms;
+    let scanner = ctx.fallback_scanner.as_deref_mut();
+    recovery_with_fallback_check(stamp, is_board, mtd.as_deref(), cmdline.as_deref(),
+        |number, size| scanner.and_then(|s| s.lookup(now_ms, number, size)))
 }
 
 /// Read at most `window` bytes from the current offset. The file may grow
@@ -1456,7 +1516,7 @@ mod tests {
             now_unix:parse_rfc3339(STAMP).unwrap(),now_monotonic_ms:50_000,
             snapshot_dir:None,usb_udc_dir:None,phone_session_only:false,phone_identifiers_enabled:false,expected_uid:unsafe {libc::geteuid()},platform_radio:None,
             live_host_diagnostics:false,wifi_disconnects:None,
-            event_ring:None,headunit_json:None,wifi_json:None,firmware_json:None,actions:None}
+            event_ring:None,headunit_json:None,wifi_json:None,firmware_json:None,actions:None,fallback_scanner:None}
     }
     fn request(path:&str)->Vec<u8> {
         format!("GET {path} HTTP/1.1\r\nHost: 192.168.50.2:8080\r\n\r\n").into_bytes()
@@ -2253,6 +2313,49 @@ mod tests {
         for bad in [&b""[..], b"nan", b"150001", b"-40001", b"999999999999"] {
             assert_eq!(thermal_mc_from_sysfs(bad), None, "{bad:?}");
         }
+    }
+
+    #[test]
+    fn recovery_fallback_available_only_from_validated_fallback_slot() {
+        let mtd = b"dev:    size   erasesize  name\n\
+mtd3: 01000000 00020000 \"fit_a\"\n\
+mtd4: 01000000 00020000 \"fit_b\"\n";
+        assert_eq!(parse_mtd_slot(mtd, b"fit_a"), Some((3, 0x0100_0000)));
+        assert_eq!(parse_mtd_slot(mtd, b"fit_b"), Some((4, 0x0100_0000)));
+        assert_eq!(parse_mtd_slot(mtd, b"fit"), None);
+        assert_eq!(parse_mtd_slot(b"mtd3: 01000000 00020000 \"fit_b\"\nmtd5: 01000000 00020000 \"fit_b\"\n", b"fit_b"), None);
+        assert_eq!(parse_mtd_slot(b"mtd3: 1000000 00020000 \"fit_b\"\n", b"fit_b"), None);
+        assert_eq!(parse_mtd_slot(b"mtdx: 01000000 00020000 \"fit_b\"\n", b"fit_b"), None);
+
+        let run = |mtd: &[u8], cmdline: &[u8], answer: Option<bool>| {
+            let mut asked = None;
+            let raw = recovery_with_fallback_check(String::from(STAMP), true, Some(mtd), Some(cmdline),
+                |n, size| { asked = Some((n, size)); answer });
+            (raw.map(|r| decode::<Recovery>(&r).unwrap()), asked)
+        };
+        let normal_a = &b"c2a.boot_slot=fit_a c2a.boot_fallback=0"[..];
+        // Only the non-running slot is checked, and its verdict is reported.
+        for (answer, want) in [(Some(true), Some(true)), (Some(false), Some(false)), (None, None)] {
+            let (doc, asked) = run(mtd, normal_a, answer);
+            let doc = doc.unwrap();
+            assert_eq!(asked, Some((4, 0x0100_0000)));
+            assert_eq!((doc.fallback_slot.as_str(), doc.fallback_available), ("b", want));
+            assert!(recovery_valid(&doc));
+        }
+        let (doc, asked) = run(mtd, b"c2a.boot_slot=fit_b c2a.boot_fallback=1", Some(true));
+        assert_eq!(asked, Some((3, 0x0100_0000)));
+        assert_eq!(doc.unwrap().fallback_available, Some(true));
+        // Unknown active slot, missing or duplicate fallback partition: the
+        // checker is never asked and the value stays null.
+        let (doc, asked) = run(mtd, b"console=ttyS0", Some(true));
+        assert_eq!((asked, doc.unwrap().fallback_available), (None, None));
+        let only_a = b"mtd3: 01000000 00020000 \"fit_a\"\n";
+        let (doc, asked) = run(only_a, normal_a, Some(true));
+        let doc = doc.unwrap();
+        assert_eq!((asked, doc.fallback_slot.as_str(), doc.fallback_available), (None, "none", None));
+        let dup = b"mtd3: 01000000 00020000 \"fit_a\"\nmtd4: 01000000 00020000 \"fit_b\"\nmtd5: 01000000 00020000 \"fit_b\"\n";
+        let (doc, asked) = run(dup, normal_a, Some(true));
+        assert_eq!((asked, doc.unwrap().fallback_available), (None, None));
     }
 
     #[test]

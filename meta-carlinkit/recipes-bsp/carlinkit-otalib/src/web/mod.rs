@@ -292,7 +292,11 @@ impl WebServer {
             }
             let is_action = req.path == "/api/v1/actions"
                 || req.path.starts_with("/api/v1/actions/");
-            if (req.method != "GET" || !optional_read_only_path(req.path)) && !is_action {
+            // The identifier disclosure is the only non-action POST given a
+            // device context; deep.rs enforces confirmation and freshness.
+            let is_identifiers = req.path == "/api/v1/phones/identifiers";
+            if (req.method != "GET" || !optional_read_only_path(req.path))
+                && !is_action && !is_identifiers {
                 return route_request_with_context(req, None, None);
             }
             let Ok((now_unix, now_monotonic_ms)) = tools::read_boot_clock() else {
@@ -303,7 +307,8 @@ impl WebServer {
                 expected_local_host: &host, now_unix, now_monotonic_ms,
                 snapshot_dir: Some(config.snapshot_dir),
                 usb_udc_dir: config.usb_udc_dir,
-                phone_session_only: true, phone_identifiers_enabled: false,
+                phone_session_only: true,
+                phone_identifiers_enabled: config.live_sources,
                 expected_uid: config.expected_uid,
                 platform_radio: Some(crate::Radio::detect()),
                 live_host_diagnostics: config.live_sources,
@@ -1019,6 +1024,83 @@ mod tests {
         server.diagnostics.as_mut().unwrap().expected_uid = uid.wrapping_add(1);
         write_private("audio-v1.json", &r#"{"schema_version":1,"sampled_at":"STAMP","stream":"active","output_route":"headunit","input_route":"unknown","ducking":"unknown","sample_rate_hz":44100,"channels":2,"buffer_ms":null,"underruns":null,"overruns":null}"#.replace("STAMP", &stamp));
         call(&mut server, "GET", "/api/v1/diagnostics/audio", &good, "HTTP/1.1 503");
+    }
+
+    // Production listener: identifiers are disclosed only when the live
+    // producer is wired, and only for a confirmed same-origin POST of a
+    // fresh private snapshot. Every refusal keeps identifiers out of the body.
+    #[test]
+    fn production_listener_discloses_identifiers_only_with_live_sources() {
+        let (now, boot_ms) = super::tools::read_boot_clock().unwrap();
+        let tmp = TempSnapshot(std::env::temp_dir().join(std::format!(
+            "catplay-identifiers-{}-{}", std::process::id(), boot_ms)));
+        fs::create_dir(&tmp.0).unwrap();
+        fs::set_permissions(&tmp.0, fs::Permissions::from_mode(0o700)).unwrap();
+        let dir = std::ffi::CString::new(tmp.0.to_str().unwrap()).unwrap();
+        let mut server = WebServer::bind(0, Some(c"lo"), Some(LocalDiagnostics {
+            ip: [127, 0, 0, 1], snapshot_dir: std::boxed::Box::leak(dir.into_boxed_c_str()),
+            expected_uid: unsafe { libc::geteuid() }, usb_udc_dir: None,
+            live_sources: false, actions_enabled: false,
+        })).unwrap();
+        let (_, port) = socket_ipv4(server.listen_fd.fd, false).unwrap();
+        let host = std::format!("127.0.0.1:{port}");
+        let origin = std::format!("http://{host}");
+        let call = |server: &mut WebServer, host: &str, origin: &str, action: &str, body: &str| {
+            let raw = std::format!("POST /api/v1/phones/identifiers HTTP/1.1\r\nHost: {host}\r\n\
+                Origin: {origin}\r\nX-CatPlay-Action: {action}\r\nContent-Type: application/json\r\n\
+                Content-Length: {}\r\n\r\n{body}", body.len());
+            let mut client = TcpStream::connect(("127.0.0.1", port)).unwrap();
+            client.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
+            client.write_all(raw.as_bytes()).unwrap();
+            let fd = unsafe { libc::accept(server.listen_fd.fd, core::ptr::null_mut(), core::ptr::null_mut()) };
+            assert!(fd >= 0);
+            let accepted = SocketFd::new(fd);
+            server.handle_client(fd);
+            drop(accepted);
+            let mut out = std::string::String::new();
+            client.read_to_string(&mut out).unwrap();
+            assert!(out.contains("Cache-Control: no-store"), "{out}");
+            out
+        };
+        let stamp_at = |t: i64| {
+            let ts = time::OffsetDateTime::from_unix_timestamp(t).unwrap();
+            std::format!("{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z", ts.year(), ts.month() as u8,
+                ts.day(), ts.hour(), ts.minute(), ts.second())
+        };
+        let file = tmp.0.join("phone-identifiers-v1.json");
+        let write = |stamp: &str| {
+            fs::write(&file, std::format!(r#"{{"schema_version":1,"sampled_at":"{stamp}","phones":[{{"slot":1,"name":"Synthetic","model":null,"bluetooth_mac":"02:00:00:00:00:01","wifi_mac":null,"device_id":"fixture-id"}}]}}"#)).unwrap();
+            fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+        };
+        let confirm = r#"{"confirm":true}"#;
+        let leaks = |out: &str| out.contains("fixture-id") || out.contains("02:00:00:00:00:01");
+        write(&stamp_at(now));
+
+        // Negative: without the live producer the gate stays closed.
+        let out = call(&mut server, &host, &origin, "1", confirm);
+        assert!(out.starts_with("HTTP/1.1 403") && !leaks(&out), "{out}");
+
+        server.diagnostics.as_mut().unwrap().live_sources = true;
+        let out = call(&mut server, &host, &origin, "1", confirm);
+        assert!(out.starts_with("HTTP/1.1 200"), "{out}");
+        assert!(out.contains(r#""device_id":"fixture-id""#), "{out}");
+        for (h, o, a, b, expected) in [
+            ("evil.example", origin.as_str(), "1", confirm, "HTTP/1.1 403"),
+            (host.as_str(), "http://evil.example", "1", confirm, "HTTP/1.1 403"),
+            (host.as_str(), origin.as_str(), "0", confirm, "HTTP/1.1 403"),
+            (host.as_str(), origin.as_str(), "1", r#"{"confirm":false}"#, "HTTP/1.1 400"),
+        ] {
+            let out = call(&mut server, h, o, a, b);
+            assert!(out.starts_with(expected) && !leaks(&out), "{out}");
+        }
+
+        // Stale and missing snapshots are unavailable, never cached.
+        write(&stamp_at(now - 3600));
+        let out = call(&mut server, &host, &origin, "1", confirm);
+        assert!(out.starts_with("HTTP/1.1 503") && !leaks(&out), "{out}");
+        fs::remove_file(&file).unwrap();
+        let out = call(&mut server, &host, &origin, "1", confirm);
+        assert!(out.starts_with("HTTP/1.1 503") && !leaks(&out), "{out}");
     }
 
     #[test]

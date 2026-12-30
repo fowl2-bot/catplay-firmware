@@ -147,7 +147,8 @@ class LiveDashboardWiringTests(unittest.TestCase):
             "snapshot_dir: Some(config.snapshot_dir)",
             "usb_udc_dir: config.usb_udc_dir",
             "phone_session_only: true",
-            "phone_identifiers_enabled: false",
+            "phone_identifiers_enabled: config.live_sources",
+            'let is_identifiers = req.path == "/api/v1/phones/identifiers";',
             "platform_radio: Some(crate::Radio::detect())",
             "headunit_json: None",
             "wifi_json: None",
@@ -166,8 +167,17 @@ class LiveDashboardWiringTests(unittest.TestCase):
         ):
             with self.subTest(token=token):
                 self.assertTrue(token in deep or token in tools, token)
-        # Phone identifiers disclosure stays disabled in production context.
-        self.assertIn("phone_identifiers_enabled: false", web)
+        # Phone identifiers are disclosed only with live producers wired; the
+        # route keeps its confirmed same-origin POST gate and /select stays 403.
+        self.assertNotIn("phone_identifiers_enabled: true", web)
+        for token in (
+            'req.action_header != Some("1")',
+            "v.confirm",
+            'c"phone-identifiers-v1.json"',
+            'req.path=="/api/v1/phones/select"',
+        ):
+            with self.subTest(token=token):
+                self.assertIn(token, deep)
 
     def test_fresh_private_status_snapshot_returns_200_and_fail_closed_cases_503(self):
         now = datetime(2026, 12, 29, 0, 0, 0, tzinfo=timezone.utc)

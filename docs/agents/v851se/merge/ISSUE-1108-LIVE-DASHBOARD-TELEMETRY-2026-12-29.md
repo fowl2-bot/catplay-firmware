@@ -24,11 +24,12 @@ network listener, dashboard asset change or catplay runtime change was made.
 - `meta-carlinkit/.../web/mod.rs`: the AP-bound local-diagnostics context
   keeps the existing `/run/catplay` snapshot directory, expected UID `0`,
   host/peer/merge/MALFORMED fail-closed checks, and supplies
-  `phone_session_only: true`, `phone_identifiers_enabled: false`,
+  `phone_session_only: true`,
+  `phone_identifiers_enabled: config.live_sources` (#1111),
   `platform_radio: Some(Radio::detect())`, and a real, safely resolved UDC
-  sysfs directory when available. `phone-identifiers` disclosure stays
-  disabled/403; phones only expose the anonymous current-session projection
-  from `status-v1.json`.
+  sysfs directory when available. `GET /api/v1/phones` only exposes the
+  anonymous current-session projection from `status-v1.json`; identifiers
+  are disclosed only by the confirmed private POST described below.
 - `meta-carlinkit/.../web/tools/deep.rs`: production UDC resolution opens the
   fixed `/sys/class/udc/musb-hdrc.2.auto` class entry, resolves its kernel
   symlink via `/proc/self/fd`, requires the canonical path to remain under
@@ -98,6 +99,15 @@ network listener, dashboard asset change or catplay runtime change was made.
   tolerates log growth during the read.
 - `GET /api/v1/phones`: session-only projection derived from validated
   `status-v1.json`; no pairing inventory, identifiers or selection.
+- `POST /api/v1/phones/identifiers` (#1111): the only non-action POST that
+  receives the device context. It requires the live-sources production
+  context, the local management Host, a same-origin `Origin`,
+  `X-CatPlay-Action: 1`, a JSON content type and exactly `{"confirm":true}`
+  (at most 64 bytes). It returns the fresh, private (0600, expected UID)
+  `phone-identifiers-v1.json` written by the CatPlay runtime from the
+  admitted phone's InitialSetup (patch 0011); a stale, missing or invalid
+  snapshot is 503 and nothing is cached. Identifiers never appear in
+  `status-v1.json`, `/api/v1/phones`, logs or exports; `/select` stays 403.
 - `GET /api/v1/diagnostics/usb`: only when the fixed UDC class entry resolves
   to a real `/sys/devices/...` directory; unknown tokens stay unknown, and a
   failed live read returns 503 without falling back to stale snapshot data.
@@ -116,8 +126,8 @@ network listener, dashboard asset change or catplay runtime change was made.
   exists; fallback availability is not inferred from a partition label.
 - `/api/v1/actions` and `POST /api/v1/actions/{id}`: controller/preconditions
   remain unwired and handlers unverified; `GET` stays 503 and `POST` 403.
-- `/api/v1/phones/identifiers`: remains disabled (`403` POST / non-GET) and
-  no identifier snapshot producer is required for the anonymous dashboard.
+- `/api/v1/phones/identifiers`: only the currently admitted phone is
+  reported (one slot); there is no pairing inventory, and selection stays 403.
 
 ## Unsynced device wall clock contract
 

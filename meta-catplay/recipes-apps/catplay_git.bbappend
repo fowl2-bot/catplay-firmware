@@ -43,6 +43,10 @@ SRC_URI:append:v851se = " file://0008-catplay-1109-aac-eld-realtime.patch"
 SRC_URI:append:v851se = " file://0009-catplay-1110-ui-pairing-oem-icon.patch"
 # #1109 audio-v1: expose the PCM latency configured for car SETUP as buffer_ms.
 SRC_URI:append:v851se = " file://0010-catplay-1109-audio-buffer-target.patch"
+# #1111 dashboard producers: measured PCM xrun episodes (counted at ring read
+# commit) and the connected phone identity, exported only as private 0600
+# phone-identifiers-v1.json.
+SRC_URI:append:v851se = " file://0011-catplay-1111-dashboard-producers.patch"
 
 # #991 8fba0bf4 feature switches: forward declared catplay_c2a features.
 # Risky/experimental features default off in v851se-yunlian.conf; enabling

@@ -1,0 +1,1384 @@
+From: CatPlay build integration <build@catplay.invalid>
+Date: Tue, 29 Dec 2026 00:00:00 +0000
+Subject: [PATCH] catplay: produce #1111 PCM xrun and phone identity telemetry
+
+Carry #1111 runtime producers on top of the reviewed 8fba0bf4 runtime pin
+plus patches 0001-0010. Count PCM underrun/overrun episodes when the ring
+consumer commits a read (catplay_ring XRunCounters), never from occupancy
+or missing data, and export them in audio-v1. Carry the phone identity
+learned during CarPlay initial setup to status and publish it only in the
+private atomic 0600 phone-identifiers-v1.json (4096-byte bound), cleared on
+disconnect and never written to logs or public exports.
+
+Upstream-Status: Pending
+---
+diff --git a/c2a/catplay_c2a/src/audio_pipeline.rs b/c2a/catplay_c2a/src/audio_pipeline.rs
+index 017388d..09234a2 100644
+--- a/c2a/catplay_c2a/src/audio_pipeline.rs
++++ b/c2a/catplay_c2a/src/audio_pipeline.rs
+@@ -32,6 +32,66 @@ pub(crate) struct QueueObservation {
+     /// worker preserves increments between deliberately throttled reports.
+     pub transferred: u64,
+     pub ready: bool,
++    /// Cumulative (underruns, overruns) measured on this stream's rings, or
++    /// `None` until both rings were actually sampled. Never inferred.
++    pub xruns: Option<(u32, u32)>,
++}
++
++/// Per-stream XRUN counts from the rings' own consumption-time loss
++/// counters ([`catplay_carplay::audio::XRunCounts`]). The rings count
++/// contiguous loss episodes when a consumer commits past lost samples or past
++/// the write head; nothing here is derived from queue depth or occupancy.
++/// The baseline is taken when both rings are first present, before the first
++/// transfer, so rings reused across streams do not leak earlier loss into
++/// this stream while loss in the first transfer is still counted. The tracker lives in the proxy state
++/// and is dropped with it.
++#[derive(Clone, Copy, Debug, Default)]
++pub(crate) struct XrunTracker {
++    baseline: Option<(u64, u64, u64)>,
++    current: (u64, u64, u64),
++    published: bool,
++}
++const XRUN_LIMIT: u64 = 1_000_000_000;
++impl XrunTracker {
++    /// Record the baseline once, before this stream's first transfer.
++    pub(crate) fn begin(
++        &mut self,
++        source: catplay_carplay::audio::XRunCounts,
++        output: catplay_carplay::audio::XRunCounts,
++    ) {
++        if self.baseline.is_none() {
++            let sample = (source.overflow_events, output.overflow_events, output.underflow_events);
++            self.baseline = Some(sample);
++            self.current = sample;
++        }
++    }
++    /// Feed the cumulative counts of the source and output rings. Returns
++    /// true when the reported counts changed (including the first sample).
++    pub(crate) fn observe(
++        &mut self,
++        source: catplay_carplay::audio::XRunCounts,
++        output: catplay_carplay::audio::XRunCounts,
++    ) -> bool {
++        let sample = (source.overflow_events, output.overflow_events, output.underflow_events);
++        let first = !self.published;
++        self.published = true;
++        let before = self.counts();
++        self.baseline.get_or_insert(sample);
++        self.current = sample;
++        first || before != self.counts()
++    }
++    /// `(underruns, overruns)`, or `None` before both rings were sampled or
++    /// when a count exceeds the exported bound.
++    pub(crate) fn counts(&self) -> Option<(u32, u32)> {
++        let (s0, o0, u0) = self.baseline?;
++        let (s, o, u) = self.current;
++        let overruns = s.saturating_sub(s0).saturating_add(o.saturating_sub(o0));
++        let underruns = u.saturating_sub(u0);
++        if underruns > XRUN_LIMIT || overruns > XRUN_LIMIT {
++            return None;
++        }
++        Some((u32::try_from(underruns).ok()?, u32::try_from(overruns).ok()?))
++    }
+ }
+ impl AudioPipelineV1 {
+     /// Encode *actually observed* SPSC ring stats in milliseconds, not a
+@@ -71,6 +131,41 @@ impl AudioPipelineV1 {
+ #[cfg(test)]
+ mod tests {
+     use super::*;
++    use catplay_carplay::audio::XRunCounts;
++
++    fn xc(overflow_events: u64, underflow_events: u64) -> XRunCounts {
++        XRunCounts { overflow_events, underflow_events }
++    }
++
++    #[test]
++    fn xrun_tracker_is_none_until_measured_then_counts_from_baseline() {
++        let mut t = XrunTracker::default();
++        assert_eq!(t.counts(), None);
++        // Earlier loss on a reused ring is excluded by the baseline.
++        t.begin(xc(5, 0), xc(2, 7));
++        assert!(t.observe(xc(5, 0), xc(2, 7)), "first measured sample publishes");
++        assert_eq!(t.counts(), Some((0, 0)));
++        assert!(!t.observe(xc(5, 0), xc(2, 7)), "no new events, no forced publish");
++        assert!(t.observe(xc(6, 0), xc(3, 7)));
++        assert_eq!(t.counts(), Some((0, 2)));
++        assert!(t.observe(xc(6, 0), xc(3, 9)));
++        assert_eq!(t.counts(), Some((2, 2)));
++        // A later begin() never resets an established baseline.
++        t.begin(xc(6, 0), xc(3, 9));
++        assert_eq!(t.counts(), Some((2, 2)));
++    }
++
++    #[test]
++    fn xrun_tracker_rejects_counts_above_export_bound() {
++        let mut t = XrunTracker::default();
++        t.begin(xc(0, 0), xc(0, 0));
++        t.observe(xc(0, 0), xc(0, 1_000_000_001));
++        assert_eq!(t.counts(), None);
++        let mut t = XrunTracker::default();
++        t.begin(xc(0, 0), xc(0, 0));
++        t.observe(xc(600_000_000, 0), xc(600_000_000, 0));
++        assert_eq!(t.counts(), None);
++    }
+ 
+     #[test]
+     fn actual_ring_occupancy_converts_interleaved_samples_into_ms() {
+@@ -87,6 +182,7 @@ mod tests {
+                 output_overflow: 0,
+                 transferred: 960,
+                 ready: true,
++                xruns: None,
+             },
+             960,
+         )
+diff --git a/c2a/catplay_c2a/src/proxy/pcm_proxy.rs b/c2a/catplay_c2a/src/proxy/pcm_proxy.rs
+index af43d5f..cc0b95d 100644
+--- a/c2a/catplay_c2a/src/proxy/pcm_proxy.rs
++++ b/c2a/catplay_c2a/src/proxy/pcm_proxy.rs
+@@ -3,7 +3,7 @@ use std::{
+     time::{Duration, Instant},
+ };
+ 
+-use crate::audio_pipeline::QueueObservation;
++use crate::audio_pipeline::{QueueObservation, XrunTracker};
+ use catplay_carplay::{
+     audio::{
+         AudioPlayer, AudioPlayerEvent, AudioRecorder, AudioRecorderControl, AudioRecorderEvent, AudioStreamBasicDescription, RingConsumer,
+@@ -27,6 +27,7 @@ struct ProxyState {
+     timeline_transferred: u64,
+     last_telemetry_at: Option<Instant>,
+     last_telemetry_ready: Option<bool>,
++    xruns: XrunTracker,
+ }
+ 
+ #[derive(Default)]
+@@ -63,16 +64,18 @@ impl ProxyShared {
+         if state.stopped {
+             return false;
+         }
+-        let (observation, transferred, ready, playing_now, recorder_ready_now, source_present, destination_present) = {
++        let (observation, transferred, ready, playing_now, recorder_ready_now, source_present, destination_present, xrun_changed) = {
+             let ProxyState {
+                 source,
+                 destination,
+                 control,
+                 playing,
+                 recorder_ready,
++                xruns,
+                 ..
+             } = &mut *state;
+             let mut observation = None;
++            let mut xrun_changed = false;
+             let ready = *playing && *recorder_ready;
+             let playing_now = *playing;
+             let recorder_ready_now = *recorder_ready;
+@@ -82,6 +85,7 @@ impl ProxyShared {
+             if let (Some(source), Some(destination), Some(control)) = (source, destination, control) {
+                 // Read only atomic queue head/capacity values. No media bytes.
+                 let before = source.stat();
++                xruns.begin(source.xrun_counts(), destination.xrun_counts());
+                 if ready {
+                     transferred = destination.transfer_from(source);
+                     if transferred > 0 {
+@@ -93,6 +97,9 @@ impl ProxyShared {
+                 }
+                 let from = source.stat();
+                 let to = destination.stat();
++                // Loss episodes the rings counted at committed consumption
++                // (this transfer and the recorder). Never derived from depth.
++                xrun_changed = xruns.observe(source.xrun_counts(), destination.xrun_counts());
+                 observation = Some(QueueObservation {
+                     source_queued: from.readable,
+                     output_queued: to.readable,
+@@ -102,6 +109,7 @@ impl ProxyShared {
+                     output_overflow: to.overflow,
+                     transferred: 0,
+                     ready,
++                    xruns: xruns.counts(),
+                 });
+             }
+             (
+@@ -112,6 +120,7 @@ impl ProxyShared {
+                 recorder_ready_now,
+                 source_present,
+                 destination_present,
++                xrun_changed,
+             )
+         };
+         // No extra timer and no allocations on most PCM wakeups: at most
+@@ -123,6 +132,7 @@ impl ProxyShared {
+         let now = Instant::now();
+         let readiness_changed = state.last_telemetry_ready != Some(ready);
+         let due = readiness_changed
++            || xrun_changed
+             || state
+                 .last_telemetry_at
+                 .is_none_or(|last| now.saturating_duration_since(last) >= Duration::from_millis(250));
+@@ -759,6 +769,87 @@ mod status_observation_tests {
+                 .is_none()
+         );
+     }
++    fn xrun_fixture() -> ((RuntimeStatus, Box<dyn std::any::Any>), crate::status::StatusReader, ProxyShared, RingProducer<i16>, RingConsumer<i16>) {
++        use catplay_carplay::audio::RingBuffer;
++        let status = RuntimeStatus::new();
++        let reader = status.reader();
++        let car = status
++            .publisher()
++            .car_connected(Dimensions::default(), false);
++        let observed = car.begin_audio().unwrap();
++        observed.configured(48000, 2);
++        observed.started();
++        let shared = ProxyShared {
++            audio_observer: Some(observed),
++            ..Default::default()
++        };
++        let (input, source) = RingBuffer::spsc(256);
++        let (destination, output) = RingBuffer::spsc(256);
++        {
++            let mut state = shared.state.lock().unwrap();
++            state.source = Some(source);
++            state.destination = Some(destination);
++            state.control = Some(AudioRecorderControl::default());
++            state.playing = true;
++            state.recorder_ready = true;
++        }
++        ((status, Box::new(car)), reader, shared, input, output)
++    }
++
++    fn xruns(reader: &crate::status::StatusReader) -> (Option<u32>, Option<u32>) {
++        let audio = reader.read_audio(Duration::from_secs(60)).unwrap().snapshot;
++        (audio.underruns, audio.overruns)
++    }
++
++    #[tokio::test]
++    async fn measured_ring_loss_episodes_populate_audio_v1_xruns() {
++        let (_status, reader, shared, mut input, mut output) = xrun_fixture();
++        assert_eq!(xruns(&reader), (None, None), "no counts before both rings were measured");
++        let cap = input.capacity();
++        let out_cap = output.capacity();
++        // Clean first transfer: measured zeros, not nulls.
++        input.write(&vec![1i16; 8]);
++        assert!(shared.synchronize());
++        assert_eq!(xruns(&reader), (Some(0), Some(0)));
++        // Recorder drains cleanly: still zero.
++        let mut eight = [0i16; 8];
++        output.read(&mut eight).unwrap();
++        // Loss in the source ring, consumed by the transfer: one overrun,
++        // published immediately despite the 250ms throttle.
++        input.write(&vec![2i16; cap + 16]);
++        assert!(shared.synchronize());
++        assert_eq!(xruns(&reader), (Some(0), Some(1)));
++        // Recovery, then the recorder starves: committed read past the head.
++        let mut drain = vec![0i16; out_cap];
++        let _ = output.read(&mut drain);
++        let _ = output.read(&mut eight);
++        assert!(shared.synchronize());
++        assert_eq!(xruns(&reader), (Some(1), Some(1)));
++        // Continued starvation is the same episode; idle peeks do not count.
++        let _ = output.read(&mut eight);
++        let _ = output.stat();
++        assert!(shared.synchronize());
++        assert_eq!(xruns(&reader), (Some(1), Some(1)));
++        // Second, separate source loss after real data recovered.
++        input.write(&vec![3i16; cap + 4]);
++        assert!(shared.synchronize());
++        assert_eq!(xruns(&reader), (Some(1), Some(2)));
++        shared.stop("test");
++        assert!(reader.read_audio(Duration::from_secs(60)).is_none(), "stopped stream drops counts");
++    }
++
++    #[tokio::test]
++    async fn queue_occupancy_alone_never_produces_xruns() {
++        let (_status, reader, shared, mut input, mut output) = xrun_fixture();
++        // Full output, backlog in the source, nothing ever consumed past loss.
++        let cap = input.capacity();
++        input.write(&vec![1i16; cap]);
++        assert!(shared.synchronize());
++        assert!(shared.synchronize());
++        assert!(output.stat().readable > 0);
++        assert_eq!(xruns(&reader), (Some(0), Some(0)));
++    }
++
+     #[tokio::test]
+     async fn telemetry_throttle_keeps_exact_cumulative_pcm_timeline() {
+         use catplay_carplay::audio::RingBuffer;
+diff --git a/c2a/catplay_c2a/src/proxy_rpc/car_manager.rs b/c2a/catplay_c2a/src/proxy_rpc/car_manager.rs
+index 5ec05ed..606caec 100644
+--- a/c2a/catplay_c2a/src/proxy_rpc/car_manager.rs
++++ b/c2a/catplay_c2a/src/proxy_rpc/car_manager.rs
+@@ -228,6 +228,13 @@ fn catplay_oem_icon() -> OemIcon {
+     }
+ }
+ 
++type PendingPhoneAdmission = (
++    PhoneSession,
++    AirPlayReceiverHandleRef,
++    Option<crate::status::PhoneIdentity>,
++    oneshot::Sender<RtspResult<()>>,
++);
++
+ pub struct CarManager {
+     status: Option<crate::status::CarStatusSession>,
+     // TODO dont wrap the ref with TeardownGuard...
+@@ -238,7 +245,7 @@ pub struct CarManager {
+     iphone_peer: Option<IphonePeer>,
+     phone_source: Option<OutputLease>,
+     pending_phone_drain: Option<oneshot::Receiver<()>>,
+-    pending_phone_admission: Option<(PhoneSession, AirPlayReceiverHandleRef, oneshot::Sender<RtspResult<()>>)>,
++    pending_phone_admission: Option<PendingPhoneAdmission>,
+     /// Controller features enabled for the current iPhone session.
+     iphone_features: Vec<ControllerFeature>,
+     cmd_next: Option<CommandPending>,
+@@ -983,8 +990,8 @@ impl CarManager {
+             self.pending_phone_drain.take();
+             // A dropped completion is not evidence of downstream teardown.
+             result.map_err(|_| CarManagerError::CarFailedToRespond(RtspError::Closed))?;
+-            if let Some((source, handle, admitted)) = self.pending_phone_admission.take() {
+-                self.admit_phone(source, handle, admitted);
++            if let Some((source, handle, identity, admitted)) = self.pending_phone_admission.take() {
++                self.admit_phone(source, handle, identity, admitted);
+             }
+         }
+ 
+@@ -1195,7 +1202,7 @@ impl CarManager {
+         let TxAdapterOp { source, action } = op;
+         let owns_output = self.phone_source.as_ref().is_some_and(|owner| owner.same(&source));
+         match action {
+-            TxAdapterAction::IphoneConnected { handle, admitted } => {
++            TxAdapterAction::IphoneConnected { handle, identity, admitted } => {
+                 // Do not implicitly switch the physical head unit. The
+                 // receiver awaits this decision after acquiring its lock.
+                 if source.retired() || self.iphone_peer.is_some() {
+@@ -1213,17 +1220,17 @@ impl CarManager {
+                         source.retire();
+                         let _ = admitted.send(Err(RtspError::UnexpectedState("phone admission already pending".into())));
+                     } else {
+-                        self.pending_phone_admission = Some((source, handle, admitted));
++                        self.pending_phone_admission = Some((source, handle, identity, admitted));
+                     }
+                 } else {
+-                    self.admit_phone(source, handle, admitted);
++                    self.admit_phone(source, handle, identity, admitted);
+                 }
+                 return;
+             }
+             TxAdapterAction::IphoneDisconnected => {
+                 if owns_output {
+                     self.on_peer_disconnect();
+-                } else if self.pending_phone_admission.as_ref().is_some_and(|(pending, _, _)| pending.same(&source)) {
++                } else if self.pending_phone_admission.as_ref().is_some_and(|(pending, _, _, _)| pending.same(&source)) {
+                     source.retire();
+                     self.pending_phone_admission.take();
+                 }
+@@ -1248,6 +1255,7 @@ impl CarManager {
+         &mut self,
+         source: PhoneSession,
+         handle: AirPlayReceiverHandleRef,
++        identity: Option<crate::status::PhoneIdentity>,
+         admitted: oneshot::Sender<RtspResult<()>>,
+     ) {
+         let lease = match source.claim_output() {
+@@ -1264,6 +1272,9 @@ impl CarManager {
+         }
+         self.phone_source = Some(lease);
+         self.on_peer_connected(handle);
++        if let Some(status) = self.status.as_ref() {
++            status.set_phone_identity(identity);
++        }
+     }
+ 
+     fn dispatch_owned_tx_action(&mut self, source: OutputLease, action: TxAdapterAction) {
+@@ -1681,7 +1692,7 @@ fn restrict_to_main_display(info: &mut InfoMessageResponse) {
+ 
+ impl Drop for CarManager {
+     fn drop(&mut self) {
+-        if let Some((source, _, _)) = self.pending_phone_admission.take() { source.retire(); }
++        if let Some((source, _, _, _)) = self.pending_phone_admission.take() { source.retire(); }
+         if let Some(source) = self.phone_source.take() { source.retire(); }
+         self.revoke_airplay();
+         // TODO ensure closed in all cases
+diff --git a/c2a/catplay_c2a/src/proxy_rpc/car_manager_airplay_tests.rs b/c2a/catplay_c2a/src/proxy_rpc/car_manager_airplay_tests.rs
+index 3f210a0..835f7d1 100644
+--- a/c2a/catplay_c2a/src/proxy_rpc/car_manager_airplay_tests.rs
++++ b/c2a/catplay_c2a/src/proxy_rpc/car_manager_airplay_tests.rs
+@@ -896,11 +896,11 @@ async fn relay_rejects_unselected_and_retired_phone_operations() {
+     let c = PhoneSession::default();
+     let op = |source: &PhoneSession, action| TxAdapterOp { source: source.clone(), action };
+     let (admitted, result) = oneshot::channel();
+-    f.manager.dispatch_tx_op(op(&a, TxAdapterAction::IphoneConnected { handle: ha, admitted }));
++    f.manager.dispatch_tx_op(op(&a, TxAdapterAction::IphoneConnected { handle: ha, identity: None, admitted }));
+     assert!(result.await.unwrap().is_ok());
+     assert!(f.manager.phone_source.as_ref().unwrap().same(&a));
+     let (admitted, result) = oneshot::channel();
+-    f.manager.dispatch_tx_op(op(&b, TxAdapterAction::IphoneConnected { handle: hb, admitted }));
++    f.manager.dispatch_tx_op(op(&b, TxAdapterAction::IphoneConnected { handle: hb, identity: None, admitted }));
+     assert!(result.await.unwrap().is_err());
+     assert!(b.retired());
+     f.manager.dispatch_tx_op(op(&b, TxAdapterAction::IphoneDisconnected));
+@@ -909,7 +909,7 @@ async fn relay_rejects_unselected_and_retired_phone_operations() {
+     f.manager.dispatch_tx_op(op(&a, TxAdapterAction::IphoneDisconnected));
+     assert!(a.retired());
+     let (admitted, result) = oneshot::channel();
+-    f.manager.dispatch_tx_op(op(&c, TxAdapterAction::IphoneConnected { handle: hc, admitted }));
++    f.manager.dispatch_tx_op(op(&c, TxAdapterAction::IphoneConnected { handle: hc, identity: None, admitted }));
+     assert!(f.manager.pending_phone_drain.is_some());
+     assert!(f.manager.pending_phone_admission.is_some());
+     assert!(f.manager.phone_source.is_none(), "replacement must wait for downstream drain");
+@@ -937,7 +937,7 @@ async fn relay_abandoned_admission_does_not_claim_output() {
+     drop(result);
+     f.manager.dispatch_tx_op(TxAdapterOp {
+         source: source.clone(),
+-        action: TxAdapterAction::IphoneConnected { handle, admitted },
++        action: TxAdapterAction::IphoneConnected { handle, identity: None, admitted },
+     });
+     assert!(source.retired());
+     assert!(f.manager.phone_source.is_none());
+@@ -966,12 +966,12 @@ async fn relay_pending_claim_waits_for_drain_and_can_be_abandoned() {
+     let (admitted, result) = oneshot::channel();
+     f.manager.dispatch_tx_op(TxAdapterOp {
+         source: a.clone(),
+-        action: TxAdapterAction::IphoneConnected { handle: make_handle(), admitted },
++        action: TxAdapterAction::IphoneConnected { handle: make_handle(), identity: None, admitted },
+     });
+     let (admitted, rejected) = oneshot::channel();
+     f.manager.dispatch_tx_op(TxAdapterOp {
+         source: b.clone(),
+-        action: TxAdapterAction::IphoneConnected { handle: make_handle(), admitted },
++        action: TxAdapterAction::IphoneConnected { handle: make_handle(), identity: None, admitted },
+     });
+     assert!(rejected.await.unwrap().is_err());
+     assert!(b.retired());
+@@ -984,7 +984,7 @@ async fn relay_pending_claim_waits_for_drain_and_can_be_abandoned() {
+     let (admitted, result) = oneshot::channel();
+     f.manager.dispatch_tx_op(TxAdapterOp {
+         source: c.clone(),
+-        action: TxAdapterAction::IphoneConnected { handle: make_handle(), admitted },
++        action: TxAdapterAction::IphoneConnected { handle: make_handle(), identity: None, admitted },
+     });
+     assert!(f.manager.phone_source.is_none());
+     drop(result);
+@@ -1011,7 +1011,7 @@ async fn relay_dropped_drain_is_not_admission_acknowledgement() {
+     let (admitted, result) = oneshot::channel();
+     f.manager.dispatch_tx_op(TxAdapterOp {
+         source: source.clone(),
+-        action: TxAdapterAction::IphoneConnected { handle, admitted },
++        action: TxAdapterAction::IphoneConnected { handle, identity: None, admitted },
+     });
+     drop(done);
+     f.manager.pending_phone_drain.sleep().await;
+@@ -1041,7 +1041,7 @@ async fn relay_queued_alt_setup_and_command_are_fenced_after_disconnect() {
+     let (admitted, result) = oneshot::channel();
+     f.manager.dispatch_tx_op(TxAdapterOp {
+         source: a.clone(),
+-        action: TxAdapterAction::IphoneConnected { handle: make_handle(), admitted },
++        action: TxAdapterAction::IphoneConnected { handle: make_handle(), identity: None, admitted },
+     });
+     assert!(result.await.unwrap().is_ok());
+ 
+@@ -1112,7 +1112,7 @@ async fn relay_replacement_waits_for_actual_alt_screen_teardown_ack() {
+     let (admitted, result) = oneshot::channel();
+     f.manager.dispatch_tx_op(TxAdapterOp {
+         source: a.clone(),
+-        action: TxAdapterAction::IphoneConnected { handle: ha, admitted },
++        action: TxAdapterAction::IphoneConnected { handle: ha, identity: None, admitted },
+     });
+     assert!(result.await.unwrap().is_ok());
+     let (_alt_tx, channel) = mpsc::unbounded();
+@@ -1141,7 +1141,7 @@ async fn relay_replacement_waits_for_actual_alt_screen_teardown_ack() {
+     let (admitted, mut result) = oneshot::channel();
+     f.manager.dispatch_tx_op(TxAdapterOp {
+         source: b.clone(),
+-        action: TxAdapterAction::IphoneConnected { handle: hb, admitted },
++        action: TxAdapterAction::IphoneConnected { handle: hb, identity: None, admitted },
+     });
+     let teardown = car_request(&mut f, RtspMethod::Teardown).await;
+     assert_eq!(teardown.teardown.as_ref().unwrap().streams[0].stream_type, StreamType::AltScreen);
+@@ -1281,3 +1281,49 @@ async fn audio_proxy_duplex_records_both_negotiated_routes() {
+     assert_eq!(snapshot.output_route, "headunit");
+     assert_eq!(snapshot.input_route, "headunit");
+ }
++
++#[tokio::test]
++async fn admitted_phone_identity_is_private_and_cleared_on_disconnect() {
++    use crate::status::{Dimensions, PhoneIdentity, RuntimeStatus};
++    let mut f = fixture().await;
++    let runtime = RuntimeStatus::new();
++    let reader = runtime.reader();
++    f.manager.status = Some(runtime.publisher().car_connected(Dimensions::default(), false));
++    let make_handle = || {
++        let (_, clock) = TimingServer::new();
++        let (tasks, _tasks_rx) = mpsc::unbounded();
++        let (close, _close_rx) = mpsc::channel(1);
++        let handle: AirPlayReceiverHandleRef = std::sync::Arc::new(
++            catplay_carplay::carplay_rx::sink::AirPlayReceiverHandleImpl::new(None, clock, tasks, "lo", false, close),
++        );
++        handle
++    };
++    let identity = |name: &str| PhoneIdentity::from_setup("AA:BB:CC:DD:EE:01", "aa:bb:cc:dd:ee:02", "iPhone15,2", name);
++    let first = PhoneSession::default();
++    let (admitted, result) = oneshot::channel();
++    f.manager.dispatch_tx_op(TxAdapterOp {
++        source: first.clone(),
++        action: TxAdapterAction::IphoneConnected { handle: make_handle(), identity: identity("First"), admitted },
++    });
++    assert!(result.await.unwrap().is_ok());
++    let read = reader.read_phone_identifiers(Duration::from_secs(60)).expect("admitted identity");
++    let doc = serde_json::to_value(&read.snapshot).unwrap();
++    assert_eq!(doc["phones"][0]["name"], "First");
++    assert_eq!(doc["phones"][0]["bluetooth_mac"], "AA:BB:CC:DD:EE:01");
++
++    // A rejected competing phone must not replace the admitted identity.
++    let second = PhoneSession::default();
++    let (admitted, result) = oneshot::channel();
++    f.manager.dispatch_tx_op(TxAdapterOp {
++        source: second.clone(),
++        action: TxAdapterAction::IphoneConnected { handle: make_handle(), identity: identity("Second"), admitted },
++    });
++    assert!(result.await.unwrap().is_err());
++    let doc = serde_json::to_value(&reader.read_phone_identifiers(Duration::from_secs(60)).unwrap().snapshot).unwrap();
++    assert_eq!(doc["phones"][0]["name"], "First");
++    let status = serde_json::to_string(&reader.read(Duration::from_secs(60)).snapshot).unwrap();
++    assert!(!status.contains("First") && !status.to_ascii_lowercase().contains("aa:bb:cc"));
++
++    f.manager.dispatch_tx_op(TxAdapterOp { source: first, action: TxAdapterAction::IphoneDisconnected });
++    assert!(reader.read_phone_identifiers(Duration::from_secs(60)).is_none());
++}
+diff --git a/c2a/catplay_c2a/src/proxy_rpc/rx_bridge.rs b/c2a/catplay_c2a/src/proxy_rpc/rx_bridge.rs
+index f9bb889..d2d3a07 100644
+--- a/c2a/catplay_c2a/src/proxy_rpc/rx_bridge.rs
++++ b/c2a/catplay_c2a/src/proxy_rpc/rx_bridge.rs
+@@ -110,6 +110,12 @@ impl AirPlayReceiverSink for CarPlayRxSession {
+         self.tx().proxy_info(info).await
+     }
+ 
++    fn observe_initial_setup(&mut self, device_id: &str, mac_address: &str, model: &str, name: &str) {
++        if self.reject_if_needed().is_ok() {
++            self.tx().observe_initial_setup(device_id, mac_address, model, name);
++        }
++    }
++
+     async fn on_initial_setup(&mut self) -> RtspResult<()> {
+         self.reject_if_needed()?;
+         self.tx().on_initial_setup().await
+diff --git a/c2a/catplay_c2a/src/proxy_rpc/tx_adapter.rs b/c2a/catplay_c2a/src/proxy_rpc/tx_adapter.rs
+index 1c01560..c0c6208 100644
+--- a/c2a/catplay_c2a/src/proxy_rpc/tx_adapter.rs
++++ b/c2a/catplay_c2a/src/proxy_rpc/tx_adapter.rs
+@@ -15,6 +15,7 @@ use crate::{
+     audio_diagnostics::{audio_type_label, format_label, stream_type_label},
+     proxy::pcm_proxy::PcmProxyRevocation,
+     proxy_rpc::{ScreenProxyOp, proxy_screen::ScreenProxy},
++    status::PhoneIdentity,
+ };
+ 
+ pub struct TxAdapter {
+@@ -22,6 +23,7 @@ pub struct TxAdapter {
+     source: PhoneSession,
+     pending_mic: Option<AudioRecorderBox<i16>>,
+     handle: Option<AirPlayReceiverHandleRef>,
++    identity: Option<PhoneIdentity>,
+ }
+ 
+ /// Local session identity: cannot collide with a different receiver instance.
+@@ -126,6 +128,8 @@ pub struct TxAdapterOp {
+ pub(crate) enum TxAdapterAction {
+     IphoneConnected {
+         handle: AirPlayReceiverHandleRef,
++        /// Published to private status only after CarManager admits the phone.
++        identity: Option<PhoneIdentity>,
+         admitted: oneshot::Sender<RtspResult<()>>,
+     },
+     IphoneDisconnected,
+@@ -171,6 +175,7 @@ impl TxAdapter {
+             source: PhoneSession::default(),
+             pending_mic: None,
+             handle: None,
++            identity: None,
+         }
+     }
+ 
+@@ -324,11 +329,17 @@ impl TxAdapter {
+         self.handle.replace(handle);
+     }
+ 
++    /// Sanitized in place; raw SETUP values are neither stored nor logged.
++    pub fn observe_initial_setup(&mut self, device_id: &str, mac_address: &str, model: &str, name: &str) {
++        self.identity = PhoneIdentity::from_setup(device_id, mac_address, model, name);
++    }
++
+     pub async fn on_initial_setup(&mut self) -> RtspResult<()> {
+         let handle = self.handle.clone().ok_or(RtspError::Closed)?;
+         if self.source.retired() { return Err(RtspError::Closed); }
++        let identity = self.identity.take();
+         let (admitted, result) = oneshot::channel();
+-        self.send(TxAdapterAction::IphoneConnected { handle, admitted });
++        self.send(TxAdapterAction::IphoneConnected { handle, identity, admitted });
+         result.await.map_err(|_| RtspError::Closed)?
+     }
+ 
+diff --git a/c2a/catplay_c2a/src/status.rs b/c2a/catplay_c2a/src/status.rs
+index 9ef1ca5..239add8 100644
+--- a/c2a/catplay_c2a/src/status.rs
++++ b/c2a/catplay_c2a/src/status.rs
+@@ -176,6 +176,8 @@ struct State {
+     alternate_supported: bool,
+     alive: bool,
+     events: EventRing,
++    /// Never serialized into status/events/headunit/audio documents.
++    phone_identity: Option<PhoneIdentity>,
+ }
+ /// Linux CLOCK_BOOTTIME is monotonic since kernel boot (including suspend).
+ /// A process-relative Instant would mislabel time as "dongle uptime" and
+@@ -205,6 +207,86 @@ fn timestamp(wall: SystemTime) -> Option<String> {
+ fn revision() -> Option<&'static str> {
+     option_env!("CATPLAY_ENGINE_REVISION").filter(|s| s.len() == 40 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+ }
++fn identity_label(v: &str) -> Option<String> {
++    (!v.trim().is_empty()
++        && v.len() <= 128
++        && !v.chars().any(|c| {
++            c.is_control()
++                || matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
++        }))
++    .then(|| v.to_owned())
++}
++fn identity_mac(v: &str) -> bool {
++    v.len() == 17
++        && v.bytes()
++            .enumerate()
++            .all(|(i, b)| if i % 3 == 2 { b == b':' } else { b.is_ascii_hexdigit() })
++}
++fn identity_device_id(v: &str) -> bool {
++    !v.is_empty() && v.len() <= 64 && v.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'-'))
++}
++/// Identifiers reported by the admitted phone in its initial SETUP. Held in
++/// memory only and exported solely to the private phone-identifiers file,
++/// which the firmware discloses only after a confirmed local POST. Values
++/// failing the firmware validators are dropped, never repaired or guessed.
++#[derive(Clone, PartialEq, Eq, Default)]
++pub(crate) struct PhoneIdentity {
++    name: Option<String>,
++    model: Option<String>,
++    bluetooth_mac: Option<String>,
++    wifi_mac: Option<String>,
++    device_id: Option<String>,
++}
++impl std::fmt::Debug for PhoneIdentity {
++    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
++        f.write_str("PhoneIdentity(<redacted>)")
++    }
++}
++impl PhoneIdentity {
++    /// `device_id` is the Bluetooth MAC when the phone supplies one; any
++    /// other opaque value is exported as `device_id` only if it is safe.
++    pub(crate) fn from_setup(device_id: &str, mac_address: &str, model: &str, name: &str) -> Option<Self> {
++        let (bluetooth_mac, device_id) = if identity_mac(device_id) {
++            (Some(device_id.to_owned()), None)
++        } else {
++            (None, identity_device_id(device_id).then(|| device_id.to_owned()))
++        };
++        let identity = Self {
++            name: identity_label(name),
++            model: identity_label(model),
++            bluetooth_mac,
++            wifi_mac: identity_mac(mac_address).then(|| mac_address.to_owned()),
++            device_id,
++        };
++        (identity != Self::default()).then_some(identity)
++    }
++}
++#[derive(Serialize)]
++struct PhoneIdentifierV1 {
++    slot: u8,
++    name: Option<String>,
++    model: Option<String>,
++    bluetooth_mac: Option<String>,
++    wifi_mac: Option<String>,
++    device_id: Option<String>,
++}
++/// Private `phone-identifiers-v1.json` document. Debug is redacted.
++#[derive(Serialize)]
++pub struct PhoneIdentifiersV1 {
++    schema_version: u8,
++    sampled_at: String,
++    phones: Vec<PhoneIdentifierV1>,
++}
++impl std::fmt::Debug for PhoneIdentifiersV1 {
++    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
++        f.write_str("PhoneIdentifiersV1(<redacted>)")
++    }
++}
++#[derive(Debug)]
++pub struct PhoneIdentifiersRead {
++    pub snapshot: PhoneIdentifiersV1,
++    pub freshness: Freshness,
++}
+ /// Owns the status source lifetime. Dropping Main makes retained readers
+ /// unavailable even when detached session tasks still hold a producer clone.
+ pub(crate) struct RuntimeStatus {
+@@ -242,6 +324,7 @@ impl RuntimeStatus {
+             alternate_supported: false,
+             alive: true,
+             events: EventRing::new(),
++            phone_identity: None,
+         })));
+         Self { publisher }
+     }
+@@ -271,6 +354,7 @@ impl Drop for RuntimeStatus {
+             s.headunit = None;
+             s.audio = None;
+             s.audio_pipeline = None;
++            s.phone_identity = None;
+             s.snapshot.source.availability = Availability::Unavailable;
+             s.snapshot.links = Links {
+                 car_usb: LinkState::Unavailable,
+@@ -376,6 +460,34 @@ impl StatusReader {
+             },
+         })
+     }
++    /// Present only while the admitting car session is alive and the phone
++    /// that supplied the identity is still the connected peer.
++    pub fn read_phone_identifiers(&self, max_age: Duration) -> Option<PhoneIdentifiersRead> {
++        let state = self.0.lock().unwrap_or_else(|e| e.into_inner());
++        if !state.alive || !state.session || state.snapshot.links.phone_session != LinkState::Connected {
++            return None;
++        }
++        let identity = state.phone_identity.clone()?;
++        Some(PhoneIdentifiersRead {
++            snapshot: PhoneIdentifiersV1 {
++                schema_version: 1,
++                sampled_at: timestamp(state.wall)?,
++                phones: vec![PhoneIdentifierV1 {
++                    slot: 1,
++                    name: identity.name,
++                    model: identity.model,
++                    bluetooth_mac: identity.bluetooth_mac,
++                    wifi_mac: identity.wifi_mac,
++                    device_id: identity.device_id,
++                }],
++            },
++            freshness: if Instant::now().saturating_duration_since(state.captured) > max_age {
++                Freshness::Stale
++            } else {
++                Freshness::Fresh
++            },
++        })
++    }
+     pub fn read(&self, max_age: Duration) -> StatusRead {
+         self.read_at(Instant::now(), max_age)
+     }
+@@ -430,6 +542,7 @@ impl StatusPublisher {
+                 s.headunit = None;
+                 s.audio = None;
+                 s.audio_pipeline = None;
++                s.phone_identity = None;
+                 s.snapshot.links.phone_session = if car == LinkState::Unavailable {
+                     LinkState::Unavailable
+                 } else {
+@@ -461,6 +574,7 @@ impl StatusPublisher {
+             s.headunit = None; // Never retain the previous car's capabilities.
+             s.audio = None;
+             s.audio_pipeline = None; // Never retain the previous phone's audio observations.
++            s.phone_identity = None;
+             s.alternate_supported = alternate_supported;
+             s.snapshot.links.car_usb = LinkState::Connected;
+             s.snapshot.links.phone_session = LinkState::Disconnected;
+@@ -544,6 +658,13 @@ impl AudioStatusHandle {
+             // The PCM worker reports a cumulative timeline count. Do not
+             // add it to the previous published value after a throttled tick.
+             let total = observation.transferred;
++            if let Some(audio) = s.audio.as_mut() {
++                // Measured ring XRUN counts; stays None until both rings were sampled.
++                (audio.underruns, audio.overruns) = match observation.xruns {
++                    Some((underruns, overruns)) => (Some(underruns), Some(overruns)),
++                    None => (None, None),
++                };
++            }
+             s.audio_pipeline = AudioPipelineV1::from_observation(stamp, rate, channels, observation, total).map(|doc| (doc, mono));
+         });
+     }
+@@ -623,6 +744,11 @@ impl CarStatusSession {
+             }
+         });
+     }
++    /// Records the admitted phone's identity; replaced on each admission and
++    /// cleared on disconnect or session teardown.
++    pub(crate) fn set_phone_identity(&self, identity: Option<PhoneIdentity>) {
++        self.publisher.update(Some(self.generation), move |s| s.phone_identity = identity);
++    }
+     pub(crate) fn clear_phone_negotiation(&self) {
+         self.publisher.update(Some(self.generation), |s| {
+             if let Some(car) = s.headunit.as_mut() {
+@@ -665,6 +791,7 @@ impl CarStatusSession {
+             s.snapshot.links.phone_session = LinkState::Disconnected;
+             s.audio = None;
+             s.audio_pipeline = None;
++            s.phone_identity = None;
+             if let Some(car) = s.headunit.as_mut() {
+                 car.phone_negotiated = None;
+             }
+@@ -697,6 +824,7 @@ impl Drop for CarStatusSession {
+             s.headunit = None;
+             s.audio = None;
+             s.audio_pipeline = None;
++            s.phone_identity = None;
+             s.snapshot.links.car_usb = LinkState::Disconnected;
+             s.snapshot.links.phone_session = LinkState::Disconnected;
+             s.snapshot.displays = Displays::default();
+@@ -707,6 +835,61 @@ impl Drop for CarStatusSession {
+ #[cfg(test)]
+ mod tests {
+     use super::*;
++    #[test]
++    fn phone_identity_maps_only_validated_fields_and_debug_is_redacted() {
++        let id = PhoneIdentity::from_setup("AA:BB:CC:DD:EE:01", "aa:bb:cc:dd:ee:02", "iPhone15,2", "Ana's iPhone").unwrap();
++        assert_eq!(id.bluetooth_mac.as_deref(), Some("AA:BB:CC:DD:EE:01"));
++        assert_eq!(id.wifi_mac.as_deref(), Some("aa:bb:cc:dd:ee:02"));
++        assert_eq!(id.device_id, None, "a MAC-form deviceID is the Bluetooth MAC, not a device_id");
++        assert_eq!(format!("{id:?}"), "PhoneIdentity(<redacted>)");
++        let opaque = PhoneIdentity::from_setup("ABC-123.x_y", "", "", "").unwrap();
++        assert_eq!(opaque.device_id.as_deref(), Some("ABC-123.x_y"));
++        assert_eq!((opaque.bluetooth_mac, opaque.wifi_mac, opaque.name, opaque.model), (None, None, None, None));
++        // Invalid values are dropped, never repaired.
++        let unsafe_values = PhoneIdentity::from_setup("id with space", "aa-bb-cc-dd-ee-ff", "\u{202e}model", " ");
++        assert!(unsafe_values.is_none(), "nothing valid means no identity at all");
++        let long = "x".repeat(129);
++        assert!(PhoneIdentity::from_setup(&"a".repeat(65), "", &long, "bad\nname").is_none());
++    }
++
++    #[test]
++    fn phone_identity_requires_connected_phone_and_never_enters_other_documents() {
++        let runtime = RuntimeStatus::new();
++        let reader = runtime.reader();
++        let car = runtime.publisher().car_connected(dimensions(), false);
++        car.observe_headunit(&InfoMessageResponse::default(), &[]);
++        car.set_phone_identity(PhoneIdentity::from_setup("AA:BB:CC:DD:EE:01", "aa:bb:cc:dd:ee:02", "iPhone15,2", "Secret Phone"));
++        assert!(reader.read_phone_identifiers(Duration::from_secs(60)).is_none(), "phone not connected yet");
++        car.observe(true, DisplayState::Offered, DisplayState::Unsupported);
++        let read = reader.read_phone_identifiers(Duration::from_secs(60)).unwrap();
++        assert_eq!(read.freshness, Freshness::Fresh);
++        assert_eq!(format!("{read:?}").contains("Secret"), false);
++        let handle = car.begin_audio().unwrap();
++        handle.configured(48_000, 2);
++        let mut others = serde_json::to_string(&reader.read(Duration::from_secs(60)).snapshot).unwrap();
++        others += &serde_json::to_string(&reader.read_events(Duration::from_secs(60)).snapshot).unwrap();
++        others += &serde_json::to_string(&reader.read_headunit(Duration::from_secs(60)).unwrap().snapshot).unwrap();
++        others += &serde_json::to_string(&reader.read_audio(Duration::from_secs(60)).unwrap().snapshot).unwrap();
++        for secret in ["Secret Phone", "iPhone15,2", "AA:BB:CC:DD:EE:01", "aa:bb:cc:dd:ee:02"] {
++            assert!(!others.contains(secret), "{secret} leaked");
++        }
++        drop(handle);
++        car.phone_disconnected();
++        assert!(reader.read_phone_identifiers(Duration::from_secs(60)).is_none());
++        car.set_phone_identity(PhoneIdentity::from_setup("AA:BB:CC:DD:EE:01", "", "", ""));
++        car.observe(true, DisplayState::Offered, DisplayState::Unsupported);
++        assert!(reader.read_phone_identifiers(Duration::from_secs(60)).is_some());
++        let next = runtime.publisher().car_connected(dimensions(), false);
++        next.observe(true, DisplayState::Offered, DisplayState::Unsupported);
++        assert!(reader.read_phone_identifiers(Duration::from_secs(60)).is_none(), "new car session never inherits identity");
++        car.set_phone_identity(PhoneIdentity::from_setup("AA:BB:CC:DD:EE:01", "", "", ""));
++        assert!(reader.read_phone_identifiers(Duration::from_secs(60)).is_none(), "old generation cannot write");
++        drop(next);
++        drop(car);
++        drop(runtime);
++        assert!(reader.read_phone_identifiers(Duration::from_secs(60)).is_none());
++    }
++
+     fn dimensions() -> Dimensions {
+         Dimensions::observed(800, 480, Some(30), 160.0)
+     }
+@@ -1235,6 +1418,7 @@ mod tests {
+             output_overflow: 0,
+             transferred: 960,
+             ready: true,
++            xruns: None,
+         };
+         audio.observe_pipeline(observation);
+         assert!(
+diff --git a/c2a/catplay_c2a/src/status_export.rs b/c2a/catplay_c2a/src/status_export.rs
+index 408846e..3561291 100644
+--- a/c2a/catplay_c2a/src/status_export.rs
++++ b/c2a/catplay_c2a/src/status_export.rs
+@@ -24,6 +24,8 @@ pub const HEADUNIT_FILENAME: &str = "headunit-v1.json";
+ pub const AUDIO_FILENAME: &str = "audio-v1.json";
+ pub const AUDIO_PIPELINE_FILENAME: &str = "audio-pipeline-v1.json";
+ pub const SYSTEM_FILENAME: &str = "system-v1.json";
++pub const PHONE_IDENTIFIERS_FILENAME: &str = "phone-identifiers-v1.json";
++pub const MAX_PHONE_IDENTIFIERS_BYTES: usize = 4096;
+ pub const MAX_AUDIO_BYTES: usize = 4096;
+ pub const MAX_SYSTEM_BYTES: usize = 2048;
+ pub const MAX_STATUS_BYTES: usize = 16 * 1024;
+@@ -275,6 +277,43 @@ impl AudioPipelineFileExporter {
+     }
+ }
+ 
++/// Identifiers of the currently admitted phone, written 0600 to the private
++/// directory only. The firmware discloses this file solely after an
++/// explicit, confirmed local POST; it is never merged into another export
++/// and is removed as soon as the phone disconnects or the reader is stale.
++pub struct PhoneIdentifiersFileExporter {
++    reader: StatusReader,
++    dir: PathBuf,
++    max_age: Duration,
++}
++impl PhoneIdentifiersFileExporter {
++    pub fn new(reader: StatusReader, dir: impl AsRef<Path>, max_age: Duration) -> Result<Self, StatusExportError> {
++        let dir = dir.as_ref().to_path_buf();
++        private_dir(&dir)?;
++        Ok(Self { reader, dir, max_age })
++    }
++    pub fn path(&self) -> PathBuf {
++        self.dir.join(PHONE_IDENTIFIERS_FILENAME)
++    }
++    pub fn invalidate(&self) -> Result<(), StatusExportError> {
++        invalidate(&self.dir, PHONE_IDENTIFIERS_FILENAME)
++    }
++    pub fn publish_once(&self) -> Result<usize, StatusExportError> {
++        private_dir(&self.dir)?;
++        let Some(read) = self.reader.read_phone_identifiers(self.max_age) else {
++            self.invalidate()?;
++            return Err(StatusExportError::Unavailable);
++        };
++        if read.freshness != Freshness::Fresh {
++            self.invalidate()?;
++            return Err(StatusExportError::Stale);
++        }
++        let mut body = Vec::with_capacity(512);
++        serde_json::to_writer(&mut body, &read.snapshot).map_err(|e| StatusExportError::Encode(StatusEncodeError::Serialize(e)))?;
++        publish_bytes(&self.dir, PHONE_IDENTIFIERS_FILENAME, &body, MAX_PHONE_IDENTIFIERS_BYTES)
++    }
++}
++
+ /// Explicit on-demand system diagnostics sample, independent of the strict
+ /// status-v1 contract. Every publish takes a fresh bounded procfs sample; if a
+ /// sample cannot be serialized or published, callers invalidate the old file.
+@@ -314,6 +353,7 @@ pub struct RuntimeSnapshotPublisher {
+     headunit: HeadUnitFileExporter,
+     audio: AudioFileExporter,
+     audio_pipeline: AudioPipelineFileExporter,
++    phone_identifiers: PhoneIdentifiersFileExporter,
+     system: SystemFileExporter,
+     _lock: File,
+     next_due: Instant,
+@@ -343,7 +383,8 @@ impl RuntimeSnapshotPublisher {
+             events: EventsFileExporter::new(reader.clone(), dir, SNAPSHOT_PERIOD * 2)?,
+             headunit: HeadUnitFileExporter::new(reader.clone(), dir, SNAPSHOT_PERIOD * 2)?,
+             audio: AudioFileExporter::new(reader.clone(), dir, SNAPSHOT_PERIOD * 2)?,
+-            audio_pipeline: AudioPipelineFileExporter::new(reader, dir, SNAPSHOT_PERIOD * 2)?,
++            audio_pipeline: AudioPipelineFileExporter::new(reader.clone(), dir, SNAPSHOT_PERIOD * 2)?,
++            phone_identifiers: PhoneIdentifiersFileExporter::new(reader, dir, SNAPSHOT_PERIOD * 2)?,
+             system: SystemFileExporter::new(dir)?,
+             _lock: file,
+             next_due: now,
+@@ -361,6 +402,7 @@ impl RuntimeSnapshotPublisher {
+         invalidate(&self.headunit.dir, HEADUNIT_FILENAME)?;
+         invalidate(&self.audio.dir, AUDIO_FILENAME)?;
+         invalidate(&self.audio_pipeline.dir, AUDIO_PIPELINE_FILENAME)?;
++        self.phone_identifiers.invalidate()?;
+         self.system.invalidate()?;
+         Ok(())
+     }
+@@ -401,6 +443,14 @@ impl RuntimeSnapshotPublisher {
+                 log::warn!("CatPlay private PCM pipeline observation unavailable: {err}");
+             }
+         }
++        match self.phone_identifiers.publish_once() {
++            Ok(_) | Err(StatusExportError::Unavailable) => {}
++            Err(err) => {
++                // The error never carries identifier values.
++                let _ = self.phone_identifiers.invalidate();
++                log::warn!("CatPlay private phone identifier export unavailable: {err}");
++            }
++        }
+         if let Err(err) = self.system.publish_once() {
+             let _ = self.system.invalidate();
+             log::warn!("CatPlay private system diagnostics export unavailable: {err}");
+@@ -868,6 +918,7 @@ mod tests {
+             output_overflow: 0,
+             transferred: 960,
+             ready: true,
++            xruns: None,
+         });
+         let count = exporter.publish_once().unwrap();
+         assert!(count < MAX_AUDIO_BYTES);
+@@ -987,4 +1038,88 @@ mod tests {
+         assert!(publisher.tick(now));
+         assert!(!system.exists(), "failed system export must invalidate old file");
+     }
++
++    #[test]
++    fn phone_identifiers_export_is_private_exact_and_invalidated() {
++        use crate::status::{Dimensions, DisplayState, PhoneIdentity};
++        let dir = TestDir::new();
++        let runtime = RuntimeStatus::new();
++        let exporter = PhoneIdentifiersFileExporter::new(runtime.reader(), &dir.0, Duration::from_secs(60)).unwrap();
++        assert!(matches!(exporter.publish_once(), Err(StatusExportError::Unavailable)));
++        let car = runtime.publisher().car_connected(Dimensions::default(), false);
++        car.observe(true, DisplayState::Offered, DisplayState::Unsupported);
++        assert!(matches!(exporter.publish_once(), Err(StatusExportError::Unavailable)), "no identity is never inferred");
++        car.set_phone_identity(PhoneIdentity::from_setup("AA:BB:CC:DD:EE:01", "aa:bb:cc:dd:ee:02", "iPhone15,2", "Phone"));
++        let bytes = exporter.publish_once().unwrap();
++        assert!(bytes <= MAX_PHONE_IDENTIFIERS_BYTES);
++        assert_eq!(fs::metadata(exporter.path()).unwrap().permissions().mode() & 0o777, 0o600);
++        let doc: serde_json::Value = serde_json::from_slice(&fs::read(exporter.path()).unwrap()).unwrap();
++        let mut top: Vec<_> = doc.as_object().unwrap().keys().cloned().collect();
++        top.sort();
++        assert_eq!(top, ["phones", "sampled_at", "schema_version"]);
++        assert_eq!(doc["schema_version"], 1);
++        let phone = doc["phones"][0].as_object().unwrap();
++        let mut keys: Vec<_> = phone.keys().cloned().collect();
++        keys.sort();
++        assert_eq!(keys, ["bluetooth_mac", "device_id", "model", "name", "slot", "wifi_mac"]);
++        assert_eq!(doc["phones"].as_array().unwrap().len(), 1);
++        assert_eq!(phone["slot"], 1);
++        assert!(phone["device_id"].is_null());
++        assert_eq!(phone["wifi_mac"], "aa:bb:cc:dd:ee:02");
++        car.phone_disconnected();
++        assert!(matches!(exporter.publish_once(), Err(StatusExportError::Unavailable)));
++        assert!(!exporter.path().exists(), "disconnected phone identifiers must be removed");
++    }
++
++    #[test]
++    fn stale_or_torn_down_phone_identifiers_are_removed() {
++        use crate::status::{Dimensions, DisplayState, PhoneIdentity};
++        let dir = TestDir::new();
++        let runtime = RuntimeStatus::new();
++        let fresh = PhoneIdentifiersFileExporter::new(runtime.reader(), &dir.0, Duration::from_secs(60)).unwrap();
++        let strict = PhoneIdentifiersFileExporter::new(runtime.reader(), &dir.0, Duration::from_millis(1)).unwrap();
++        let car = runtime.publisher().car_connected(Dimensions::default(), false);
++        car.observe(true, DisplayState::Offered, DisplayState::Unsupported);
++        car.set_phone_identity(PhoneIdentity::from_setup("ABC-1", "", "", ""));
++        fresh.publish_once().unwrap();
++        thread::sleep(Duration::from_millis(5));
++        assert!(matches!(strict.publish_once(), Err(StatusExportError::Stale)));
++        assert!(!fresh.path().exists(), "stale identity must not remain on disk");
++        fresh.publish_once().unwrap();
++        drop(car);
++        assert!(matches!(fresh.publish_once(), Err(StatusExportError::Unavailable)));
++        assert!(!fresh.path().exists());
++    }
++
++    #[test]
++    fn publisher_exports_phone_identifiers_separately_and_removes_them_on_drop() {
++        use crate::status::{Dimensions, DisplayState, LinkState, PhoneIdentity};
++        let dir = TestDir::new();
++        let runtime = RuntimeStatus::new();
++        runtime.publisher().transport(LinkState::Connected, false, false);
++        let car = runtime.publisher().car_connected(Dimensions::default(), false);
++        car.observe_headunit(&catplay_carplay::msg::InfoMessageResponse::default(), &[]);
++        car.observe(true, DisplayState::Offered, DisplayState::Unsupported);
++        car.set_phone_identity(PhoneIdentity::from_setup("AA:BB:CC:DD:EE:01", "aa:bb:cc:dd:ee:02", "Model", "Secret Phone"));
++        let now = Instant::now();
++        let mut worker = RuntimeSnapshotPublisher::new(runtime.reader(), &dir.0, now).unwrap();
++        assert!(worker.tick(now));
++        let identifiers = dir.0.join(PHONE_IDENTIFIERS_FILENAME);
++        assert!(identifiers.exists());
++        for name in [STATUS_FILENAME, EVENTS_FILENAME, HEADUNIT_FILENAME, AUDIO_FILENAME, AUDIO_PIPELINE_FILENAME, SYSTEM_FILENAME] {
++            let Ok(raw) = fs::read_to_string(dir.0.join(name)) else { continue };
++            for secret in ["Secret Phone", "AA:BB:CC:DD:EE:01", "aa:bb:cc:dd:ee:02"] {
++                assert!(!raw.contains(secret), "{secret} leaked into {name}");
++            }
++        }
++        car.phone_disconnected();
++        assert!(worker.tick(now + SNAPSHOT_PERIOD));
++        assert!(!identifiers.exists());
++        car.observe(true, DisplayState::Offered, DisplayState::Unsupported);
++        car.set_phone_identity(PhoneIdentity::from_setup("ABC-1", "", "", ""));
++        assert!(worker.tick(now + SNAPSHOT_PERIOD * 2));
++        assert!(identifiers.exists());
++        drop(worker);
++        assert!(!identifiers.exists());
++    }
+ }
+diff --git a/carplay/catplay_carplay/src/carplay_rx/receiver_api.rs b/carplay/catplay_carplay/src/carplay_rx/receiver_api.rs
+index 83ffb9e..871310d 100644
+--- a/carplay/catplay_carplay/src/carplay_rx/receiver_api.rs
++++ b/carplay/catplay_carplay/src/carplay_rx/receiver_api.rs
+@@ -195,6 +195,12 @@ pub trait AirPlayReceiverSink: AsyncShutdownDyn + EventReconcilerDyn<Error = Rts
+         Ok(())
+     }
+ 
++    /// Observes the phone-supplied initial SETUP identity fields (`deviceID`,
++    /// `macAddress`, `model`, `name`) immediately before
++    /// [Self::on_initial_setup]. The values are untrusted identifiers;
++    /// implementations must validate them and must not log them.
++    fn observe_initial_setup(&mut self, device_id: &str, mac_address: &str, model: &str, name: &str) {}
++
+     /// Allows rejecting incoming sessions if Error is returned here.
+     async fn on_initial_setup(&mut self) -> RtspResult<()> {
+         Ok(())
+diff --git a/carplay/catplay_carplay/src/carplay_rx/sink/receiver.rs b/carplay/catplay_carplay/src/carplay_rx/sink/receiver.rs
+index bfbcce8..504a03c 100644
+--- a/carplay/catplay_carplay/src/carplay_rx/sink/receiver.rs
++++ b/carplay/catplay_carplay/src/carplay_rx/sink/receiver.rs
+@@ -1429,6 +1429,7 @@ impl AirPlayReceiver {
+ 
+         self.lock.replace(lock.unwrap());
+ 
++        self.sink.observe_initial_setup(&data.device_id, &data.mac_address, &data.model, &data.name);
+         self.sink.on_initial_setup().await?;
+         self.check_pinned_enrollment()?;
+ 
+diff --git a/carplay/catplay_ring/src/ring_buffer.rs b/carplay/catplay_ring/src/ring_buffer.rs
+index db16b4d..dd66848 100644
+--- a/carplay/catplay_ring/src/ring_buffer.rs
++++ b/carplay/catplay_ring/src/ring_buffer.rs
+@@ -1,7 +1,7 @@
+ use std::{
+     cell::UnsafeCell, fmt::{self, Debug}, ptr, sync::{
+         Arc,
+-        atomic::{AtomicUsize, Ordering},
++        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
+     }, time::{Duration, Instant},
+ };
+ 
+@@ -103,6 +103,71 @@ pub struct RingBuffer<T: Copy + Default> {
+     mask: usize,
+ 
+     gaps: UnsafeCell<Bitmap>,
++
++    /// Loss episodes observed when the consumer *committed* a read, see
++    /// [`XRunCounts`]. Written by the consumer only.
++    xruns: XRunCounters,
++}
++
++/// Cumulative loss episodes counted at committed consumption.
++///
++/// An overflow episode is a contiguous run of overwritten (lost) timeline
++/// samples that the consumer committed past; an underflow episode is a
++/// contiguous run of timeline the consumer committed beyond the write head.
++/// One growing deficit consumed across several commits counts once; a new
++/// episode starts only after real timeline (data or gap) was consumed.
++/// Peeking ([`RingBuffer::stat`], [`RingBuffer::peek_overflow`]) and
++/// uncommitted iteration never count. Counters saturate at `u64::MAX`.
++#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
++pub struct XRunCounts {
++    pub overflow_events: u64,
++    pub underflow_events: u64,
++}
++
++#[derive(Default)]
++struct XRunCounters {
++    overflow_events: AtomicU64,
++    underflow_events: AtomicU64,
++    overflow_open: AtomicBool,
++    underflow_open: AtomicBool,
++}
++
++impl XRunCounters {
++    fn bump(counter: &AtomicU64) {
++        let v = counter.load(Ordering::Relaxed);
++        counter.store(v.saturating_add(1), Ordering::Relaxed);
++    }
++
++    /// `overflow` lost samples, then `real` timeline samples, then
++    /// `underflow` samples beyond the write head, all in one commit.
++    fn on_commit(&self, overflow: usize, real: usize, underflow: usize) {
++        if overflow > 0 {
++            if !self.overflow_open.load(Ordering::Relaxed) {
++                Self::bump(&self.overflow_events);
++            }
++            // The deficit may continue into the next commit only if this
++            // commit ended inside it.
++            self.overflow_open.store(real == 0 && underflow == 0, Ordering::Relaxed);
++        } else {
++            self.overflow_open.store(false, Ordering::Relaxed);
++        }
++        if overflow > 0 || real > 0 {
++            self.underflow_open.store(false, Ordering::Relaxed);
++        }
++        if underflow > 0 {
++            if !self.underflow_open.load(Ordering::Relaxed) {
++                Self::bump(&self.underflow_events);
++            }
++            self.underflow_open.store(true, Ordering::Relaxed);
++        }
++    }
++
++    fn snapshot(&self) -> XRunCounts {
++        XRunCounts {
++            overflow_events: self.overflow_events.load(Ordering::Relaxed),
++            underflow_events: self.underflow_events.load(Ordering::Relaxed),
++        }
++    }
+ }
+ 
+ unsafe impl<T: Copy + Default> Sync for RingBuffer<T> {}
+@@ -293,6 +358,11 @@ impl<T: Copy + Default> RingProducer<T> {
+         self.0.peek_overflow()
+     }
+ 
++    /// See [`RingBuffer::xrun_counts`].
++    pub fn xrun_counts(&self) -> XRunCounts {
++        self.0.xrun_counts()
++    }
++
+     pub fn write(&mut self, input: &[T]) -> WriteReport {
+         self.0.write(input)
+     }
+@@ -337,6 +407,11 @@ impl<T: Copy + Default> RingConsumer<T> {
+         self.0.read_commit(n)
+     }
+ 
++    /// See [`RingBuffer::xrun_counts`].
++    pub fn xrun_counts(&self) -> XRunCounts {
++        self.0.xrun_counts()
++    }
++
+     /// See [`RingBuffer::iter_segments`].
+     pub fn iter_segments(&self, requested: usize, emit_underflow: bool) -> RingSegments<'_, T> {
+         self.0.iter_segments(requested, emit_underflow)
+@@ -368,6 +443,7 @@ impl<T: Copy + Default> RingBuffer<T> {
+             gaps: UnsafeCell::new(Bitmap::new(size)),
+             capacity: size,
+             mask: size - 1,
++            xruns: XRunCounters::default(),
+         }
+     }
+ 
+@@ -617,9 +693,26 @@ impl<T: Copy + Default> RingBuffer<T> {
+             return;
+         }
+ 
++        // Classify the committed range against the heads at commit time:
++        // [lost to overwrite][real timeline][beyond the write head].
++        let old = self.read_head.load(Ordering::Relaxed);
++        let write = self.write_head.load(Ordering::Acquire);
++        let overflow = write
++            .saturating_sub(self.capacity)
++            .saturating_sub(old)
++            .min(read);
++        let underflow = old.saturating_add(read).saturating_sub(write.max(old));
++        let real = read - overflow - underflow.min(read - overflow);
++        self.xruns.on_commit(overflow, real, underflow);
++
+         let _old_head = self.read_head.fetch_add(read, Ordering::Release);
+     }
+ 
++    /// Loss episodes counted at committed consumption; see [`XRunCounts`].
++    pub fn xrun_counts(&self) -> XRunCounts {
++        self.xruns.snapshot()
++    }
++
+     pub fn write(&self, input: &[T]) -> WriteReport {
+         let cap = self.capacity;
+         let total = input.len();
+@@ -1277,4 +1370,116 @@ mod tests {
+         rb.write(&[7, 8, 9, 10, 11, 12, 13, 14]);
+         assert_eq!(collect_segments(&rb, 8), vec![RingSegment::Data(&[7, 8, 9, 10, 11, 12, 13, 14]),]);
+     }
++
++    fn counts(rb: &RingBuffer<i16>) -> (u64, u64) {
++        let c = rb.xrun_counts();
++        (c.overflow_events, c.underflow_events)
++    }
++
++    #[test]
++    fn xrun_counts_start_at_zero_and_clean_reads_do_not_count() {
++        let rb = RingBuffer::<i16>::new_unsplit(8);
++        assert_eq!(counts(&rb), (0, 0));
++        rb.write(&[1, 2, 3, 4]);
++        let mut out = [0; 4];
++        assert!(rb.read(&mut out).is_ok());
++        // Gaps are timeline, not loss.
++        rb.advance_timeline(2);
++        rb.write(&[5, 6]);
++        assert!(rb.read(&mut out).is_err());
++        assert_eq!(counts(&rb), (0, 0));
++    }
++
++    #[test]
++    fn xrun_overflow_counts_on_commit_not_on_peek() {
++        let rb = RingBuffer::<i16>::new_unsplit(8);
++        rb.write(&[0; 12]);
++        // Peeking a deficit is not consumption.
++        assert_eq!(rb.stat().overflow, 4);
++        assert_eq!(rb.peek_overflow(), 4);
++        rb.iter_segments(8, false).for_each(drop);
++        // That iteration committed. Use a fresh deficit for the uncommitted case.
++        assert_eq!(counts(&rb), (1, 0));
++        rb.write(&[0; 12]);
++        let mut it = rb.iter_segments(8, false);
++        assert!(matches!(it.next(), Some(RingSegment::Overflow(_))));
++        it.drop_without_commit();
++        assert_eq!(counts(&rb), (1, 0));
++        rb.iter_segments(8, false).for_each(drop);
++        assert_eq!(counts(&rb), (2, 0));
++    }
++
++    #[test]
++    fn xrun_growing_single_deficit_counts_once() {
++        let rb = RingBuffer::<i16>::new_unsplit(8);
++        rb.write(&[0; 20]); // 12 samples lost
++        // Consume the deficit in small committed chunks while it keeps growing.
++        rb.read_commit(2);
++        rb.write(&[0; 4]); // deficit grows behind the reader
++        rb.read_commit(2);
++        rb.read_commit(3);
++        assert_eq!(counts(&rb), (1, 0));
++        // Finish the deficit and read real data: still one episode.
++        let mut out = [0; 16];
++        let _ = rb.read(&mut out);
++        assert_eq!(counts(&rb), (1, 0));
++        assert_eq!(rb.stat().overflow, 0);
++    }
++
++    #[test]
++    fn xrun_consecutive_loss_and_recovery_counts_each_episode() {
++        let rb = RingBuffer::<i16>::new_unsplit(8);
++        let mut out = [0; 8];
++        for episode in 1..=3u64 {
++            rb.write(&[1; 12]);
++            // Lose 4, then read 4 real samples; drain the other 4 cleanly.
++            assert_eq!(rb.read(&mut out).unwrap_err().overflow, 4);
++            assert!(rb.read(&mut out[..4]).is_ok());
++            assert_eq!(counts(&rb), (episode, 0));
++            // Recovery: clean reads do not count.
++            rb.write(&[2; 8]);
++            assert!(rb.read(&mut out).is_ok());
++            assert_eq!(counts(&rb), (episode, 0));
++        }
++    }
++
++    #[test]
++    fn xrun_underflow_counts_committed_reads_past_write_head_only() {
++        let rb = RingBuffer::<i16>::new_unsplit(8);
++        // Short read without underflow emission: idle, not an underrun.
++        rb.iter_segments(8, false).for_each(drop);
++        assert_eq!(counts(&rb), (0, 0));
++        rb.write(&[1, 2]);
++        let mut out = [0; 4];
++        assert_eq!(rb.read(&mut out).unwrap_err().underflow, 2);
++        assert_eq!(counts(&rb), (0, 1));
++        // Still starved: the same episode continues.
++        assert_eq!(rb.read(&mut out).unwrap_err().underflow, 4);
++        assert_eq!(counts(&rb), (0, 1));
++        // Writer catches up past the obsolete samples; real data recovers.
++        rb.write(&[0; 6]);
++        rb.write(&[3; 4]);
++        assert!(rb.read(&mut out).is_ok());
++        assert_eq!(counts(&rb), (0, 1));
++        // A second starvation is a new episode. Uncommitted peeks don't count.
++        let it = rb.iter_segments(4, true);
++        it.drop_without_commit();
++        assert_eq!(counts(&rb), (0, 1));
++        let _ = rb.read(&mut out);
++        assert_eq!(counts(&rb), (0, 2));
++    }
++
++    #[test]
++    fn xrun_counts_are_shared_by_producer_and_consumer_and_transfer() {
++        let (mut src_tx, mut src_rx) = RingBuffer::<i16>::spsc(8);
++        let cap = src_rx.capacity();
++        let (mut dst_tx, dst_rx) = RingBuffer::<i16>::spsc(cap);
++        src_tx.write(&vec![1; cap + 3]);
++        assert_eq!(dst_tx.transfer_from(&mut src_rx), cap);
++        assert_eq!(src_tx.xrun_counts().overflow_events, 1);
++        assert_eq!(src_rx.xrun_counts().overflow_events, 1);
++        // The lost source samples become a gap downstream, not a new loss.
++        dst_rx.iter_segments(cap, false).for_each(drop);
++        assert_eq!(dst_tx.xrun_counts(), XRunCounts::default());
++    }
+ }

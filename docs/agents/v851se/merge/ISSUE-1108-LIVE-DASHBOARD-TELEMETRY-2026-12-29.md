@@ -44,6 +44,10 @@ network listener, dashboard asset change or catplay runtime change was made.
 - `GET /api/v1/events`: `events-v1.json` (same-boot + freshness gates).
 - `GET /api/v1/diagnostics/headunit`: `headunit-v1.json` (fresh active-session observation; #1109 rev2 heartbeat refreshes while car remains active and disconnect/reconnect clears it).
 - `GET /api/v1/diagnostics/audio`: `audio-v1.json` (strict DTO/freshness).
+  #1111 (patch 0011): `underruns`/`overruns` are measured PCM xrun episodes,
+  counted when the ring consumer commits a read (`catplay_ring`
+  `XRunCounters`), never inferred from occupancy or missing data; null until
+  both rings of the active stream have been sampled.
 - `GET /api/v1/diagnostics/audio/pipeline`: `audio-pipeline-v1.json`.
 - `GET /api/v1/diagnostics/system`: strict 12-key DTO/range/freshness and
   same-boot/private-permission validation of `/run/catplay/system-v1.json`;

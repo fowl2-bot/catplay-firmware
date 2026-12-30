@@ -72,9 +72,9 @@ SRC_URI += "\
     file://src/web/assets/admin.html \
     file://src/web/assets/admin.html.br \
     file://src/web/assets/admin.html.gz \
-    file://src/web/assets/assets/admin-BWfxovzZ.js \
-    file://src/web/assets/assets/admin-BWfxovzZ.js.br \
-    file://src/web/assets/assets/admin-BWfxovzZ.js.gz \
+    file://src/web/assets/assets/admin-CBHiNZuu.js \
+    file://src/web/assets/assets/admin-CBHiNZuu.js.br \
+    file://src/web/assets/assets/admin-CBHiNZuu.js.gz \
     \
     file://build.rs \
     file://Cargo.toml \

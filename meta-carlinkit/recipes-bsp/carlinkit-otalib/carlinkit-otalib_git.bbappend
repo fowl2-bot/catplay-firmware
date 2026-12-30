@@ -13,6 +13,6 @@ SRC_URI += "file://0001-musl-stat-mtime.patch"
 
 do_compile:prepend() {
     install -m 0644 ${THISDIR}/src/web/assets/admin.html.gz ${S}/src/web/assets/admin.html.gz
-    install -m 0644 ${THISDIR}/src/web/assets/assets/admin-BWfxovzZ.js.gz ${S}/src/web/assets/assets/admin-BWfxovzZ.js.gz
+    install -m 0644 ${THISDIR}/src/web/assets/assets/admin-CBHiNZuu.js.gz ${S}/src/web/assets/assets/admin-CBHiNZuu.js.gz
 }
 SRC_URI += "file://0002-println-expression-position.patch"

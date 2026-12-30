@@ -13,18 +13,18 @@ import unittest
 ROOT = Path(__file__).resolve().parents[2]
 CRATE = ROOT / "meta-carlinkit/recipes-bsp/carlinkit-otalib"
 ASSETS = CRATE / "src/web/assets"
-JS = "/assets/admin-BWfxovzZ.js"
-SOURCE_SHA = "f85c07f64542fdc35d3e79f3d6d7e2d2908801fe"
+JS = "/assets/admin-CBHiNZuu.js"
+SOURCE_SHA = "e645517f3166022e0a346af2cd3def1fd5bbd135"
 PINNED = {
     '/admin.html': {
-        "identity": (37767, "6200bea6c6bd3f09a5861b4bd18a9757a7b6bb0479cd48c380a2051029da17eb"),
-        "br": (8344, "820d61235088a72b806a8242a898735865879b34eb4c8a6a2be3333e8fb6921d"),
-        "gzip": (9931, "96181580080df9091a769a2f84ba64780209b234e9671b54fcd99d51f9f88454"),
+        "identity": (39014, "60840952f7795c9eee953e139c776ee963d408513ce6f6f0d59af25b00c6f499"),
+        "br": (8657, "9232294ad6877e7d6ee0a9c47484e6ca9bffde28f418ff54896337e288972847"),
+        "gzip": (10296, "3e6fa6f2eec74e5daf4fac2482d5367deeb906434dfa548862e4b94f01df49ee"),
     },
-    '/assets/admin-BWfxovzZ.js': {
-        "identity": (69578, "18e7db55d1e1441c46053540f46c7317a60897ad2fc96b9d634e773f8576cb7a"),
-        "br": (17984, "d239907a7402510cd6ca444c27aaa1a32e78cb3019f6865b865f0f2f912f15fa"),
-        "gzip": (20434, "928d7a1c36e23f43ba8dbda9ba46419b2a01c407bf3d6b7d9b0420c0bd88b059"),
+    '/assets/admin-CBHiNZuu.js': {
+        "identity": (75300, "a7936ace92e128ebfd679ca6cc1a18a8c947cf35191acab884ae4c133960ede5"),
+        "br": (19175, "e447e3e361ac37b68bb00696cbf6accc167b3b7cc647574c9d186878eaa56579"),
+        "gzip": (21898, "8c58d4d297b3ca9dc6de43b2b33364d744cdc0bc3e34b970a5f7a26137b4bc13"),
     },
 }
 
@@ -54,20 +54,25 @@ class FirmwareSpaAssetTests(unittest.TestCase):
             self.assertEqual(gzip.decompress(file_for(name, "gzip").read_bytes()), file_for(name, "identity").read_bytes())
         html = file_for("/admin.html", "identity").read_text()
         js = file_for(JS, "identity").read_text()
-        self.assertIn("./assets/admin-BWfxovzZ.js", html)
+        self.assertIn("./assets/admin-CBHiNZuu.js", html)
         self.assertIn("/api/v1/status", js)
         self.assertIn("/props", js)
         self.assertIn("/api/v1/diagnostics/audio", js)
         self.assertIn("/api/v1/actions", js)
-        for removed in ("/api/v1/phones/identifiers", "/api/v1/phones/select"):
-            self.assertNotIn(removed, js)
+        # #1111/#1112: identifiers are disclosed only by one confirmed private POST.
+        self.assertIn("/api/v1/phones/identifiers", js)
+        self.assertIn('method:`POST`', js)
+        self.assertIn('"X-CatPlay-Action":`1`', js)
+        self.assertIn("JSON.stringify({confirm:!0})", js)
+        for forbidden in ("localStorage", "sessionStorage", "/api/v1/phones/select"):
+            self.assertNotIn(forbidden, js)
         self.assertNotIn("https://cdn", html + js)
 
     def test_fixed_allowlist_embedded_in_no_std_source(self):
         rust = (CRATE / "src/web/assets.rs").read_text()
         self.assertIn(SOURCE_SHA, rust)
         self.assertIn('"/" | "/admin.html"', rust)
-        self.assertIn('"/assets/admin-BWfxovzZ.js"', rust)
+        self.assertIn('"/assets/admin-CBHiNZuu.js"', rust)
         self.assertNotIn('std::fs::', rust)
         self.assertNotIn('libc::open(', rust)
         self.assertIn("include_bytes!", rust)

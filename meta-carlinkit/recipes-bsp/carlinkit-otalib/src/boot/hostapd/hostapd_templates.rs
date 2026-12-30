@@ -13,6 +13,7 @@ pub const DEFAULT_REGULATORY_COUNTRY: &str = "AU";
 pub const HOSTAPD_ULTRA: &str = concat_nl!(
     "interface=wlan0",
     "driver=nl80211",
+    "ctrl_interface=/var/run/hostapd",
     "country_code=AU",
     "channel=48",
     "ieee80211n=1",

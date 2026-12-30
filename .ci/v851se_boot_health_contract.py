@@ -257,7 +257,7 @@ def inspect_current_sources(root: Path) -> dict[str, object]:
             "SystemUtil::proc_cmdline_is_catplay",
             "SystemUtil::proc_cmdline_is_hostapd",
             "fn teardown_failed_recovery",
-            "pub fn ssh_config_write_rejected",
+            "pub fn persisted_config_write_rejected",
             "clamp_g_iphone_start_delay",
         ),
         "platform": (

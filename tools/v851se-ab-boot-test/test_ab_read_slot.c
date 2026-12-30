@@ -106,6 +106,7 @@ static void reset_model(void)
 	g_map_ok = 0;
 	g_unmap_ok = 0;
 	g_expected_part = "fit_a";
+	g_sunxi_ab_boot_slot = SUNXI_AB_BOOT_SLOT_NONE;
 	g_read_err_page = -1;
 	g_read_err = 0;
 	g_read_short_page = -1;
@@ -226,6 +227,15 @@ int main(void)
 	assert(g_watchdog_calls == 4); /* initial chunk + bad-block entry/skip + final block */
 	assert(g_map_ok && g_unmap_ok && g_put_calls == 1);
 	assert(out[3u * BLOCK_BYTES] == 0xA5); /* no overrun */
+	assert(g_sunxi_ab_boot_slot == SUNXI_AB_BOOT_SLOT_A);
+
+	/* fit_b read success updates the boot-slot marker to B. */
+	reset_model();
+	g_expected_part = "fit_b";
+	g_sunxi_ab_boot_slot = SUNXI_AB_BOOT_SLOT_A;
+	assert(sunxi_ab_read_slot("fit_b", (ulong)(uintptr_t)out,
+				  PAGE_BYTES, true) == 0);
+	assert(g_sunxi_ab_boot_slot == SUNXI_AB_BOOT_SLOT_B);
 
 	/* 2: header read with bad block 0 starts at first good block 1. */
 	reset_model();
@@ -284,6 +294,7 @@ int main(void)
 	assert(sunxi_ab_read_slot("fit_a", (ulong)(uintptr_t)out,
 				  PAGE_BYTES, true) == -1);
 	assert(g_read_calls == 0 && g_put_calls == 0);
+	assert(g_sunxi_ab_boot_slot == SUNXI_AB_BOOT_SLOT_NONE);
 
 	/* 8: MTD read error aborts after releasing the device and mapping. */
 	reset_model();
@@ -293,6 +304,7 @@ int main(void)
 				  PAGE_BYTES, true) == -1);
 	assert(g_read_calls == 0 && g_watchdog_calls == 1);
 	assert(g_map_ok && g_unmap_ok && g_put_calls == 1);
+	assert(g_sunxi_ab_boot_slot == SUNXI_AB_BOOT_SLOT_NONE);
 
 	/* 9: -EUCLEAN on a single-page read still returns success and data. */
 	reset_model();
@@ -304,6 +316,7 @@ int main(void)
 	assert(memcmp(out, g_backing, PAGE_BYTES) == 0);
 	assert(g_read_calls == 1 && g_watchdog_calls == 1);
 	assert(g_map_ok && g_unmap_ok && g_put_calls == 1);
+	assert(g_sunxi_ab_boot_slot == SUNXI_AB_BOOT_SLOT_A);
 
 	/* 10: -EUCLEAN on the final page must not leave ret negative. */
 	reset_model();
@@ -341,6 +354,6 @@ int main(void)
 	assert(g_read_calls == 0 && g_watchdog_calls == 1);
 	assert(g_map_ok && g_unmap_ok && g_put_calls == 1);
 
-	puts("v851se-ab-read-slot-test: 13/13 cases PASS");
+	puts("v851se-ab-read-slot-test: 13/13 cases + fit_b/marker cases PASS");
 	return 0;
 }

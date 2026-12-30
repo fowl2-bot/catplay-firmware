@@ -16,10 +16,9 @@ n), and routes double-slot failure to sunxi_fel_recover().
 Upstream-Status: Pending
 ---
 diff --git a/arch/arm/mach-sunxi/Kconfig b/arch/arm/mach-sunxi/Kconfig
-index a9a7a840..1b2c3d4e 100644
 --- a/arch/arm/mach-sunxi/Kconfig
 +++ b/arch/arm/mach-sunxi/Kconfig
-@@ -561,6 +561,33 @@ config SUNXI_FEL_EXPLICIT_ONLY
+@@ -561,6 +561,33 @@
  	  failure hooks still deliberately request FEL on handled panics
  	  and boot failures.
  
@@ -54,10 +53,10 @@ index a9a7a840..1b2c3d4e 100644
  	bool "sun9i (Allwinner A80)"
  	select CPU_V7A
 diff --git a/board/sunxi/board.c b/board/sunxi/board.c
-index ed6ef09d..4a5b6c7d 100644
 --- a/board/sunxi/board.c
 +++ b/board/sunxi/board.c
-@@ -12,5 +12,10 @@
+@@ -11,6 +11,11 @@
+  */
  
  #include <clock_legacy.h>
 +#if defined(CONFIG_SUNXI_AB_FIT_BOOT) && !defined(CONFIG_XPL_BUILD)
@@ -68,7 +67,7 @@ index ed6ef09d..4a5b6c7d 100644
  #include <dm.h>
  #include <env.h>
  #include <hang.h>
-@@ -895,6 +900,285 @@ void board_boot_failure(void)
+@@ -892,6 +897,409 @@
  }
  #endif
  
@@ -287,6 +286,26 @@ index ed6ef09d..4a5b6c7d 100644
 +	       ((u32)p[2] << 8) | (u32)p[3];
 +}
 +
++/* BEGIN SUNXI_AB_BOOT_SLOT_MARKER */
++enum sunxi_ab_boot_slot {
++	SUNXI_AB_BOOT_SLOT_NONE = 0,
++	SUNXI_AB_BOOT_SLOT_A,
++	SUNXI_AB_BOOT_SLOT_B,
++};
++
++static enum sunxi_ab_boot_slot g_sunxi_ab_boot_slot = SUNXI_AB_BOOT_SLOT_NONE;
++
++static void sunxi_ab_mark_boot_slot(const char *part)
++{
++	if (part != NULL && strcmp(part, "fit_a") == 0)
++		g_sunxi_ab_boot_slot = SUNXI_AB_BOOT_SLOT_A;
++	else if (part != NULL && strcmp(part, "fit_b") == 0)
++		g_sunxi_ab_boot_slot = SUNXI_AB_BOOT_SLOT_B;
++	else
++		g_sunxi_ab_boot_slot = SUNXI_AB_BOOT_SLOT_NONE;
++}
++/* END SUNXI_AB_BOOT_SLOT_MARKER */
++
 +static int sunxi_ab_read_slot(const char *part, ulong addr, ulong size)
 +{
 +	char cmd[96];
@@ -295,9 +314,113 @@ index ed6ef09d..4a5b6c7d 100644
 +	return run_command(cmd, 0);
 +}
 +
++/* BEGIN SUNXI_AB_BOOTARGS_FORMAT */
++#define SUNXI_AB_BOOTARGS_MAX 512
++
++static const char *sunxi_ab_boot_slot_name(enum sunxi_ab_boot_slot slot)
++{
++	switch (slot) {
++	case SUNXI_AB_BOOT_SLOT_A:
++		return "fit_a";
++	case SUNXI_AB_BOOT_SLOT_B:
++		return "fit_b";
++	default:
++		return NULL;
++	}
++}
++
++static int sunxi_ab_token_has_prefix(const char *token, size_t len,
++				      const char *prefix)
++{
++	size_t i;
++
++	for (i = 0; i < len && prefix[i] != '\0'; i++) {
++		if (token[i] != prefix[i])
++			return 0;
++	}
++	return prefix[i] == '\0';
++}
++
++static int sunxi_ab_append_slice(char *out, size_t out_size, size_t *used,
++				 const char *token, size_t n)
++{
++	if (*used && *used + 1 >= out_size)
++		return -1;
++	if (*used)
++		out[(*used)++] = ' ';
++	if (*used + n + 1 > out_size)
++		return -1;
++	memcpy(out + *used, token, n);
++	*used += n;
++	out[*used] = '\0';
++	return 0;
++}
++
++static int sunxi_ab_append_token(char *out, size_t out_size, size_t *used,
++				 const char *token)
++{
++	return sunxi_ab_append_slice(out, out_size, used, token,
++				     strlen(token));
++}
++
++static int sunxi_ab_format_bootargs(const char *base,
++				     enum sunxi_ab_boot_slot slot,
++				     char *out, size_t out_size)
++{
++	const char *p = base ? base : "";
++	const char *slot_name = sunxi_ab_boot_slot_name(slot);
++	size_t used = 0;
++
++	if (out_size == 0)
++		return -1;
++	out[0] = '\0';
++	while (*p) {
++		const char *start;
++		size_t len;
++
++		while (*p == ' ' || *p == '\t')
++			p++;
++		if (!*p)
++			break;
++		start = p;
++		while (*p && *p != ' ' && *p != '\t')
++			p++;
++		len = (size_t)(p - start);
++		if (sunxi_ab_token_has_prefix(start, len, "c2a.boot_slot=") ||
++		    sunxi_ab_token_has_prefix(start, len, "c2a.boot_fallback="))
++			continue;
++		if (sunxi_ab_append_slice(out, out_size, &used, start, len) != 0)
++			return -1;
++	}
++	if (slot_name) {
++		char token[64];
++
++		snprintf(token, sizeof(token), "c2a.boot_slot=%s", slot_name);
++		if (sunxi_ab_append_token(out, out_size, &used, token) != 0)
++			return -1;
++		if (sunxi_ab_append_token(out, out_size, &used,
++					  slot == SUNXI_AB_BOOT_SLOT_B ?
++					  "c2a.boot_fallback=1" :
++					  "c2a.boot_fallback=0") != 0)
++			return -1;
++	}
++	return 0;
++}
++/* END SUNXI_AB_BOOTARGS_FORMAT */
++
 +static int sunxi_ab_boot_fit(ulong addr)
 +{
 +	char cmd[64];
++	char bootargs[SUNXI_AB_BOOTARGS_MAX];
++
++	if (sunxi_ab_format_bootargs(env_get("bootargs"),
++				     g_sunxi_ab_boot_slot, bootargs,
++				     sizeof(bootargs)) == 0) {
++		if (env_set("bootargs", bootargs) != 0)
++			puts("AB: warning: failed to apply bootargs evidence\n");
++	} else {
++		puts("AB: warning: bootargs evidence append failed\n");
++	}
 +
 +	/* Select the FIT's declared default configuration (matches both
 +	 * Yocto's conf-v851se-yunlian.dtb and standalone conf-1). */

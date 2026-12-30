@@ -378,6 +378,13 @@ impl BootUltra {
             }
         }
 
+        // Naming unification is opt-in via the persisted prop store. Read it
+        // only after the /persist mount attempt, and never in recovery where
+        // /persist is intentionally unmounted. A missing/untrusted prop file
+        // safely falls back to the built-in default (false).
+        let unify_device_names = target != BootTarget::Recovery
+            && crate::web::props::PropStore::load().get("unify_device_names") == Some("true");
+
         let boot_params = BootParams::load();
         if let Some(issue) = boot_params.boot_delay_issue() {
             dmesg!("[boot] DT boot-params/boot-delay: {issue}");
@@ -397,12 +404,12 @@ impl BootUltra {
             );
         }
 
-        let ssid = persist_config.wifi_ssid("_AP");
-        let ssid_p2p = persist_config.wifi_ssid("_P2P");
+        let ssid = persist_config.wifi_ssid_with_unify("_AP", unify_device_names);
+        let ssid_p2p = persist_config.wifi_ssid_with_unify("_P2P", unify_device_names);
         let pass = persist_config.wifi_password();
         let default_channel = if Flash::is_ultra() { "48" } else { "36" };
         let channel = persist_config.wifi_channel(default_channel);
-        let name = persist_config.bluetooth_name();
+        let name = persist_config.bluetooth_name_with_unify(unify_device_names);
         let wlan0 = "wlan0";
         let p2p0 = "p2p0";
         let hci0 = "hci0";
@@ -1296,19 +1303,21 @@ impl BootUltra {
         }
     }
 
-    pub(crate) fn recovery_blocks_ssh_config_write(
+    pub(crate) fn recovery_blocks_persisted_config_write(
         recovery_boot: bool,
         method: &str,
         path: &str,
     ) -> bool {
-        recovery_boot && method == "PUT" && path == "/prop/ssh_enabled"
+        recovery_boot
+            && method == "PUT"
+            && matches!(path, "/prop/ssh_enabled" | "/prop/unify_device_names")
     }
 
-    /// In c2a_boot=recovery /persist is not mounted, so reject a config write
-    /// that would only land in tmpfs and pretend to persist.
-    pub fn ssh_config_write_rejected(method: &str, path: &str) -> bool {
+    /// In c2a_boot=recovery /persist is not mounted, so reject persisted
+    /// config writes that would only land in tmpfs and pretend to persist.
+    pub fn persisted_config_write_rejected(method: &str, path: &str) -> bool {
         let target = BootPlatform::detect().params().target;
-        Self::recovery_blocks_ssh_config_write(target == BootTarget::Recovery, method, path)
+        Self::recovery_blocks_persisted_config_write(target == BootTarget::Recovery, method, path)
     }
 
     /// Missing/unreadable/malformed persisted config follows the compiled
@@ -1724,23 +1733,25 @@ mod tests {
     }
 
     #[test]
-    fn recovery_boot_rejects_tmpfs_ssh_setting_write() {
-        assert!(BootUltra::recovery_blocks_ssh_config_write(
-            true,
-            "PUT",
-            "/prop/ssh_enabled"
-        ));
-        assert!(!BootUltra::recovery_blocks_ssh_config_write(
-            false,
-            "PUT",
-            "/prop/ssh_enabled"
-        ));
-        assert!(!BootUltra::recovery_blocks_ssh_config_write(
-            true,
-            "GET",
-            "/prop/ssh_enabled"
-        ));
-        assert!(!BootUltra::recovery_blocks_ssh_config_write(
+    fn recovery_boot_rejects_tmpfs_persisted_config_writes() {
+        for path in ["/prop/ssh_enabled", "/prop/unify_device_names"] {
+            assert!(BootUltra::recovery_blocks_persisted_config_write(
+                true,
+                "PUT",
+                path
+            ));
+            assert!(!BootUltra::recovery_blocks_persisted_config_write(
+                false,
+                "PUT",
+                path
+            ));
+            assert!(!BootUltra::recovery_blocks_persisted_config_write(
+                true,
+                "GET",
+                path
+            ));
+        }
+        assert!(!BootUltra::recovery_blocks_persisted_config_write(
             true,
             "PUT",
             "/prop/volume"

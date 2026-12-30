@@ -254,7 +254,7 @@ class UsbAdmissionFeedbackContracts(unittest.TestCase):
         for fn in ("start_dropbear_wifi", "restart_diagnostics_dropbear"):
             body = boot.split(f"pub fn {fn}()", 1)[1].split("\n    }", 1)[0]
             self.assertIn("Self::acquire_transition_lock()", body)
-        apply = boot.split("pub fn apply_ssh_setting", 1)[1].split("pub(crate) fn recovery_blocks_ssh_config_write", 1)[0]
+        apply = boot.split("pub fn apply_ssh_setting", 1)[1].split("pub(crate) fn recovery_blocks_persisted_config_write", 1)[0]
         self.assertIn("Self::acquire_transition_lock()", apply)
         wifi = boot.split("fn start_dropbear_wifi_locked", 1)[1].split("pub fn start_dropbear_wifi", 1)[0]
         self.assertGreaterEqual(wifi.count("Self::diagnostics_active()"), 2)
@@ -287,10 +287,11 @@ class UsbAdmissionFeedbackContracts(unittest.TestCase):
         self.assertIn('exec $catplay_bin', catplay)
         # Recovery boot writes are not falsely acknowledged as persisted.
         web = (WEB / "mod.rs").read_text()
-        self.assertIn("BootUltra::ssh_config_write_rejected(req.method, req.path)", web)
+        self.assertIn("BootUltra::persisted_config_write_rejected(req.method, req.path)", web)
         self.assertIn("not_persisted_in_recovery", web)
         self.assertIn('"409 Conflict"', web)
-        self.assertIn("fn recovery_blocks_ssh_config_write", boot)
+        self.assertIn("fn recovery_blocks_persisted_config_write", boot)
+        self.assertIn('"/prop/ssh_enabled" | "/prop/unify_device_names"', boot)
         self.assertIn("fn start_recovery_serialized", boot)
         self.assertIn("BootUltra::start_recovery_serialized(self.boot)", boot)
         self.assertNotIn("BootUltra::start_recovery_if_admitted(self.boot)", boot)

@@ -216,8 +216,7 @@ impl WebServer {
             return;
         }
         if req.method == "PUT"
-            && req.path == "/prop/ssh_enabled"
-            && crate::boot::BootUltra::ssh_config_write_rejected(req.method, req.path)
+            && crate::boot::BootUltra::persisted_config_write_rejected(req.method, req.path)
         {
             let _ = write_response(
                 cfd,

@@ -33,7 +33,31 @@ def extract_helper(patch_text: str) -> str:
     return match.group(1) + "\n"
 
 
-def extract_read_slot(patch_text: str) -> str:
+def extract_marker_block(patch_text: str) -> str:
+    joined = added_text(patch_text)
+    marker = re.search(
+        r"/\* BEGIN SUNXI_AB_BOOT_SLOT_MARKER \*/.*?/\* END SUNXI_AB_BOOT_SLOT_MARKER \*/",
+        joined,
+        re.S,
+    )
+    if marker is None:
+        raise RuntimeError("could not extract marker block from patch 0065")
+    return marker.group(0) + "\n"
+
+
+def extract_bootargs_blocks(patch_text: str) -> str:
+    joined = added_text(patch_text)
+    bootargs = re.search(
+        r"/\* BEGIN SUNXI_AB_BOOTARGS_FORMAT \*/.*?/\* END SUNXI_AB_BOOTARGS_FORMAT \*/",
+        joined,
+        re.S,
+    )
+    if bootargs is None:
+        raise RuntimeError("could not extract bootargs block from patch 0065")
+    return extract_marker_block(patch_text) + "\n" + bootargs.group(0) + "\n"
+
+
+def extract_read_slot(patch_text: str, marker_text: str) -> str:
     joined = added_text(patch_text)
     macro = re.search(r"^#define SUNXI_AB_READ_CHUNK_SIZE\s+.*$", joined, re.M)
     func = re.search(
@@ -46,7 +70,7 @@ def extract_read_slot(patch_text: str) -> str:
     body = func.group(1)
     close_sig = body.index(")\n") + 2
     body = body[:close_sig] + "{\n" + body[close_sig:]
-    return macro.group(0) + "\n\n" + body + "}\n"
+    return marker_text + "\n" + macro.group(0) + "\n\n" + body + "}\n"
 
 
 def build_and_run(compile_args: list[str], exe: Path) -> None:
@@ -55,17 +79,24 @@ def build_and_run(compile_args: list[str], exe: Path) -> None:
 
 
 def main() -> int:
-    helper = extract_helper(PATCH_0065.read_text(encoding="utf-8"))
-    read_slot = extract_read_slot(PATCH_0067.read_text(encoding="utf-8"))
+    patch_0065_text = PATCH_0065.read_text(encoding="utf-8")
+    helper = extract_helper(patch_0065_text)
+    marker = extract_marker_block(patch_0065_text)
+    bootargs = extract_bootargs_blocks(patch_0065_text)
+    read_slot = extract_read_slot(PATCH_0067.read_text(encoding="utf-8"), marker)
     with tempfile.TemporaryDirectory(prefix="ab-boot-test-") as tmp:
         tmp_path = Path(tmp)
         inc = tmp_path / "ab_helper.inc"
         inc.write_text(helper, encoding="utf-8")
+        bootargs_inc = tmp_path / "ab_bootargs_helper.inc"
+        bootargs_inc.write_text(bootargs, encoding="utf-8")
         exe = tmp_path / "test_ab_boot"
         build_and_run(
             [
                 "gcc", "-Wall", "-Wextra", "-Werror",
-                f'-DSUNXI_AB_BOOT_INC="{inc}"', str(HERE / "test_ab_boot.c"),
+                f'-DSUNXI_AB_BOOT_INC="{inc}"',
+                f'-DSUNXI_AB_BOOTARGS_INC="{bootargs_inc}"',
+                str(HERE / "test_ab_boot.c"),
                 "-o", str(exe),
             ],
             exe,

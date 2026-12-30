@@ -1,3 +1,4 @@
 # name	type	spec	value
 # V851SE persisted WebUI setting: Wi-Fi SSH is on by default; false disables it.
 ssh_enabled	bool	-	true
+unify_device_names	bool	-	false

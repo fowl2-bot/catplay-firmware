@@ -177,9 +177,9 @@ diff --git a/board/sunxi/board.c b/board/sunxi/board.c
  }
  
  static u32 sunxi_ab_read_be32(ulong addr)
-@@ -1112,12 +1151,84 @@
- 	       ((u32)p[2] << 8) | (u32)p[3];
+@@ -1132,12 +1171,86 @@
  }
+ /* END SUNXI_AB_BOOT_SLOT_MARKER */
  
 -static int sunxi_ab_read_slot(const char *part, ulong addr, ulong size)
 +static int sunxi_ab_read_slot(const char *part, ulong addr, ulong size,
@@ -262,11 +262,13 @@ diff --git a/board/sunxi/board.c b/board/sunxi/board.c
 +	}
 +	unmap_sysmem(base);
 +	put_mtd_device(mtd);
++	if (!ret)
++		sunxi_ab_mark_boot_slot(part);
 +	return ret ? -1 : 0;
  }
  
- static int sunxi_ab_boot_fit(ulong addr)
-@@ -1158,13 +1269,18 @@
+ /* BEGIN SUNXI_AB_BOOTARGS_FORMAT */
+@@ -1282,13 +1395,18 @@
  	};
  	int rc;
  
@@ -288,7 +290,7 @@ diff --git a/board/sunxi/board.c b/board/sunxi/board.c
  	sunxi_ab_free_lmb_snap();
  	return rc ? CMD_RET_FAILURE : CMD_RET_SUCCESS;
  }
-@@ -1174,6 +1290,24 @@
+@@ -1298,6 +1416,24 @@
  	"Boot FIT from fit_a with C fallback to fit_b and FEL recovery",
  	""
  );
@@ -313,7 +315,7 @@ diff --git a/board/sunxi/board.c b/board/sunxi/board.c
  #endif
  
  static void bluetooth_dt_fixup(void *blob)
-@@ -1244,6 +1378,17 @@
+@@ -1368,6 +1504,17 @@
  	bluetooth_dt_fixup(blob);
  	board_dt_fixup(blob);
  

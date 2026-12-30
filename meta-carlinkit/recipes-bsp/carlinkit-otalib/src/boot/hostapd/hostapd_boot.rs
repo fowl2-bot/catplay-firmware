@@ -9,6 +9,11 @@ impl Hostapd {
         SystemUtil::unlink_if_exists("/etc/hostapd.conf")
             .map_err(|_| "failed to remove old hostapd config")?;
 
+        // hostapd exposes its control socket (used for read-only STATUS
+        // client-count diagnostics) only when this directory already exists.
+        SystemUtil::mkdir_if_missing("/var/run/hostapd")
+            .map_err(|_| "failed to create hostapd ctrl dir")?;
+
         let cfg = params.format(template).map_err(|_| "failed to format hostapd config")?;
         // SystemUtil::write_file handles partial writes; SmallFd::write
         // previously accepted short writes as a complete configuration.

@@ -96,13 +96,19 @@ impl PersistConfig {
     }
 
     pub fn wifi_ssid(&self, suffix: &str) -> String<80> {
+        self.wifi_ssid_with_unify(suffix, false)
+    }
+
+    /// Opt-in naming unification changes only the default base name; explicit
+    /// /persist/config.txt wifi_name overrides always win.
+    pub fn wifi_ssid_with_unify(&self, suffix: &str, unify_device_names: bool) -> String<80> {
         let mut ssid = String::new();
-        let _ = write!(
-            ssid,
-            "{}{}",
-            self.wifi_name.as_deref().unwrap_or("C2A"),
-            suffix
-        );
+        let base = self.wifi_name.as_deref().unwrap_or(if unify_device_names {
+            "CatPlay"
+        } else {
+            "C2A"
+        });
+        let _ = write!(ssid, "{}{}", base, suffix);
         ssid
     }
 
@@ -115,7 +121,15 @@ impl PersistConfig {
     }
 
     pub fn bluetooth_name(&self) -> &str {
-        self.bluetooth_name.as_deref().unwrap_or("CatDongle")
+        self.bluetooth_name_with_unify(false)
+    }
+
+    pub fn bluetooth_name_with_unify(&self, unify_device_names: bool) -> &str {
+        self.bluetooth_name.as_deref().unwrap_or(if unify_device_names {
+            "CatPlay"
+        } else {
+            "CatDongle"
+        })
     }
 }
 
@@ -260,5 +274,26 @@ mod tests {
         assert_eq!(config.wifi_name.as_deref(), Some("Car"));
         assert_eq!(config.wifi_password.as_deref(), Some("secret"));
         assert!(config.carplay_enabled);
+    }
+
+    #[test]
+    fn unified_naming_is_opt_in_and_explicit_overrides_win() {
+        let default = PersistConfig::default();
+        assert_eq!(default.wifi_ssid("_AP").as_str(), "C2A_AP");
+        assert_eq!(default.wifi_ssid("_P2P").as_str(), "C2A_P2P");
+        assert_eq!(default.bluetooth_name(), "CatDongle");
+        assert_eq!(default.wifi_ssid_with_unify("_AP", true).as_str(), "CatPlay_AP");
+        assert_eq!(default.wifi_ssid_with_unify("_P2P", true).as_str(), "CatPlay_P2P");
+        assert_eq!(default.bluetooth_name_with_unify(true), "CatPlay");
+
+        let (explicit, state) = parse_config_bytes(
+            b"wifi_name=MyCar\nbluetooth_name=MyDongle\n",
+        );
+        assert_eq!(state, ConfigState::Valid);
+        assert_eq!(explicit.wifi_ssid_with_unify("_AP", true).as_str(), "MyCar_AP");
+        assert_eq!(explicit.wifi_ssid_with_unify("_P2P", true).as_str(), "MyCar_P2P");
+        assert_eq!(explicit.bluetooth_name_with_unify(true), "MyDongle");
+        assert_eq!(explicit.wifi_ssid_with_unify("_AP", false).as_str(), "MyCar_AP");
+        assert_eq!(explicit.bluetooth_name_with_unify(false), "MyDongle");
     }
 }

@@ -196,12 +196,21 @@ fn system_valid(d: &System) -> bool {
             .all(|v| v.is_none_or(|n| n.is_finite() && (0.0..=MAX_SYSTEM_LOAD).contains(&n)))
 }
 fn recovery_valid(d: &Recovery) -> bool {
-    // Only the live-observed boot medium may be asserted; no target slot,
-    // image verification or recovery-test evidence producer exists yet.
-    choice(&d.boot_medium, &["unknown", "nand"]) && d.active_slot == "unknown"
-        && d.fallback_slot == "unknown" && d.image_integrity == "unknown"
-        && d.recovery_tested == "unknown" && d.fallback_available.is_none()
-        && d.last_boot == "unknown"
+    // Mirror the dashboard recovery-v1 validator exactly. Only direct
+    // boot/partition evidence may be asserted; image integrity is never
+    // inferred from a successful boot.
+    choice(&d.boot_medium, &["unknown", "nand", "sd", "spi", "usb"])
+        && choice(&d.active_slot, &["unknown", "a", "b", "single"])
+        && choice(&d.fallback_slot, &["unknown", "a", "b", "none"])
+        && choice(&d.image_integrity, &["unknown", "verified", "failed"])
+        && choice(&d.recovery_tested, &["unknown", "observed", "not_tested"])
+        && choice(&d.last_boot, &["unknown", "normal", "fallback", "failed"])
+        && !((d.active_slot == "a" && d.fallback_slot == "a")
+            || (d.active_slot == "b" && d.fallback_slot == "b")
+            || (d.active_slot == "single" && matches!(d.fallback_slot.as_str(), "a" | "b")))
+        && !(d.fallback_available == Some(true)
+            && matches!(d.fallback_slot.as_str(), "none" | "unknown"))
+        && !(d.recovery_tested == "observed" && d.image_integrity == "failed")
 }
 fn phones_valid(d: &Phones) -> bool {
     if !choice(&d.session,&["unknown","none","connecting","connected"]) || d.slots.len()>4 {return false;}
@@ -429,6 +438,82 @@ fn hostapd_channel_frequency(raw: &[u8]) -> (Option<u16>, Option<u16>) {
     (Some(ch), frequency_mhz)
 }
 
+const HOSTAPD_CTRL_PATH: &str = "/var/run/hostapd/wlan0";
+const MAX_HOSTAPD_REPLY: usize = 4096;
+
+/// Parse only hostapd's bounded STATUS counters. Prefer the per-BSS counter
+/// when present and reject values outside the dashboard schema so the caller
+/// can keep client_count null rather than emit an invalid document.
+fn hostapd_client_count(raw: &[u8]) -> Option<u16> {
+    if raw.is_empty() || raw.len() > MAX_HOSTAPD_REPLY { return None; }
+    let text = core::str::from_utf8(raw).ok()?;
+    let mut per_bss = None;
+    let mut total = None;
+    for line in text.lines() {
+        if let Some(value) = line.trim().strip_prefix("num_sta[0]=") {
+            per_bss = value.trim().parse::<u16>().ok();
+        } else if let Some(value) = line.trim().strip_prefix("num_sta=") {
+            total = value.trim().parse::<u16>().ok();
+        }
+    }
+    per_bss.or(total).filter(|count| *count <= 64)
+}
+
+/// Read-only, bounded hostapd control query. The client binds an abstract
+/// local socket so no filesystem path is created; failures/timeouts are
+/// treated as missing telemetry by the caller, never as route failures.
+fn hostapd_status_query(ctrl_path: &str, timeout_ms: i32) -> Result<Vec<u8>, ()> {
+    let socket = OwnedFd(unsafe {
+        libc::socket(libc::AF_UNIX, libc::SOCK_DGRAM | libc::SOCK_CLOEXEC, 0)
+    });
+    if socket.0 < 0 { return Err(()); }
+
+    let mut local: libc::sockaddr_un = unsafe { core::mem::zeroed() };
+    local.sun_family = libc::AF_UNIX as libc::sa_family_t;
+    let local_name = format!("\0catplay-hd-{}", unsafe { libc::getpid() });
+    let local_bytes = local_name.as_bytes();
+    if local_bytes.len() > local.sun_path.len() { return Err(()); }
+    for (i, byte) in local_bytes.iter().enumerate() {
+        local.sun_path[i] = *byte as libc::c_char;
+    }
+    let local_len = (core::mem::size_of::<libc::sa_family_t>() + local_bytes.len()) as libc::socklen_t;
+    if unsafe { libc::bind(socket.0, &local as *const _ as *const libc::sockaddr, local_len) } != 0 {
+        return Err(());
+    }
+
+    let path_bytes = ctrl_path.as_bytes();
+    if path_bytes.is_empty() || path_bytes.len() + 1 > local.sun_path.len() { return Err(()); }
+    let mut dest: libc::sockaddr_un = unsafe { core::mem::zeroed() };
+    dest.sun_family = libc::AF_UNIX as libc::sa_family_t;
+    for (i, byte) in path_bytes.iter().enumerate() {
+        dest.sun_path[i] = *byte as libc::c_char;
+    }
+    let dest_len = (core::mem::size_of::<libc::sa_family_t>() + path_bytes.len() + 1) as libc::socklen_t;
+    let sent = unsafe {
+        libc::sendto(
+            socket.0,
+            b"STATUS\n".as_ptr().cast(),
+            b"STATUS\n".len(),
+            0,
+            &dest as *const _ as *const libc::sockaddr,
+            dest_len,
+        )
+    };
+    if sent != b"STATUS\n".len() as libc::ssize_t { return Err(()); }
+
+    let mut pollfd = libc::pollfd { fd: socket.0, events: libc::POLLIN, revents: 0 };
+    let ready = unsafe { libc::poll(&mut pollfd, 1, timeout_ms) };
+    if ready <= 0 || pollfd.revents & libc::POLLIN == 0 { return Err(()); }
+
+    let mut buf = alloc::vec![0u8; MAX_HOSTAPD_REPLY + 1];
+    let n = unsafe {
+        libc::recv(socket.0, buf.as_mut_ptr().cast(), buf.len(), 0)
+    };
+    if n <= 0 || n as usize > MAX_HOSTAPD_REPLY { return Err(()); }
+    buf.truncate(n as usize);
+    Ok(buf)
+}
+
 /// Production-only live Wi-Fi sample from the actual interface state and the
 /// runtime hostapd configuration. Unmeasured counters stay null.
 pub(super) fn wifi_from_host(ctx: &DeviceToolsContext<'_>) -> Result<Vec<u8>, ()> {
@@ -447,13 +532,16 @@ pub(super) fn wifi_from_host(ctx: &DeviceToolsContext<'_>) -> Result<Vec<u8>, ()
         let (channel, frequency_mhz) = read_bounded_regular(c"/etc/hostapd.conf", 8192)
             .map(|raw| hostapd_channel_frequency(&raw))
             .unwrap_or((None, None));
+        let client_count = hostapd_status_query(HOSTAPD_CTRL_PATH, 250)
+            .ok()
+            .and_then(|raw| hostapd_client_count(&raw));
         WifiPlatformSample {
             state: WifiState::Connected,
             mode: WifiMode::Ap,
             channel,
             frequency_mhz,
             signal_dbm: None,
-            client_count: None,
+            client_count,
             tx_retries: None,
             disconnects: None,
         }
@@ -512,35 +600,155 @@ pub(super) fn firmware_from_host(ctx: &DeviceToolsContext<'_>) -> Result<Vec<u8>
     .to_json_bytes()
 }
 
-/// Production-only boot-medium evidence. Must not assert an active slot,
-/// verified image or tested recovery without a source that proves them.
-pub(super) fn recovery_from_host(ctx: &DeviceToolsContext<'_>) -> Result<Vec<u8>, ()> {
-    let stamp = utc_sample(ctx.now_unix)?;
-    let is_board = crate::boot::boot_platform::BootPlatform::detect()
-        == crate::boot::boot_platform::BootPlatform::V851SeYunlian;
-    let mtd_has_fit = read_bounded_regular(c"/proc/mtd", 4096).ok().is_some_and(|raw| {
-        raw.split(|b| *b == b'\n')
-            .any(|line| line.windows(5).any(|w| w == b"fit_a"))
-    });
-    if !(is_board && mtd_has_fit) {
+/// Parse exact quoted fit_a/fit_b partition names from /proc/mtd. Substrings
+/// in unrelated labels are ignored; each line must be a canonical mtd device
+/// line with exactly four whitespace-separated fields.
+fn parse_mtd_fit_slots(raw: &[u8]) -> (bool, bool) {
+    let mut fit_a = false;
+    let mut fit_b = false;
+    for line in raw.split(|&b| b == b'\n') {
+        let mut fields = line
+            .split(|b| b.is_ascii_whitespace())
+            .filter(|f| !f.is_empty());
+        let (Some(dev), Some(_size), Some(_erase), Some(name), None) = (
+            fields.next(),
+            fields.next(),
+            fields.next(),
+            fields.next(),
+            fields.next(),
+        ) else {
+            continue;
+        };
+        if !dev.starts_with(b"mtd")
+            || !dev.ends_with(b":")
+            || dev.len() <= 4
+            || !dev[3..dev.len() - 1].iter().all(|b| b.is_ascii_digit())
+        {
+            continue;
+        }
+        if name == b"\"fit_a\"" {
+            fit_a = true;
+        } else if name == b"\"fit_b\"" {
+            fit_b = true;
+        }
+    }
+    (fit_a, fit_b)
+}
+
+/// Parse only the two U-Boot evidence tokens from /proc/cmdline. Duplicate,
+/// invalid or mutually inconsistent tokens fail closed to unknown.
+fn parse_cmdline_boot_evidence(raw: &[u8]) -> (Option<&'static str>, Option<bool>) {
+    let Ok(text) = core::str::from_utf8(raw) else {
+        return (None, None);
+    };
+    let mut slot = None;
+    let mut slot_seen = false;
+    let mut slot_valid = true;
+    let mut fallback = None;
+    let mut fallback_seen = false;
+    let mut fallback_valid = true;
+    for token in text.split_ascii_whitespace() {
+        if let Some(value) = token.strip_prefix("c2a.boot_slot=") {
+            let parsed = match value {
+                "fit_a" => Some("a"),
+                "fit_b" => Some("b"),
+                _ => None,
+            };
+            if slot_seen || parsed.is_none() {
+                slot_valid = false;
+            } else {
+                slot = parsed;
+            }
+            slot_seen = true;
+        } else if let Some(value) = token.strip_prefix("c2a.boot_fallback=") {
+            let parsed = match value {
+                "0" => Some(false),
+                "1" => Some(true),
+                _ => None,
+            };
+            if fallback_seen || parsed.is_none() {
+                fallback_valid = false;
+            } else {
+                fallback = parsed;
+            }
+            fallback_seen = true;
+        }
+    }
+    let slot = (slot_valid && slot_seen).then_some(slot).flatten();
+    let fallback = (fallback_valid && fallback_seen).then_some(fallback).flatten();
+    if let (Some(slot), Some(fallback)) = (slot, fallback) {
+        let coherent = (slot == "a" && !fallback) || (slot == "b" && fallback);
+        if !coherent {
+            return (None, None);
+        }
+    }
+    (slot, fallback)
+}
+
+/// Production-only recovery evidence: exact /proc/mtd partition labels and
+/// the boot slot tokens appended by U-Boot. Image integrity is never guessed.
+fn recovery_from_evidence(
+    stamp: String,
+    is_board: bool,
+    mtd_raw: Option<&[u8]>,
+    cmdline_raw: Option<&[u8]>,
+) -> Result<Vec<u8>, ()> {
+    if !is_board {
         return Err(());
     }
-    let boot_medium = "nand";
+    let mtd_raw = mtd_raw.ok_or(())?;
+    let (has_fit_a, has_fit_b) = parse_mtd_fit_slots(mtd_raw);
+    if !(has_fit_a || has_fit_b) {
+        return Err(());
+    }
+    let (slot, fallback) = cmdline_raw
+        .map(parse_cmdline_boot_evidence)
+        .unwrap_or((None, None));
+    let active_slot = slot.unwrap_or("unknown");
+    let (fallback_slot, fallback_available) = match active_slot {
+        "a" if has_fit_b => ("b", Some(true)),
+        "b" if has_fit_a => ("a", Some(true)),
+        "a" | "b" => ("none", Some(false)),
+        _ => ("unknown", None),
+    };
+    let last_boot = match fallback {
+        Some(true) => "fallback",
+        Some(false) => "normal",
+        None => "unknown",
+    };
+    let recovery_tested = if fallback == Some(true) {
+        "observed"
+    } else if fallback == Some(false) && active_slot != "unknown" {
+        "not_tested"
+    } else {
+        "unknown"
+    };
     let doc = Recovery {
         schema_version: 1,
         sampled_at: stamp,
-        boot_medium: String::from(boot_medium),
-        active_slot: String::from("unknown"),
-        fallback_slot: String::from("unknown"),
+        boot_medium: String::from("nand"),
+        active_slot: String::from(active_slot),
+        fallback_slot: String::from(fallback_slot),
         image_integrity: String::from("unknown"),
-        recovery_tested: String::from("unknown"),
-        fallback_available: None,
-        last_boot: String::from("unknown"),
+        recovery_tested: String::from(recovery_tested),
+        fallback_available,
+        last_boot: String::from(last_boot),
     };
     if !recovery_valid(&doc) {
         return Err(());
     }
     encode(&doc)
+}
+
+/// Production-only boot evidence. Must not assert an active slot, verified
+/// image or tested recovery without a source that proves them.
+pub(super) fn recovery_from_host(ctx: &DeviceToolsContext<'_>) -> Result<Vec<u8>, ()> {
+    let stamp = utc_sample(ctx.now_unix)?;
+    let is_board = crate::boot::boot_platform::BootPlatform::detect()
+        == crate::boot::boot_platform::BootPlatform::V851SeYunlian;
+    let mtd = read_bounded_regular(c"/proc/mtd", 4096).ok();
+    let cmdline = read_bounded_regular(c"/proc/cmdline", 4096).ok();
+    recovery_from_evidence(stamp, is_board, mtd.as_deref(), cmdline.as_deref())
 }
 
 fn read_log_tail(path: &CStr, window: u64) -> Result<(Vec<u8>, bool), ()> {
@@ -695,6 +903,76 @@ fn health_from_boot_clock(now: i64, boot_ms: u64) -> Result<Vec<u8>, ()> {
     if !health_valid(&d,boot_ms) {return Err(());}
     encode(&d)
 }
+
+fn thermal_mc_from_sysfs(raw: &[u8]) -> Option<i32> {
+    let text = core::str::from_utf8(raw).ok()?.trim();
+    if text.is_empty() || text.len() > 12 { return None; }
+    let value = text.parse::<i32>().ok()?;
+    ((-40_000..=150_000).contains(&value)).then_some(value)
+}
+
+fn watchdog_state_from_sysfs(raw: Option<&[u8]>) -> &'static str {
+    match raw.and_then(|bytes| core::str::from_utf8(bytes).ok()).map(str::trim) {
+        Some("active") => "armed",
+        Some("inactive") => "not_armed",
+        _ => "unknown",
+    }
+}
+
+fn watchdog_boot_reason_from_sysfs(raw: Option<&[u8]>) -> &'static str {
+    const WDIOF_CARDRESET: u32 = 0x0020;
+    let Some(text) = raw.and_then(|bytes| core::str::from_utf8(bytes).ok()).map(str::trim) else {
+        return "unknown";
+    };
+    if text.is_empty() || text.len() > 16 { return "unknown"; }
+    let bits = if let Some(hex) = text.strip_prefix("0x").or_else(|| text.strip_prefix("0X")) {
+        u32::from_str_radix(hex, 16).ok()
+    } else {
+        text.parse::<u32>().ok()
+    };
+    if bits.is_some_and(|value| value & WDIOF_CARDRESET != 0) { "watchdog" } else { "unknown" }
+}
+
+fn health_from_host_parts(
+    now: i64,
+    boot_ms: u64,
+    soc_temp_mc: Option<i32>,
+    watchdog_state: Option<&[u8]>,
+    watchdog_bootstatus: Option<&[u8]>,
+) -> Result<Vec<u8>, ()> {
+    let sampled_at = utc_sample(now)?;
+    let d = Health {
+        schema_version: 1,
+        sampled_at,
+        last_boot_reason: String::from(watchdog_boot_reason_from_sysfs(watchdog_bootstatus)),
+        watchdog: String::from(watchdog_state_from_sysfs(watchdog_state)),
+        uptime_seconds: Some(boot_ms / 1000),
+        soc_temp_mc,
+        service_restarts: None,
+        brownouts: None,
+    };
+    if !health_valid(&d, boot_ms) { return Err(()); }
+    encode(&d)
+}
+
+/// Production-only live health sample from bounded kernel sysfs attributes.
+/// Missing or unrecognised attributes remain null/unknown; restart and
+/// brownout counters have no source and stay null.
+pub(super) fn health_from_host(ctx: &DeviceToolsContext<'_>) -> Result<Vec<u8>, ()> {
+    let soc_temp_mc = read_bounded_regular(c"/sys/class/thermal/thermal_zone0/temp", 64)
+        .ok()
+        .and_then(|raw| thermal_mc_from_sysfs(&raw));
+    let watchdog_state = read_bounded_regular(c"/sys/class/watchdog/watchdog0/state", 64).ok();
+    let watchdog_bootstatus =
+        read_bounded_regular(c"/sys/class/watchdog/watchdog0/bootstatus", 64).ok();
+    health_from_host_parts(
+        ctx.now_unix,
+        ctx.now_monotonic_ms,
+        soc_temp_mc,
+        watchdog_state.as_deref(),
+        watchdog_bootstatus.as_deref(),
+    )
+}
 // The engine already publishes a generation-guarded current session in
 // status-v1. Slot 1 exists only during a reported current connection; it
 // is not an identity, saved pairing, priority, or selectable phone.
@@ -802,7 +1080,11 @@ pub(super) fn route(req:&HttpRequest<'_>, tools:Option<&mut DeviceToolsContext<'
     // only in the explicit production context. Other snapshots require an
     // explicit source-owned publisher; absent means 503, not invented data.
     let result=if req.path=="/api/v1/diagnostics/health" {
-        health_from_boot_clock(ctx.now_unix,ctx.now_monotonic_ms)
+        if ctx.live_host_diagnostics {
+            health_from_host(ctx)
+        } else {
+            health_from_boot_clock(ctx.now_unix,ctx.now_monotonic_ms)
+        }
     } else if req.path=="/api/v1/diagnostics/logs" {
         if ctx.live_host_diagnostics { logs_from_host(ctx) } else { Err(()) }
     } else if req.path=="/api/v1/diagnostics/recovery" && ctx.live_host_diagnostics {
@@ -950,10 +1232,49 @@ mod tests {
     #[test]
     fn reject_unverified_recovery_selectable_or_identifying_phone() {
         let ctx=context();
-        for raw in [RECOVERY.replace("\"recovery_tested\":\"unknown\"","\"recovery_tested\":\"observed\""),
-                    RECOVERY.replace("\"image_integrity\":\"unknown\"","\"image_integrity\":\"verified\""),
-                    RECOVERY.replace("\"active_slot\":\"unknown\"","\"active_slot\":\"a\"")] {
-            assert!(validated(raw.as_bytes(),PATHS[3],&ctx).is_err());
+        let valid_a = RECOVERY
+            .replace(r#""boot_medium":"unknown""#, r#""boot_medium":"nand""#)
+            .replace(r#""active_slot":"unknown""#, r#""active_slot":"a""#)
+            .replace(r#""fallback_slot":"unknown""#, r#""fallback_slot":"b""#)
+            .replace(r#""recovery_tested":"unknown""#, r#""recovery_tested":"not_tested""#)
+            .replace(r#""fallback_available":null"#, r#""fallback_available":true"#)
+            .replace(r#""last_boot":"unknown""#, r#""last_boot":"normal""#);
+        let valid_b = RECOVERY
+            .replace(r#""boot_medium":"unknown""#, r#""boot_medium":"nand""#)
+            .replace(r#""active_slot":"unknown""#, r#""active_slot":"b""#)
+            .replace(r#""fallback_slot":"unknown""#, r#""fallback_slot":"a""#)
+            .replace(r#""recovery_tested":"unknown""#, r#""recovery_tested":"observed""#)
+            .replace(r#""fallback_available":null"#, r#""fallback_available":true"#)
+            .replace(r#""last_boot":"unknown""#, r#""last_boot":"fallback""#);
+        for raw in [
+            valid_a,
+            valid_b,
+            RECOVERY.replace(r#""recovery_tested":"unknown""#, r#""recovery_tested":"observed""#),
+            RECOVERY.replace(r#""image_integrity":"unknown""#, r#""image_integrity":"verified""#),
+            RECOVERY.replace(r#""active_slot":"unknown""#, r#""active_slot":"a""#),
+        ] {
+            assert!(validated(raw.as_bytes(), PATHS[3], &ctx).is_ok(), "{raw}");
+        }
+        for raw in [
+            RECOVERY.replace(r#""active_slot":"unknown""#, r#""active_slot":"a""#)
+                .replace(r#""fallback_slot":"unknown""#, r#""fallback_slot":"a""#),
+            RECOVERY.replace(r#""active_slot":"unknown""#, r#""active_slot":"b""#)
+                .replace(r#""fallback_slot":"unknown""#, r#""fallback_slot":"b""#),
+            RECOVERY.replace(r#""active_slot":"unknown""#, r#""active_slot":"single""#)
+                .replace(r#""fallback_slot":"unknown""#, r#""fallback_slot":"a""#),
+            RECOVERY.replace(r#""fallback_available":null"#, r#""fallback_available":true"#),
+            RECOVERY.replace(r#""fallback_slot":"unknown""#, r#""fallback_slot":"none""#)
+                .replace(r#""fallback_available":null"#, r#""fallback_available":true"#),
+            RECOVERY.replace(r#""recovery_tested":"unknown""#, r#""recovery_tested":"observed""#)
+                .replace(r#""image_integrity":"unknown""#, r#""image_integrity":"failed""#),
+            RECOVERY.replace(r#""boot_medium":"unknown""#, r#""boot_medium":"flash""#),
+            RECOVERY.replace(r#""active_slot":"unknown""#, r#""active_slot":"c""#),
+            RECOVERY.replace(r#""fallback_slot":"unknown""#, r#""fallback_slot":"c""#),
+            RECOVERY.replace(r#""image_integrity":"unknown""#, r#""image_integrity":"maybe""#),
+            RECOVERY.replace(r#""recovery_tested":"unknown""#, r#""recovery_tested":"tested""#),
+            RECOVERY.replace(r#""last_boot":"unknown""#, r#""last_boot":"watchdog""#),
+        ] {
+            assert!(validated(raw.as_bytes(), PATHS[3], &ctx).is_err(), "{raw}");
         }
         for raw in [PHONES.replace("\"can_select\":false","\"can_select\":true"),
                     PHONES.replace("\"slot\":1","\"slot\":5"),
@@ -1459,18 +1780,254 @@ mod tests {
     }
 
     #[test]
-    fn recovery_producer_only_asserts_observed_boot_medium() {
-        let ctx = context();
-        let nand = RECOVERY.replace(r#""boot_medium":"unknown""#, r#""boot_medium":"nand""#);
-        assert!(validated(nand.as_bytes(), PATHS[3], &ctx).is_ok());
-        for bad in [
-            RECOVERY.replace(r#""boot_medium":"unknown""#, r#""boot_medium":"sd""#),
-            nand.replace(r#""active_slot":"unknown""#, r#""active_slot":"a""#),
-            nand.replace(r#""image_integrity":"unknown""#, r#""image_integrity":"verified""#),
-            nand.replace(r#""recovery_tested":"unknown""#, r#""recovery_tested":"observed""#),
-            nand.replace(r#""fallback_available":null"#, r#""fallback_available":true"#),
-        ] {
-            assert!(validated(bad.as_bytes(), PATHS[3], &ctx).is_err(), "{bad}");
+    fn hostapd_status_parser_only_accepts_bounded_num_sta_counters() {
+        assert_eq!(hostapd_client_count(b"state=ENABLED\nnum_sta[0]=2\n"), Some(2));
+        assert_eq!(hostapd_client_count(b"state=ENABLED\nnum_sta=3\nnum_sta[0]=1\n"), Some(1));
+        assert_eq!(hostapd_client_count(b"num_sta=0\n"), Some(0));
+        assert_eq!(hostapd_client_count(b"num_sta[0]=65\n"), None);
+        assert_eq!(hostapd_client_count(b"num_sta=65536\n"), None);
+        assert_eq!(hostapd_client_count(b"state=ENABLED\n"), None);
+        assert_eq!(hostapd_client_count(b"num_sta[0]=-1\n"), None);
+        assert_eq!(hostapd_client_count(b"num_sta[0]=not-a-number\n"), None);
+        assert_eq!(hostapd_client_count(b""), None);
+        assert_eq!(hostapd_client_count(&alloc::vec![b'x'; MAX_HOSTAPD_REPLY + 1]), None);
+    }
+
+    #[test]
+    fn hostapd_status_query_reads_reply_and_fails_closed_without_server() {
+        let base = std::env::temp_dir().join(format!(
+            "catplay-hd-ctrl-{}-{}",
+            std::process::id(),
+            read_boot_clock().unwrap().1
+        ));
+        std::fs::create_dir(&base).unwrap();
+        let server_path = base.join("wlan0");
+        let server = unsafe { libc::socket(libc::AF_UNIX, libc::SOCK_DGRAM | libc::SOCK_CLOEXEC, 0) };
+        assert!(server >= 0);
+        let mut addr: libc::sockaddr_un = unsafe { core::mem::zeroed() };
+        addr.sun_family = libc::AF_UNIX as libc::sa_family_t;
+        let path_bytes = server_path.to_str().unwrap().as_bytes();
+        for (i, byte) in path_bytes.iter().enumerate() {
+            addr.sun_path[i] = *byte as libc::c_char;
         }
+        let len = (core::mem::size_of::<libc::sa_family_t>() + path_bytes.len() + 1) as libc::socklen_t;
+        assert_eq!(unsafe { libc::bind(server, &addr as *const _ as *const libc::sockaddr, len) }, 0);
+
+        let server_path_str = server_path.to_str().unwrap().to_string();
+        let handle = std::thread::spawn(move || {
+            let mut buf = [0u8; 64];
+            let mut from: libc::sockaddr_un = unsafe { core::mem::zeroed() };
+            let mut from_len = core::mem::size_of::<libc::sockaddr_un>() as libc::socklen_t;
+            let n = unsafe {
+                libc::recvfrom(server, buf.as_mut_ptr().cast(), buf.len(), 0,
+                    &mut from as *mut _ as *mut libc::sockaddr, &mut from_len)
+            };
+            assert_eq!(&buf[..n as usize], b"STATUS\n");
+            let reply = b"state=ENABLED\nnum_sta[0]=4\n";
+            let sent = unsafe {
+                libc::sendto(server, reply.as_ptr().cast(), reply.len(), 0,
+                    &from as *const _ as *const libc::sockaddr, from_len)
+            };
+            assert_eq!(sent, reply.len() as libc::ssize_t);
+            unsafe { libc::close(server) };
+        });
+        let raw = hostapd_status_query(&server_path_str, 1000).unwrap();
+        assert_eq!(hostapd_client_count(&raw), Some(4));
+        handle.join().unwrap();
+        std::fs::remove_file(&server_path).unwrap();
+        // A missing server or a reply timeout is a query error, not a panic.
+        assert!(hostapd_status_query(&format!("{}/missing", base.to_str().unwrap()), 20).is_err());
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn health_host_producer_only_maps_bounded_sysfs_evidence() {
+        let temp = Some(48_500);
+        let doc: Health = decode(
+            &health_from_host_parts(100, 50_000, temp, Some(b"active\n"), Some(b"0x20\n")).unwrap()
+        ).unwrap();
+        assert_eq!(doc.sampled_at, utc_sample(100).unwrap());
+        assert_eq!(doc.uptime_seconds, Some(50));
+        assert_eq!(doc.soc_temp_mc, Some(48_500));
+        assert_eq!(doc.watchdog, "armed");
+        assert_eq!(doc.last_boot_reason, "watchdog");
+        assert!(doc.service_restarts.is_none() && doc.brownouts.is_none());
+
+        let inactive: Health = decode(
+            &health_from_host_parts(100, 50_000, None, Some(b"inactive\n"), Some(b"32")).unwrap()
+        ).unwrap();
+        assert_eq!(inactive.watchdog, "not_armed");
+        assert_eq!(inactive.last_boot_reason, "watchdog");
+
+        for (state, reason) in [
+            (Some(&b"garbage\n"[..]), Some(&b"0x00\n"[..])),
+            (None, None),
+            (Some(&b"unhealthy\n"[..]), Some(&b"0x80\n"[..])),
+        ] {
+            let doc: Health =
+                decode(&health_from_host_parts(100, 50_000, None, state, reason).unwrap()).unwrap();
+            assert_eq!(doc.watchdog, "unknown");
+            assert_eq!(doc.last_boot_reason, "unknown");
+            assert!(doc.soc_temp_mc.is_none());
+        }
+        assert_eq!(thermal_mc_from_sysfs(b"48500\n"), Some(48_500));
+        assert_eq!(thermal_mc_from_sysfs(b"-40000\n"), Some(-40_000));
+        for bad in [&b""[..], b"nan", b"150001", b"-40001", b"999999999999"] {
+            assert_eq!(thermal_mc_from_sysfs(bad), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn recovery_producer_only_asserts_observed_boot_medium() {
+        let mtd_both = b"dev:    size   erasesize  name\n\
+mtd0: 01000000 00020000 \"fit_a\"\n\
+mtd1: 01000000 00020000 \"fit_b\"\n";
+        let mtd_a = b"dev:    size   erasesize  name\n\
+mtd0: 01000000 00020000 \"fit_a\"\n";
+        let mtd_b = b"dev:    size   erasesize  name\n\
+mtd0: 01000000 00020000 \"fit_b\"\n";
+        let mtd_fake = b"mtd0: 01000000 00020000 \"fit_a_extra\"\n\
+mtd1: 01000000 00020000 \"other\"\n";
+        assert_eq!(parse_mtd_fit_slots(mtd_both), (true, true));
+        assert_eq!(parse_mtd_fit_slots(mtd_a), (true, false));
+        assert_eq!(parse_mtd_fit_slots(mtd_b), (false, true));
+        assert_eq!(parse_mtd_fit_slots(mtd_fake), (false, false));
+        assert_eq!(parse_mtd_fit_slots(b"mtd0: 1 2 fit_a\n"), (false, false));
+        assert_eq!(parse_mtd_fit_slots(b"mtd0: 1 2 \"fit_a\" junk\n"), (false, false));
+        assert_eq!(parse_mtd_fit_slots(b"mtd: 1 2 \"fit_a\"\n"), (false, false));
+        assert_eq!(parse_mtd_fit_slots(b"mtdX: 1 2 \"fit_a\"\n"), (false, false));
+
+        assert_eq!(
+            parse_cmdline_boot_evidence(b"console=ttyS0 c2a.boot_slot=fit_a c2a.boot_fallback=0 quiet"),
+            (Some("a"), Some(false))
+        );
+        assert_eq!(
+            parse_cmdline_boot_evidence(b"c2a.boot_slot=fit_b c2a.boot_fallback=1"),
+            (Some("b"), Some(true))
+        );
+        assert_eq!(parse_cmdline_boot_evidence(b"console=ttyS0"), (None, None));
+        assert_eq!(
+            parse_cmdline_boot_evidence(b"c2a.boot_slot=fit_a c2a.boot_fallback=1"),
+            (None, None)
+        );
+        assert_eq!(
+            parse_cmdline_boot_evidence(b"c2a.boot_slot=fit_b c2a.boot_fallback=0"),
+            (None, None)
+        );
+        assert_eq!(
+            parse_cmdline_boot_evidence(b"c2a.boot_slot=fit_a c2a.boot_slot=fit_b c2a.boot_fallback=0"),
+            (None, Some(false))
+        );
+        assert_eq!(
+            parse_cmdline_boot_evidence(b"c2a.boot_slot=fit_a c2a.boot_fallback=0 c2a.boot_fallback=1"),
+            (Some("a"), None)
+        );
+        assert_eq!(parse_cmdline_boot_evidence(b"c2a.boot_slot=fit_c"), (None, None));
+        assert_eq!(parse_cmdline_boot_evidence(b"c2a.boot_fallback=yes"), (None, None));
+        assert_eq!(parse_cmdline_boot_evidence(&[0xff, 0xfe]), (None, None));
+
+        let decode_doc = |raw: Vec<u8>| -> Recovery { decode(&raw).unwrap() };
+        let doc = decode_doc(
+            recovery_from_evidence(
+                String::from(STAMP),
+                true,
+                Some(mtd_both),
+                Some(b"console=ttyS0 c2a.boot_slot=fit_a c2a.boot_fallback=0"),
+            )
+            .unwrap(),
+        );
+        assert_eq!(doc.boot_medium, "nand");
+        assert_eq!(doc.active_slot, "a");
+        assert_eq!(doc.fallback_slot, "b");
+        assert_eq!(doc.fallback_available, Some(true));
+        assert_eq!(doc.image_integrity, "unknown");
+        assert_eq!(doc.recovery_tested, "not_tested");
+        assert_eq!(doc.last_boot, "normal");
+        assert!(recovery_valid(&doc));
+
+        let doc = decode_doc(
+            recovery_from_evidence(
+                String::from(STAMP),
+                true,
+                Some(mtd_both),
+                Some(b"c2a.boot_slot=fit_b c2a.boot_fallback=1"),
+            )
+            .unwrap(),
+        );
+        assert_eq!(doc.active_slot, "b");
+        assert_eq!(doc.fallback_slot, "a");
+        assert_eq!(doc.fallback_available, Some(true));
+        assert_eq!(doc.recovery_tested, "observed");
+        assert_eq!(doc.last_boot, "fallback");
+
+        let doc = decode_doc(
+            recovery_from_evidence(String::from(STAMP), true, Some(mtd_both), None).unwrap(),
+        );
+        assert_eq!(doc.boot_medium, "nand");
+        assert_eq!(doc.active_slot, "unknown");
+        assert_eq!(doc.fallback_slot, "unknown");
+        assert_eq!(doc.fallback_available, None);
+        assert_eq!(doc.recovery_tested, "unknown");
+        assert_eq!(doc.last_boot, "unknown");
+
+        let doc = decode_doc(
+            recovery_from_evidence(
+                String::from(STAMP),
+                true,
+                Some(mtd_a),
+                Some(b"c2a.boot_slot=fit_a c2a.boot_fallback=0"),
+            )
+            .unwrap(),
+        );
+        assert_eq!(doc.active_slot, "a");
+        assert_eq!(doc.fallback_slot, "none");
+        assert_eq!(doc.fallback_available, Some(false));
+        assert_eq!(doc.recovery_tested, "not_tested");
+
+        let doc = decode_doc(
+            recovery_from_evidence(
+                String::from(STAMP),
+                true,
+                Some(mtd_b),
+                Some(b"c2a.boot_slot=fit_b c2a.boot_fallback=1"),
+            )
+            .unwrap(),
+        );
+        assert_eq!(doc.active_slot, "b");
+        assert_eq!(doc.fallback_slot, "none");
+        assert_eq!(doc.fallback_available, Some(false));
+        assert_eq!(doc.recovery_tested, "observed");
+
+        let doc = decode_doc(
+            recovery_from_evidence(
+                String::from(STAMP),
+                true,
+                Some(mtd_both),
+                Some(b"c2a.boot_fallback=1"),
+            )
+            .unwrap(),
+        );
+        assert_eq!(doc.active_slot, "unknown");
+        assert_eq!(doc.fallback_slot, "unknown");
+        assert_eq!(doc.fallback_available, None);
+        assert_eq!(doc.recovery_tested, "observed");
+        assert_eq!(doc.last_boot, "fallback");
+
+        let doc = decode_doc(
+            recovery_from_evidence(
+                String::from(STAMP),
+                true,
+                Some(mtd_both),
+                Some(b"c2a.boot_slot=fit_a c2a.boot_fallback=1"),
+            )
+            .unwrap(),
+        );
+        assert_eq!(doc.active_slot, "unknown");
+        assert_eq!(doc.last_boot, "unknown");
+        assert_eq!(doc.recovery_tested, "unknown");
+
+        assert!(recovery_from_evidence(String::from(STAMP), false, Some(mtd_both), None).is_err());
+        assert!(recovery_from_evidence(String::from(STAMP), true, None, None).is_err());
+        assert!(recovery_from_evidence(String::from(STAMP), true, Some(mtd_fake), None).is_err());
     }
 }

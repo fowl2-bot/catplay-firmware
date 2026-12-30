@@ -1034,7 +1034,7 @@ mod tests {
         assert!(matches!(response.body, Cow::Borrowed(_)));
         let html = core::str::from_utf8(response.body.as_ref()).unwrap();
         assert!(html.contains("CatPlay"));
-        assert!(html.contains("./assets/admin-DddKbHC9.js"));
+        assert!(html.contains("./assets/admin-B9Vc0PrT.js"));
         assert!(!html.contains("innerHTML"));
         assert!(!html.contains("PUT /prop/"));
     }
@@ -1191,7 +1191,7 @@ mod tests {
     fn static_asset_socketpair_headers_body_and_policy() {
         for (path, accept, encoding, mime, body) in [
             ("/", "gzip, deflate", Some("gzip"), "text/html; charset=utf-8", super::assets::select("/", Some("gzip")).unwrap().unwrap().bytes),
-            ("/assets/admin-DddKbHC9.js", "br;q=1,gzip;q=0.4", Some("br"), "text/javascript; charset=utf-8", super::assets::select("/assets/admin-DddKbHC9.js", Some("br")).unwrap().unwrap().bytes),
+            ("/assets/admin-B9Vc0PrT.js", "br;q=1,gzip;q=0.4", Some("br"), "text/javascript; charset=utf-8", super::assets::select("/assets/admin-B9Vc0PrT.js", Some("br")).unwrap().unwrap().bytes),
         ] {
             let raw = std::format!("GET {path} HTTP/1.1\r\nHost: 192.168.50.2:8080\r\nAccept-Encoding: {accept}\r\n\r\n");
             let req = parse_http_request(raw.as_bytes()).unwrap();

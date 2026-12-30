@@ -70,3 +70,37 @@ Offline firmware embed only; no hardware, flash, reboot or live-call action.
   bounded read tolerates log growth and caps lines after redaction). Release
   logging omits debug-level pairing output, but the log exporter is not a
   guarantee against arbitrary free-text secrets or every identifier format.
+
+## WebUI completion — remove impossible features, show only measured data (2026-12-30)
+
+- Dashboard source: catplay `orch/ws-3187-116wfy` @
+  `6d360d8eecce6b339299a204baeb307c4c2dbf1d` (parent runtime/UI commit
+  `c298c0ad`; asset manifest sha256
+  `e8ac7252f1a4baeeb747779d212a44ef071822dbd5f4b06cd4e33138fc5c8782`).
+- Removed features that the V851SE firmware does not implement instead of
+  showing permanently disabled/unknown controls:
+  - Quick actions section and its JS module (backend never wires verified
+    handlers; `GET /api/v1/actions` stays fail-closed 503 for compatibility).
+  - Phone management selection and phone-identifiers disclosure; panel is now
+    a read-only anonymous phone session. `/api/v1/phones/select` and
+    `/api/v1/phones/identifiers` are no longer referenced by the UI.
+- Removed always-null/impossible display fields while keeping strict wire
+  validators compatible with existing firmware DTO schemas:
+  - USB: only enumeration state + link speed (no role/VBUS/current/counters/last failure).
+  - Audio: only stream, playback/mic route, sample rate, channels (no buffer/underrun/overrun/ducking); PCM queue panel unchanged.
+  - Wi-Fi: only mode/state/channel/frequency/client count; history captures client counts only (no signal/tx retries/disconnects).
+  - Health: uptime, last boot reason, watchdog only (no temperature/restarts/brownouts).
+  - Recovery: boot medium, active/fallback slot, recovery-test evidence, last boot (no image integrity/fallback availability).
+  - Firmware: firmware version, kernel, persist capacity/free (no rootfs version/build id/update state).
+  - Settings: recovery 409 message is generic for both persisted props (`ssh_enabled`, `unify_device_names`).
+  - Support export drops the `actions` section and requests only remaining endpoints.
+- Rebuilt offline with the pinned Node modules, `vp build`, `precompress.mjs`
+  and `verify-dist.mjs`; embedded asset is
+  `/assets/admin-B9Vc0PrT.js` (65,409 B identity / 17,022 B Brotli / 19,229 B
+  gzip); `admin.html` is 36,126 B identity / 7,996 B Brotli / 9,527 B gzip.
+  Old `admin-DddKbHC9.js` removed from allowlist, recipe and tests.
+- Firmware asset allowlist, SRC_URI, recipe append, reviewed-source-pin and
+  `test_v851se_webui_assets.py` updated to the new hashes. `.ci/tests` 293 OK;
+  `carlinkit-otalib` lib tests 221 passed (2 known pre-existing fixture
+  failures); dashboard Node tests 120 passed (pre-existing latency-probe
+  payload failure only), `vp check --deny-warnings` and `vp test run` pass.

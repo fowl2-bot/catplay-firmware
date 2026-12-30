@@ -13,18 +13,18 @@ import unittest
 ROOT = Path(__file__).resolve().parents[2]
 CRATE = ROOT / "meta-carlinkit/recipes-bsp/carlinkit-otalib"
 ASSETS = CRATE / "src/web/assets"
-JS = "/assets/admin-DddKbHC9.js"
-SOURCE_SHA = "ef0afff3478f079aeed8e80fe98d9f0dad55476c"
+JS = "/assets/admin-B9Vc0PrT.js"
+SOURCE_SHA = "6d360d8eecce6b339299a204baeb307c4c2dbf1d"
 PINNED = {
     '/admin.html': {
-        "identity": (39632, "2aa97ef67814e126da004c4723fd4d23dbaf824164c7a0168ac243264b4e5ae5"),
-        "br": (8761, "f435604854c450ff5ab4713d7a00f5068b624f5abab29d3c585e43728963d887"),
-        "gzip": (10473, "d03c64eff7c07692d6ca756bafcd1ba51de45d91edf082e4ee6183ec344bc055"),
+        "identity": (36126, "8e9cc943be1192e844d4e8a1d1bd43c38ddafcab46498b3986eb8a14f9c441c2"),
+        "br": (7996, "1794b12ca6dd22843b260aea3e9cc0181f8c33c0c0221c02c1ac1c529dad6674"),
+        "gzip": (9527, "ea60661aa607f1f103509f73b111a4ee98ffe50b153e4d90a8def27605b4e290"),
     },
-    '/assets/admin-DddKbHC9.js': {
-        "identity": (80303, "e980255f2a3ae1ec96a7c7752ca51a27f28b7b6d4d4e4d95974a0392b7038b5e"),
-        "br": (20645, "53fa5de921987f33f72af74cac2ebda9c67e082ba27bb9bbd8273e7326c67e6e"),
-        "gzip": (23474, "e5fd413a9401ad491f90a1b249c6f1ae6b5c0ecc90f0bf3da399db361fb26df3"),
+    '/assets/admin-B9Vc0PrT.js': {
+        "identity": (65409, "6149e1d00e408001ee096f16a12ab007d7eba70b82badb5e5eb35e1ef43487c4"),
+        "br": (17022, "3b0306e38bd381fafd906a1be5bee0919a01b4fbf7aa1219c4243002979f5157"),
+        "gzip": (19229, "b77cb2e0a4d7a82926ddb90f74f017b6898b4b43f446092d975d47d9b2c19536"),
     },
 }
 
@@ -54,18 +54,19 @@ class FirmwareSpaAssetTests(unittest.TestCase):
             self.assertEqual(gzip.decompress(file_for(name, "gzip").read_bytes()), file_for(name, "identity").read_bytes())
         html = file_for("/admin.html", "identity").read_text()
         js = file_for(JS, "identity").read_text()
-        self.assertIn("./assets/admin-DddKbHC9.js", html)
+        self.assertIn("./assets/admin-B9Vc0PrT.js", html)
         self.assertIn("/api/v1/status", js)
         self.assertIn("/props", js)
-        self.assertIn("/api/v1/phones/identifiers", js)
         self.assertIn("/api/v1/diagnostics/audio", js)
+        for removed in ("/api/v1/phones/identifiers", "/api/v1/phones/select", "/api/v1/actions"):
+            self.assertNotIn(removed, js)
         self.assertNotIn("https://cdn", html + js)
 
     def test_fixed_allowlist_embedded_in_no_std_source(self):
         rust = (CRATE / "src/web/assets.rs").read_text()
         self.assertIn(SOURCE_SHA, rust)
         self.assertIn('"/" | "/admin.html"', rust)
-        self.assertIn('"/assets/admin-DddKbHC9.js"', rust)
+        self.assertIn('"/assets/admin-B9Vc0PrT.js"', rust)
         self.assertNotIn('std::fs::', rust)
         self.assertNotIn('libc::open(', rust)
         self.assertIn("include_bytes!", rust)

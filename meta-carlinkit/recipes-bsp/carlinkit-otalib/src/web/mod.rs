@@ -34,6 +34,8 @@ pub struct WebServer {
     diagnostics: Option<LocalDiagnostics>,
     props: props::PropStore,
     actions: Option<tools::QuickActionsController>,
+    /// Production-only nl80211 AP station-disconnect monitor (#1111).
+    wifi_monitor: Option<tools::wifi_monitor::WifiDisconnectProducer>,
 }
 
 /// Never inferred from HTTP headers or the wildcard listener.
@@ -153,11 +155,15 @@ impl WebServer {
                 }
                 ctrl
             });
+            let wifi_monitor = diagnostics.filter(|d| d.live_sources).map(|_| {
+                tools::wifi_monitor::WifiDisconnectProducer::new(c"/sys/class/net/wlan0/ifindex")
+            });
             Ok(Self {
                 listen_fd: SocketFd::new(fd),
                 diagnostics,
                 props: props::PropStore::load(),
                 actions,
+                wifi_monitor,
             })
         }
     }
@@ -181,8 +187,26 @@ impl WebServer {
         }
     }
 
+    /// Block until a client is ready, servicing the disconnect monitor so its
+    /// kernel queue is drained between requests. Retry the subscription once
+    /// per second until wlan0/nl80211 exist. Without a monitor, accept blocks.
+    fn wait_for_client(&mut self) {
+        let Some(monitor) = self.wifi_monitor.as_mut() else { return };
+        loop {
+            monitor.service();
+            let mut fds = [
+                libc::pollfd { fd: self.listen_fd.fd, events: libc::POLLIN, revents: 0 },
+                libc::pollfd { fd: monitor.poll_fd().unwrap_or(-1), events: libc::POLLIN, revents: 0 },
+            ];
+            let timeout = if monitor.pending() { 1000 } else { -1 };
+            let ready = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, timeout) };
+            if ready > 0 && fds[0].revents != 0 { return; }
+        }
+    }
+
     fn run(&mut self) -> ! {
         loop {
+            self.wait_for_client();
             let mut peer = MaybeUninit::<libc::sockaddr_in>::uninit();
             let mut len = size_of::<libc::sockaddr_in>() as libc::socklen_t;
 
@@ -274,6 +298,7 @@ impl WebServer {
             let Ok((now_unix, now_monotonic_ms)) = tools::read_boot_clock() else {
                 return RouteResponse::json("503 Service Unavailable", b"{\"error\":\"unavailable\"}");
             };
+            let wifi_disconnects = self.wifi_monitor.as_mut().and_then(|m| m.disconnects());
             let mut ctx = tools::DeviceToolsContext {
                 expected_local_host: &host, now_unix, now_monotonic_ms,
                 snapshot_dir: Some(config.snapshot_dir),
@@ -282,6 +307,7 @@ impl WebServer {
                 expected_uid: config.expected_uid,
                 platform_radio: Some(crate::Radio::detect()),
                 live_host_diagnostics: config.live_sources,
+                wifi_disconnects,
                 event_ring: None,
                 headunit_json: None, wifi_json: None, firmware_json: None,
                 actions: self.actions.as_mut(),

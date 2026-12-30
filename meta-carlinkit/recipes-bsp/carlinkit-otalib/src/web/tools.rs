@@ -14,6 +14,7 @@
 //! identifiers, or trigger live commands in tests.
 
 mod deep;
+pub(super) mod wifi_monitor;
 
 pub(super) fn read_boot_clock() -> Result<(i64, u64), ()> { deep::read_boot_clock() }
 
@@ -1188,6 +1189,9 @@ pub struct DeviceToolsContext<'a> {
     // Explicit production-only live host probes (firmware/wifi/recovery).
     // Host tests leave this false and remain snapshot-only/fail-closed.
     pub live_host_diagnostics: bool,
+    // Measured AP station disconnects from the server-owned nl80211 monitor;
+    // None unless subscribed with no lost events.
+    pub wifi_disconnects: Option<u64>,
     pub event_ring: Option<&'a EventRing>,
     pub headunit_json: Option<&'a [u8]>,
     pub wifi_json: Option<&'a [u8]>,
@@ -1581,6 +1585,7 @@ mod tests {
             expected_uid: unsafe { libc::geteuid() },
             platform_radio: None,
             live_host_diagnostics: false,
+            wifi_disconnects: None,
             event_ring: None,
             headunit_json: None,
             wifi_json: None,

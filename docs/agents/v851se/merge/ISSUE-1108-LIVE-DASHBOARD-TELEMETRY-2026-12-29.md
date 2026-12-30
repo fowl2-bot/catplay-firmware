@@ -60,8 +60,24 @@ network listener, dashboard asset change or catplay runtime change was made.
   `/sys/class/net/wlan0/operstate`; hostapd process presence; channel and
   frequency derived from the running `/etc/hostapd.conf` channel/hw_mode;
   `client_count` from a bounded hostapd control-socket `STATUS` query
-  (`/var/run/hostapd/wlan0`, 50 ms poll bound; failures keep null). Signal,
-  tx retries and disconnects stay null until a measured source exists.
+  (`/var/run/hostapd/wlan0`, 50 ms poll bound; failures keep null). Signal
+  stays null (an AP has no own RSSI). #1111: `disconnects` counts
+  nl80211 `NL80211_CMD_DEL_STATION` events for wlan0's ifindex on the "mlme"
+  multicast group since the server subscribed (`tools/wifi_monitor.rs`); it is
+  null before subscription and permanently null after any possible loss
+  (ENOBUFS/recv error, truncated or malformed datagram, ifindex change, above
+  1e9). Only kernel datagrams (nl_pid 0) count; station addresses are never
+  stored. `tx_retries` is a bounded request-time `NL80211_CMD_GET_STATION`
+  dump read only when hostapd reports exactly one station; it is the kernel
+  `NL80211_STA_INFO_TX_RETRIES` and null when the attribute is absent, zero or
+  several stations are dumped, or the reply is incomplete, out of sequence or
+  from a re-created interface. TX_FAILED and partial confirmation counts are
+  never substituted. Pinned driver limitation: the AIC8800 SDIO fdrv
+  (radxa-pkg/aic8800 6e076049) `rwnx_fill_station_info()` fills TX_FAILED but
+  not TX_RETRIES, and `rwnx_tx.c:647-664` requests firmware TX confirmations
+  only for action/(re)assoc-response management frames and EAPOL/WAI, so on
+  that driver `tx_retries` stays null; hostapd 2.11 `STA` output has no retry
+  field either.
 - `GET /api/v1/firmware`: production-only live metadata from `/etc/version`
   (raw reported image marker), `/proc/sys/kernel/osrelease` (kernel) and
   `statvfs("/persist")` (real capacity/free bytes). `rootfs_version`,
@@ -88,9 +104,9 @@ network listener, dashboard asset change or catplay runtime change was made.
 
 ## Exact remaining producer gaps (not fabricated)
 
-- `/api/v1/diagnostics/wifi`: signal, tx retries and disconnect counters
-  still need a real source (currently null while AP state/channel/frequency
-  and hostapd client count are live).
+- `/api/v1/diagnostics/wifi`: `tx_retries` has a producer but no source on
+  the pinned AIC8800 driver (see above), so it is null on V851SE hardware;
+  AP signal is not applicable. `disconnects` is measured since subscription.
 - `/api/v1/firmware`: rootfs_version/build_id, update state and updater
   evidence remain unavailable until real independent sources exist; the
   `/etc/version` marker is the reproducible build timestamp, not a unique

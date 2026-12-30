@@ -375,7 +375,7 @@ pub(super) fn resolve_production_udc_dir() -> Option<&'static CStr> {
     Some(alloc::boxed::Box::leak(resolved.into_boxed_c_str()))
 }
 
-fn read_bounded_regular(path: &CStr, max: usize) -> Result<Vec<u8>, ()> {
+pub(super) fn read_bounded_regular(path: &CStr, max: usize) -> Result<Vec<u8>, ()> {
     let fd = OwnedFd(unsafe {
         libc::open(
             path.as_ptr(),
@@ -560,8 +560,12 @@ pub(super) fn wifi_from_host(ctx: &DeviceToolsContext<'_>) -> Result<Vec<u8>, ()
             frequency_mhz,
             signal_dbm: None,
             client_count,
-            tx_retries: None,
-            disconnects: None,
+            // Kernel NL80211_STA_INFO_TX_RETRIES for the single station, or
+            // null if unsupported/ambiguous/stale; see wifi_monitor.rs.
+            tx_retries: super::wifi_monitor::single_station_tx_retries(client_count, || {
+                super::wifi_monitor::station_tx_retries(c"/sys/class/net/wlan0/ifindex")
+            }),
+            disconnects: ctx.wifi_disconnects,
         }
     } else {
         WifiPlatformSample {
@@ -572,7 +576,8 @@ pub(super) fn wifi_from_host(ctx: &DeviceToolsContext<'_>) -> Result<Vec<u8>, ()
             signal_dbm: None,
             client_count: None,
             tx_retries: None,
-            disconnects: None,
+            // Observed AP station removals remain measured while the AP is down.
+            disconnects: ctx.wifi_disconnects,
         }
     };
     WifiDiagnosticsV1::from_platform_radio(radio, &stamp, Some(sample))?.to_json_bytes()
@@ -1450,7 +1455,7 @@ mod tests {
         DeviceToolsContext {expected_local_host:"192.168.50.2:8080",
             now_unix:parse_rfc3339(STAMP).unwrap(),now_monotonic_ms:50_000,
             snapshot_dir:None,usb_udc_dir:None,phone_session_only:false,phone_identifiers_enabled:false,expected_uid:unsafe {libc::geteuid()},platform_radio:None,
-            live_host_diagnostics:false,
+            live_host_diagnostics:false,wifi_disconnects:None,
             event_ring:None,headunit_json:None,wifi_json:None,firmware_json:None,actions:None}
     }
     fn request(path:&str)->Vec<u8> {
@@ -2437,5 +2442,21 @@ mtd1: 01000000 00020000 \"other\"\n";
         assert!(recovery_from_evidence(String::from(STAMP), false, Some(mtd_both), None).is_err());
         assert!(recovery_from_evidence(String::from(STAMP), true, None, None).is_err());
         assert!(recovery_from_evidence(String::from(STAMP), true, Some(mtd_fake), None).is_err());
+    }
+
+    #[test]
+    fn live_wifi_carries_measured_disconnects_or_null() {
+        // The test host has no AP wlan0/hostapd, so this is the AP-down branch:
+        // disconnects come only from the server-owned monitor, tx_retries is null.
+        if read_bounded_regular(c"/sys/class/net/wlan0/operstate", 32).is_ok() { return; }
+        let mut ctx = context();
+        ctx.platform_radio = Some(crate::Radio::AIC8800D80);
+        ctx.wifi_disconnects = Some(3);
+        let doc = String::from_utf8(wifi_from_host(&ctx).unwrap()).unwrap();
+        assert!(doc.contains("\"disconnects\":3"), "{doc}");
+        assert!(doc.contains("\"tx_retries\":null"), "{doc}");
+        ctx.wifi_disconnects = None;
+        let doc = String::from_utf8(wifi_from_host(&ctx).unwrap()).unwrap();
+        assert!(doc.contains("\"disconnects\":null"), "{doc}");
     }
 }

@@ -532,7 +532,7 @@ pub(super) fn wifi_from_host(ctx: &DeviceToolsContext<'_>) -> Result<Vec<u8>, ()
         let (channel, frequency_mhz) = read_bounded_regular(c"/etc/hostapd.conf", 8192)
             .map(|raw| hostapd_channel_frequency(&raw))
             .unwrap_or((None, None));
-        let client_count = hostapd_status_query(HOSTAPD_CTRL_PATH, 250)
+        let client_count = hostapd_status_query(HOSTAPD_CTRL_PATH, 50)
             .ok()
             .and_then(|raw| hostapd_client_count(&raw));
         WifiPlatformSample {
@@ -572,9 +572,12 @@ pub(super) fn firmware_from_host(ctx: &DeviceToolsContext<'_>) -> Result<Vec<u8>
         .ok()
         .and_then(|raw| core::str::from_utf8(&raw).ok().map(|s| String::from(s.trim())))
         .filter(|s| valid_firmware_label(s));
-    let firmware_version = version.as_deref().map(|v| format!("c2a-{v}"));
-    let rootfs_version = version.as_deref().map(|v| format!("erofs-{v}"));
-    let build_id = version.clone();
+    // /etc/version is one reproducible build-time marker, not separate
+    // firmware/rootfs/build measurements. Report it once, raw; the other
+    // version labels stay null until real independent sources exist.
+    let firmware_version = version.clone();
+    let rootfs_version: Option<String> = None;
+    let build_id: Option<String> = None;
     let mut st: libc::statvfs = unsafe { core::mem::zeroed() };
     let ok = unsafe { libc::statvfs(c"/persist".as_ptr(), &mut st) } == 0;
     let (storage_total_bytes, storage_free_bytes) = if ok && st.f_frsize > 0 {
@@ -674,8 +677,13 @@ fn parse_cmdline_boot_evidence(raw: &[u8]) -> (Option<&'static str>, Option<bool
             fallback_seen = true;
         }
     }
-    let slot = (slot_valid && slot_seen).then_some(slot).flatten();
-    let fallback = (fallback_valid && fallback_seen).then_some(fallback).flatten();
+    // Any malformed/duplicate evidence token makes the whole boot evidence
+    // unknown rather than combining one bad token with the other field.
+    if !slot_valid || !fallback_valid {
+        return (None, None);
+    }
+    let slot = slot_seen.then_some(slot).flatten();
+    let fallback = fallback_seen.then_some(fallback).flatten();
     if let (Some(slot), Some(fallback)) = (slot, fallback) {
         let coherent = (slot == "a" && !fallback) || (slot == "b" && fallback);
         if !coherent {
@@ -705,24 +713,23 @@ fn recovery_from_evidence(
         .map(parse_cmdline_boot_evidence)
         .unwrap_or((None, None));
     let active_slot = slot.unwrap_or("unknown");
-    let (fallback_slot, fallback_available) = match active_slot {
-        "a" if has_fit_b => ("b", Some(true)),
-        "b" if has_fit_a => ("a", Some(true)),
-        "a" | "b" => ("none", Some(false)),
-        _ => ("unknown", None),
+    let fallback_slot = match active_slot {
+        "a" if has_fit_b => "b",
+        "b" if has_fit_a => "a",
+        "a" | "b" => "none",
+        _ => "unknown",
     };
+    // A partition label in /proc/mtd proves only that the node exists, not
+    // that the other slot holds a bootable, valid image. Leave availability
+    // unknown until a validated image source exists.
+    let fallback_available: Option<bool> = None;
     let last_boot = match fallback {
         Some(true) => "fallback",
         Some(false) => "normal",
         None => "unknown",
     };
-    let recovery_tested = if fallback == Some(true) {
-        "observed"
-    } else if fallback == Some(false) && active_slot != "unknown" {
-        "not_tested"
-    } else {
-        "unknown"
-    };
+    // A normal boot does not prove fallback recovery was ever tested.
+    let recovery_tested = if fallback == Some(true) { "observed" } else { "unknown" };
     let doc = Recovery {
         schema_version: 1,
         sampled_at: stamp,
@@ -751,6 +758,34 @@ pub(super) fn recovery_from_host(ctx: &DeviceToolsContext<'_>) -> Result<Vec<u8>
     recovery_from_evidence(stamp, is_board, mtd.as_deref(), cmdline.as_deref())
 }
 
+/// Read at most `window` bytes from the current offset. The file may grow
+/// while it is being read (catplay.log is live); stop at the window instead
+/// of rejecting a tail whose size moved past the initial stat.
+fn read_tail_window(
+    fd: libc::c_int,
+    window: u64,
+    mut after_chunk: impl FnMut(),
+) -> Result<Vec<u8>, ()> {
+    let window = usize::try_from(window).map_err(|_| ())?;
+    let mut buf = Vec::new();
+    let mut chunk = [0u8; 512];
+    let mut remaining = window;
+    while remaining > 0 {
+        let want = chunk.len().min(remaining);
+        let n = unsafe { libc::read(fd, chunk.as_mut_ptr().cast(), want) };
+        if n < 0 {
+            return Err(());
+        }
+        if n == 0 {
+            break;
+        }
+        buf.extend_from_slice(&chunk[..n as usize]);
+        remaining -= n as usize;
+        after_chunk();
+    }
+    Ok(buf)
+}
+
 fn read_log_tail(path: &CStr, window: u64) -> Result<(Vec<u8>, bool), ()> {
     // /var/log/catplay.log may be a root-owned symlink to /persist/catplay.log
     // when log_persist is enabled; the fixed parent directories are trusted.
@@ -769,21 +804,7 @@ fn read_log_tail(path: &CStr, window: u64) -> Result<(Vec<u8>, bool), ()> {
     if unsafe { libc::lseek(fd.0, start as libc::off_t, libc::SEEK_SET) } < 0 {
         return Err(());
     }
-    let mut buf = Vec::new();
-    let mut chunk = [0u8; 512];
-    loop {
-        let n = unsafe { libc::read(fd.0, chunk.as_mut_ptr().cast(), chunk.len()) };
-        if n < 0 {
-            return Err(());
-        }
-        if n == 0 {
-            break;
-        }
-        buf.extend_from_slice(&chunk[..n as usize]);
-        if buf.len() as u64 > window {
-            return Err(());
-        }
-    }
+    let mut buf = read_tail_window(fd.0, window, || {})?;
     let mut truncated = start > 0;
     if start > 0 {
         if let Some(nl) = buf.iter().position(|b| *b == b'\n') {
@@ -837,9 +858,161 @@ fn ansi_clean_line(raw: &[u8]) -> String {
     String::from(out.trim())
 }
 
+/// Redact common device/network identifiers from a cleaned log line before
+/// exposing log tails on the local AP. Diagnostic wording is preserved.
+fn redact_log_line(line: &str) -> String {
+    let assigned = redact_sensitive_assignments(line);
+    let macs = redact_macs(&assigned);
+    redact_ipv4s(&macs)
+}
+
+fn redact_sensitive_assignments(line: &str) -> String {
+    const KEYS: &[&str] = &[
+        "bluetooth_name", "serial_number", "device_name", "phone_name", "wifi_name",
+        "mac_address", "ip_address", "device_id", "hostname", "bssid", "ssid",
+        "serial", "udid", "imei", "mac", "ip",
+    ];
+    let bytes = line.as_bytes();
+    let mut out = String::with_capacity(line.len());
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let boundary = i == 0 || !(bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_');
+        let mut consumed = None;
+        if boundary {
+            for key in KEYS {
+                let k = key.as_bytes();
+                if i + k.len() > bytes.len()
+                    || !bytes[i..i + k.len()].eq_ignore_ascii_case(k)
+                {
+                    continue;
+                }
+                let mut j = i + k.len();
+                while j < bytes.len() && bytes[j] == b' ' {
+                    j += 1;
+                }
+                if j >= bytes.len() || !(bytes[j] == b'=' || bytes[j] == b':') {
+                    continue;
+                }
+                let mut value = j + 1;
+                while value < bytes.len() && bytes[value] == b' ' {
+                    value += 1;
+                }
+                if value >= bytes.len() {
+                    continue;
+                }
+                let end = if bytes[value] == b'"' || bytes[value] == b'\'' {
+                    let quote = bytes[value];
+                    let mut x = value + 1;
+                    while x < bytes.len() && bytes[x] != quote {
+                        x += 1;
+                    }
+                    if x < bytes.len() { x + 1 } else { x }
+                } else {
+                    let mut x = value;
+                    while x < bytes.len()
+                        && !bytes[x].is_ascii_whitespace()
+                        && !matches!(bytes[x], b',' | b';' | b'}' | b']' | b')')
+                    {
+                        x += 1;
+                    }
+                    x
+                };
+                out.push_str(&line[i..value]);
+                out.push_str("<redacted>");
+                consumed = Some(end);
+                break;
+            }
+        }
+        if let Some(end) = consumed {
+            i = end;
+        } else {
+            let ch = line[i..].chars().next().map_or('?', |c| c);
+            out.push(ch);
+            i += ch.len_utf8();
+        }
+    }
+    out
+}
+
+fn redact_macs(line: &str) -> String {
+    let bytes = line.as_bytes();
+    let is_hex = |b: u8| b.is_ascii_hexdigit();
+    let mut out = String::with_capacity(line.len());
+    let mut i = 0usize;
+    let mut last = 0usize;
+    while i + 17 <= bytes.len() {
+        let ok = (0..17).all(|k| {
+            if k % 3 == 2 {
+                bytes[i + k] == b':'
+            } else {
+                is_hex(bytes[i + k])
+            }
+        });
+        let boundary = (i == 0 || !(is_hex(bytes[i - 1]) || bytes[i - 1] == b':'))
+            && (i + 17 == bytes.len() || !(is_hex(bytes[i + 17]) || bytes[i + 17] == b':'));
+        if ok && boundary {
+            out.push_str(&line[last..i]);
+            out.push_str("<mac>");
+            i += 17;
+            last = i;
+        } else {
+            i += 1;
+        }
+    }
+    out.push_str(&line[last..]);
+    out
+}
+
+fn redact_ipv4s(line: &str) -> String {
+    let bytes = line.as_bytes();
+    let mut out = String::with_capacity(line.len());
+    let mut i = 0usize;
+    let mut last = 0usize;
+    while i < bytes.len() {
+        let mut pos = i;
+        let mut groups = 0usize;
+        let mut ok = true;
+        while groups < 4 {
+            let start = pos;
+            let mut value = 0u32;
+            while pos < bytes.len()
+                && bytes[pos].is_ascii_digit()
+                && pos - start < 3
+            {
+                value = value * 10 + u32::from(bytes[pos] - b'0');
+                pos += 1;
+            }
+            if pos == start || value > 255 {
+                ok = false;
+                break;
+            }
+            groups += 1;
+            if groups < 4 {
+                if pos >= bytes.len() || bytes[pos] != b'.' {
+                    ok = false;
+                    break;
+                }
+                pos += 1;
+            }
+        }
+        let before_ok = i == 0 || !(bytes[i - 1].is_ascii_digit() || bytes[i - 1] == b'.');
+        let after_ok = pos == bytes.len() || !(bytes[pos].is_ascii_digit() || bytes[pos] == b'.');
+        if ok && groups == 4 && before_ok && after_ok {
+            out.push_str(&line[last..i]);
+            out.push_str("<ip>");
+            i = pos;
+            last = i;
+        } else {
+            i += 1;
+        }
+    }
+    out.push_str(&line[last..]);
+    out
+}
+
 fn clean_log_stream(raw: &[u8], initial_truncated: bool) -> LogStream {
     let mut truncated = initial_truncated;
-    let mut lines: Vec<String> = Vec::new();
+    let mut lines: alloc::collections::VecDeque<String> = alloc::collections::VecDeque::new();
     for raw_line in raw.split(|b| *b == b'\n') {
         let line = ansi_clean_line(raw_line);
         if line.is_empty() {
@@ -849,12 +1022,12 @@ fn clean_log_stream(raw: &[u8], initial_truncated: bool) -> LogStream {
             truncated = true;
         }
         if lines.len() == MAX_LOG_LINES {
-            lines.remove(0);
+            lines.pop_front();
             truncated = true;
         }
-        lines.push(line);
+        lines.push_back(redact_log_line(&line));
     }
-    LogStream { truncated, lines }
+    LogStream { truncated, lines: lines.into_iter().collect() }
 }
 
 /// Production-only export of the RAM-backed CatPlay and boot kernel log tails.
@@ -1769,6 +1942,42 @@ mod tests {
     }
 
     #[test]
+    fn log_stream_redacts_network_and_device_identifiers() {
+        let raw = b"hostapd: bssid=aa:bb:cc:dd:ee:ff ssid=HomeNet ip=192.168.50.23\nbluetooth: device_name=\"Alice iPhone\" serial=ABC123\nplain 1.2.3.4 and 255.255.255.0 10.0.0.1:8080\n";
+        let stream = clean_log_stream(raw, false);
+        assert_eq!(stream.lines, alloc::vec![
+            String::from("hostapd: bssid=<redacted> ssid=<redacted> ip=<redacted>"),
+            String::from("bluetooth: device_name=<redacted> serial=<redacted>"),
+            String::from("plain <ip> and <ip> <ip>:8080"),
+        ]);
+        // Unrelated keys with the same substring are not over-redacted.
+        assert_eq!(redact_log_line("interface=wlan0 client_count=2"), "interface=wlan0 client_count=2");
+    }
+
+    #[test]
+    fn log_tail_read_stops_at_window_when_file_grows_mid_read() {
+        let base = std::env::temp_dir().join(format!(
+            "catplay-log-grow-{}-{}",
+            std::process::id(),
+            read_boot_clock().unwrap().1
+        ));
+        fs::create_dir(&base).unwrap();
+        let path = base.join("catplay.log");
+        fs::write(&path, vec![b'a'; 100]).unwrap();
+        let path_c = std::ffi::CString::new(path.to_str().unwrap()).unwrap();
+        let fd = unsafe { libc::open(path_c.as_ptr(), libc::O_RDONLY | libc::O_CLOEXEC) };
+        assert!(fd >= 0);
+        let write_path = path.clone();
+        let buf = read_tail_window(fd, 1024, || {
+            let mut f = std::fs::OpenOptions::new().append(true).open(&write_path).unwrap();
+            std::io::Write::write_all(&mut f, &vec![b'b'; 5000]).unwrap();
+        }).unwrap();
+        assert_eq!(buf.len(), 1024);
+        unsafe { libc::close(fd) };
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
     fn hostapd_channel_frequency_maps_declared_band_without_guessing() {
         assert_eq!(hostapd_channel_frequency(b"interface=wlan0\nchannel=44\nhw_mode=a\n"), (Some(44), Some(5220)));
         assert_eq!(hostapd_channel_frequency(b"channel=6\nhw_mode=g\n"), (Some(6), Some(2437)));
@@ -1916,11 +2125,19 @@ mtd1: 01000000 00020000 \"other\"\n";
         );
         assert_eq!(
             parse_cmdline_boot_evidence(b"c2a.boot_slot=fit_a c2a.boot_slot=fit_b c2a.boot_fallback=0"),
-            (None, Some(false))
+            (None, None)
         );
         assert_eq!(
             parse_cmdline_boot_evidence(b"c2a.boot_slot=fit_a c2a.boot_fallback=0 c2a.boot_fallback=1"),
-            (Some("a"), None)
+            (None, None)
+        );
+        assert_eq!(
+            parse_cmdline_boot_evidence(b"c2a.boot_slot=fit_c c2a.boot_fallback=0"),
+            (None, None)
+        );
+        assert_eq!(
+            parse_cmdline_boot_evidence(b"c2a.boot_slot=fit_a c2a.boot_fallback=maybe"),
+            (None, None)
         );
         assert_eq!(parse_cmdline_boot_evidence(b"c2a.boot_slot=fit_c"), (None, None));
         assert_eq!(parse_cmdline_boot_evidence(b"c2a.boot_fallback=yes"), (None, None));
@@ -1939,9 +2156,9 @@ mtd1: 01000000 00020000 \"other\"\n";
         assert_eq!(doc.boot_medium, "nand");
         assert_eq!(doc.active_slot, "a");
         assert_eq!(doc.fallback_slot, "b");
-        assert_eq!(doc.fallback_available, Some(true));
+        assert_eq!(doc.fallback_available, None);
         assert_eq!(doc.image_integrity, "unknown");
-        assert_eq!(doc.recovery_tested, "not_tested");
+        assert_eq!(doc.recovery_tested, "unknown");
         assert_eq!(doc.last_boot, "normal");
         assert!(recovery_valid(&doc));
 
@@ -1956,7 +2173,7 @@ mtd1: 01000000 00020000 \"other\"\n";
         );
         assert_eq!(doc.active_slot, "b");
         assert_eq!(doc.fallback_slot, "a");
-        assert_eq!(doc.fallback_available, Some(true));
+        assert_eq!(doc.fallback_available, None);
         assert_eq!(doc.recovery_tested, "observed");
         assert_eq!(doc.last_boot, "fallback");
 
@@ -1981,8 +2198,8 @@ mtd1: 01000000 00020000 \"other\"\n";
         );
         assert_eq!(doc.active_slot, "a");
         assert_eq!(doc.fallback_slot, "none");
-        assert_eq!(doc.fallback_available, Some(false));
-        assert_eq!(doc.recovery_tested, "not_tested");
+        assert_eq!(doc.fallback_available, None);
+        assert_eq!(doc.recovery_tested, "unknown");
 
         let doc = decode_doc(
             recovery_from_evidence(
@@ -1995,7 +2212,7 @@ mtd1: 01000000 00020000 \"other\"\n";
         );
         assert_eq!(doc.active_slot, "b");
         assert_eq!(doc.fallback_slot, "none");
-        assert_eq!(doc.fallback_available, Some(false));
+        assert_eq!(doc.fallback_available, None);
         assert_eq!(doc.recovery_tested, "observed");
 
         let doc = decode_doc(

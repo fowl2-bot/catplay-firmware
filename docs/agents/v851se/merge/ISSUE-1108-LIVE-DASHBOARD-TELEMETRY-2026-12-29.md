@@ -51,21 +51,32 @@ network listener, dashboard asset change or catplay runtime change was made.
   #957). It publishes a bounded atomic `system-v1.json` every snapshot tick;
   until the exporter runs, the route remains fail-closed 503.
 - `GET /api/v1/diagnostics/health`: live host `CLOCK_REALTIME` +
-  `CLOCK_BOOTTIME`; uptime only, other fields remain unknown/null.
+  `CLOCK_BOOTTIME`; uptime plus bounded measured sources when present
+  (`/sys/class/thermal/thermal_zone0/temp` SoC temperature, watchdog sysfs
+  armed state and `WDIOF_CARDRESET` boot reason). Service restarts and
+  brownouts stay null; absent thermal/watchdog sources stay unknown/null.
 - `GET /api/v1/diagnostics/wifi`: production-only live probe (explicit
   `live_sources` context): platform `Radio::detect()`; interface
   `/sys/class/net/wlan0/operstate`; hostapd process presence; channel and
-  frequency derived from the running `/etc/hostapd.conf` channel/hw_mode.
-  Mode/state/channel/frequency are real; signal, client count, tx retries and
-  disconnects stay null until a measured source exists.
+  frequency derived from the running `/etc/hostapd.conf` channel/hw_mode;
+  `client_count` from a bounded hostapd control-socket `STATUS` query
+  (`/var/run/hostapd/wlan0`, 50 ms poll bound; failures keep null). Signal,
+  tx retries and disconnects stay null until a measured source exists.
 - `GET /api/v1/firmware`: production-only live metadata from `/etc/version`
-  (image/rootfs/build marker), `/proc/sys/kernel/osrelease` (kernel) and
-  `statvfs("/persist")` (real capacity/free bytes); update state remains
+  (raw reported image marker), `/proc/sys/kernel/osrelease` (kernel) and
+  `statvfs("/persist")` (real capacity/free bytes). `rootfs_version`,
+  `build_id` stay null (not independently measured); update state remains
   `unknown` until an updater exists.
-- `GET /api/v1/diagnostics/recovery`: production-only boot-medium probe when
-  board identity matches V851SE Yunlian and `/proc/mtd` contains `fit_a`;
-  reports `boot_medium: "nand"` only. Slot, image integrity, recovery-test and
-  fallback fields remain unknown/null.
+- `GET /api/v1/diagnostics/recovery`: production-only evidence when board
+  identity matches V851SE Yunlian and `/proc/mtd` contains `fit_a` or `fit_b`;
+  `boot_medium: "nand"`, active/fallback slot labels and last_boot/normal or
+  fallback come from exact partition labels plus U-Boot `c2a.boot_slot=` /
+  `c2a.boot_fallback=` bootargs tokens. `image_integrity` stays unknown,
+  `fallback_available` stays null (a partition label does not validate its
+  image), and `recovery_tested` is `observed` only on a confirmed fallback
+  boot (otherwise unknown). Duplicate/invalid/conflicting tokens fail closed
+  to unknown. `/api/v1/diagnostics/logs` redacts MAC/IP/SSID/name/ID fields
+  and reads a bounded tail that tolerates log growth during the read.
 - `GET /api/v1/phones`: session-only projection derived from validated
   `status-v1.json`; no pairing inventory, identifiers or selection.
 - `GET /api/v1/diagnostics/usb`: only when the fixed UDC class entry resolves
@@ -74,16 +85,16 @@ network listener, dashboard asset change or catplay runtime change was made.
 
 ## Exact remaining producer gaps (not fabricated)
 
-- `/api/v1/diagnostics/wifi`: measured client count, signal, tx retries and
-  disconnect counters still need a real source (hostapd control interface or
-  nl80211); currently null while AP state/channel/frequency are live.
-- `/api/v1/firmware`: update state remains `unknown` until an updater exists;
-  the `/etc/version` marker is the reproducible build timestamp, not a unique
+- `/api/v1/diagnostics/wifi`: signal, tx retries and disconnect counters
+  still need a real source (currently null while AP state/channel/frequency
+  and hostapd client count are live).
+- `/api/v1/firmware`: rootfs_version/build_id, update state and updater
+  evidence remain unavailable until real independent sources exist; the
+  `/etc/version` marker is the reproducible build timestamp, not a unique
   release ID (SOURCE_DATE_EPOCH=420).
-- `/api/v1/diagnostics/recovery`: active/fallback slot, image integrity,
-  recovery-test evidence and last-boot classification still need a verified
-  producer (U-Boot slot reporting and integrity evidence); only boot medium is
-  asserted today.
+- `/api/v1/diagnostics/recovery`: image integrity and validated fallback
+  availability remain unknown/null until a real integrity/validation source
+  exists; fallback availability is not inferred from a partition label.
 - `/api/v1/actions` and `POST /api/v1/actions/{id}`: controller/preconditions
   remain unwired and handlers unverified; `GET` stays 503 and `POST` 403.
 - `/api/v1/phones/identifiers`: remains disabled (`403` POST / non-GET) and

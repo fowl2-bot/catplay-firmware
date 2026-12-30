@@ -66,4 +66,5 @@ Offline firmware embed only; no hardware, flash, reboot or live-call action.
   the new diagnostics export; budget impact is small for the FIT image.
 - Firmware `/api/v1/diagnostics/logs` exports only the recent RAM-backed
   CatPlay and boot dmesg tails (128 KiB + 32 KiB bounded read; ANSI-cleaned
-  lines) and includes no raw device identifiers beyond the logs themselves.
+  lines; MAC/IP/SSID/name/ID assignment redacted; bounded read tolerates log
+  growth while reading) and includes no pairing credentials.

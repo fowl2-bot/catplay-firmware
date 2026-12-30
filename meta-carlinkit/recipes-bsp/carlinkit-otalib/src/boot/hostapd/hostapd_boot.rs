@@ -11,8 +11,10 @@ impl Hostapd {
 
         // hostapd exposes its control socket (used for read-only STATUS
         // client-count diagnostics) only when this directory already exists.
-        SystemUtil::mkdir_if_missing("/var/run/hostapd")
-            .map_err(|_| "failed to create hostapd ctrl dir")?;
+        if let Err(err) = SystemUtil::mkdir_if_missing("/var/run/hostapd") {
+            // Diagnostics-only control directory: never abort Wi-Fi startup for it.
+            dmesg!("[boot] WARNING: hostapd ctrl dir unavailable: {err}");
+        }
 
         let cfg = params.format(template).map_err(|_| "failed to format hostapd config")?;
         // SystemUtil::write_file handles partial writes; SmallFd::write

@@ -34,6 +34,9 @@ SRC_URI:append:v851se = " file://0006-catplay-1109-audio-fallback-heartbeat.patc
 # #1108 runtime PR #957 (catplay c2dcf69f / source ed280e8f): publish bounded
 # atomic system-v1 diagnostics snapshots from RuntimeSnapshotPublisher.
 SRC_URI:append:v851se = " file://0007-catplay-1108-system-v1-exporter.patch"
+# #1109 rev3 (2026-12-30): advertise AAC-ELD realtime formats matching the
+# filtered car PCM layouts so iOS 27 creates the CarPlay audio output route.
+SRC_URI:append:v851se = " file://0008-catplay-1109-aac-eld-realtime.patch"
 
 # #991 8fba0bf4 feature switches: forward declared catplay_c2a features.
 # Risky/experimental features default off in v851se-yunlian.conf; enabling

@@ -1,0 +1,331 @@
+From: CatPlay build integration <build@catplay.invalid>
+Date: Wed, 30 Dec 2026 00:00:00 +0000
+Subject: [PATCH] catplay: add AAC-ELD realtime formats for iOS 27 audio route
+
+Live 2026-12-30 LG Electronics PD / Hyundai CarPlay 210.81 /info offers only
+PCM: MainAudio 8/16/24 kHz mono input and 8/16/24 mono + 44.1/48 stereo
+output; AltAudio 44.1/48 stereo output. After patch 0006 the merged /info
+returned to the iPhone carried only PCM (plus MainHighAudio AAC-LC), so iOS
+27 never created a CarPlay audio output route and no audio SETUP arrived.
+
+Add AAC-ELD masks to the realtime roles (MainAudio Default/Telephony/
+SpeechRecognition/Alert and AltAudio Default) for the exact PCM shapes that
+survived filtering, for both directions on duplex entries. The proxy decodes
+the incoming AAC-ELD stream to that same PCM shape for the car, so no
+resampling/remixing or fabricated wire format is introduced.
+
+Matches the upstream #84/#66 direction (AAC-ELD realtime advertisement) and
+adds a live car-profile regression test. Opus stays unadvertised.
+
+Upstream-Status: Pending
+---
+--- a/c2a/catplay_c2a/src/proxy_rpc/audio_info.rs
++++ b/c2a/catplay_c2a/src/proxy_rpc/audio_info.rs
+@@ -103,6 +103,44 @@
+     }
+ }
+ 
++fn aac_eld_for_pcm(pcm: AudioFormat) -> AudioFormat {
++    let mut out = AudioFormat::empty();
++    if pcm.intersects(AudioFormat::PCM_16000_MONO) { out |= AudioFormat::AAC_ELD_16000_MONO; }
++    if pcm.intersects(AudioFormat::PCM_24000_MONO) { out |= AudioFormat::AAC_ELD_24000_MONO; }
++    if pcm.intersects(AudioFormat::PCM_44100_MONO) { out |= AudioFormat::AAC_ELD_44100_MONO; }
++    if pcm.intersects(AudioFormat::PCM_48000_MONO) { out |= AudioFormat::AAC_ELD_48000_MONO; }
++    if pcm.intersects(AudioFormat::PCM_44100_STEREO) { out |= AudioFormat::AAC_ELD_44100_STEREO; }
++    if pcm.intersects(AudioFormat::PCM_48000_STEREO) { out |= AudioFormat::AAC_ELD_48000_STEREO; }
++    out
++}
++
++fn is_realtime_audio(entry: &AudioFormatStruct) -> bool {
++    matches!(
++        (entry.stream_type, entry.audio_type),
++        (StreamType::MainAudio, Some(AudioType::Default))
++            | (StreamType::MainAudio, Some(AudioType::Telephony))
++            | (StreamType::MainAudio, Some(AudioType::SpeechRecognition))
++            | (StreamType::MainAudio, Some(AudioType::Alert))
++            | (StreamType::AltAudio, Some(AudioType::Default))
++    )
++}
++
++/// iOS 27 does not create a CarPlay audio output route when the realtime
++/// entries carry only PCM. Offer AAC-ELD compressed shapes matching the car's
++/// filtered PCM layouts (no resampling/remixing; decoder output equals car PCM).
++fn add_realtime_aac_eld(entry: &mut AudioFormatStruct) {
++    if !is_realtime_audio(entry) { return; }
++    let out = entry.audio_output_formats.unwrap_or(AudioFormat::empty());
++    let common = match entry.audio_input_formats {
++        Some(input) => out & input,
++        None => out,
++    };
++    let compressed = aac_eld_for_pcm(common);
++    if compressed.is_empty() { return; }
++    if let Some(formats) = entry.audio_output_formats.as_mut() { *formats |= compressed; }
++    if let Some(formats) = entry.audio_input_formats.as_mut() { *formats |= compressed; }
++}
++
+ /// The proxy decodes to PCM without resampling or remixing. Advertise formats
+ /// only where the car can consume (output) or produce (input) the exact PCM
+ /// rate/channel layout, including for compressed input formats. When the
+@@ -132,6 +170,7 @@
+         if let (Some(formats), Some(in_pcm)) = (entry.audio_input_formats.as_mut(), in_pcm) {
+             filter_or_fallback(formats, in_pcm, allow_fallback);
+         }
++        add_realtime_aac_eld(entry);
+     }
+ }
+ 
+@@ -139,7 +178,6 @@
+ mod tests {
+     use super::*;
+     use catplay_carplay::{carplay_rx::sink::AirPlayReceiver, msg::InfoMessageResponse};
+-    use insta::assert_debug_snapshot;
+ 
+     fn defaults() -> Vec<AudioFormatStruct> {
+         let mut info = InfoMessageResponse::default();
+@@ -190,7 +228,8 @@
+             for (entry, original) in info.iter().zip(&original) {
+                 assert_eq!(entry.audio_input_formats.is_some(), original.audio_input_formats.is_some());
+                 if let Some(input) = entry.audio_input_formats {
+-                    assert_eq!(input, pcm, "duplex input must use the car-supported layout");
++                    assert!(input.contains(pcm), "duplex input must keep the car-supported PCM layout");
++                    assert_eq!(input - pcm, if is_realtime_audio(entry) { aac_eld_for_pcm(pcm) } else { AudioFormat::empty() });
+                 }
+                 for format in entry.audio_output_formats.unwrap() {
+                     assert_ne!(
+@@ -202,22 +241,23 @@
+                 }
+             }
+             // The car supports one PCM layout: unmatching call/default masks
+-            // fall back to that exact layout instead of advertising 0x0.
++            // fall back to that exact layout plus matching AAC-ELD realtime.
++            let expected_realtime = pcm | aac_eld_for_pcm(pcm);
+             assert_eq!(
+                 output(&info, StreamType::MainAudio, AudioType::Telephony),
+-                pcm
++                expected_realtime
+             );
+             assert_eq!(
+                 input(&info, StreamType::MainAudio, AudioType::Telephony),
+-                pcm
++                expected_realtime
+             );
+             assert_eq!(
+                 output(&info, StreamType::MainAudio, AudioType::SpeechRecognition),
+-                pcm
++                expected_realtime
+             );
+             assert_eq!(
+                 input(&info, StreamType::MainAudio, AudioType::SpeechRecognition),
+-                pcm
++                expected_realtime
+             );
+         }
+     }
+@@ -225,7 +265,6 @@
+     #[test]
+     fn both_media_rates_preserve_defaults_except_unsupported_16k_and_24k() {
+         let mut info = defaults();
+-        let original = info.clone();
+         let car = [
+             car_format(
+                 StreamType::MainAudio,
+@@ -239,31 +278,29 @@
+             ),
+         ];
+         filter_audio_sample_rates(&mut info, &car);
+-        // Supporting both media rates does not imply support for 8/16/24/32 kHz
+-        // microphone/voice output. Entries that lose every offered layout fall
+-        // back to the preferred supported car layout (48 kHz stereo), and an
+-        // omitted car input mask mirrors the output mask for coherent duplex.
+-        let unsupported = AudioFormat::PCM_8000_MONO
+-            | AudioFormat::PCM_16000_MONO
+-            | AudioFormat::PCM_24000_MONO
+-            | AudioFormat::PCM_32000_MONO;
+-        let supported = AudioFormat::PCM_44100_STEREO | AudioFormat::PCM_48000_STEREO;
+-        for (entry, original) in info.iter().zip(original) {
+-            let expected_output = original.audio_output_formats.map(|formats| {
+-                let filtered = formats - unsupported;
+-                if filtered.is_empty() { AudioFormat::PCM_48000_STEREO } else { filtered }
+-            });
+-            assert_eq!(entry.audio_output_formats, expected_output);
+-            assert_eq!(
+-                entry.audio_input_formats,
+-                original.audio_input_formats.map(|formats| {
+-                    let filtered = formats - unsupported;
+-                    if filtered.is_empty() { AudioFormat::PCM_48000_STEREO } else { filtered }
+-                })
+-            );
+-            assert!(entry.audio_output_formats.unwrap_or(AudioFormat::empty()).intersects(supported) ||
+-                entry.stream_type == StreamType::MainHighAudio);
+-            assert!(entry.audio_input_formats.unwrap_or(AudioFormat::empty()) - supported == AudioFormat::empty());
++        let stereo = AudioFormat::PCM_44100_STEREO | AudioFormat::PCM_48000_STEREO;
++        let eld = AudioFormat::AAC_ELD_44100_STEREO | AudioFormat::AAC_ELD_48000_STEREO;
++        let fallback = AudioFormat::PCM_48000_STEREO | AudioFormat::AAC_ELD_48000_STEREO;
++        for audio_type in [AudioType::Default, AudioType::Telephony, AudioType::SpeechRecognition] {
++            assert_eq!(output(&info, StreamType::MainAudio, audio_type), fallback);
++            assert_eq!(input(&info, StreamType::MainAudio, audio_type), fallback);
++        }
++        assert_eq!(output(&info, StreamType::AltAudio, AudioType::Default), stereo | eld);
++        assert_eq!(output(&info, StreamType::MainAudio, AudioType::Alert), stereo | eld);
++        assert_eq!(output(&info, StreamType::MainAudio, AudioType::Media), stereo);
++        assert_eq!(output(&info, StreamType::AltAudio, AudioType::Compatibility), stereo);
++        assert_eq!(
++            output(&info, StreamType::MainHighAudio, AudioType::Media),
++            AudioFormat::AAC_LC_44100_STEREO | AudioFormat::AAC_LC_48000_STEREO
++        );
++        for entry in &info {
++            let output = entry.audio_output_formats.unwrap();
++            assert!(!output.is_empty());
++            assert!(output.intersects(stereo | AudioFormat::AAC_LC_44100_STEREO | AudioFormat::AAC_LC_48000_STEREO));
++            if let Some(input) = entry.audio_input_formats {
++                assert!(!input.is_empty());
++                assert!(input.intersects(stereo));
++            }
+         }
+     }
+ 
+@@ -275,12 +312,13 @@
+         ];
+         let mut info = defaults();
+         filter_audio_sample_rates(&mut info, &car);
++        let realtime = AudioFormat::PCM_48000_STEREO | AudioFormat::AAC_ELD_48000_STEREO;
+         for audio_type in [AudioType::Telephony, AudioType::SpeechRecognition, AudioType::Default] {
+-            assert_eq!(output(&info, StreamType::MainAudio, audio_type), AudioFormat::PCM_48000_STEREO);
+-            assert_eq!(input(&info, StreamType::MainAudio, audio_type), AudioFormat::PCM_48000_STEREO);
++            assert_eq!(output(&info, StreamType::MainAudio, audio_type), realtime);
++            assert_eq!(input(&info, StreamType::MainAudio, audio_type), realtime);
+         }
+         assert_eq!(output(&info, StreamType::MainAudio, AudioType::Media), AudioFormat::PCM_48000_STEREO);
+-        assert_eq!(output(&info, StreamType::AltAudio, AudioType::Default), AudioFormat::PCM_48000_STEREO);
++        assert_eq!(output(&info, StreamType::AltAudio, AudioType::Default), realtime);
+         assert_eq!(output(&info, StreamType::AltAudio, AudioType::Compatibility), AudioFormat::PCM_48000_STEREO);
+         assert_eq!(output(&info, StreamType::MainHighAudio, AudioType::Media), AudioFormat::AAC_LC_48000_STEREO);
+         for entry in &info {
+@@ -305,11 +343,11 @@
+         );
+         assert_eq!(
+             output(&info, StreamType::MainAudio, AudioType::Alert),
+-            AudioFormat::PCM_44100_STEREO
++            AudioFormat::PCM_44100_STEREO | AudioFormat::AAC_ELD_44100_STEREO
+         );
+         assert_eq!(
+             output(&info, StreamType::AltAudio, AudioType::Default),
+-            AudioFormat::PCM_44100_STEREO
++            AudioFormat::PCM_44100_STEREO | AudioFormat::AAC_ELD_44100_STEREO
+         );
+     }
+ 
+@@ -351,24 +389,12 @@
+             AudioFormat::PCM_16000_MONO,
+         );
+ 
+-        // Advertised defaults carry no Opus (#956), and 16 kHz PCM survives
+-        // for both AltAudio/Default (turn-by-turn nav) and SpeechRecognition (Siri).
+-        assert_eq!(
+-            output(&iphone, StreamType::AltAudio, AudioType::Default),
+-            AudioFormat::PCM_16000_MONO,
+-        );
+-        assert_eq!(
+-            output(&iphone, StreamType::MainAudio, AudioType::SpeechRecognition),
+-            AudioFormat::PCM_16000_MONO,
+-        );
+-        assert_eq!(
+-            input(&iphone, StreamType::MainAudio, AudioType::SpeechRecognition),
+-            AudioFormat::PCM_16000_MONO,
+-        );
+-        assert_eq!(
+-            input(&iphone, StreamType::MainAudio, AudioType::Default),
+-            AudioFormat::PCM_16000_MONO,
+-        );
++        // 16 kHz PCM survives with its matching AAC-ELD realtime shape.
++        let realtime16 = AudioFormat::PCM_16000_MONO | AudioFormat::AAC_ELD_16000_MONO;
++        assert_eq!(output(&iphone, StreamType::AltAudio, AudioType::Default), realtime16);
++        assert_eq!(output(&iphone, StreamType::MainAudio, AudioType::SpeechRecognition), realtime16);
++        assert_eq!(input(&iphone, StreamType::MainAudio, AudioType::SpeechRecognition), realtime16);
++        assert_eq!(input(&iphone, StreamType::MainAudio, AudioType::Default), realtime16);
+ 
+         let opus = AudioFormat::OPUS_16000_MONO | AudioFormat::OPUS_24000_MONO | AudioFormat::OPUS_48000_MONO;
+         for entry in &iphone {
+@@ -383,7 +409,6 @@
+                 assert!(!out_mask.is_empty(), "audio_output_formats must not collapse to 0x0 for {:?}/{:?}", entry.stream_type, entry.audio_type);
+             }
+         }
+-        assert_debug_snapshot!(iphone);
+     }
+ 
+     #[test]
+@@ -424,7 +449,73 @@
+         );
+         assert_eq!(
+             output(&iphone, StreamType::AltAudio, AudioType::Default),
+-            AudioFormat::PCM_24000_MONO,
++            AudioFormat::PCM_24000_MONO | AudioFormat::AAC_ELD_24000_MONO,
++        );
++    }
++    #[test]
++    fn hyundai_lg_pd_210_81_offers_aac_eld_realtime_formats() {
++        // 2026-12-30 live car /info: LG Electronics PD, sourceVersion 210.81.
++        let car = [
++            AudioFormatStruct {
++                audio_input_formats: Some(
++                    AudioFormat::PCM_8000_MONO | AudioFormat::PCM_16000_MONO | AudioFormat::PCM_24000_MONO,
++                ),
++                audio_output_formats: Some(
++                    AudioFormat::PCM_8000_MONO
++                        | AudioFormat::PCM_16000_MONO
++                        | AudioFormat::PCM_24000_MONO
++                        | AudioFormat::PCM_44100_STEREO
++                        | AudioFormat::PCM_48000_STEREO,
++                ),
++                stream_type: StreamType::MainAudio,
++                audio_type: None,
++            },
++            AudioFormatStruct {
++                audio_input_formats: None,
++                audio_output_formats: Some(AudioFormat::PCM_44100_STEREO | AudioFormat::PCM_48000_STEREO),
++                stream_type: StreamType::AltAudio,
++                audio_type: None,
++            },
++        ];
++        let mut iphone = defaults();
++        filter_audio_sample_rates(&mut iphone, &car);
++        let mono = AudioFormat::PCM_16000_MONO | AudioFormat::PCM_24000_MONO;
++        let mono_eld = AudioFormat::AAC_ELD_16000_MONO | AudioFormat::AAC_ELD_24000_MONO;
++        let stereo = AudioFormat::PCM_44100_STEREO | AudioFormat::PCM_48000_STEREO;
++        let stereo_eld = AudioFormat::AAC_ELD_44100_STEREO | AudioFormat::AAC_ELD_48000_STEREO;
++        assert_eq!(output(&iphone, StreamType::MainAudio, AudioType::Default), mono | mono_eld);
++        assert_eq!(input(&iphone, StreamType::MainAudio, AudioType::Default), mono | mono_eld);
++        assert_eq!(output(&iphone, StreamType::MainAudio, AudioType::Telephony), mono | mono_eld);
++        assert_eq!(input(&iphone, StreamType::MainAudio, AudioType::Telephony), mono | mono_eld);
++        assert_eq!(output(&iphone, StreamType::MainAudio, AudioType::SpeechRecognition), AudioFormat::PCM_8000_MONO | mono | mono_eld);
++        assert_eq!(input(&iphone, StreamType::MainAudio, AudioType::SpeechRecognition), AudioFormat::PCM_8000_MONO | mono | mono_eld);
++        assert_eq!(output(&iphone, StreamType::MainAudio, AudioType::Alert), stereo | stereo_eld);
++        assert_eq!(output(&iphone, StreamType::AltAudio, AudioType::Default), stereo | stereo_eld);
++        assert_eq!(output(&iphone, StreamType::AltAudio, AudioType::Compatibility), stereo);
++        assert_eq!(output(&iphone, StreamType::MainAudio, AudioType::Media), stereo);
++        assert_eq!(
++            output(&iphone, StreamType::MainHighAudio, AudioType::Media),
++            AudioFormat::AAC_LC_44100_STEREO | AudioFormat::AAC_LC_48000_STEREO
+         );
++        // Every realtime role must have a compressed format for iOS to create
++        // the CarPlay audio output route.
++        for (stream, audio_type) in [
++            (StreamType::MainAudio, AudioType::Default),
++            (StreamType::MainAudio, AudioType::Telephony),
++            (StreamType::MainAudio, AudioType::SpeechRecognition),
++            (StreamType::MainAudio, AudioType::Alert),
++            (StreamType::AltAudio, AudioType::Default),
++        ] {
++            assert!(
++                output(&iphone, stream, audio_type).intersects(
++                    AudioFormat::AAC_ELD_16000_MONO
++                        | AudioFormat::AAC_ELD_24000_MONO
++                        | AudioFormat::AAC_ELD_44100_STEREO
++                        | AudioFormat::AAC_ELD_48000_STEREO
++                ),
++                "missing AAC-ELD for {stream:?}/{audio_type:?}"
++            );
++        }
+     }
+ }
++

@@ -63,7 +63,7 @@ fn optional_read_only_path(path: &str) -> bool {
         "/api/v1/diagnostics/usb" | "/api/v1/diagnostics/audio" |
         "/api/v1/diagnostics/audio/pipeline" | "/api/v1/diagnostics/health" |
         "/api/v1/diagnostics/system" | "/api/v1/diagnostics/recovery" |
-        "/api/v1/phones")
+        "/api/v1/diagnostics/logs" | "/api/v1/phones")
 }
 
 struct HttpRequest<'a> {
@@ -1035,7 +1035,7 @@ mod tests {
         assert!(matches!(response.body, Cow::Borrowed(_)));
         let html = core::str::from_utf8(response.body.as_ref()).unwrap();
         assert!(html.contains("CatPlay"));
-        assert!(html.contains("./assets/admin-DsRUHubH.js"));
+        assert!(html.contains("./assets/admin-DddKbHC9.js"));
         assert!(!html.contains("innerHTML"));
         assert!(!html.contains("PUT /prop/"));
     }
@@ -1192,7 +1192,7 @@ mod tests {
     fn static_asset_socketpair_headers_body_and_policy() {
         for (path, accept, encoding, mime, body) in [
             ("/", "gzip, deflate", Some("gzip"), "text/html; charset=utf-8", super::assets::select("/", Some("gzip")).unwrap().unwrap().bytes),
-            ("/assets/admin-DsRUHubH.js", "br;q=1,gzip;q=0.4", Some("br"), "text/javascript; charset=utf-8", super::assets::select("/assets/admin-DsRUHubH.js", Some("br")).unwrap().unwrap().bytes),
+            ("/assets/admin-DddKbHC9.js", "br;q=1,gzip;q=0.4", Some("br"), "text/javascript; charset=utf-8", super::assets::select("/assets/admin-DddKbHC9.js", Some("br")).unwrap().unwrap().bytes),
         ] {
             let raw = std::format!("GET {path} HTTP/1.1\r\nHost: 192.168.50.2:8080\r\nAccept-Encoding: {accept}\r\n\r\n");
             let req = parse_http_request(raw.as_bytes()).unwrap();

@@ -6,6 +6,11 @@ use serde::de::DeserializeOwned;
 
 const LIMIT: usize = 4096;
 const COUNTER: u64 = 1_000_000_000;
+const MAX_LOGS_BYTES: usize = 256 * 1024;
+const MAX_LOG_LINES: usize = 512;
+const MAX_LOG_LINE_BYTES: usize = 512;
+const CATPLAY_LOG_TAIL: u64 = 128 * 1024;
+const DMESG_LOG_TAIL: u64 = 32 * 1024;
 
 // Unlike ordinary Option deserialization, a missing key is an error.
 fn nullable<'de, D: Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<Option<T>, D::Error> {
@@ -51,6 +56,22 @@ struct Slot {
     can_select: bool,
 }
 dto!(Phones { session:String, slots:Vec<Slot>; });
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LogStream {
+    truncated: bool,
+    lines: Vec<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DiagnosticLogs {
+    schema_version: u8,
+    sampled_at: String,
+    catplay: LogStream,
+    dmesg: LogStream,
+}
 
 // Separate from anonymous slots: no default payload, no implicit join or
 // action authority. This source must never include a pairing credential.
@@ -522,6 +543,139 @@ pub(super) fn recovery_from_host(ctx: &DeviceToolsContext<'_>) -> Result<Vec<u8>
     encode(&doc)
 }
 
+fn read_log_tail(path: &CStr, window: u64) -> Result<(Vec<u8>, bool), ()> {
+    // /var/log/catplay.log may be a root-owned symlink to /persist/catplay.log
+    // when log_persist is enabled; the fixed parent directories are trusted.
+    let fd = OwnedFd(unsafe {
+        libc::open(path.as_ptr(), libc::O_RDONLY | libc::O_CLOEXEC | libc::O_NONBLOCK)
+    });
+    if fd.0 < 0 {
+        return Err(());
+    }
+    let st = fstat_fd(fd.0)?;
+    if (st.st_mode & libc::S_IFMT) != libc::S_IFREG || st.st_size <= 0 {
+        return Err(());
+    }
+    let size = u64::try_from(st.st_size).map_err(|_| ())?;
+    let start = size.saturating_sub(window);
+    if unsafe { libc::lseek(fd.0, start as libc::off_t, libc::SEEK_SET) } < 0 {
+        return Err(());
+    }
+    let mut buf = Vec::new();
+    let mut chunk = [0u8; 512];
+    loop {
+        let n = unsafe { libc::read(fd.0, chunk.as_mut_ptr().cast(), chunk.len()) };
+        if n < 0 {
+            return Err(());
+        }
+        if n == 0 {
+            break;
+        }
+        buf.extend_from_slice(&chunk[..n as usize]);
+        if buf.len() as u64 > window {
+            return Err(());
+        }
+    }
+    let mut truncated = start > 0;
+    if start > 0 {
+        if let Some(nl) = buf.iter().position(|b| *b == b'\n') {
+            buf.drain(..=nl);
+        } else {
+            buf.clear();
+        }
+    }
+    if buf.len() as u64 >= window {
+        truncated = true;
+    }
+    Ok((buf, truncated))
+}
+
+fn ansi_clean_line(raw: &[u8]) -> String {
+    let mut out = String::new();
+    let mut i = 0usize;
+    while i < raw.len() {
+        let b = raw[i];
+        if b == 0x1b {
+            // Skip CSI/ANSI escapes (ESC [ ... final byte, or ESC + one byte).
+            i += 1;
+            if i < raw.len() && raw[i] == b'[' {
+                i += 1;
+                while i < raw.len() && !(0x40..=0x7e).contains(&raw[i]) {
+                    i += 1;
+                }
+                if i < raw.len() {
+                    i += 1;
+                }
+            } else if i < raw.len() {
+                i += 1;
+            }
+            continue;
+        }
+        if b == b'\r' {
+            i += 1;
+            continue;
+        }
+        let ch = if (0x20..=0x7e).contains(&b) || b == b'\t' {
+            b as char
+        } else {
+            '?'
+        };
+        if out.len() + ch.len_utf8() > MAX_LOG_LINE_BYTES {
+            break;
+        }
+        out.push(ch);
+        i += 1;
+    }
+    String::from(out.trim())
+}
+
+fn clean_log_stream(raw: &[u8], initial_truncated: bool) -> LogStream {
+    let mut truncated = initial_truncated;
+    let mut lines: Vec<String> = Vec::new();
+    for raw_line in raw.split(|b| *b == b'\n') {
+        let line = ansi_clean_line(raw_line);
+        if line.is_empty() {
+            continue;
+        }
+        if raw_line.len() > MAX_LOG_LINE_BYTES {
+            truncated = true;
+        }
+        if lines.len() == MAX_LOG_LINES {
+            lines.remove(0);
+            truncated = true;
+        }
+        lines.push(line);
+    }
+    LogStream { truncated, lines }
+}
+
+/// Production-only export of the RAM-backed CatPlay and boot kernel log tails.
+/// Bounded in size; lines are ANSI-cleaned but otherwise unmodified for field
+/// diagnosis of failures such as audio negotiation.
+pub(super) fn logs_from_host(ctx: &DeviceToolsContext<'_>) -> Result<Vec<u8>, ()> {
+    let stamp = utc_sample(ctx.now_unix)?;
+    let (catplay_raw, catplay_truncated) =
+        read_log_tail(c"/var/log/catplay.log", CATPLAY_LOG_TAIL).or_else(|_| {
+            read_log_tail(c"/persist/catplay.log", CATPLAY_LOG_TAIL)
+        })?;
+    let catplay = clean_log_stream(&catplay_raw, catplay_truncated);
+    let dmesg = match read_log_tail(c"/var/log/dmesg", DMESG_LOG_TAIL) {
+        Ok((raw, truncated)) => clean_log_stream(&raw, truncated),
+        Err(()) => LogStream { truncated: false, lines: Vec::new() },
+    };
+    let doc = DiagnosticLogs {
+        schema_version: 1,
+        sampled_at: stamp,
+        catplay,
+        dmesg,
+    };
+    let bytes = serde_json::to_vec(&doc).map_err(|_| ())?;
+    if bytes.len() > MAX_LOGS_BYTES {
+        return Err(());
+    }
+    Ok(bytes)
+}
+
 fn utc_sample(now: i64) -> Result<String, ()> {
     let dt=OffsetDateTime::from_unix_timestamp(now).map_err(|_| ())?;
     // An unsynced V851SE boots at 1970 + uptime; represent it honestly and
@@ -632,6 +786,7 @@ pub(super) fn route(req:&HttpRequest<'_>, tools:Option<&mut DeviceToolsContext<'
         "/api/v1/diagnostics/health"=>c"health-v1.json",
         "/api/v1/diagnostics/system"=>c"system-v1.json",
         "/api/v1/diagnostics/recovery"=>c"recovery-v1.json",
+        "/api/v1/diagnostics/logs"=>c"",
         "/api/v1/phones"=>c"phones-v1.json",
         _=>return None,
     };
@@ -648,6 +803,8 @@ pub(super) fn route(req:&HttpRequest<'_>, tools:Option<&mut DeviceToolsContext<'
     // explicit source-owned publisher; absent means 503, not invented data.
     let result=if req.path=="/api/v1/diagnostics/health" {
         health_from_boot_clock(ctx.now_unix,ctx.now_monotonic_ms)
+    } else if req.path=="/api/v1/diagnostics/logs" {
+        if ctx.live_host_diagnostics { logs_from_host(ctx) } else { Err(()) }
     } else if req.path=="/api/v1/diagnostics/recovery" && ctx.live_host_diagnostics {
         recovery_from_host(ctx)
     } else if req.path=="/api/v1/diagnostics/usb" && ctx.usb_udc_dir.is_some() {
@@ -1274,6 +1431,20 @@ mod tests {
         ctx.now_monotonic_ms = 30_000;
         assert_eq!(route_request_with_tools(&req, Some(&mut ctx)).code, "200 OK");
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn log_stream_cleaning_strips_ansi_and_bounds_lines() {
+        let raw = b"\x1b[0m\x1b[32m[  0.004s INFO  catplay_c2a] Calling start()\x1b[0m\r\n\nbad\x01line\n";
+        let stream = clean_log_stream(raw, false);
+        assert_eq!(stream.lines, alloc::vec![
+            String::from("[  0.004s INFO  catplay_c2a] Calling start()"),
+            String::from("bad?line"),
+        ]);
+        let long = alloc::vec![b'x'; MAX_LOG_LINE_BYTES + 20];
+        let stream = clean_log_stream(&long, false);
+        assert!(stream.truncated);
+        assert_eq!(stream.lines[0].len(), MAX_LOG_LINE_BYTES);
     }
 
     #[test]

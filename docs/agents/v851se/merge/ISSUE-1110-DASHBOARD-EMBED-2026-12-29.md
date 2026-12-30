@@ -51,3 +51,19 @@ Offline firmware embed only; no hardware, flash, reboot or live-call action.
 - Existing honest producer gaps (system/wifi/firmware/recovery/actions)
   remain fail-closed 503/404 as documented in
   `ISSUE-1108-LIVE-DASHBOARD-TELEMETRY-2026-12-29.md`.
+
+## Field diagnostics export embed (2026-12-30)
+
+- Dashboard source: catplay `ef0afff3478f079aeed8e80fe98d9f0dad55476c`
+  (extends the support export to all read-only diagnostics endpoints plus
+  bounded CatPlay/dmesg log tails and advertised actions).
+- Rebuilt offline with the pinned Node modules, `vp build`, `precompress.mjs`
+  and `verify-dist.mjs`; manifest sha256
+  `2e5d7c6db0a5bbd5c3a9760a5425f910ddd2cc006c35742951229adf3e2300f7`.
+- Embedded asset: `/assets/admin-DddKbHC9.js` (80,303 B identity / 20,645 B
+  Brotli / 23,474 B gzip); old `admin-DsRUHubH.js` removed from allowlist,
+  recipe and tests. Brotli warning threshold (>24 KiB total) is exceeded by
+  the new diagnostics export; budget impact is small for the FIT image.
+- Firmware `/api/v1/diagnostics/logs` exports only the recent RAM-backed
+  CatPlay and boot dmesg tails (128 KiB + 32 KiB bounded read; ANSI-cleaned
+  lines) and includes no raw device identifiers beyond the logs themselves.

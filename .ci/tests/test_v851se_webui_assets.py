@@ -13,21 +13,20 @@ import unittest
 ROOT = Path(__file__).resolve().parents[2]
 CRATE = ROOT / "meta-carlinkit/recipes-bsp/carlinkit-otalib"
 ASSETS = CRATE / "src/web/assets"
-JS = "/assets/admin-DsRUHubH.js"
-SOURCE_SHA = "6e039db07025ec1b15ea7b52426907213daa7451"
+JS = "/assets/admin-DddKbHC9.js"
+SOURCE_SHA = "ef0afff3478f079aeed8e80fe98d9f0dad55476c"
 PINNED = {
     '/admin.html': {
-        "identity": (39629, "6c39e8d6a8154d7d181be956afc3d7065edea88aec1ecdf3207e8ea53cce1fe4"),
-        "br": (8766, "30e6ce5ec4dc3538c1b2c8fc14bcd94a84abb46573e92e20930b0c2149ca5046"),
-        "gzip": (10475, "a8a8ac0b3c826f402e3d9d749289540265fb08b4ce44c2c05b93682057187bbc"),
+        "identity": (39632, "2aa97ef67814e126da004c4723fd4d23dbaf824164c7a0168ac243264b4e5ae5"),
+        "br": (8761, "f435604854c450ff5ab4713d7a00f5068b624f5abab29d3c585e43728963d887"),
+        "gzip": (10473, "d03c64eff7c07692d6ca756bafcd1ba51de45d91edf082e4ee6183ec344bc055"),
     },
-    "/assets/admin-DsRUHubH.js": {
-        "identity": (77201, "6b685c8b6a010557c2446b505a75ff10e40f05328bfa6749c94b8cea4cdcb4a9"),
-        "br": (19904, "b22da9c9a7a6fe9110798331b032f9fd0bc8a463de3f6bdab72b56978f388391"),
-        "gzip": (22609, "427aadc7b67a04cf8963f8b49dd074ada597709d33d0ce72632a51030d96e50a"),
+    '/assets/admin-DddKbHC9.js': {
+        "identity": (80303, "e980255f2a3ae1ec96a7c7752ca51a27f28b7b6d4d4e4d95974a0392b7038b5e"),
+        "br": (20645, "53fa5de921987f33f72af74cac2ebda9c67e082ba27bb9bbd8273e7326c67e6e"),
+        "gzip": (23474, "e5fd413a9401ad491f90a1b249c6f1ae6b5c0ecc90f0bf3da399db361fb26df3"),
     },
 }
-
 
 def file_for(name: str, variant: str) -> Path:
     return ASSETS / (name.lstrip("/") + {"identity": "", "br": ".br", "gzip": ".gz"}[variant])
@@ -55,7 +54,7 @@ class FirmwareSpaAssetTests(unittest.TestCase):
             self.assertEqual(gzip.decompress(file_for(name, "gzip").read_bytes()), file_for(name, "identity").read_bytes())
         html = file_for("/admin.html", "identity").read_text()
         js = file_for(JS, "identity").read_text()
-        self.assertIn("./assets/admin-DsRUHubH.js", html)
+        self.assertIn("./assets/admin-DddKbHC9.js", html)
         self.assertIn("/api/v1/status", js)
         self.assertIn("/props", js)
         self.assertIn("/api/v1/phones/identifiers", js)
@@ -66,7 +65,7 @@ class FirmwareSpaAssetTests(unittest.TestCase):
         rust = (CRATE / "src/web/assets.rs").read_text()
         self.assertIn(SOURCE_SHA, rust)
         self.assertIn('"/" | "/admin.html"', rust)
-        self.assertIn('"/assets/admin-DsRUHubH.js"', rust)
+        self.assertIn('"/assets/admin-DddKbHC9.js"', rust)
         self.assertNotIn('std::fs::', rust)
         self.assertNotIn('libc::open(', rust)
         self.assertIn("include_bytes!", rust)

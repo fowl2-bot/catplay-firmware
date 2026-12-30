@@ -13,6 +13,7 @@ BBAPPEND = ROOT / "meta-catplay/recipes-apps/catplay_git.bbappend"
 P5 = FILES / "0005-catplay-991-carready-and-perf.patch"
 P6 = FILES / "0006-catplay-1109-audio-fallback-heartbeat.patch"
 P7 = FILES / "0007-catplay-1108-system-v1-exporter.patch"
+P8 = FILES / "0008-catplay-1109-aac-eld-realtime.patch"
 
 
 class RuntimeAudioIntegrationTests(unittest.TestCase):
@@ -82,6 +83,31 @@ class RuntimeAudioIntegrationTests(unittest.TestCase):
         self.assertLess(
             text.index("file://0006-catplay-1109-audio-fallback-heartbeat.patch"),
             text.index("file://0007-catplay-1108-system-v1-exporter.patch"),
+        )
+
+    def test_patch_0008_advertises_aac_eld_for_realtime_roles(self):
+        body = P8.read_text()
+        for token in (
+            "c2a/catplay_c2a/src/proxy_rpc/audio_info.rs",
+            "fn aac_eld_for_pcm",
+            "fn add_realtime_aac_eld",
+            "AudioFormat::AAC_ELD_16000_MONO",
+            "AudioFormat::AAC_ELD_24000_MONO",
+            "AudioFormat::AAC_ELD_44100_STEREO",
+            "AudioFormat::AAC_ELD_48000_STEREO",
+            "hyundai_lg_pd_210_81_offers_aac_eld_realtime_formats",
+            "Upstream-Status: Pending",
+        ):
+            with self.subTest(token=token):
+                self.assertIn(token, body)
+
+    def test_recipe_applies_0008_after_0007(self):
+        text = BBAPPEND.read_text()
+        self.assertIn('file://0007-catplay-1108-system-v1-exporter.patch', text)
+        self.assertIn('file://0008-catplay-1109-aac-eld-realtime.patch', text)
+        self.assertLess(
+            text.index("file://0007-catplay-1108-system-v1-exporter.patch"),
+            text.index("file://0008-catplay-1109-aac-eld-realtime.patch"),
         )
 
 

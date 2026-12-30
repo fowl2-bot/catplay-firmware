@@ -127,3 +127,15 @@ startup, drop and publish error, and keeps the runtime bundle pin at
 `8fba0bf4` unchanged. Reading `/proc` from the web process instead would
 report the wrong process RSS and is not substituted. No other runtime change
 is required for the wired endpoints.
+
+## Audio negotiation follow-up (2026-12-30)
+
+Live car `/info` (LG Electronics PD, CarPlay 210.81) advertises MainAudio PCM
+8/16/24 kHz mono input and 8/16/24 mono + 44.1/48 kHz stereo output, and
+AltAudio PCM 44.1/48 kHz stereo output. After patch 0006 the iPhone received
+only PCM realtime entries (plus MainHighAudio AAC-LC); iOS never opened an
+audio stream (audio-v1/audio-pipeline-v1 503, output route only iPhone).
+Patch `0008-catplay-1109-aac-eld-realtime.patch` adds AAC-ELD masks matching
+the filtered PCM shapes for MainAudio Default/Telephony/SpeechRecognition/
+Alert and AltAudio Default, with a live LG PD profile test. Runtime pin stays
+8fba0bf4; patch order is 0001-0004, 0005, 0006, 0007, 0008.

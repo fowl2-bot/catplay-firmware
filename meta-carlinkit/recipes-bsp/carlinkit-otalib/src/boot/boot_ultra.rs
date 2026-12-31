@@ -1329,6 +1329,14 @@ impl BootUltra {
         method: &str,
         path: &str,
     ) -> bool {
+        if recovery_boot
+            && matches!(
+                (method, path),
+                ("POST", "/api/v1/phones/control") | ("PUT", "/api/v1/device/name")
+            )
+        {
+            return true;
+        }
         recovery_boot
             && method == "PUT"
             && matches!(
@@ -1802,6 +1810,11 @@ mod tests {
             "PUT",
             "/prop/volume"
         ));
+        for (method, path) in [("POST", "/api/v1/phones/control"), ("PUT", "/api/v1/device/name")] {
+            assert!(BootUltra::recovery_blocks_persisted_config_write(true, method, path));
+            assert!(!BootUltra::recovery_blocks_persisted_config_write(false, method, path));
+            assert!(!BootUltra::recovery_blocks_persisted_config_write(true, "GET", path));
+        }
     }
 
     #[test]

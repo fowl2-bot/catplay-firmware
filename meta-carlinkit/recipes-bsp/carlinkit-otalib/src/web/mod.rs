@@ -5,6 +5,7 @@ use alloc::{borrow::Cow, format, string::String};
 use core::ffi::CStr;
 use core::mem::{MaybeUninit, size_of};
 mod assets;
+mod phone;
 pub mod props;
 mod status;
 mod tools;
@@ -38,6 +39,11 @@ pub struct WebServer {
     wifi_monitor: Option<tools::wifi_monitor::WifiDisconnectProducer>,
     /// Production-only background alternate FIT slot validation (#1111).
     fallback_scanner: Option<tools::FallbackScanner>,
+    /// Receiver IPC directory; `/persist` outside tests.
+    persist_dir: &'static str,
+    /// Host tests cannot boot into recovery.
+    #[cfg(test)]
+    test_recovery: bool,
 }
 
 /// Never inferred from HTTP headers or the wildcard listener.
@@ -190,6 +196,9 @@ impl WebServer {
                 actions,
                 wifi_monitor,
                 fallback_scanner,
+                persist_dir: phone::PERSIST_DIR,
+                #[cfg(test)]
+                test_recovery: false,
             })
         }
     }
@@ -281,9 +290,7 @@ impl WebServer {
             let _ = write_response(cfd, "403 Forbidden", "application/json; charset=utf-8", b"{\"error\":\"forbidden\"}");
             return;
         }
-        if req.method == "PUT"
-            && crate::boot::BootUltra::persisted_config_write_rejected(req.method, req.path)
-        {
+        if matches!(req.method, "PUT" | "POST") && self.recovery_rejects(&req) {
             let _ = write_response(
                 cfd,
                 "409 Conflict",
@@ -302,6 +309,24 @@ impl WebServer {
         let _ = write_response_internal(cfd, &response);
     }
 
+    fn recovery_rejects(&self, req: &HttpRequest<'_>) -> bool {
+        #[cfg(test)]
+        if self.test_recovery {
+            return crate::boot::BootUltra::recovery_blocks_persisted_config_write(true, req.method, req.path);
+        }
+        crate::boot::BootUltra::persisted_config_write_rejected(req.method, req.path)
+    }
+
+    /// Phone control and device name, on either listener. Only the command
+    /// POST is a device action, so only it follows `allow_quick_actions`.
+    fn route_phone(&self, req: &HttpRequest<'_>) -> RouteResponse {
+        if req.method == "POST" && req.path == phone::CONTROL_PATH
+            && self.props.get("allow_quick_actions") == Some("false") {
+            return RouteResponse::json("403 Forbidden", b"{\"error\":\"disabled_by_preference\"}");
+        }
+        phone::route(req, self.persist_dir)
+    }
+
     fn route_client(&mut self, cfd: libc::c_int, req: &HttpRequest<'_>) -> RouteResponse {
         let is_props = req.path == "/props" || req.path.starts_with("/prop/");
         if let Some(config) = self.diagnostics {
@@ -315,6 +340,9 @@ impl WebServer {
             }
             if is_props {
                 return route_request_with_context(req, None, Some(&mut self.props));
+            }
+            if phone::handles(req.path) {
+                return self.route_phone(req);
             }
             if disabled_by_preference(&self.props, req.path) {
                 return RouteResponse::json("403 Forbidden", b"{\"error\":\"disabled_by_preference\"}");
@@ -348,6 +376,9 @@ impl WebServer {
                 fallback_scanner: self.fallback_scanner.as_mut(),
             };
             return route_request_with_context(req, Some(&mut ctx), Some(&mut self.props));
+        }
+        if phone::handles(req.path) {
+            return self.route_phone(req);
         }
         route_request_with_context(req, None, Some(&mut self.props))
     }
@@ -409,7 +440,12 @@ fn parse_headers(raw: &[u8]) -> Option<HeaderFields<'_>> {
                 || !value.bytes().all(|b| b.is_ascii_digit())
                 || (value.len() > 1 && value.starts_with('0')) { return None; }
             let parsed = value.parse::<usize>().ok()?;
-            if parsed > MAX_BODY { return None; }
+            let limit = if method == "POST" && path == phone::CONTROL_PATH {
+                phone::MAX_CONTROL_BODY
+            } else {
+                MAX_BODY
+            };
+            if parsed > limit { return None; }
             content_length = Some(parsed);
         } else if name.eq_ignore_ascii_case("accept-encoding") {
             if accept_encoding.replace(value).is_some() { return None; }
@@ -749,6 +785,8 @@ fn write_response_internal(fd: libc::c_int, resp: &RouteResponse) -> Result<(), 
         "GET" => "Allow: GET\r\n",
         "POST" => "Allow: POST\r\n",
         "GET, PUT" => "Allow: GET, PUT\r\n",
+        "PUT" => "Allow: PUT\r\n",
+        "GET, POST" => "Allow: GET, POST\r\n",
         _ => "",
     };
     // Cache only the content-hashed immutable JS: HTML and status can change,

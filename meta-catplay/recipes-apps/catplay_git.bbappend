@@ -55,6 +55,11 @@ SRC_URI:append:v851se = " file://0012-catplay-1114-runtime-switches.patch"
 # upstream PR #44/#86 and the private audio-negotiation-v1.json snapshot.
 SRC_URI:append:v851se = " file://0013-catplay-1116-audio-knobs-and-diag.patch"
 
+# #1142 reviewed PR 977 (feedback log fix, multi-HID dashboard), #1143
+# stale-sample discard on pause/stop, and the opt-in music backlog trim
+# (music_low_latency, music_low_latency_target_ms; default off).
+SRC_URI:append:v851se = " file://0014-catplay-1142-pr977-and-music-low-latency.patch"
+
 # #991 8fba0bf4 feature switches: forward declared catplay_c2a features.
 # Risky/experimental features default off in v851se-yunlian.conf; enabling
 # CATPLAY_FEATURE_CODEC_C_FALLBACK_OPUS=1 links C Opus for stereo Opus /

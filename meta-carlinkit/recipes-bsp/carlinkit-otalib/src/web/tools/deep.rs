@@ -35,10 +35,30 @@ dto!(Usb { role:String, enumeration:String, speed:String;
     protocol_errors:u64, last_failure:String });
 dto!(Audio { stream:String, output_route:String, input_route:String, ducking:String;
     sample_rate_hz:u64, channels:u64, buffer_ms:u64, underruns:u64, overruns:u64 });
-dto!(AudioPipeline { sample_rate_hz:u64, channels:u64,
-    source_queued_ms:u64, output_queued_ms:u64, source_capacity_ms:u64,
-    output_capacity_ms:u64, source_overflow_samples:u64, output_overflow_samples:u64,
-    transferred_timeline_samples:u64, transfer_ready:bool; });
+// An optional key that, when present, must hold a value (not null).
+fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<Option<T>, D::Error> {
+    T::deserialize(d).map(Some)
+}
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AudioPipeline {
+    schema_version: u8,
+    sampled_at: String,
+    sample_rate_hz: u64,
+    channels: u64,
+    source_queued_ms: u64,
+    output_queued_ms: u64,
+    source_capacity_ms: u64,
+    output_capacity_ms: u64,
+    source_overflow_samples: u64,
+    output_overflow_samples: u64,
+    transferred_timeline_samples: u64,
+    transfer_ready: bool,
+    /// #1142: cumulative interleaved samples dropped by the opt-in music
+    /// backlog trim. Present only while the trim is enabled.
+    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+    trimmed_samples: Option<u64>,
+}
 dto!(AudioNegotiation { realtime_codec:String, codec_profile:String,
     fallback_enabled:bool, fallback_applied:bool, buffer_ms_target:u64,
     car_raw_formats:Vec<FormatEntry>, filtered_formats:Vec<FormatEntry>,
@@ -215,6 +235,7 @@ fn pipeline_valid(d: &AudioPipeline, now: i64) -> bool {
         && d.output_queued_ms <= d.output_capacity_ms
         && d.source_overflow_samples <= COUNTER && d.output_overflow_samples <= COUNTER
         && d.transferred_timeline_samples <= 1_000_000_000_000
+        && d.trimmed_samples.is_none_or(|v| v <= 1_000_000_000_000)
 }
 const NEGOTIATION_PATH: &str = "/api/v1/diagnostics/audio/negotiation";
 fn stream_labels(stream_type: &str, audio_type: &str) -> bool {
@@ -1637,8 +1658,22 @@ mod tests {
                     PIPELINE.replace("true", "null"), PIPELINE.replace("true", "1"),
                     PIPELINE.replace(",\"transfer_ready\":true", ""),
                     PIPELINE.replacen("{", "{\"raw_pcm\":[],", 1),
-                    PIPELINE.replacen("{", "{\"channels\":2,", 1)] {
+                    PIPELINE.replacen("{", "{\"channels\":2,", 1),
+                    PIPELINE.replace("}", ",\"trimmed_samples\":null}"),
+                    PIPELINE.replace("}", ",\"trimmed_samples\":-1}"),
+                    PIPELINE.replace("}", ",\"trimmed_samples\":\"0\"}"),
+                    PIPELINE.replace("}", ",\"trimmed_samples\":1000000000001}"),
+                    PIPELINE.replace("}", ",\"trimmed_samples\":1,\"trimmed_samples\":2}")] {
             assert!(validated(bad.as_bytes(), PIPELINE_PATH, &ctx).is_err(), "{bad}");
+        }
+        // trimmed_samples is optional: absent stays absent, present is echoed.
+        let out = validated(PIPELINE.as_bytes(), PIPELINE_PATH, &ctx).unwrap();
+        assert!(!String::from_utf8(out).unwrap().contains("trimmed_samples"));
+        for v in ["0", "4410", "1000000000000"] {
+            let with = PIPELINE.replace("}", &format!(",\"trimmed_samples\":{v}}}"));
+            let out = validated(with.as_bytes(), PIPELINE_PATH, &ctx).unwrap();
+            let d: AudioPipeline = decode(&out).unwrap();
+            assert_eq!(d.trimmed_samples, Some(v.parse().unwrap()), "{with}");
         }
         assert!(validated(&alloc::vec![b' '; LIMIT+1], PIPELINE_PATH, &ctx).is_err());
     }

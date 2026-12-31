@@ -16,6 +16,7 @@ P7 = FILES / "0007-catplay-1108-system-v1-exporter.patch"
 P8 = FILES / "0008-catplay-1116-audio-negotiation-v2.patch"
 P9 = FILES / "0009-catplay-1110-ui-pairing-oem-icon.patch"
 P13 = FILES / "0013-catplay-1116-audio-knobs-and-diag.patch"
+P14 = FILES / "0014-catplay-1142-pr977-and-music-low-latency.patch"
 
 
 class RuntimeAudioIntegrationTests(unittest.TestCase):
@@ -57,7 +58,7 @@ class RuntimeAudioIntegrationTests(unittest.TestCase):
         )
 
     def test_recipe_patches_declare_yocto_upstream_status(self):
-        for patch in sorted(FILES.glob("000[1-9]-*.patch")):
+        for patch in sorted(FILES.glob("00[0-9][0-9]-*.patch")):
             with self.subTest(patch=patch.name):
                 self.assertRegex(
                     patch.read_text(),
@@ -119,6 +120,32 @@ class RuntimeAudioIntegrationTests(unittest.TestCase):
         self.assertLess(
             text.index("file://0012-catplay-1114-runtime-switches.patch"),
             text.index("file://0013-catplay-1116-audio-knobs-and-diag.patch"),
+        )
+
+    def test_patch_0014_carries_pr977_and_opt_in_music_trim(self):
+        body = P14.read_text()
+        for token in (
+            "carplay/catplay_carplay/src/rtsp_session/exchange_log.rs",
+            "c2a/catplay_c2a/src/ui/native_dashboard/hid.rs",
+            "carplay/catplay_carplay/src/audio/backlog_trim.rs",
+            "fn pause_recorder(&mut self) -> u64",
+            "music_low_latency_target_ms",
+            "DEFAULT_MUSIC_LOW_LATENCY_TARGET_MS",
+            "trimmed_samples",
+            "fn backlog_trim_is_music_only",
+            "Upstream-Status: Pending",
+        ):
+            with self.subTest(token=token):
+                self.assertIn(token, body)
+        # Scratch-only test dependency must never ship.
+        self.assertNotIn("libdbus-sys", body)
+        self.assertNotIn("diff --git a/c2a/catplay_c2a/Cargo.toml", body)
+
+    def test_recipe_applies_0014_after_0013(self):
+        text = BBAPPEND.read_text()
+        self.assertLess(
+            text.index("file://0013-catplay-1116-audio-knobs-and-diag.patch"),
+            text.index("file://0014-catplay-1142-pr977-and-music-low-latency.patch"),
         )
 
     def test_recipe_applies_0008_after_0007(self):

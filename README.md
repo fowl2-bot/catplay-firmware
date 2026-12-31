@@ -8,7 +8,7 @@
 > | --- | --- | --- |
 > | **Latest verified offline build** | `e4b7f222` (`BITBAKE_RC=0`) | FIT `12,780,419 B` (`3.81 MiB` headroom in 16 MiB `fit_a`/`fit_b`); `admin-Bj9XGFjZ.js` manifest `ef4f99de…` |
 > | **Current branch head** | `f09e98be` | Adds `GET/POST /api/v1/phones/control` and `PUT /api/v1/device/name` (recovery-blocked; next build pending) |
-> | **Runtime switches (`props.tsv`)** | 11 switches | Original 8 + `audio_codec_profile`, `audio_fallback`, `audio_buffer_ms` (all write-blocked in recovery) |
+> | **Runtime switches (`props.tsv`)** | 13 switches | Original 8 + `audio_codec_profile`, `audio_fallback`, `audio_buffer_ms`, `music_low_latency`, `music_low_latency_target_ms` (all write-blocked in recovery) |
 > | **Audio diagnostics** | Implemented | `/api/v1/diagnostics/audio/negotiation` (8192 B cap, GET-only, frozen `audio-v1` untouched) |
 > | **Audio negotiation v2** | Patch `0008` + `0013` | Upstream `catplay-ios-audio-negotiation-v2.patch`, PR #44 (75 ms `MainHighAudio`), PR #86 (RTP PLC clamp) |
 > | **Safety** | Recovery & read-only checks | `mtd0` (`boot0`) and `mtd2` (`secure_storage`) are never written, erased, overlapped or dumped |

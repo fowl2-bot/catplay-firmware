@@ -302,6 +302,8 @@ class UsbAdmissionFeedbackContracts(unittest.TestCase):
             "audio_codec_profile",
             "audio_fallback",
             "audio_buffer_ms",
+            "music_low_latency",
+            "music_low_latency_target_ms",
             "allow_phone_identifiers",
             "allow_log_export",
             "allow_quick_actions",
@@ -319,6 +321,8 @@ class UsbAdmissionFeedbackContracts(unittest.TestCase):
             "audio_codec_profile\tenum\tauto,pcm_only,aac_eld\tauto",
             "audio_fallback\tbool\t-\ttrue",
             "audio_buffer_ms\tint\t20:250\t32",
+            "music_low_latency\tbool\t-\tfalse",
+            "music_low_latency_target_ms\tint\t20:2000\t150",
         ):
             self.assertIn(f"\n{row}\n", props)
         web = (WEB / "mod.rs").read_text()

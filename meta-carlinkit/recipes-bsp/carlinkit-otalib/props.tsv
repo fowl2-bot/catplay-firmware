@@ -17,6 +17,11 @@ audio_fallback	bool	-	true
 # Car PCM buffer target in ms, applied at the next audio stream setup. The
 # default 32 keeps 75 ms for MainHighAudio; other values apply to all streams.
 audio_buffer_ms	int	20:250	32
+# Opt-in music backlog trim (MainAudio/MainHighAudio media only; voice and
+# mic untouched), applied at the next audio stream setup. Off by default.
+music_low_latency	bool	-	false
+# Music backlog target in ms while music_low_latency is on.
+music_low_latency_target_ms	int	20:2000	150
 # Local preferences, not authentication; every existing gate still applies.
 allow_phone_identifiers	bool	-	true
 allow_log_export	bool	-	true

@@ -1,0 +1,2123 @@
+From: Orch <orch@localhost>
+Date: Thu, 24 Dec 2026 00:00:00 +0000
+Subject: [PATCH] catplay: #1142 PR 977 runtime fixes and music low latency
+
+Port reviewed CatPlay PR 977 (c3f76bcb, 35457bf8, c4ae01d8) onto 8fba0bf4
+plus patches 0001-0013: successful POST /feedback exchanges log at trace
+and a failed one repeats its request (#1138), and the multi-HID native
+dashboard with rejection counts (#1140). car_manager.rs is adapted to the
+0012/0013 device-switch structure.
+
+Integrate #1143 (pinned 3f6ee934): on player pause, recorder pause and
+stop, unread source PCM and queued RTP PCM up to the pause boundary are
+discarded so stale samples cannot cross a teardown or resume. Pause and
+stop log aggregate counts only (no audio content or identifiers).
+
+Music backlog trim: opt-in, music-only (non-duplex media on MainAudio or
+MainHighAudio, chosen before the firmware remap), frame-aligned with a
+one-packet crossfade. Voice, alerts, alt audio and mic are never trimmed.
+It is read from the persisted web settings music_low_latency (bool,
+default false) and music_low_latency_target_ms (20..2000, default 150) at
+the next audio SETUP. The packaged 75 ms MainHighAudio buffer and 32 ms
+default are unchanged.
+
+audio-pipeline JSON gains an optional trimmed_samples (u64, cumulative
+interleaved samples dropped) present only while the trim is enabled.
+
+No root cause for the reported audio glitches is claimed. Not tested on a
+device.
+
+Upstream-Status: Pending
+---
+diff --git a/c2a/catplay_c2a/src/audio_pipeline.rs b/c2a/catplay_c2a/src/audio_pipeline.rs
+index 09234a2e..9f78895b 100644
+--- a/c2a/catplay_c2a/src/audio_pipeline.rs
++++ b/c2a/catplay_c2a/src/audio_pipeline.rs
+@@ -18,6 +18,10 @@ pub struct AudioPipelineV1 {
+     /// Timeline positions advanced, including silent gaps (not exclusively PCM).
+     pub transferred_timeline_samples: u64,
+     pub transfer_ready: bool,
++    /// Cumulative interleaved samples dropped by the opt-in music backlog
++    /// trim on this stream. Omitted unless the trim is enabled for it.
++    #[serde(skip_serializing_if = "Option::is_none")]
++    pub trimmed_samples: Option<u64>,
+ }
+ 
+ #[derive(Clone, Copy, Debug, Default)]
+@@ -35,6 +39,9 @@ pub(crate) struct QueueObservation {
+     /// Cumulative (underruns, overruns) measured on this stream's rings, or
+     /// `None` until both rings were actually sampled. Never inferred.
+     pub xruns: Option<(u32, u32)>,
++    /// Cumulative interleaved samples dropped by the music backlog trim, or
++    /// `None` when this stream has no trim configured.
++    pub trimmed_samples: Option<u64>,
+ }
+ 
+ /// Per-stream XRUN counts from the rings' own consumption-time loss
+@@ -108,7 +115,11 @@ impl AudioPipelineV1 {
+         };
+         // Invalidly large monotonic counters are unavailable, not a
+         // saturated exact-looking number that a dashboard might misread.
+-        if total > 1_000_000_000_000 || v.source_overflow > 1_000_000_000 || v.output_overflow > 1_000_000_000 {
++        if total > 1_000_000_000_000
++            || v.source_overflow > 1_000_000_000
++            || v.output_overflow > 1_000_000_000
++            || v.trimmed_samples.is_some_and(|trimmed| trimmed > 1_000_000_000_000)
++        {
+             return None;
+         }
+         Some(Self {
+@@ -124,6 +135,7 @@ impl AudioPipelineV1 {
+             output_overflow_samples: u32::try_from(v.output_overflow).ok()?,
+             transferred_timeline_samples: total,
+             transfer_ready: v.ready,
++            trimmed_samples: v.trimmed_samples,
+         })
+     }
+ }
+@@ -183,6 +195,7 @@ mod tests {
+                 transferred: 960,
+                 ready: true,
+                 xruns: None,
++                trimmed_samples: None,
+             },
+             960,
+         )
+@@ -237,4 +250,22 @@ mod tests {
+             "long-lived ARM32 streams must retain exact u64 counters"
+         );
+     }
++
++    #[test]
++    fn trimmed_samples_is_optional_and_only_present_when_trim_is_enabled() {
++        let base = QueueObservation { source_capacity: 9600, output_capacity: 4800, ..Default::default() };
++        let off = AudioPipelineV1::from_observation("X".into(), 48000, 2, base, 0).unwrap();
++        let value = serde_json::to_value(&off).unwrap();
++        assert!(value.get("trimmed_samples").is_none(), "default JSON keeps the original key set");
++        assert_eq!(value.as_object().unwrap().len(), 12);
++
++        let on = QueueObservation { trimmed_samples: Some(0), ..base };
++        let value = serde_json::to_value(AudioPipelineV1::from_observation("X".into(), 48000, 2, on, 0).unwrap()).unwrap();
++        assert_eq!(value["trimmed_samples"], 0, "enabled but nothing trimmed yet is a real zero");
++        let on = QueueObservation { trimmed_samples: Some(5_000_000_000), ..base };
++        let value = serde_json::to_value(AudioPipelineV1::from_observation("X".into(), 48000, 2, on, 0).unwrap()).unwrap();
++        assert_eq!(value["trimmed_samples"], 5_000_000_000u64, "exact u64 interleaved count");
++        let huge = QueueObservation { trimmed_samples: Some(1_000_000_000_001), ..base };
++        assert!(AudioPipelineV1::from_observation("X".into(), 48000, 2, huge, 0).is_none());
++    }
+ }
+diff --git a/c2a/catplay_c2a/src/audiov2/audio_proxy.rs b/c2a/catplay_c2a/src/audiov2/audio_proxy.rs
+index 699977b5..23c7e8db 100644
+--- a/c2a/catplay_c2a/src/audiov2/audio_proxy.rs
++++ b/c2a/catplay_c2a/src/audiov2/audio_proxy.rs
+@@ -2,7 +2,7 @@ use std::time::Duration;
+ 
+ use crate::{audio_negotiation_snapshot::ActiveStream, device_switches::DEFAULT_AUDIO_BUFFER_MS};
+ use catplay_carplay::{
+-    audio::{AudioPlayerBox, AudioRecorderBox, AudioStreamBasicDescription},
++    audio::{AudioPlayerBox, AudioRecorderBox, AudioStreamBasicDescription, BacklogTrim},
+     carplay_tx::{AirPlayTransmitter, AirPlayTransmitterProxyRef},
+     msg::{AudioFormat, AudioType, StreamType},
+     rtsp_frame::{RtspError, RtspResult},
+@@ -57,6 +57,15 @@ mod latency_tests {
+     }
+ }
+ 
++/// Music-only opt-in: a non-duplex media stream on a main stream
++/// (MainAudio or MainHighAudio). Telephony, speech recognition, alerts,
++/// microphone and alt audio are never trimmed. The device setting is read
++/// fresh at each stream setup.
++fn music_backlog_trim(stream_type: StreamType, audio_type: AudioType, duplex: bool, trim: Option<BacklogTrim>) -> Option<BacklogTrim> {
++    let main = matches!(stream_type, StreamType::MainAudio | StreamType::MainHighAudio);
++    (main && audio_type == AudioType::Media && !duplex).then_some(trim).flatten()
++}
++
+ pub struct AudioProxyUtil;
+ 
+ impl AudioProxyUtil {
+@@ -69,6 +78,7 @@ impl AudioProxyUtil {
+         pcm_format: AudioStreamBasicDescription,
+         duplex: bool,
+         buffer_ms: u32,
++        backlog_trim: Option<BacklogTrim>,
+         audio_observer: Option<crate::status::AudioStatusHandle>,
+         source: &OutputLease,
+     ) -> RtspResult<(AudioPlayerBox<i16>, Option<AudioRecorderBox<i16>>)> {
+@@ -161,13 +171,23 @@ impl AudioProxyUtil {
+             stream_type = StreamType::MainAudio;
+         }
+ 
++        // Music-only opt-in, chosen from the requested (pre-remap) stream type.
++        let backlog_trim = music_backlog_trim(requested_stream_type, audio_type, duplex, backlog_trim);
++        info!(
++            "Audio proxy music low latency: stream_type={} audio_type={} enabled={} target_ms={}",
++            stream_type_label(requested_stream_type),
++            audio_type_label(audio_type),
++            backlog_trim.is_some(),
++            backlog_trim.map(|trim| trim.target.as_millis()).unwrap_or(0)
++        );
++
+         let guard_fut = car.setup_audio(
+             pcm_latency,
+             stream_type,
+             pcm_audio_format,
+             audio_type,
+             mic_player,
+-            Box::new(audio_pair.1),
++            Box::new(audio_pair.1.with_backlog_trim(backlog_trim)),
+         );
+ 
+         let guard = guard_fut.await.map_err(|err| {
+@@ -231,3 +251,21 @@ impl AudioProxyUtil {
+         Ok((Box::new(audio_pair.0), pending_mic))
+     }
+ }
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn backlog_trim_is_music_only() {
++        let trim = Some(BacklogTrim::with_target(Duration::from_millis(150)));
++        assert_eq!(music_backlog_trim(StreamType::MainAudio, AudioType::Media, false, trim), trim);
++        assert_eq!(music_backlog_trim(StreamType::MainHighAudio, AudioType::Media, false, trim), trim);
++        assert_eq!(music_backlog_trim(StreamType::MainAudio, AudioType::Media, false, None), None);
++        assert_eq!(music_backlog_trim(StreamType::MainAudio, AudioType::Media, true, trim), None);
++        for voice in [AudioType::Telephony, AudioType::SpeechRecognition, AudioType::Alert, AudioType::Default] {
++            assert_eq!(music_backlog_trim(StreamType::MainAudio, voice, false, trim), None);
++        }
++        assert_eq!(music_backlog_trim(StreamType::AltAudio, AudioType::Media, false, trim), None);
++    }
++}
+diff --git a/c2a/catplay_c2a/src/device_switches.rs b/c2a/catplay_c2a/src/device_switches.rs
+index c1efc6ee..d3684867 100644
+--- a/c2a/catplay_c2a/src/device_switches.rs
++++ b/c2a/catplay_c2a/src/device_switches.rs
+@@ -16,6 +16,8 @@ use catplay_carplay::audio::audio_negotiation::CodecProfile;
+ pub const PROPS_PATH: &str = "/persist/c2a_config/props.tsv";
+ pub const DEFAULT_AUDIO_BUFFER_MS: u32 = 32;
+ pub const AUDIO_BUFFER_MS_RANGE: std::ops::RangeInclusive<u32> = 20..=250;
++pub const DEFAULT_MUSIC_LOW_LATENCY_TARGET_MS: u32 = 150;
++pub const MUSIC_LOW_LATENCY_TARGET_MS_RANGE: std::ops::RangeInclusive<u32> = 20..=2000;
+ const MAX_PROPS_FILE_BYTES: u64 = 32 * 1024;
+ /// Live switches are re-read at most this often from the existing event loop.
+ pub const RECHECK_INTERVAL: Duration = Duration::from_secs(1);
+@@ -34,6 +36,10 @@ pub struct DeviceSwitches {
+     pub audio_fallback: bool,
+     /// PCM buffer target for the next car audio SETUP.
+     pub audio_buffer_ms: u32,
++    /// Opt-in bound on the music send backlog for the next music SETUP.
++    pub music_low_latency: bool,
++    /// Standing music backlog kept after a trim, for the next music SETUP.
++    pub music_low_latency_target_ms: u32,
+ }
+ 
+ impl Default for DeviceSwitches {
+@@ -45,6 +51,8 @@ impl Default for DeviceSwitches {
+             audio_codec_profile: CodecProfile::Auto,
+             audio_fallback: true,
+             audio_buffer_ms: DEFAULT_AUDIO_BUFFER_MS,
++            music_low_latency: false,
++            music_low_latency_target_ms: DEFAULT_MUSIC_LOW_LATENCY_TARGET_MS,
+         }
+     }
+ }
+@@ -57,6 +65,8 @@ impl DeviceSwitches {
+         let mut audio_codec_profile = Seen::default();
+         let mut audio_fallback = Seen::default();
+         let mut audio_buffer_ms = Seen::default();
++        let mut music_low_latency = Seen::default();
++        let mut music_low_latency_target_ms = Seen::default();
+         for line in text.lines() {
+             if line.is_empty() || line.starts_with('#') {
+                 continue;
+@@ -74,6 +84,8 @@ impl DeviceSwitches {
+                 "audio_codec_profile" => &mut audio_codec_profile,
+                 "audio_fallback" => &mut audio_fallback,
+                 "audio_buffer_ms" => &mut audio_buffer_ms,
++                "music_low_latency" => &mut music_low_latency,
++                "music_low_latency_target_ms" => &mut music_low_latency_target_ms,
+                 _ => continue,
+             };
+             slot.observe(ty, value);
+@@ -89,14 +101,24 @@ impl DeviceSwitches {
+             },
+             audio_fallback: audio_fallback.boolean().unwrap_or(true),
+             audio_buffer_ms: audio_buffer_ms
+-                .typed("int")
+-                .filter(|v| v.bytes().all(|b| b.is_ascii_digit()))
+-                .and_then(|v| v.parse().ok())
+-                .filter(|v| AUDIO_BUFFER_MS_RANGE.contains(v))
++                .bounded_int(&AUDIO_BUFFER_MS_RANGE)
+                 .unwrap_or(DEFAULT_AUDIO_BUFFER_MS),
++            music_low_latency: music_low_latency.boolean().unwrap_or(false),
++            music_low_latency_target_ms: music_low_latency_target_ms
++                .bounded_int(&MUSIC_LOW_LATENCY_TARGET_MS_RANGE)
++                .unwrap_or(DEFAULT_MUSIC_LOW_LATENCY_TARGET_MS),
+         }
+     }
+ 
++    /// Music backlog bound for the next music SETUP; `None` (off) by default.
++    pub fn music_backlog_trim(&self) -> Option<catplay_carplay::audio::BacklogTrim> {
++        self.music_low_latency.then(|| {
++            catplay_carplay::audio::BacklogTrim::with_target(Duration::from_millis(u64::from(
++                self.music_low_latency_target_ms,
++            )))
++        })
++    }
++
+     pub fn load(path: &Path) -> Self {
+         read_bounded(path).map(|text| Self::parse(&text)).unwrap_or_default()
+     }
+@@ -121,6 +143,13 @@ impl<'a> Seen<'a> {
+             .map(|(_, value)| value)
+     }
+ 
++    fn bounded_int(&self, range: &std::ops::RangeInclusive<u32>) -> Option<u32> {
++        self.typed("int")
++            .filter(|v| !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit()))
++            .and_then(|v| v.parse().ok())
++            .filter(|v| range.contains(v))
++    }
++
+     fn boolean(&self) -> Option<bool> {
+         match self.typed("bool") {
+             Some("true") => Some(true),
+@@ -248,6 +277,37 @@ mod tests {
+         assert!(DeviceSwitches::parse(&[line("audio_fallback", "false"), line("audio_fallback", "false")].concat()).audio_fallback);
+     }
+ 
++    #[test]
++    fn music_low_latency_is_opt_in_and_bounded() {
++        let defaults = DeviceSwitches::default();
++        assert!(!defaults.music_low_latency);
++        assert_eq!(defaults.music_low_latency_target_ms, 150);
++        assert_eq!(defaults.music_backlog_trim(), None);
++        // A target alone never enables trimming.
++        assert_eq!(
++            DeviceSwitches::parse("music_low_latency_target_ms\tint\t20:2000\t80\n").music_backlog_trim(),
++            None
++        );
++        let on = DeviceSwitches::parse(&line("music_low_latency", "true"));
++        let trim = on.music_backlog_trim().unwrap();
++        assert_eq!(trim.target, Duration::from_millis(150));
++        assert_eq!(trim.high, Duration::from_millis(225));
++        let text = format!("{}music_low_latency_target_ms\tint\t20:2000\t80\n", line("music_low_latency", "true"));
++        assert_eq!(DeviceSwitches::parse(&text).music_backlog_trim().unwrap().target, Duration::from_millis(80));
++        for (value, expected) in [("19", 150), ("20", 20), ("2000", 2000), ("2001", 150), ("", 150), ("+80", 150), ("x", 150)] {
++            let parsed = DeviceSwitches::parse(&format!("music_low_latency_target_ms\tint\t20:2000\t{value}\n"));
++            assert_eq!(parsed.music_low_latency_target_ms, expected, "{value:?}");
++        }
++        for bad in ["TRUE", "1", "on", ""] {
++            assert!(!DeviceSwitches::parse(&line("music_low_latency", bad)).music_low_latency, "{bad:?}");
++        }
++        let dup = [line("music_low_latency", "true"), line("music_low_latency", "true")].concat();
++        assert!(!DeviceSwitches::parse(&dup).music_low_latency);
++        // Leaves the other audio knobs at their defaults.
++        assert_eq!(on.audio_buffer_ms, DEFAULT_AUDIO_BUFFER_MS);
++        assert!(on.audio_fallback);
++    }
++
+     #[test]
+     fn live_reader_toggles_both_ways_and_fails_safe() {
+         let dir = std::env::temp_dir().join(format!("catplay-switches-{}", std::process::id()));
+diff --git a/c2a/catplay_c2a/src/proxy/pcm_proxy.rs b/c2a/catplay_c2a/src/proxy/pcm_proxy.rs
+index cc0b95db..48eaf2db 100644
+--- a/c2a/catplay_c2a/src/proxy/pcm_proxy.rs
++++ b/c2a/catplay_c2a/src/proxy/pcm_proxy.rs
+@@ -6,8 +6,8 @@ use std::{
+ use crate::audio_pipeline::{QueueObservation, XrunTracker};
+ use catplay_carplay::{
+     audio::{
+-        AudioPlayer, AudioPlayerEvent, AudioRecorder, AudioRecorderControl, AudioRecorderEvent, AudioStreamBasicDescription, RingConsumer,
+-        RingProducer,
++        AudioPlayer, AudioPlayerEvent, AudioRecorder, AudioRecorderControl, AudioRecorderEvent, AudioStreamBasicDescription, BacklogTrim,
++        RingConsumer, RingProducer,
+     },
+     carplay_tx::TeardownGuard,
+     msg::StreamType,
+@@ -24,6 +24,13 @@ struct ProxyState {
+     playing: bool,
+     recorder_ready: bool,
+     stopped: bool,
++    /// Set once the worker has started the RTP consumer. Before that, queued
++    /// source PCM is the initial prefill and is never treated as stale.
++    recorder_started: bool,
++    /// Unread source PCM discarded at explicit pauses (telemetry/tests).
++    stale_source_discarded: u64,
++    /// The recorder has the music backlog trim configured (set at init).
++    backlog_trim_enabled: bool,
+     timeline_transferred: u64,
+     last_telemetry_at: Option<Instant>,
+     last_telemetry_ready: Option<bool>,
+@@ -37,18 +44,54 @@ struct ProxyShared {
+     audio_observer: Option<crate::status::AudioStatusHandle>,
+ }
+ 
++impl ProxyState {
++    /// Pause the RTP consumer at the exact producer boundary. The worker only
++    /// commits to `destination` under this lock, so every queued sample up to
++    /// `written` is stale: the consumer discards it and its encoded packets,
++    /// and keeps only PCM committed after a later resume.
++    ///
++    /// Unread `source` PCM is just as old (typically left behind while the
++    /// output was blocked). Without discarding it here, a resume would
++    /// transfer it past the destination boundary where it looks fresh. Only
++    /// what is readable now is dropped, under the lock, so PCM the player
++    /// writes after this pause (fresh resume data) is kept. Before the first
++    /// start nothing is discarded, so the initial prefill survives.
++    ///
++    /// Returns the number of source samples discarded by this pause.
++    fn pause_recorder(&mut self) -> u64 {
++        if !self.recorder_started {
++            if let Some(control) = self.control.as_ref() {
++                control.pause();
++            }
++            return 0;
++        }
++        let mut discarded = 0;
++        if let Some(source) = self.source.as_mut() {
++            let stale = source.stat().readable;
++            source.read_commit(stale);
++            discarded = stale as u64;
++            self.stale_source_discarded += discarded;
++        }
++        if let (Some(control), Some(destination)) = (self.control.as_ref(), self.destination.as_mut()) {
++            control.pause_at_boundary(destination.stat().written);
++        }
++        discarded
++    }
++}
++
+ impl ProxyShared {
+     fn stop(&self, reason: &'static str) {
+         let mut state = self.state.lock().unwrap();
+         if state.stopped { return; }
+         state.stopped = true;
+-        if let Some(control) = state.control.as_ref() {
+-            control.pause();
+-        }
++        let discarded = state.pause_recorder();
++        let discarded_total = state.stale_source_discarded;
+         state.source = None;
+         state.destination = None;
+         drop(state);
+-        info!("audio pcm proxy stop: reason={reason}");
++        info!(
++            "audio pcm proxy stop: reason={reason} stale_source_discarded={discarded} stale_source_discarded_total={discarded_total}"
++        );
+         // Invalidate session telemetry promptly even if the reciprocal ring
+         // owner remains alive. The worker can no longer transfer after Stop.
+         if let Some(observer) = self.audio_observer.as_ref() {
+@@ -57,8 +100,10 @@ impl ProxyShared {
+         self.wake.notify_one();
+     }
+ 
+-    /// No user callbacks run under this lock. The worker exclusively accesses
+-    /// both ring endpoints; lifecycle callbacks only update state and wake it.
++    /// No user callbacks run under this lock. Ring endpoints are only touched
++    /// under it: the worker transfers, and explicit pauses discard stale PCM
++    /// (see `pause_recorder`); otherwise lifecycle callbacks only update state
++    /// and wake the worker.
+     fn synchronize(&self) -> bool {
+         let mut state = self.state.lock().unwrap();
+         if state.stopped {
+@@ -72,6 +117,8 @@ impl ProxyShared {
+                 playing,
+                 recorder_ready,
+                 xruns,
++                recorder_started,
++                backlog_trim_enabled,
+                 ..
+             } = &mut *state;
+             let mut observation = None;
+@@ -87,13 +134,16 @@ impl ProxyShared {
+                 let before = source.stat();
+                 xruns.begin(source.xrun_counts(), destination.xrun_counts());
+                 if ready {
++                    // Start before committing: a discard-on-pause consumer
++                    // treats PCM queued while paused as stale.
++                    if !control.is_running() {
++                        control.start();
++                        *recorder_started = true;
++                    }
+                     transferred = destination.transfer_from(source);
+                     if transferred > 0 {
+                         control.added_data_to_ring();
+                     }
+-                    if !control.is_running() {
+-                        control.start();
+-                    }
+                 }
+                 let from = source.stat();
+                 let to = destination.stat();
+@@ -110,6 +160,7 @@ impl ProxyShared {
+                     transferred: 0,
+                     ready,
+                     xruns: xruns.counts(),
++                    trimmed_samples: backlog_trim_enabled.then(|| control.trimmed_samples()),
+                 });
+             }
+             (
+@@ -236,6 +287,7 @@ impl PcmProxyPlayer {
+             PcmProxyRecorder {
+                 shared,
+                 guard: Default::default(),
++                backlog_trim: None,
+             },
+         )
+     }
+@@ -265,13 +317,12 @@ impl AudioPlayer for PcmProxyPlayer {
+         if state.stopped {
+             return;
+         }
++        let mut discarded = 0;
+         match event {
+             AudioPlayerEvent::Start => state.playing = true,
+             AudioPlayerEvent::Pause => {
+                 state.playing = false;
+-                if let Some(control) = state.control.as_ref() {
+-                    control.pause();
+-                }
++                discarded = state.pause_recorder();
+             }
+             AudioPlayerEvent::Anchor | AudioPlayerEvent::AddedDataToRing => {}
+             AudioPlayerEvent::Stop => unreachable!(),
+@@ -284,7 +335,7 @@ impl AudioPlayer for PcmProxyPlayer {
+                     observer.started();
+                 }
+                 AudioPlayerEvent::Pause => {
+-                    info!("audio player event: stream=stopped reason=player_pause");
++                    info!("audio player event: stream=stopped reason=player_pause stale_source_discarded={discarded}");
+                     observer.paused();
+                 }
+                 AudioPlayerEvent::Anchor | AudioPlayerEvent::AddedDataToRing => {}
+@@ -305,6 +356,16 @@ impl Drop for PcmProxyPlayer {
+ pub struct PcmProxyRecorder {
+     shared: Arc<ProxyShared>,
+     pub guard: Arc<Mutex<Option<TeardownGuard<StreamType>>>>,
++    backlog_trim: Option<BacklogTrim>,
++}
++
++impl PcmProxyRecorder {
++    /// Opt this output into the RTP consumer's music backlog trim. Only for
++    /// music; never for voice or microphone pairs.
++    pub(crate) fn with_backlog_trim(mut self, trim: Option<BacklogTrim>) -> Self {
++        self.backlog_trim = trim;
++        self
++    }
+ }
+ 
+ impl AudioRecorder for PcmProxyRecorder {
+@@ -315,6 +376,11 @@ impl AudioRecorder for PcmProxyRecorder {
+         if state.stopped || state.destination.is_some() {
+             return Err(RtspError::DisconnectNow);
+         }
++        // Configure before the worker can start the control: flush, revoke
++        // and stop discard queued PCM at the consumer (see pause_recorder).
++        control.set_discard_queued_on_pause(true);
++        control.set_backlog_trim(self.backlog_trim);
++        state.backlog_trim_enabled = self.backlog_trim.is_some();
+         state.destination = Some(ring);
+         state.control = Some(control);
+         drop(state);
+@@ -339,9 +405,7 @@ impl AudioRecorder for PcmProxyRecorder {
+             AudioRecorderEvent::Pause => {
+                 info!("audio recorder event: recorder_ready=false reason=recorder_pause");
+                 state.recorder_ready = false;
+-                if let Some(control) = state.control.as_ref() {
+-                    control.pause();
+-                }
++                state.pause_recorder();
+             }
+             AudioRecorderEvent::DrainedDataFromRing => {}
+             AudioRecorderEvent::Stop => unreachable!(),
+@@ -534,38 +598,112 @@ mod tests {
+         assert_eq!(input.stat().consumed, total);
+     }
+ 
++    fn drain(output: &mut RingConsumer<i16>) -> Vec<i16> {
++        let mut data = vec![0; output.stat().readable];
++        output.read(&mut data).unwrap();
++        data
++    }
++
+     #[tokio::test]
+-    async fn pause_retains_rings_resume_refills_and_stop_is_terminal() {
++    async fn pause_discards_stale_source_resume_keeps_fresh_pcm_and_stop_is_terminal() {
+         let (mut player, mut recorder) = PcmProxyPlayer::pair();
+         let (mut input, source) = RingBuffer::spsc(8192);
+         let (mut destination, mut output) = RingBuffer::spsc(8);
+         let capacity = destination.capacity();
++        // The output is blocked: one destination of old PCM, one more unread
++        // in the source.
+         input.write(&vec![1; capacity * 2]);
+         let control = AudioRecorderControl::default();
+         player.init(source, format()).unwrap();
+         recorder
+             .init(destination, format(), control.clone())
+             .unwrap();
++        assert!(control.discard_queued_on_pause());
+         player.on_event(AudioPlayerEvent::Start);
+         recorder.on_event(AudioRecorderEvent::Start);
+         wait_for(|| input.stat().consumed == capacity).await;
+ 
+         player.on_event(AudioPlayerEvent::Pause);
+         assert!(!control.is_running());
+-        output.read_commit(capacity);
++        // Old unread source PCM is dropped at the pause, not kept for resume.
++        assert_eq!(input.stat().consumed, capacity * 2);
++        assert_eq!(input.stat().readable, 0);
++        assert_eq!(player.shared.state.lock().unwrap().stale_source_discarded, capacity as u64);
++        // The RTP consumer discards the destination up to the pause boundary.
++        assert_eq!(drain(&mut output), vec![1; capacity]);
+         recorder.on_event(AudioRecorderEvent::DrainedDataFromRing);
+-        // Explicitly process the same state to verify pause independently of scheduling.
++        // Fresh PCM written after the pause (resume prefill) is preserved.
++        input.write(&vec![2; capacity]);
+         assert!(player.shared.synchronize());
+-        assert_eq!(input.stat().consumed, capacity);
++        assert_eq!(input.stat().consumed, capacity * 2, "paused proxy must not transfer");
+         player.on_event(AudioPlayerEvent::Start);
+-        wait_for(|| input.stat().consumed == capacity * 2 && control.is_running()).await;
++        wait_for(|| input.stat().consumed == capacity * 3 && control.is_running()).await;
++        assert_eq!(drain(&mut output), vec![2; capacity]);
++
+         player.on_event(AudioPlayerEvent::Stop);
+         assert!(!control.is_running());
++        assert!(!control.is_failed(), "boundary pause must not fail a discard-enabled control");
+         player.on_event(AudioPlayerEvent::Start);
+         recorder.on_event(AudioRecorderEvent::Start);
+         assert!(!player.shared.synchronize());
+         assert!(!control.is_running());
+-        assert_eq!(output.stat().readable, capacity);
++        assert_eq!(output.stat().readable, 0);
++    }
++
++    #[tokio::test]
++    async fn blocked_output_pause_leaves_no_stale_source() {
++        let (mut player, mut recorder) = PcmProxyPlayer::pair();
++        let (mut input, source) = RingBuffer::spsc(8192);
++        let (mut destination, mut output) = RingBuffer::spsc(8);
++        let capacity = destination.capacity();
++        input.write(&vec![1; capacity * 3]);
++        let control = AudioRecorderControl::default();
++        player.init(source, format()).unwrap();
++        recorder
++            .init(destination, format(), control.clone())
++            .unwrap();
++        player.on_event(AudioPlayerEvent::Start);
++        recorder.on_event(AudioRecorderEvent::Start);
++        wait_for(|| input.stat().consumed == capacity).await;
++
++        // The car side pauses its recorder while the output is still full.
++        recorder.on_event(AudioRecorderEvent::Pause);
++        assert!(!control.is_running());
++        assert_eq!(input.stat().readable, 0);
++        assert_eq!(drain(&mut output), vec![1; capacity]);
++        // The player keeps producing while the output is blocked; that PCM
++        // is newer than the pause and is what the resumed stream carries.
++        input.write(&vec![3; capacity]);
++        recorder.on_event(AudioRecorderEvent::Start);
++        wait_for(|| input.stat().consumed == capacity * 4 && control.is_running()).await;
++        assert_eq!(drain(&mut output), vec![3; capacity]);
++        assert!(!control.is_failed());
++    }
++
++    #[tokio::test]
++    async fn initial_prefill_is_not_treated_as_stale() {
++        let (mut player, mut recorder) = PcmProxyPlayer::pair();
++        let (mut input, source) = RingBuffer::spsc(8192);
++        let (mut destination, mut output) = RingBuffer::spsc(8);
++        let capacity = destination.capacity();
++        input.write(&vec![5; capacity]);
++        let control = AudioRecorderControl::default();
++        player.init(source, format()).unwrap();
++        recorder
++            .init(destination, format(), control.clone())
++            .unwrap();
++        // Pauses before the first start (setup ordering) keep the prefill.
++        player.on_event(AudioPlayerEvent::Pause);
++        recorder.on_event(AudioRecorderEvent::Pause);
++        assert!(player.shared.synchronize());
++        assert_eq!(input.stat().readable, capacity);
++        assert_eq!(output.stat().readable, 0, "nothing is committed before start");
++        player.on_event(AudioPlayerEvent::Start);
++        recorder.on_event(AudioRecorderEvent::Start);
++        wait_for(|| input.stat().consumed == capacity && control.is_running()).await;
++        assert_eq!(drain(&mut output), vec![5; capacity]);
++        assert_eq!(player.shared.state.lock().unwrap().stale_source_discarded, 0);
++        assert!(!control.is_failed());
+     }
+ }
+ 
+@@ -708,6 +846,7 @@ mod status_observation_tests {
+         assert_eq!(pipeline.source_queued_ms, 61);
+         assert_eq!(pipeline.source_overflow_samples, 0);
+         assert_eq!(pipeline.output_overflow_samples, 0);
++        assert_eq!(pipeline.trimmed_samples, None, "no trim configured, field omitted");
+         player.on_event(AudioPlayerEvent::Stop);
+         assert!(
+             reader
+@@ -716,6 +855,47 @@ mod status_observation_tests {
+             "audio stop must invalidate queue telemetry immediately"
+         );
+     }
++
++    #[tokio::test]
++    async fn music_trim_stream_reports_cumulative_trimmed_samples() {
++        use catplay_carplay::audio::RingBuffer;
++        let status = RuntimeStatus::new();
++        let reader = status.reader();
++        let car = status
++            .publisher()
++            .car_connected(Dimensions::default(), false);
++        let observed = car.begin_audio().unwrap();
++        observed.configured(48000, 2);
++        let (mut player, recorder) = PcmProxyPlayer::pair_with_audio(Some(observed));
++        let trim = BacklogTrim::with_target(Duration::from_millis(150));
++        let mut recorder = recorder.with_backlog_trim(Some(trim));
++        let (mut input, source) = RingBuffer::spsc(16384);
++        let (destination, _output) = RingBuffer::spsc(4096);
++        input.write(&vec![7i16; 10000]);
++        let fmt = AudioStreamBasicDescription::fill_pcm(48000, 16, 16, 2, false);
++        player.init(source, fmt).unwrap();
++        let control = AudioRecorderControl::default();
++        recorder.init(destination, fmt, control.clone()).unwrap();
++        assert_eq!(control.backlog_trim(), Some(trim), "trim reaches the RTP consumer control");
++        player.on_event(AudioPlayerEvent::Start);
++        recorder.on_event(AudioRecorderEvent::Start);
++        tokio::time::timeout(Duration::from_secs(1), async {
++            while reader
++                .read_audio_pipeline(Duration::from_secs(60))
++                .is_none_or(|x| x.snapshot.transferred_timeline_samples == 0)
++            {
++                tokio::task::yield_now().await;
++            }
++        })
++        .await
++        .unwrap();
++        let pipeline = reader
++            .read_audio_pipeline(Duration::from_secs(60))
++            .unwrap()
++            .snapshot;
++        assert_eq!(pipeline.trimmed_samples, Some(0), "enabled: a real cumulative count, zero until a trim");
++        player.on_event(AudioPlayerEvent::Stop);
++    }
+     #[tokio::test]
+     async fn source_ring_overflow_reports_current_backlog_not_a_fake_underrun() {
+         use catplay_carplay::audio::RingBuffer;
+diff --git a/c2a/catplay_c2a/src/proxy_rpc/car_manager.rs b/c2a/catplay_c2a/src/proxy_rpc/car_manager.rs
+index 24817e04..854a36f8 100644
+--- a/c2a/catplay_c2a/src/proxy_rpc/car_manager.rs
++++ b/c2a/catplay_c2a/src/proxy_rpc/car_manager.rs
+@@ -453,17 +453,16 @@ impl CarManager {
+         // Negotiate against this head unit's display/HID once; the live
+         // `native_dashboard` preference only decides whether it is shown.
+         let dashboard = (info.displays.len() == 1)
+-            .then(|| crate::ui::native_dashboard::controller::Controller::negotiate(screen, &info.hid_devices))
+-            .flatten();
++            .then(|| crate::ui::native_dashboard::controller::Controller::negotiate(screen, &info.hid_devices));
+         match dashboard {
+-            Some(dashboard) => {
++            Some(Ok(dashboard)) => {
+                 overlay.offer_dashboard(dashboard);
+                 overlay.apply_dashboard_preference(dashboard_wanted);
+             }
+-            None if dashboard_wanted => {
+-                warn!("Native dashboard unavailable: unsupported display or HID descriptor; using the waiting screen")
++            Some(Err(reason)) if dashboard_wanted => {
++                warn!("Native dashboard unavailable: {reason:?}; using the waiting screen")
+             }
+-            None => {}
++            _ => {}
+         }
+ 
+         let status = status.map(|publisher| {
+@@ -1359,13 +1358,16 @@ impl CarManager {
+                 // This notification is only for actual RTP audio SETUP.
+                 // Older detached callbacks are fenced to this car and stream.
+                 let audio_observer = self.status.as_ref().and_then(|status| status.begin_audio());
+-                let buffer_ms = self.switches.fresh(Instant::now()).audio_buffer_ms;
++                // Read fresh so a just-saved setting applies to this SETUP.
++                let switches = self.switches.fresh(Instant::now());
++                let buffer_ms = switches.audio_buffer_ms;
++                let backlog_trim = switches.music_backlog_trim();
+                 self.tx_queue.push_back(
+                     async move {
+                         if source.retired() { return Ok(()); }
+                         let result = AudioProxyUtil::open_audio(
+                             tx, latency, stream_type, audio_type, audio_format,
+-                            pcm_format, duplex, buffer_ms, audio_observer, &source,
++                            pcm_format, duplex, buffer_ms, backlog_trim, audio_observer, &source,
+                         ).await;
+                         // A late completion must not hand a recorder to a retired phone.
+                         if !source.retired() { let _ = response.send(result); }
+diff --git a/c2a/catplay_c2a/src/proxy_rpc/car_manager_airplay_tests.rs b/c2a/catplay_c2a/src/proxy_rpc/car_manager_airplay_tests.rs
+index 51b39b3b..5ea50d37 100644
+--- a/c2a/catplay_c2a/src/proxy_rpc/car_manager_airplay_tests.rs
++++ b/c2a/catplay_c2a/src/proxy_rpc/car_manager_airplay_tests.rs
+@@ -1207,6 +1207,7 @@ async fn proxy_audio_returns_microphone(f: &mut Fixture, duplex: bool) -> bool {
+         duplex,
+         32,
+         None,
++        None,
+         &lease,
+     );
+     let (result, _car_streams) = tokio::join!(opening, respond_audio_setup(f, duplex));
+@@ -1254,6 +1255,7 @@ async fn observed_audio_routes(duplex: bool) -> crate::audio_diagnostics::AudioD
+         AudioFormat::PCM_48000_STEREO.as_asbd().unwrap(),
+         duplex,
+         32,
++        None,
+         Some(observer.clone()),
+         &lease,
+     );
+diff --git a/c2a/catplay_c2a/src/status.rs b/c2a/catplay_c2a/src/status.rs
+index fb62fdb9..dc2d9155 100644
+--- a/c2a/catplay_c2a/src/status.rs
++++ b/c2a/catplay_c2a/src/status.rs
+@@ -1549,6 +1549,7 @@ mod tests {
+             transferred: 960,
+             ready: true,
+             xruns: None,
++            trimmed_samples: None,
+         };
+         audio.observe_pipeline(observation);
+         assert!(
+diff --git a/c2a/catplay_c2a/src/status_export.rs b/c2a/catplay_c2a/src/status_export.rs
+index 8c590100..28ccc243 100644
+--- a/c2a/catplay_c2a/src/status_export.rs
++++ b/c2a/catplay_c2a/src/status_export.rs
+@@ -966,6 +966,7 @@ mod tests {
+             transferred: 960,
+             ready: true,
+             xruns: None,
++            trimmed_samples: None,
+         });
+         let count = exporter.publish_once().unwrap();
+         assert!(count < MAX_AUDIO_BYTES);
+diff --git a/c2a/catplay_c2a/src/ui/native_dashboard/controller.rs b/c2a/catplay_c2a/src/ui/native_dashboard/controller.rs
+index b69210df..001bd449 100644
+--- a/c2a/catplay_c2a/src/ui/native_dashboard/controller.rs
++++ b/c2a/catplay_c2a/src/ui/native_dashboard/controller.rs
+@@ -1,12 +1,17 @@
+ // Session-scoped admission and input routing. Experimental: full main display,
+ // one unambiguous supported HID device, and timestamped input only.
++//
++// Device selection: a candidate is bound to the main display, has a UUID unique
++// among all HID devices and has a supported descriptor. A sole candidate wins.
++// Several candidates are narrowed to the display's declared input kind (touch or
++// knob), and exactly one must remain. Names and list order never break a tie.
+ use super::{
+     hid::Decoder,
+     layout::{Geometry, Rect},
+     menu::{Context, Event, Input, Menu, Owner},
+     presentation::{PhoneState, Status, View},
+ };
+-use catplay_carplay::msg::{Display, HidDevice, StreamType};
++use catplay_carplay::msg::{Display, DisplayFeature, HidDevice, PrimaryInputDevice, StreamType};
+ use std::time::{Duration, Instant};
+ 
+ pub const PAIR_CONFIRM: Rect = Rect {
+@@ -16,6 +21,52 @@ pub const PAIR_CONFIRM: Rect = Rect {
+     h: 210,
+ };
+ 
++/// Why negotiation failed. Carries only counts and fixed strings so that it is
++/// safe to log: no UUIDs, names, serials or descriptor bytes.
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub enum Rejection {
++    Display(&'static str),
++    TooManyHidDevices { total: usize },
++    NoSupportedHid(HidCounts),
++    AmbiguousHid { counts: HidCounts, preferred: Option<InputKind> },
++}
++
++/// Each count is a subset of the one before; `touch + knob` are the candidates.
++#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
++pub struct HidCounts {
++    pub total: usize,
++    pub on_display: usize,
++    pub unique_uuid: usize,
++    pub touch: usize,
++    pub knob: usize,
++}
++
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub enum InputKind {
++    Touch,
++    Knob,
++}
++
++/// `primary_input_device` wins when it names a kind. Legacy head units omit it
++/// or report unknown, so fall back to the features if they name only one kind.
++fn preferred_input(display: &Display) -> Option<InputKind> {
++    match display.primary_input_device {
++        Some(PrimaryInputDevice::TouchScreen) => Some(InputKind::Touch),
++        Some(PrimaryInputDevice::Knob) => Some(InputKind::Knob),
++        Some(PrimaryInputDevice::Touchpad) => None,
++        Some(PrimaryInputDevice::Unknown) | None => {
++            let touch = display
++                .features
++                .intersects(DisplayFeature::HIGHFI_TOUCH | DisplayFeature::LOWFI_TOUCH);
++            match (touch, display.features.contains(DisplayFeature::KNOBS)) {
++                (true, false) => Some(InputKind::Touch),
++                (false, true) => Some(InputKind::Knob),
++                _ => None,
++            }
++        }
++    }
++}
++
+ pub struct Controller {
+     device: HidDevice,
+     width: u32,
+@@ -39,40 +90,71 @@ struct Active {
+ }
+ 
+ impl Controller {
+-    pub fn negotiate(display: &Display, devices: &[HidDevice]) -> Option<Self> {
++    pub fn negotiate(display: &Display, devices: &[HidDevice]) -> Result<Self, Rejection> {
+         let (w, h) = (display.width_pixels, display.height_pixels);
+         // The current UI renderer uses full-screen bounds. Never pretend a
+         // dynamic/inset/secondary display has that geometry.
+-        if !matches!(display.stream_type, None | Some(StreamType::Screen))
+-            || display.view_areas.is_some()
+-            || display.initial_view_area.is_some()
+-            || display.uuid.is_empty()
+-            || display.uuid.len() > 128
+-            || w < 320
+-            || h < 240
+-            || w > 4096
+-            || h > 2160
+-            || devices.len() > 64
+-        {
+-            return None;
++        if !matches!(display.stream_type, None | Some(StreamType::Screen)) {
++            return Err(Rejection::Display("not the main screen stream"));
++        }
++        if display.view_areas.is_some() || display.initial_view_area.is_some() {
++            return Err(Rejection::Display("view areas declared"));
++        }
++        if display.uuid.is_empty() || display.uuid.len() > 128 {
++            return Err(Rejection::Display("invalid display identifier"));
++        }
++        if w < 320 || h < 240 || w > 4096 || h > 2160 {
++            return Err(Rejection::Display("unsupported resolution"));
++        }
++        if devices.len() > 64 {
++            return Err(Rejection::TooManyHidDevices { total: devices.len() });
+         }
+-        let geometry = Geometry::new(w, h, 0, 0, w, h)?;
++        let geometry = Geometry::new(w, h, 0, 0, w, h).ok_or(Rejection::Display("unsupported geometry"))?;
+         let context = Context {
+             owner: Owner::Dashboard,
+             epoch: 0,
+             display: 0,
+             device: 0,
+         };
+-        let mut matches = devices.iter().filter(|d| {
+-            d.display_uuid == display.uuid
+-                && devices.iter().filter(|other| other.uuid == d.uuid).count() == 1
+-                && Decoder::new(context, &d.uuid, &d.display_uuid, d.hid_descriptor.as_ref(), w, h, geometry).is_some()
+-        });
+-        let device = matches.next()?.clone();
+-        if matches.next().is_some() {
+-            return None;
++        let mut counts = HidCounts {
++            total: devices.len(),
++            ..HidCounts::default()
++        };
++        let mut candidates = Vec::new();
++        for d in devices {
++            if d.display_uuid != display.uuid {
++                continue;
++            }
++            counts.on_display += 1;
++            if devices.iter().filter(|other| other.uuid == d.uuid).count() != 1 {
++                continue;
++            }
++            counts.unique_uuid += 1;
++            let Some(decoder) = Decoder::new(context, &d.uuid, &d.display_uuid, d.hid_descriptor.as_ref(), w, h, geometry) else {
++                continue;
++            };
++            let kind = if decoder.is_touch() {
++                counts.touch += 1;
++                InputKind::Touch
++            } else {
++                counts.knob += 1;
++                InputKind::Knob
++            };
++            candidates.push((kind, d));
+         }
+-        Some(Self {
++        let device = match candidates.as_slice() {
++            [] => return Err(Rejection::NoSupportedHid(counts)),
++            [(_, only)] => (*only).clone(),
++            several => {
++                let preferred = preferred_input(display);
++                let mut narrowed = several.iter().filter(|(kind, _)| Some(*kind) == preferred);
++                match (narrowed.next(), narrowed.next()) {
++                    (Some((_, d)), None) => (*d).clone(),
++                    _ => return Err(Rejection::AmbiguousHid { counts, preferred }),
++                }
++            }
++        };
++        Ok(Self {
+             device,
+             width: w,
+             height: h,
+@@ -328,6 +410,132 @@ mod tests {
+             },
+         )
+     }
++    fn hid(uuid: &str, descriptor: &[u8]) -> HidDevice {
++        HidDevice {
++            uuid: uuid.into(),
++            display_uuid: "main".into(),
++            hid_descriptor: descriptor.to_vec().into(),
++            ..Default::default()
++        }
++    }
++    fn touch(uuid: &str) -> HidDevice {
++        hid(uuid, &catplay_hid::TouchScreenSingleReport::descriptor(799, 479))
++    }
++    fn knob(uuid: &str) -> HidDevice {
++        hid(uuid, &catplay_hid::KnobMinimalReport::descriptor())
++    }
++    fn unsupported(uuid: &str) -> HidDevice {
++        hid(uuid, &[0x05, 0x0C, 0x09, 0x01])
++    }
++    fn selected(display: &Display, devices: &[HidDevice]) -> String {
++        Controller::negotiate(display, devices).unwrap().device.uuid
++    }
++    fn rejected(display: &Display, devices: &[HidDevice]) -> Rejection {
++        Controller::negotiate(display, devices).err().unwrap()
++    }
++    fn counts(total: usize, touch: usize, knob: usize) -> HidCounts {
++        HidCounts {
++            total,
++            on_display: touch + knob,
++            unique_uuid: touch + knob,
++            touch,
++            knob,
++        }
++    }
++
++    #[test]
++    fn single_supported_hid_is_selected_whatever_the_display_declares() {
++        let (mut display, _) = fixture();
++        assert_eq!(selected(&display, &[touch("t")]), "t");
++        display.primary_input_device = Some(PrimaryInputDevice::Knob);
++        assert_eq!(selected(&display, &[touch("t")]), "t");
++    }
++
++    #[test]
++    fn one_supported_hid_among_three_is_selected() {
++        let (display, _) = fixture();
++        let mut elsewhere = touch("elsewhere");
++        elsewhere.display_uuid = "other".into();
++        assert_eq!(selected(&display, &[unsupported("media"), elsewhere, touch("t")]), "t");
++    }
++
++    #[test]
++    fn declared_input_kind_breaks_a_tie_in_any_order() {
++        let (mut display, _) = fixture();
++        display.features = DisplayFeature::HIGHFI_TOUCH;
++        for devices in [
++            [knob("k"), touch("t"), unsupported("media")],
++            [unsupported("media"), touch("t"), knob("k")],
++        ] {
++            for primary in [None, Some(PrimaryInputDevice::Unknown)] {
++                display.primary_input_device = primary;
++                assert_eq!(selected(&display, &devices), "t");
++            }
++        }
++        // An explicit primary input outranks the feature flags.
++        display.primary_input_device = Some(PrimaryInputDevice::Knob);
++        assert_eq!(selected(&display, &[touch("t"), knob("k")]), "k");
++        display.features = DisplayFeature::HIGHFI_TOUCH | DisplayFeature::KNOBS;
++        display.primary_input_device = Some(PrimaryInputDevice::TouchScreen);
++        assert_eq!(selected(&display, &[knob("k"), touch("t")]), "t");
++    }
++
++    #[test]
++    fn multiple_matching_touch_devices_stay_ambiguous() {
++        let (mut display, _) = fixture();
++        display.features = DisplayFeature::HIGHFI_TOUCH;
++        display.primary_input_device = Some(PrimaryInputDevice::TouchScreen);
++        assert_eq!(
++            rejected(&display, &[touch("a"), touch("b"), knob("k")]),
++            Rejection::AmbiguousHid {
++                counts: counts(3, 2, 1),
++                preferred: Some(InputKind::Touch)
++            }
++        );
++    }
++
++    #[test]
++    fn tie_without_a_single_declared_kind_stays_ambiguous() {
++        let (mut display, _) = fixture();
++        let devices = [touch("t"), knob("k")];
++        let ambiguous = Rejection::AmbiguousHid {
++            counts: counts(2, 1, 1),
++            preferred: None,
++        };
++        for features in [DisplayFeature::empty(), DisplayFeature::HIGHFI_TOUCH | DisplayFeature::KNOBS] {
++            display.features = features;
++            assert_eq!(rejected(&display, &devices), ambiguous);
++        }
++        display.features = DisplayFeature::HIGHFI_TOUCH;
++        display.primary_input_device = Some(PrimaryInputDevice::Touchpad);
++        assert_eq!(rejected(&display, &devices), ambiguous);
++    }
++
++    #[test]
++    fn zero_matching_hid_devices_are_rejected_with_counts() {
++        let (display, _) = fixture();
++        assert_eq!(rejected(&display, &[]), Rejection::NoSupportedHid(counts(0, 0, 0)));
++        let mut elsewhere = touch("elsewhere");
++        elsewhere.display_uuid = "other".into();
++        assert_eq!(
++            rejected(&display, &[elsewhere, unsupported("media"), touch("dup"), touch("dup")]),
++            Rejection::NoSupportedHid(HidCounts {
++                total: 4,
++                on_display: 3,
++                unique_uuid: 1,
++                touch: 0,
++                knob: 0,
++            })
++        );
++    }
++
++    #[test]
++    fn display_rejection_is_reported_separately_from_hid() {
++        let (mut display, device) = fixture();
++        display.initial_view_area = Some(0);
++        assert_eq!(rejected(&display, &[device]), Rejection::Display("view areas declared"));
++    }
++
+     #[test]
+     fn kernel_pairing_action_requires_visible_enabled_connections_page() {
+         let (display, device) = fixture();
+@@ -359,13 +567,13 @@ mod tests {
+     #[test]
+     fn negotiated_display_and_device_are_unambiguous() {
+         let (mut display, device) = fixture();
+-        assert!(Controller::negotiate(&display, &[device.clone()]).is_some());
+-        assert!(Controller::negotiate(&display, &[device.clone(), device.clone()]).is_none());
++        assert!(Controller::negotiate(&display, &[device.clone()]).is_ok());
++        assert!(Controller::negotiate(&display, &[device.clone(), device.clone()]).is_err());
+         let mut second = device.clone();
+         second.uuid = "second".into();
+-        assert!(Controller::negotiate(&display, &[device.clone(), second]).is_none());
++        assert!(Controller::negotiate(&display, &[device.clone(), second]).is_err());
+         display.stream_type = Some(StreamType::AltScreen);
+-        assert!(Controller::negotiate(&display, &[device]).is_none());
++        assert!(Controller::negotiate(&display, &[device]).is_err());
+     }
+     #[test]
+     fn fake_peer_handoff_and_visible_frame_gate() {
+diff --git a/c2a/catplay_c2a/src/ui/native_dashboard/hid.rs b/c2a/catplay_c2a/src/ui/native_dashboard/hid.rs
+index 25108345..a1e49b63 100644
+--- a/c2a/catplay_c2a/src/ui/native_dashboard/hid.rs
++++ b/c2a/catplay_c2a/src/ui/native_dashboard/hid.rs
+@@ -93,6 +93,10 @@ impl Decoder {
+         })
+     }
+ 
++    pub(super) fn is_touch(&self) -> bool {
++        matches!(self.profile, Profile::Touch { .. })
++    }
++
+     pub(super) fn cancel(&mut self) -> Input {
+         self.armed = false;
+         self.pressed = false;
+diff --git a/carplay/catplay_carplay/src/audio/api_tx.rs b/carplay/catplay_carplay/src/audio/api_tx.rs
+index 1c31b6c7..c7172d9f 100644
+--- a/carplay/catplay_carplay/src/audio/api_tx.rs
++++ b/carplay/catplay_carplay/src/audio/api_tx.rs
+@@ -1,12 +1,12 @@
+ use std::{
+-    sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}},
++    sync::{Arc, Mutex, atomic::{AtomicBool, AtomicU64, Ordering}},
+     time::{Duration, Instant},
+ };
+ 
+ use catplay_util::notify::Notify;
+ 
+ use crate::{
+-    audio::{AudioStreamBasicDescription, RingProducer, Zeroable},
++    audio::{AudioStreamBasicDescription, BacklogTrim, RingProducer, Zeroable},
+     rtsp_frame::RtspResult,
+ };
+ 
+@@ -29,6 +29,7 @@ struct RecorderState {
+     paused_total: Duration,
+     discard_queued_on_pause: bool,
+     pause_discard_boundary: Option<usize>,
++    backlog_trim: Option<BacklogTrim>,
+     generation: u64,
+ }
+ 
+@@ -40,6 +41,7 @@ pub(crate) struct RecorderSnapshot {
+     pub paused_total: Duration,
+     pub discard_on_pause: bool,
+     pub pause_boundary: Option<usize>,
++    pub backlog_trim: Option<BacklogTrim>,
+     pub generation: u64,
+ }
+ 
+@@ -49,6 +51,7 @@ pub(crate) struct RecorderSnapshot {
+ pub struct AudioRecorderControl {
+     state: Arc<Mutex<RecorderState>>,
+     failed: Arc<AtomicBool>,
++    trimmed_samples: Arc<AtomicU64>,
+     pub(crate) notify: Notify,
+ }
+ 
+@@ -152,6 +155,38 @@ impl AudioRecorderControl {
+         self.notify.notify();
+     }
+ 
++    /// Opt into the consumer-side music backlog trim (see [`BacklogTrim`]).
++    /// Never enable for voice or microphone streams. Configure before the
++    /// first start; changing policy mid-session fails closed.
++    pub fn set_backlog_trim(&self, trim: Option<BacklogTrim>) {
++        let mut state = self.state.lock().unwrap();
++        if state.backlog_trim != trim {
++            if state.has_started {
++                self.failed.store(true, Ordering::Release);
++                state.running = false;
++            } else {
++                state.backlog_trim = trim;
++            }
++            state.generation = state.generation.wrapping_add(1);
++        }
++        drop(state);
++        self.notify.notify();
++    }
++
++    pub fn backlog_trim(&self) -> Option<BacklogTrim> {
++        self.state.lock().unwrap().backlog_trim
++    }
++
++    /// Interleaved samples dropped by the backlog trim. Counted separately
++    /// from ring overflow, gap skips and pause/stop discards.
++    pub fn trimmed_samples(&self) -> u64 {
++        self.trimmed_samples.load(Ordering::Relaxed)
++    }
++
++    pub(crate) fn add_trimmed_samples(&self, samples: usize) {
++        self.trimmed_samples.fetch_add(samples as u64, Ordering::Relaxed);
++    }
++
+     pub fn discard_queued_on_pause(&self) -> bool {
+         self.state.lock().unwrap().discard_queued_on_pause
+     }
+@@ -198,6 +233,7 @@ impl AudioRecorderControl {
+             paused_total: state.paused_total,
+             discard_on_pause: state.discard_queued_on_pause,
+             pause_boundary: state.pause_discard_boundary,
++            backlog_trim: state.backlog_trim,
+             generation: state.generation,
+         }
+     }
+diff --git a/carplay/catplay_carplay/src/audio/backlog_trim.rs b/carplay/catplay_carplay/src/audio/backlog_trim.rs
+new file mode 100644
+index 00000000..2a3c8d7f
+--- /dev/null
++++ b/carplay/catplay_carplay/src/audio/backlog_trim.rs
+@@ -0,0 +1,100 @@
++use std::time::Duration;
++
++/// Opt-in consumer-side bound for a music RTP send queue.
++///
++/// The RTP recorder measures its *standing* backlog (the minimum of queued
++/// PCM plus encoded-but-unsent packets over one `sustain` window). Only when
++/// that minimum stays above `high` for the whole window does it drop the
++/// oldest complete packets still in the PCM ring, down to `target`. A queue
++/// that merely bursts above `high` is never trimmed, and after a trim the
++/// standing backlog sits at `target`, below `high`, so a steady producer
++/// cannot cause recurring drops.
++///
++/// Never configure this for voice (telephony, speech recognition) or
++/// microphone streams; the owner of the recorder selects it per stream.
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub struct BacklogTrim {
++    /// Standing backlog retained after a trim.
++    pub target: Duration,
++    /// Standing backlog that must be exceeded for a whole window to trim.
++    pub high: Duration,
++    /// Observation window for the standing backlog.
++    pub sustain: Duration,
++}
++
++impl BacklogTrim {
++    /// `1`, `true`, `yes` or `on` enables the music low-latency mode.
++    pub const ENABLE_ENV: &'static str = "CATPLAY_MUSIC_LOW_LATENCY";
++    /// Optional target in milliseconds (default 150, clamped to 20..=2000).
++    pub const TARGET_ENV: &'static str = "CATPLAY_MUSIC_LOW_LATENCY_TARGET_MS";
++    pub const DEFAULT_TARGET: Duration = Duration::from_millis(150);
++    const MIN_TARGET: Duration = Duration::from_millis(20);
++    const MAX_TARGET: Duration = Duration::from_millis(2000);
++    const MIN_HYSTERESIS: Duration = Duration::from_millis(50);
++    const SUSTAIN: Duration = Duration::from_secs(1);
++
++    /// Hysteresis band is half the target, at least 50 ms.
++    pub fn with_target(target: Duration) -> Self {
++        let target = target.clamp(Self::MIN_TARGET, Self::MAX_TARGET);
++        Self {
++            target,
++            high: target + (target / 2).max(Self::MIN_HYSTERESIS),
++            sustain: Self::SUSTAIN,
++        }
++    }
++
++    /// Parse the opt-in mode from an environment lookup. Disabled unless
++    /// explicitly enabled; an invalid target falls back to the default.
++    pub fn from_env_with(get: impl Fn(&str) -> Option<String>) -> Option<Self> {
++        let enabled = get(Self::ENABLE_ENV)
++            .is_some_and(|value| matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"));
++        if !enabled {
++            return None;
++        }
++        let target = get(Self::TARGET_ENV)
++            .and_then(|value| value.trim().parse::<u64>().ok())
++            .map(Duration::from_millis)
++            .unwrap_or(Self::DEFAULT_TARGET);
++        Some(Self::with_target(target))
++    }
++
++    pub fn from_env() -> Option<Self> {
++        Self::from_env_with(|key| std::env::var(key).ok())
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    fn env<'a>(pairs: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<String> + 'a {
++        move |key| pairs.iter().find(|(k, _)| *k == key).map(|(_, v)| v.to_string())
++    }
++
++    #[test]
++    fn disabled_unless_explicitly_enabled() {
++        assert_eq!(BacklogTrim::from_env_with(env(&[])), None);
++        assert_eq!(BacklogTrim::from_env_with(env(&[(BacklogTrim::ENABLE_ENV, "0")])), None);
++        assert_eq!(BacklogTrim::from_env_with(env(&[(BacklogTrim::TARGET_ENV, "80")])), None);
++    }
++
++    #[test]
++    fn default_target_and_hysteresis() {
++        let trim = BacklogTrim::from_env_with(env(&[(BacklogTrim::ENABLE_ENV, "1")])).unwrap();
++        assert_eq!(trim.target, Duration::from_millis(150));
++        assert_eq!(trim.high, Duration::from_millis(225));
++        assert_eq!(trim.sustain, Duration::from_secs(1));
++    }
++
++    #[test]
++    fn target_is_configurable_and_clamped() {
++        let get = |target| {
++            BacklogTrim::from_env_with(env(&[(BacklogTrim::ENABLE_ENV, " On "), (BacklogTrim::TARGET_ENV, target)])).unwrap()
++        };
++        assert_eq!(get("80").target, Duration::from_millis(80));
++        assert_eq!(get("80").high, Duration::from_millis(130));
++        assert_eq!(get("1").target, Duration::from_millis(20));
++        assert_eq!(get("99999").target, Duration::from_millis(2000));
++        assert_eq!(get("bogus").target, BacklogTrim::DEFAULT_TARGET);
++    }
++}
+diff --git a/carplay/catplay_carplay/src/audio/mod.rs b/carplay/catplay_carplay/src/audio/mod.rs
+index 7f916089..4348023f 100644
+--- a/carplay/catplay_carplay/src/audio/mod.rs
++++ b/carplay/catplay_carplay/src/audio/mod.rs
+@@ -1,6 +1,7 @@
+ mod api_rx;
+ mod api_tx;
+ mod asbd;
++mod backlog_trim;
+ mod backend_eval;
+ mod pipeline_profile;
+ pub mod ios_audio_validator;
+@@ -10,6 +11,7 @@ pub mod audio_negotiation;
+ pub use api_rx::*;
+ pub use api_tx::*;
+ pub use asbd::*;
++pub use backlog_trim::*;
+ pub use backend_eval::*;
+ pub use pipeline_profile::*;
+ pub use catplay_audio::codec;
+diff --git a/carplay/catplay_carplay/src/carplay_rx/sink/receiver.rs b/carplay/catplay_carplay/src/carplay_rx/sink/receiver.rs
+index 504a03c2..51ccda91 100644
+--- a/carplay/catplay_carplay/src/carplay_rx/sink/receiver.rs
++++ b/carplay/catplay_carplay/src/carplay_rx/sink/receiver.rs
+@@ -717,7 +717,7 @@ impl AirPlayReceiver {
+         // drive audio PTS scheduling on this path.
+         match req.get_plist::<StreamFeedback>() {
+             Ok(feedback) => {
+-                debug!(
++                log::trace!(
+                     "Accepted /feedback for {:?} stream_id={}: sample_time={:?} timestamp={:?} timestamp_raw_ns={:?} sr={:?}",
+                     feedback.stream_type,
+                     feedback.stream_connection_id,
+@@ -728,7 +728,7 @@ impl AirPlayReceiver {
+                 );
+             }
+             Err(err) => {
+-                debug!("Accepted /feedback without parseable StreamFeedback payload: {err:?}");
++                log::trace!("Accepted /feedback without parseable StreamFeedback payload: {err:?}");
+             }
+         }
+         Ok(())
+diff --git a/carplay/catplay_carplay/src/carplay_tx/transmitter_impl.rs b/carplay/catplay_carplay/src/carplay_tx/transmitter_impl.rs
+index e170098a..3243147d 100644
+--- a/carplay/catplay_carplay/src/carplay_tx/transmitter_impl.rs
++++ b/carplay/catplay_carplay/src/carplay_tx/transmitter_impl.rs
+@@ -741,7 +741,7 @@ impl AirPlayTransmitterImpl {
+ 
+     fn send_feedback(&mut self) {
+         if self.feedback_due(Instant::now()) {
+-            debug!("Sending /feedback");
++            log::trace!("Sending /feedback");
+             self.streams.client.as_ref().unwrap().feedback_throwaway();
+         }
+     }
+diff --git a/carplay/catplay_carplay/src/rtp/record/rtp_recorder.rs b/carplay/catplay_carplay/src/rtp/record/rtp_recorder.rs
+index 8b750c0a..d2dc6e11 100644
+--- a/carplay/catplay_carplay/src/rtp/record/rtp_recorder.rs
++++ b/carplay/catplay_carplay/src/rtp/record/rtp_recorder.rs
+@@ -1,4 +1,5 @@
+ use std::{
++    any::Any,
+     collections::VecDeque,
+     error::Error,
+     num::{NonZeroU32, NonZeroUsize},
+@@ -11,7 +12,7 @@ use catplay_util::ModSeq;
+ use log::{trace, warn};
+ 
+ use crate::{
+-    audio::{AudioRecorderControl, RingBuffer, RingConsumer, RingProducer, codec::AudioEncoder},
++    audio::{AudioRecorderControl, BacklogTrim, RingBuffer, RingConsumer, RingProducer, codec::AudioEncoder},
+     msg::StreamType,
+     rtp::{RTP_HEADER_SIZE, RTP_PACKET_OVERHEAD_CHACHA, RtpChaChaBuffer, RtpCipher, RtpHeader},
+     rtsp_frame::RtspError,
+@@ -47,6 +48,30 @@ pub struct RtpRecorder<T: AudioEncoder> {
+     empty_buffers: VecDeque<Box<RtpChaChaBuffer>>,
+     pending_transmit: VecDeque<EncodedPacket>,
+     pause_discard_up_to: Option<usize>,
++
++    /// Interleaved samples per second, for backlog durations.
++    samples_per_sec: u64,
++    /// Encoded packets allowed ahead of the pacer. Bounded in low-latency
++    /// mode so the backlog stays in the PCM ring, where it can be trimmed.
++    max_pending: usize,
++    backlog_trim: Option<BacklogTrim>,
++    /// Start and minimum queued samples of the current observation window.
++    trim_window: Option<(Instant, usize)>,
++    /// Old-timeline packet immediately following the last encoded packet,
++    /// crossfaded into the first packet encoded after a trim.
++    fade_scratch: Vec<T::Sample>,
++    crossfade_pending: bool,
++    trimmed_samples: u64,
++    trim_events: u64,
++}
++
++/// One consumer-side backlog trim, reported outside the control lock.
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub(crate) struct BacklogTrimReport {
++    pub trimmed: usize,
++    pub standing: usize,
++    pub total_trimmed: u64,
++    pub events: u64,
+ }
+ 
+ enum EncodeStep {
+@@ -77,6 +102,8 @@ pub enum RtpRecorderError<T: Error> {
+ impl<T: AudioEncoder> RtpRecorder<T> {
+     const UDP_QUEUE_SIZE: usize = 16;
+     const PACKETS_RING_MULTIPLIER: usize = 50;
++    /// Encode-ahead bound in low-latency mode (at least two packets).
++    const LOW_LATENCY_ENCODE_AHEAD: Duration = Duration::from_millis(20);
+ 
+     pub fn new(
+         encoder: T,
+@@ -123,6 +150,14 @@ impl<T: AudioEncoder> RtpRecorder<T> {
+                 empty_buffers,
+                 pending_transmit: VecDeque::with_capacity(Self::UDP_QUEUE_SIZE),
+                 pause_discard_up_to: None,
++                samples_per_sec: sample_rate.get() as u64 * frame_size_in_samples.get() as u64,
++                max_pending: Self::UDP_QUEUE_SIZE,
++                backlog_trim: None,
++                trim_window: None,
++                fade_scratch: vec![T::Sample::default(); samples_per_packet.get()],
++                crossfade_pending: false,
++                trimmed_samples: 0,
++                trim_events: 0,
+             },
+             producer,
+         )
+@@ -154,6 +189,7 @@ impl<T: AudioEncoder> RtpRecorder<T> {
+             None => {
+                 self.pause_discard_up_to = Some(boundary);
+                 self.needs_codec_reset |= self.encoder_used;
++                self.reset_trim_state();
+                 while let Some(packet) = self.pending_transmit.pop_front() {
+                     self.empty_buffers.push_back(packet.buffer);
+                 }
+@@ -181,6 +217,7 @@ impl<T: AudioEncoder> RtpRecorder<T> {
+         let stat = self.ring.stat();
+         let boundary = boundary.max(stat.consumed);
+         self.needs_codec_reset |= self.encoder_used;
++        self.reset_trim_state();
+         match self.pause_discard_up_to {
+             None => {
+                 self.pause_discard_up_to = Some(boundary);
+@@ -217,6 +254,103 @@ impl<T: AudioEncoder> RtpRecorder<T> {
+         self.latency_ms
+     }
+ 
++    /// Ring timeline position written by the producer so far.
++    pub(crate) fn written_boundary(&mut self) -> usize {
++        self.ring.stat().written
++    }
++
++    /// Apply the owner's low-latency policy. The control only accepts it
++    /// before the first start, so this changes at most once per session.
++    pub(crate) fn configure_backlog_trim(&mut self, trim: Option<BacklogTrim>) {
++        if self.backlog_trim == trim {
++            return;
++        }
++        self.backlog_trim = trim;
++        self.max_pending = match trim {
++            None => Self::UDP_QUEUE_SIZE,
++            Some(_) => {
++                let packet_ns = self.samples_per_packet.get() as u128 * 1_000_000_000 / self.samples_per_sec as u128;
++                let ahead = (Self::LOW_LATENCY_ENCODE_AHEAD.as_nanos().div_ceil(packet_ns.max(1))) as usize;
++                ahead.clamp(2, Self::UDP_QUEUE_SIZE)
++            }
++        };
++        self.reset_trim_state();
++    }
++
++    /// Forget the observation window and any pending splice. Called when not
++    /// running and at every pause/stop discard (a discontinuity anyway).
++    pub(crate) fn reset_trim_state(&mut self) {
++        self.trim_window = None;
++        self.crossfade_pending = false;
++    }
++
++    fn duration_samples(&self, duration: Duration) -> usize {
++        let samples = duration.as_nanos() * self.samples_per_sec as u128 / 1_000_000_000;
++        samples.min(usize::MAX as u128) as usize
++    }
++
++    /// Consumer-side music backlog trim on the output ring; never touches the
++    /// producer. Drops the oldest whole packets still in the PCM ring once the
++    /// standing backlog (window minimum of PCM ring plus encoded packets)
++    /// exceeded `high` for a whole `sustain` window, leaving `target`.
++    ///
++    /// The RTP timestamp and pacer schedule are *not* advanced for dropped
++    /// audio: the receiver sees a continuous, real-time paced timeline whose
++    /// content is spliced, so its playout latency falls by the trimmed amount.
++    /// Trims are whole packets (hence whole stereo frames). The first packet
++    /// after the splice is crossfaded from the dropped head packet, so the
++    /// transition is one packet long and the codec needs no reset.
++    pub(crate) fn trim_backlog(&mut self, now: Instant) -> Option<BacklogTrimReport> {
++        let trim = self.backlog_trim?;
++        let packet = self.samples_per_packet.get();
++        let readable = self.ring.stat().readable;
++        let queued = readable + self.pending_transmit.len() * packet;
++        let (start, min) = match self.trim_window {
++            None => {
++                self.trim_window = Some((now, queued));
++                return None;
++            }
++            Some((start, min)) => (start, min.min(queued)),
++        };
++        if now.saturating_duration_since(start) < trim.sustain {
++            self.trim_window = Some((start, min));
++            return None;
++        }
++        self.trim_window = Some((now, queued));
++        if min <= self.duration_samples(trim.high) {
++            return None;
++        }
++        // Keep at least one packet queued so the splice never underruns.
++        let excess = min.saturating_sub(self.duration_samples(trim.target));
++        let dropped = excess.min(readable.saturating_sub(packet)) / packet * packet;
++        if dropped == 0 {
++            return None;
++        }
++        if !self.crossfade_pending {
++            let mut segments = self.ring.iter_segments(packet, false);
++            if let Some(RingSegment::Data(frames)) = segments.next() {
++                if frames.len() == packet {
++                    self.fade_scratch.copy_from_slice(frames);
++                    self.crossfade_pending = true;
++                }
++            }
++            segments.drop_without_commit();
++        }
++        self.ring.read_commit(dropped);
++        self.trimmed_samples += dropped as u64;
++        self.trim_events += 1;
++        Some(BacklogTrimReport {
++            trimmed: dropped,
++            standing: min,
++            total_trimmed: self.trimmed_samples,
++            events: self.trim_events,
++        })
++    }
++
++    pub(crate) fn samples_to_ms(&self, samples: usize) -> u64 {
++        samples as u64 * 1000 / self.samples_per_sec.max(1)
++    }
++
+     pub fn encode_into(encoder: &mut T, frames: &[T::Sample], payload: &mut [u8]) -> Result<(usize, usize), RtpRecorderError<T::Error>> {
+         let packet_samples = frames.len();
+ 
+@@ -307,7 +441,7 @@ impl<T: AudioEncoder> RtpRecorder<T> {
+     /// ring atomically with respect to pause/start, but do not run codec, cipher,
+     /// logging or sink callbacks under that lock.
+     fn reserve_one(&mut self, live_capture: bool) -> EncodeStep {
+-        if self.empty_buffers.is_empty() {
++        if self.empty_buffers.is_empty() || self.pending_transmit.len() >= self.max_pending {
+             return EncodeStep::Empty;
+         }
+         let packet_samples = self.samples_per_packet.get();
+@@ -385,6 +519,9 @@ impl<T: AudioEncoder> RtpRecorder<T> {
+             EncodeStep::Packet => {}
+         }
+         let ts_jump = (self.samples_per_packet.get() / self.frame_size_in_samples.get()) as u64;
++        if std::mem::take(&mut self.crossfade_pending) {
++            crossfade(&mut self.pcm_scratch, &self.fade_scratch, self.frame_size_in_samples.get());
++        }
+         let buffer = self.empty_buffers.front_mut().unwrap();
+         self.encoder_used = true;
+         let result = Self::prepare_packet(
+@@ -516,6 +653,24 @@ impl<T: AudioEncoder> RtpRecorder<T> {
+     }
+ }
+ 
++/// Linear per-frame crossfade from `from` into `to`, one weight per frame so
++/// channels stay aligned. Sample formats without a mix rule splice directly.
++fn crossfade<S: 'static>(to: &mut Vec<S>, from: &Vec<S>, frame: usize) {
++    let frames = to.len() / frame.max(1);
++    let den = frames as i64 + 1;
++    if let (Some(to), Some(from)) = ((to as &mut dyn Any).downcast_mut::<Vec<i16>>(), (from as &dyn Any).downcast_ref::<Vec<i16>>()) {
++        for (index, (to, from)) in to.iter_mut().zip(from).enumerate() {
++            let w = (index / frame) as i64 + 1;
++            *to = ((*from as i64 * (den - w) + *to as i64 * w) / den) as i16;
++        }
++    } else if let (Some(to), Some(from)) = ((to as &mut dyn Any).downcast_mut::<Vec<f32>>(), (from as &dyn Any).downcast_ref::<Vec<f32>>()) {
++        for (index, (to, from)) in to.iter_mut().zip(from).enumerate() {
++            let w = ((index / frame) as i64 + 1) as f32 / den as f32;
++            *to = *from * (1.0 - w) + *to * w;
++        }
++    }
++}
++
+ #[cfg(test)]
+ pub(super) mod tests {
+     use super::*;
+@@ -805,4 +960,167 @@ pub(super) mod tests {
+         );
+         assert_eq!(recorder.pacer.last_end_ts(), Some(previous + 960));
+     }
++
++    // Test recorder: 48 kHz stereo, 960-sample (10 ms) packets, so
++    // 96 samples per ms. Default trim: target 150 ms, high 225 ms, 1 s window.
++    const MS: usize = 96;
++
++    fn trimmed_recorder() -> (RtpRecorder<TestEncoder>, RingProducer<i16>) {
++        let (mut recorder, producer) = recorder();
++        recorder.configure_backlog_trim(Some(BacklogTrim::with_target(Duration::from_millis(150))));
++        (recorder, producer)
++    }
++
++    #[test]
++    fn backlog_trim_is_off_when_disabled_or_below_high() {
++        let start = Instant::now();
++        let (mut recorder, mut producer) = recorder();
++        producer.write(&vec![0; 400 * MS]);
++        for second in 0..4 {
++            assert_eq!(recorder.trim_backlog(start + Duration::from_secs(second)), None);
++        }
++        assert_eq!(recorder.ring.stat().readable, 400 * MS);
++
++        let (mut recorder, mut producer) = trimmed_recorder();
++        producer.write(&vec![0; 220 * MS]);
++        for second in 0..4 {
++            assert_eq!(recorder.trim_backlog(start + Duration::from_secs(second)), None);
++        }
++        assert_eq!(recorder.ring.stat().readable, 220 * MS);
++    }
++
++    #[test]
++    fn backlog_trim_needs_a_sustained_window_not_a_burst() {
++        let start = Instant::now();
++        let (mut recorder, mut producer) = trimmed_recorder();
++        producer.write(&vec![0; 400 * MS]);
++        assert_eq!(recorder.trim_backlog(start), None);
++        // The queue dips below high inside the window: no trim at its end.
++        recorder.ring.read_commit(300 * MS);
++        assert_eq!(recorder.trim_backlog(start + Duration::from_millis(500)), None);
++        producer.write(&vec![0; 300 * MS]);
++        assert_eq!(recorder.trim_backlog(start + Duration::from_secs(1)), None);
++        assert_eq!(recorder.ring.stat().readable, 400 * MS);
++    }
++
++    #[test]
++    fn sustained_backlog_trims_oldest_whole_packets_to_target_once() {
++        let start = Instant::now();
++        let (mut recorder, mut producer) = trimmed_recorder();
++        producer.write(&vec![0; 400 * MS]);
++        assert_eq!(recorder.trim_backlog(start), None);
++        assert_eq!(recorder.trim_backlog(start + Duration::from_millis(500)), None);
++        let report = recorder.trim_backlog(start + Duration::from_secs(1)).unwrap();
++        assert_eq!(report.trimmed, 250 * MS);
++        assert_eq!(report.standing, 400 * MS);
++        assert_eq!((report.total_trimmed, report.events), (250 * MS as u64, 1));
++        // Whole packets, hence whole stereo frames; oldest PCM dropped first.
++        assert_eq!(report.trimmed % 960, 0);
++        assert_eq!(report.trimmed % 2, 0);
++        assert_eq!(recorder.ring.stat().consumed, 250 * MS);
++        assert_eq!(recorder.ring.stat().readable, 150 * MS);
++        // RTP time and sequence are untouched by the splice.
++        assert_eq!(recorder.ts, 0);
++        assert_eq!(recorder.seq, ModSeq(0));
++
++        // Steady state: producer and consumer at the same pace around target.
++        // The standing backlog stays below high, so it never trims again.
++        for tick in 1..=500u64 {
++            producer.write(&vec![0; 960]);
++            recorder.ring.read_commit(960);
++            let now = start + Duration::from_secs(1) + Duration::from_millis(10 * tick);
++            assert_eq!(recorder.trim_backlog(now), None);
++        }
++        assert_eq!(recorder.trim_events, 1);
++    }
++
++    #[test]
++    fn trim_keeps_one_packet_and_bounds_encode_ahead() {
++        let start = Instant::now();
++        let mut trim = BacklogTrim::with_target(Duration::from_millis(20));
++        trim.sustain = Duration::ZERO;
++        let (mut recorder, mut producer) = recorder();
++        recorder.configure_backlog_trim(Some(trim));
++        producer.write(&vec![0; 400 * MS]);
++        recorder.encode_all().unwrap();
++        // Low-latency mode encodes only ~20 ms ahead, so the backlog stays
++        // in the trimmable PCM ring rather than in encoded packets.
++        assert_eq!(recorder.pending_transmit.len(), 2);
++        assert_eq!(recorder.trim_backlog(start), None);
++        let report = recorder.trim_backlog(start).unwrap();
++        // Standing = 380 ms ring + 20 ms encoded; leaves 20 ms (encoded) and
++        // at least one PCM packet.
++        assert_eq!(report.standing, 400 * MS);
++        assert_eq!(recorder.ring.stat().readable, 10 * MS);
++
++        let (mut recorder, mut producer) = super::tests::recorder();
++        producer.write(&vec![0; 400 * MS]);
++        recorder.encode_all().unwrap();
++        assert_eq!(recorder.pending_transmit.len(), 16, "default encode-ahead unchanged");
++    }
++
++    #[test]
++    fn trim_crossfades_one_packet_with_aligned_frames() {
++        let start = Instant::now();
++        let mut trim = BacklogTrim::with_target(Duration::from_millis(20));
++        trim.sustain = Duration::ZERO;
++        let (mut recorder, mut producer) = recorder();
++        recorder.configure_backlog_trim(Some(trim));
++        // Dropped head (+1000) and the kept tail (-1000), 2 kept packets.
++        producer.write(&vec![1000; 38 * 960]);
++        producer.write(&vec![-1000; 2 * 960]);
++        assert_eq!(recorder.trim_backlog(start), None);
++        assert_eq!(recorder.trim_backlog(start).unwrap().trimmed, 38 * 960);
++
++        recorder.encode_all().unwrap();
++        assert_eq!(recorder.pending_transmit.len(), 2);
++        assert_eq!(recorder.pending_transmit[0].meta.first_ts, 0);
++        assert_eq!(recorder.pending_transmit[1].meta.first_ts, 480);
++        // pcm_scratch now holds the second (unfaded) packet.
++        assert!(recorder.pcm_scratch.iter().all(|&sample| sample == -1000));
++
++        let (mut recorder, mut producer) = super::tests::recorder();
++        recorder.configure_backlog_trim(Some(trim));
++        producer.write(&vec![1000; 38 * 960]);
++        producer.write(&vec![-1000; 2 * 960]);
++        recorder.trim_backlog(start);
++        recorder.trim_backlog(start).unwrap();
++        recorder.max_pending = 1;
++        recorder.encode_all().unwrap();
++        let faded = &recorder.pcm_scratch;
++        assert!(faded[0] > 990 && faded[959] < -990, "{} .. {}", faded[0], faded[959]);
++        for frame in faded.chunks(2) {
++            assert_eq!(frame[0], frame[1], "stereo channels share one weight");
++        }
++        assert!(faded.windows(2).all(|pair| pair[1] <= pair[0]), "monotonic fade");
++        assert!(!recorder.crossfade_pending);
++    }
++
++    #[test]
++    fn pause_discard_resets_trim_window_and_pending_crossfade() {
++        let start = Instant::now();
++        let mut trim = BacklogTrim::with_target(Duration::from_millis(20));
++        trim.sustain = Duration::ZERO;
++        let (mut recorder, mut producer) = recorder();
++        recorder.configure_backlog_trim(Some(trim));
++        producer.write(&vec![1; 40 * 960]);
++        recorder.trim_backlog(start);
++        recorder.trim_backlog(start).unwrap();
++        assert!(recorder.crossfade_pending);
++        recorder.discard_paused_queued_audio(true);
++        assert!(!recorder.crossfade_pending);
++        assert!(recorder.trim_window.is_none());
++        assert_eq!(recorder.ring.stat().readable, 0);
++    }
++
++    #[test]
++    fn crossfade_handles_f32_and_leaves_other_formats_spliced() {
++        let mut to = vec![0.0f32; 8];
++        crossfade(&mut to, &vec![1.0f32; 8], 2);
++        assert!((to[0] - 0.8).abs() < 1e-6 && to[0] == to[1]);
++        assert!((to[7] - 0.2).abs() < 1e-6);
++        let mut to = vec![0i32; 4];
++        crossfade(&mut to, &vec![9i32; 4], 2);
++        assert_eq!(to, [0; 4]);
++    }
+ }
+diff --git a/carplay/catplay_carplay/src/rtp/record/rtp_session_tx.rs b/carplay/catplay_carplay/src/rtp/record/rtp_session_tx.rs
+index c57a186c..5fe67c4d 100644
+--- a/carplay/catplay_carplay/src/rtp/record/rtp_session_tx.rs
++++ b/carplay/catplay_carplay/src/rtp/record/rtp_session_tx.rs
+@@ -1,8 +1,8 @@
+-use std::{net::SocketAddr, num::NonZero, time::Duration};
++use std::{net::SocketAddr, num::NonZero, time::{Duration, Instant}};
+ 
+ use catplay_tokio::{UdpSession, UdpSocketPeer};
+ use catplay_util::{Deadline, EventSleeper, notify::Notify};
+-use log::{debug, warn};
++use log::{debug, info, warn};
+ 
+ use crate::{
+     audio::{AudioCodec, AudioRecorderBox, AudioRecorderControl, AudioRecorderEvent, codec::AudioEncoder},
+@@ -91,7 +91,13 @@ impl<E: AudioEncoder> RtpSessionTx<E> {
+     fn stop(&mut self) {
+         if !self.stopped {
+             self.stopped = true;
+-            self.control.pause();
++            // A stopped session never transmits again. Publish the consumer's
++            // written boundary so a discard-on-pause source is not failed by
++            // an unbounded pause; generic sources ignore the boundary.
++            match self.recorder.as_mut() {
++                Some(recorder) => self.control.pause_at_boundary(recorder.written_boundary()),
++                None => self.control.pause(),
++            }
+             self.transmit_deadline = Deadline::Never;
+             if let Some(sink) = self.recorder_sink.as_mut() {
+                 sink.on_event(AudioRecorderEvent::Stop);
+@@ -113,7 +119,9 @@ impl<E: AudioEncoder> RtpSessionTx<E> {
+             // Apply/acknowledge only the exact snapshot under the control lock.
+             // Sink events happen after unlock and can trigger a new generation.
+             let consumed = recorder.total_consumed();
++            let now = Instant::now();
+             let applied = self.control.reconcile_snapshot(snapshot, || {
++                recorder.configure_backlog_trim(snapshot.backlog_trim);
+                 if snapshot.running || snapshot.discard_on_pause {
+                     let delta = snapshot.paused_total.saturating_sub(self.applied_pause);
+                     if !delta.is_zero() {
+@@ -131,9 +139,26 @@ impl<E: AudioEncoder> RtpSessionTx<E> {
+                         recorder.finish_pause_discard();
+                     }
+                 }
++                if snapshot.running {
++                    recorder.trim_backlog(now)
++                } else {
++                    recorder.reset_trim_state();
++                    None
++                }
+             });
+-            if applied.is_none() {
++            let Some(trimmed) = applied else {
+                 return Ok(());
++            };
++            if let Some(report) = trimmed {
++                self.control.add_trimmed_samples(report.trimmed);
++                info!(
++                    "RTP music backlog trim: trimmed_ms={} standing_ms={} target_ms={} total_trimmed_samples={} trims={}",
++                    recorder.samples_to_ms(report.trimmed),
++                    recorder.samples_to_ms(report.standing),
++                    snapshot.backlog_trim.map(|trim| trim.target.as_millis()).unwrap_or(0),
++                    report.total_trimmed,
++                    report.events
++                );
+             }
+             if recorder.total_consumed() != consumed {
+                 if let Some(sink) = self.recorder_sink.as_mut() {
+diff --git a/carplay/catplay_carplay/src/rtsp_frame/rtsp_queue.rs b/carplay/catplay_carplay/src/rtsp_frame/rtsp_queue.rs
+index 3ca765d7..2fd3d3db 100644
+--- a/carplay/catplay_carplay/src/rtsp_frame/rtsp_queue.rs
++++ b/carplay/catplay_carplay/src/rtsp_frame/rtsp_queue.rs
+@@ -87,9 +87,9 @@ impl RtspDrain {
+         if let Some(cseq) = resp.cseq {
+             if let Some(sender) = { self.inner.pending_response.lock().unwrap().remove(&cseq) } {
+                 let _ = sender.send(Ok(resp));
+-                debug!("RTSP: fullfilling promise for cseq={cseq}");
++                log::trace!("RTSP: fullfilling promise for cseq={cseq}");
+             } else {
+-                debug!("RTSP: unexpected response with cseq={cseq} (future was dropped?)");
++                log::trace!("RTSP: unexpected response with cseq={cseq} (future was dropped?)");
+             }
+         } else {
+             debug!("RTSP: unexpected response without cseq");
+@@ -272,7 +272,7 @@ impl Drop for RtspFuture {
+         } else {
+             let mut pending = self.parent.pending_response.lock().unwrap();
+             if pending.remove(&self.cseq).is_some() {
+-                debug!("RTSP: future for cseq={} dropped, cleaning up", self.cseq);
++                log::trace!("RTSP: future for cseq={} dropped, cleaning up", self.cseq);
+             }
+         }
+     }
+diff --git a/carplay/catplay_carplay/src/rtsp_session/exchange_log.rs b/carplay/catplay_carplay/src/rtsp_session/exchange_log.rs
+new file mode 100644
+index 00000000..35677f30
+--- /dev/null
++++ b/carplay/catplay_carplay/src/rtsp_session/exchange_log.rs
+@@ -0,0 +1,48 @@
++//! Log levels for RTSP request/response dumps.
++//!
++//! `POST /feedback` runs about once per second. Its dumps go to `trace` (below the
++//! default `debug` filter) so they do not push SETUP/TEARDOWN out of bounded logs.
++
++use log::Level;
++
++use crate::rtsp_frame::{HttpStatus, RtspMethod, RtspRequest};
++
++pub(super) fn is_feedback(req: &RtspRequest) -> bool {
++    req.method == RtspMethod::Post && req.url.as_str() == "/feedback"
++}
++
++pub(super) fn request_level(req: &RtspRequest) -> Level {
++    if is_feedback(req) { Level::Trace } else { Level::Warn }
++}
++
++/// `feedback` says whether the answered request was `POST /feedback`.
++pub(super) fn response_level(feedback: bool, status: HttpStatus) -> Level {
++    if feedback && status == HttpStatus::Ok {
++        Level::Trace
++    } else {
++        Level::Warn
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn only_successful_feedback_exchanges_are_quiet() {
++        let feedback = RtspRequest::new(RtspMethod::Post, "/feedback");
++        assert_eq!(request_level(&feedback), Level::Trace);
++        assert_eq!(response_level(true, HttpStatus::Ok), Level::Trace);
++        assert_eq!(response_level(true, HttpStatus::BadRequest), Level::Warn);
++
++        for req in [
++            RtspRequest::new(RtspMethod::Setup, "rtsp://host/1"),
++            RtspRequest::new(RtspMethod::Teardown, "rtsp://host/1"),
++            RtspRequest::new(RtspMethod::Post, "/command"),
++            RtspRequest::new(RtspMethod::Get, "/feedback"),
++        ] {
++            assert_eq!(request_level(&req), Level::Warn);
++        }
++        assert_eq!(response_level(false, HttpStatus::Ok), Level::Warn);
++    }
++}
+diff --git a/carplay/catplay_carplay/src/rtsp_session/mod.rs b/carplay/catplay_carplay/src/rtsp_session/mod.rs
+index 58706eb4..482b4792 100644
+--- a/carplay/catplay_carplay/src/rtsp_session/mod.rs
++++ b/carplay/catplay_carplay/src/rtsp_session/mod.rs
+@@ -1,3 +1,4 @@
++mod exchange_log;
+ mod rtsp_receiver;
+ 
+ pub use rtsp_receiver::*;
+diff --git a/carplay/catplay_carplay/src/rtsp_session/rtsp_receiver.rs b/carplay/catplay_carplay/src/rtsp_session/rtsp_receiver.rs
+index 8ba0f6f2..7f91c499 100644
+--- a/carplay/catplay_carplay/src/rtsp_session/rtsp_receiver.rs
++++ b/carplay/catplay_carplay/src/rtsp_session/rtsp_receiver.rs
+@@ -10,6 +10,7 @@ use catplay_tracing::{strace, tracer::SessionTracer};
+ use catplay_util::{AsyncShutdown, EventReconciler, EventSink, EventSleeper, EventToken};
+ use log::{debug, warn};
+ 
++use super::exchange_log::{is_feedback, request_level, response_level};
+ use crate::{
+     cipher::AirPlayCipherSaltType,
+     rtsp_frame::{HttpStatus, RtspError, RtspRequest, RtspResponse, RtspResult},
+@@ -159,7 +160,7 @@ impl<T: RtspReceiverCallback> TcpSession for RtspReceiver<T> {
+             let start = Instant::now();
+ 
+             if !self.callback.strict_control() {
+-                warn!("Received request: \n{req}");
++                log::log!(request_level(&req), "Received request: \n{req}");
+             }
+ 
+             #[cfg(feature = "tracing")]
+@@ -203,7 +204,10 @@ impl<T: RtspReceiverCallback> TcpSession for RtspReceiver<T> {
+                 None => response,
+                 Some(Ok(resp)) => {
+                     if !self.callback.strict_control() {
+-                        warn!("Returning generated response in {took:?} to {req}\n\n{resp}");
++                        log::log!(
++                            response_level(is_feedback(&req), resp.status),
++                            "Returning generated response in {took:?} to {req}\n\n{resp}"
++                        );
+                     }
+                     resp
+                 }
+@@ -224,7 +228,12 @@ impl<T: RtspReceiverCallback> TcpSession for RtspReceiver<T> {
+             }
+ 
+             if !self.callback.strict_control() {
+-                warn!("Sending response: \n{resp_to_send}");
++                let level = response_level(is_feedback(&req), resp_to_send.status);
++                log::log!(level, "Sending response: \n{resp_to_send}");
++                // The request dump was quiet, so repeat it next to a failure.
++                if is_feedback(&req) && level == log::Level::Warn {
++                    warn!("Failed request was: \n{req}");
++                }
+             }
+             if resp.encrypt_after_response.is_some() {
+                 sink.codec_mut().check_control_transition()?;
+diff --git a/carplay/catplay_carplay/src/rtsp_session/rtsp_transmitter.rs b/carplay/catplay_carplay/src/rtsp_session/rtsp_transmitter.rs
+index b5fc6c1b..074b066c 100644
+--- a/carplay/catplay_carplay/src/rtsp_session/rtsp_transmitter.rs
++++ b/carplay/catplay_carplay/src/rtsp_session/rtsp_transmitter.rs
+@@ -1,4 +1,5 @@
+ use std::{
++    collections::BTreeMap,
+     net::{SocketAddr, TcpStream},
+     sync::{Arc, Mutex},
+ };
+@@ -9,17 +10,41 @@ use catplay_tracing::{strace, tracer::SessionTracer};
+ use catplay_util::{AsyncShutdown, EventReconciler, EventSink, EventSleeper, EventToken, event_select, notify::Notify};
+ use log::{debug, warn};
+ 
++use super::exchange_log::{is_feedback, request_level, response_level};
+ use crate::{
+     cipher::AirPlayCipherSaltType,
+     rtsp_frame::{RtspDrain, RtspError, RtspQueue, RtspResult},
+     rtsp_transport::{AirPlayTransportCodec, RtspFrame},
+ };
+ 
++const MAX_PENDING_FEEDBACK: usize = 16;
++
++/// Unanswered `POST /feedback` requests, keyed by CSeq, kept so a non-200 response can repeat its request.
++#[derive(Default)]
++struct PendingFeedback {
++    by_cseq: BTreeMap<u32, String>,
++}
++
++impl PendingFeedback {
++    fn insert(&mut self, cseq: u32, request_dump: String) {
++        self.by_cseq.insert(cseq, request_dump);
++        if self.by_cseq.len() > MAX_PENDING_FEEDBACK {
++            self.by_cseq.pop_first();
++        }
++    }
++
++    fn take(&mut self, cseq: u32) -> Option<String> {
++        self.by_cseq.remove(&cseq)
++    }
++}
++
+ pub struct RtspTransmitter<T: RtspTransmitterCallback> {
+     rtsp_drain: RtspDrain,
+     inner: Arc<Inner>,
+ 
+     pending_init: Option<RtspTransmitterEvent>,
++    /// Unanswered `POST /feedback` requests, to quiet their responses and repeat them on failure.
++    pending_feedback: PendingFeedback,
+ 
+     callback: T,
+ 
+@@ -91,6 +116,7 @@ impl<T: RtspTransmitterCallback> RtspTransmitter<T> {
+ 
+             callback,
+             pending_init: Some(RtspTransmitterEvent::Init { queue, handle }),
++            pending_feedback: PendingFeedback::default(),
+             tracer: None,
+             local_addr: None,
+             peer_addr: None,
+@@ -149,7 +175,17 @@ impl<T: RtspTransmitterCallback> TcpSession for RtspTransmitter<T> {
+                 strace!(tracer, "Sending request: \n{}", req_for_trace);
+             }
+ 
+-            warn!("Sending request: \n{req}");
++            if let RtspFrame::Request(req) = req
++                && is_feedback(req)
++                && let Some(cseq) = req.cseq
++            {
++                self.pending_feedback.insert(cseq, req.to_string());
++            }
++
++            match req {
++                RtspFrame::Request(inner) => log::log!(request_level(inner), "Sending request: \n{req}"),
++                _ => warn!("Sending request: \n{req}"),
++            }
+         }
+ 
+         sink.write(out)?;
+@@ -182,7 +218,15 @@ impl<T: RtspTransmitterCallback> TcpSession for RtspTransmitter<T> {
+                 strace!(tracer, "Received response: \n{}", resp_for_trace);
+             }
+ 
+-            warn!("Received response: \n{resp}");
++            let feedback_request = resp.cseq.and_then(|cseq| self.pending_feedback.take(cseq));
++            let level = response_level(feedback_request.is_some(), resp.status);
++            log::log!(level, "Received response: \n{resp}");
++            // The request dump was quiet, so repeat it next to a failure.
++            if let Some(request_dump) = feedback_request
++                && level == log::Level::Warn
++            {
++                warn!("Failed request was: \n{request_dump}");
++            }
+ 
+             self.rtsp_drain.feed(resp);
+         }
+@@ -238,3 +282,29 @@ impl<T: RtspTransmitterCallback> EventSleeper for RtspTransmitter<T> {
+ impl<T: RtspTransmitterCallback> AsyncShutdown for RtspTransmitter<T> {
+     async fn shutdown(&mut self) {}
+ }
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use crate::rtsp_frame::HttpStatus;
++
++    #[test]
++    fn non_200_feedback_response_finds_its_request_and_eviction_is_bounded() {
++        let mut pending = PendingFeedback::default();
++        for cseq in 0..(MAX_PENDING_FEEDBACK as u32 + 1) {
++            pending.insert(cseq, format!("POST /feedback cseq={cseq}"));
++        }
++        assert_eq!(pending.by_cseq.len(), MAX_PENDING_FEEDBACK);
++
++        // The oldest entry (CSeq 0) is evicted; the newest remains.
++        assert_eq!(pending.take(0), None);
++        assert_eq!(pending.take(MAX_PENDING_FEEDBACK as u32).as_deref(), Some("POST /feedback cseq=16"));
++
++        // A matched entry is consumed once, and a non-200 match is logged at WARN.
++        let dump = pending.take(5).expect("CSeq 5 is still pending");
++        assert_eq!(dump, "POST /feedback cseq=5");
++        assert_eq!(pending.take(5), None);
++        assert_eq!(response_level(true, HttpStatus::BadRequest), log::Level::Warn);
++        assert_eq!(response_level(true, HttpStatus::Ok), log::Level::Trace);
++    }
++}

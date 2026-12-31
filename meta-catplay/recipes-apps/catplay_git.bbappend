@@ -34,9 +34,9 @@ SRC_URI:append:v851se = " file://0006-catplay-1109-audio-fallback-heartbeat.patc
 # #1108 runtime PR #957 (catplay c2dcf69f / source ed280e8f): publish bounded
 # atomic system-v1 diagnostics snapshots from RuntimeSnapshotPublisher.
 SRC_URI:append:v851se = " file://0007-catplay-1108-system-v1-exporter.patch"
-# #1109 rev3 (2026-12-30): advertise AAC-ELD realtime formats matching the
-# filtered car PCM layouts so iOS 27 creates the CarPlay audio output route.
-SRC_URI:append:v851se = " file://0008-catplay-1109-aac-eld-realtime.patch"
+# #1116: upstream audio negotiation v2 (car-supported PCM intersection plus
+# AAC-ELD/Opus realtime formats), replacing the #1109 rev3 AAC-ELD patch.
+SRC_URI:append:v851se = " file://0008-catplay-1116-audio-negotiation-v2.patch"
 # #1110 UI fixes (2026-12-30): wrap/shrink pairing overlay text and publish the
 # CatPlay PNG in both legacy oemIcon and modern oemIcons for the return-to-car
 # button (iOS 27 ignores the car-only legacy icon and shows it transparent).
@@ -51,6 +51,9 @@ SRC_URI:append:v851se = " file://0011-catplay-1111-dashboard-producers.patch"
 # (live while idle), force_avc (next head-unit session) and
 # pause_auto_connect (next phone admission, fresh read).
 SRC_URI:append:v851se = " file://0012-catplay-1114-runtime-switches.patch"
+# #1116 audio switches (audio_codec_profile, audio_fallback, audio_buffer_ms),
+# upstream PR #44/#86 and the private audio-negotiation-v1.json snapshot.
+SRC_URI:append:v851se = " file://0013-catplay-1116-audio-knobs-and-diag.patch"
 
 # #991 8fba0bf4 feature switches: forward declared catplay_c2a features.
 # Risky/experimental features default off in v851se-yunlian.conf; enabling

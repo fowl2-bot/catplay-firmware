@@ -5,6 +5,8 @@ use super::*;
 use serde::de::DeserializeOwned;
 
 const LIMIT: usize = 4096;
+/// Matches the producer's cap for `audio-negotiation-v1.json`.
+const NEGOTIATION_LIMIT: usize = 8192;
 const COUNTER: u64 = 1_000_000_000;
 const MAX_LOGS_BYTES: usize = 256 * 1024;
 const MAX_LOG_LINES: usize = 512;
@@ -37,6 +39,44 @@ dto!(AudioPipeline { sample_rate_hz:u64, channels:u64,
     source_queued_ms:u64, output_queued_ms:u64, source_capacity_ms:u64,
     output_capacity_ms:u64, source_overflow_samples:u64, output_overflow_samples:u64,
     transferred_timeline_samples:u64, transfer_ready:bool; });
+dto!(AudioNegotiation { realtime_codec:String, codec_profile:String,
+    fallback_enabled:bool, fallback_applied:bool, buffer_ms_target:u64,
+    car_raw_formats:Vec<FormatEntry>, filtered_formats:Vec<FormatEntry>,
+    issues:Vec<NegotiationIssue>, recent_events:Vec<NegotiationEvent>;
+    active_stream:ActiveStream });
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ActiveStream {
+    stream_type: String,
+    audio_type: String,
+    negotiated_format: String,
+    duplex: bool,
+    playing: bool,
+    recorder_ready: bool,
+}
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FormatEntry {
+    stream_type: String,
+    audio_type: String,
+    #[serde(deserialize_with = "nullable")]
+    input: Option<String>,
+    #[serde(deserialize_with = "nullable")]
+    output: Option<String>,
+}
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NegotiationIssue {
+    stream_type: String,
+    audio_type: String,
+    missing: String,
+}
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NegotiationEvent {
+    at: String,
+    event: String,
+}
 dto!(Health { last_boot_reason:String, watchdog:String;
     uptime_seconds:u64, soc_temp_mc:i32, service_restarts:u64, brownouts:u64 });
 dto!(System { ;
@@ -175,6 +215,57 @@ fn pipeline_valid(d: &AudioPipeline, now: i64) -> bool {
         && d.output_queued_ms <= d.output_capacity_ms
         && d.source_overflow_samples <= COUNTER && d.output_overflow_samples <= COUNTER
         && d.transferred_timeline_samples <= 1_000_000_000_000
+}
+const NEGOTIATION_PATH: &str = "/api/v1/diagnostics/audio/negotiation";
+fn stream_labels(stream_type: &str, audio_type: &str) -> bool {
+    choice(stream_type, &["invalid","general_audio","main_audio","alt_audio",
+        "main_high_audio","buffered_audio","screen","alt_screen"])
+        && choice(audio_type, &["default","alert","media","telephony",
+            "speech_recognition","compatibility","any"])
+}
+/// An audio format bit set: `0x` plus the hex digits of at most 128 bits.
+fn format_mask(v: &str) -> bool {
+    v.strip_prefix("0x").is_some_and(|h|
+        (1..=32).contains(&h.len()) && h.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+/// `<codec label>:<mask>`, e.g. `AAC-ELD/48000/2:0x2000000`.
+fn format_label(v: &str) -> bool {
+    v.split_once(':').is_some_and(|(label, mask)|
+        (1..=32).contains(&label.len())
+            && label.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'/' | b'_'))
+            && format_mask(mask))
+}
+fn formats_valid(list: &[FormatEntry]) -> bool {
+    list.len() <= 12 && list.iter().all(|e|
+        stream_labels(&e.stream_type, &e.audio_type)
+            && e.input.as_deref().is_none_or(format_mask)
+            && e.output.as_deref().is_none_or(format_mask))
+}
+fn negotiation_valid(d: &AudioNegotiation) -> bool {
+    choice(&d.realtime_codec, &["none","aac_eld","opus"])
+        && choice(&d.codec_profile, &["auto","pcm_only","aac_eld"])
+        && d.buffer_ms_target <= 2000
+        && d.active_stream.as_ref().is_none_or(|s|
+            stream_labels(&s.stream_type, &s.audio_type) && format_label(&s.negotiated_format))
+        && formats_valid(&d.car_raw_formats)
+        && formats_valid(&d.filtered_formats)
+        && d.issues.len() <= 16
+        && d.issues.iter().all(|i| stream_labels(&i.stream_type, &i.audio_type)
+            && choice(&i.missing, &["pcm","realtime_compressed","media_aac_lc"]))
+        && d.recent_events.len() <= 8
+        && d.recent_events.iter().all(|e| parse_rfc3339(&e.at).is_ok()
+            && choice(&e.event, &["negotiated","stream_setup","playing","paused","stream_stopped"]))
+}
+/// Same strict decode, freshness and same-boot rules as `validated`, with the
+/// larger size cap this document needs.
+fn validated_negotiation(raw: &[u8], ctx: &DeviceToolsContext<'_>) -> Result<Vec<u8>, ()> {
+    if raw.is_empty() || raw.len() > NEGOTIATION_LIMIT { return Err(()); }
+    let d: AudioNegotiation = serde_json::from_slice(raw).map_err(|_| ())?;
+    if !base(d.schema_version, &d.sampled_at, ctx.now_unix, ctx.now_monotonic_ms)
+        || !negotiation_valid(&d) { return Err(()); }
+    let out = serde_json::to_vec(&d).map_err(|_| ())?;
+    if out.len() > NEGOTIATION_LIMIT { return Err(()); }
+    Ok(out)
 }
 fn health_valid(d: &Health, boot_ms: u64) -> bool {
     bounded(d.uptime_seconds,0,10_000_000_000)
@@ -1435,6 +1526,7 @@ pub(super) fn route(req:&HttpRequest<'_>, tools:Option<&mut DeviceToolsContext<'
         "/api/v1/diagnostics/usb"=>c"usb-v1.json",
         "/api/v1/diagnostics/audio"=>c"audio-v1.json",
         PIPELINE_PATH=>c"audio-pipeline-v1.json",
+        NEGOTIATION_PATH=>c"audio-negotiation-v1.json",
         "/api/v1/diagnostics/health"=>c"health-v1.json",
         "/api/v1/diagnostics/system"=>c"system-v1.json",
         "/api/v1/diagnostics/recovery"=>c"recovery-v1.json",
@@ -1472,6 +1564,9 @@ pub(super) fn route(req:&HttpRequest<'_>, tools:Option<&mut DeviceToolsContext<'
         // Preserve the original observed timestamp and same-boot file gates.
         load_active_snapshot(None, ctx, c"status-v1.json", 16 * 1024)
             .and_then(|raw| phones_from_status(&raw, ctx))
+    } else if req.path == NEGOTIATION_PATH {
+        load_active_snapshot(None, ctx, name, NEGOTIATION_LIMIT)
+            .and_then(|raw| validated_negotiation(&raw, ctx))
     } else {
         load_active_snapshot(None,ctx,name,LIMIT).and_then(|raw|validated(&raw,req.path,ctx))
     };
@@ -1579,6 +1674,68 @@ mod tests {
         assert_eq!(route_request_with_tools(&req,Some(&mut ctx)).code,"503 Service Unavailable");
         fs::remove_file(&file).unwrap();
         assert_eq!(route_request_with_tools(&req,Some(&mut ctx)).code,"503 Service Unavailable");
+        fs::remove_dir_all(dir).unwrap();
+    }
+    const NEGOTIATION: &str = r#"{"schema_version":1,"sampled_at":"2026-11-24T07:10:00Z","realtime_codec":"aac_eld","codec_profile":"auto","fallback_enabled":true,"fallback_applied":false,"buffer_ms_target":75,"active_stream":{"stream_type":"main_high_audio","audio_type":"media","negotiated_format":"AAC-LC/48000/2:0x800000","duplex":false,"playing":true,"recorder_ready":false},"car_raw_formats":[{"stream_type":"main_audio","audio_type":"default","input":null,"output":"0x8000"}],"filtered_formats":[],"issues":[{"stream_type":"main_audio","audio_type":"telephony","missing":"pcm"}],"recent_events":[{"at":"2026-11-24T07:10:00Z","event":"negotiated"}]}"#;
+    #[test]
+    fn negotiation_contract_is_strict_and_fresh() {
+        let mut ctx = context();
+        assert!(validated_negotiation(NEGOTIATION.as_bytes(), &ctx).is_ok());
+        let idle = NEGOTIATION.split(r#""active_stream":"#).next().unwrap().to_string()
+            + r#""active_stream":null,"car_raw_formats":[],"filtered_formats":[],"issues":[],"recent_events":[]}"#;
+        assert!(validated_negotiation(idle.as_bytes(), &ctx).is_ok());
+        let event = r#"{"at":"2026-11-24T07:10:00Z","event":"playing"}"#;
+        let events = |n| idle.replace("\"recent_events\":[]",
+            &format!("\"recent_events\":[{}]", [event].repeat(n).join(",")));
+        assert!(validated_negotiation(events(8).as_bytes(), &ctx).is_ok());
+        for bad in [events(9),
+            NEGOTIATION.replace("\"schema_version\":1", "\"schema_version\":2"),
+            NEGOTIATION.replacen('{', "{\"phone\":\"private\",", 1),
+            NEGOTIATION.replace("\"codec_profile\":\"auto\"", "\"codec_profile\":\"opus\""),
+            NEGOTIATION.replace("0x8000\"", "private\""),
+            NEGOTIATION.replace("AAC-LC/48000/2:0x800000", "free text"),
+            NEGOTIATION.replace("\"missing\":\"pcm\"", "\"missing\":\"other\""),
+            NEGOTIATION.replace("\"input\":null,", ""),
+            NEGOTIATION.replace(STAMP, "2026-11-24T07:08:59Z"),
+            NEGOTIATION.replace(STAMP, "2026-11-24T07:10:06Z")] {
+            assert!(validated_negotiation(bad.as_bytes(), &ctx).is_err(), "{bad}");
+        }
+        assert!(validated_negotiation(&alloc::vec![b' '; NEGOTIATION_LIMIT + 1], &ctx).is_err());
+        ctx.now_monotonic_ms = 1000;
+        ctx.now_unix += 2;
+        assert!(validated_negotiation(NEGOTIATION.as_bytes(), &ctx).is_err());
+    }
+    #[test]
+    fn negotiation_private_source_route_fails_closed() {
+        let mut ctx = context();
+        let (now, ms) = read_boot_clock().unwrap();
+        ctx.now_unix = now; ctx.now_monotonic_ms = ms;
+        let dir = std::env::temp_dir().join(format!("catplay-negotiation-{}-{}", std::process::id(), ms));
+        fs::create_dir(&dir).unwrap();
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+        let name = std::ffi::CString::new(dir.to_str().unwrap()).unwrap();
+        ctx.snapshot_dir = Some(&name);
+        let raw = request(NEGOTIATION_PATH); let req = parse_http_request(&raw).unwrap();
+        assert_eq!(route_request_with_tools(&req, Some(&mut ctx)).code, "503 Service Unavailable");
+        let file = dir.join("audio-negotiation-v1.json");
+        // Larger than the 4096-byte cap of the other snapshots.
+        let entry = r#"{"stream_type":"main_audio","audio_type":"speech_recognition","input":"0xffffffffffffffffffffffffffffffff","output":"0xffffffffffffffffffffffffffffffff"}"#;
+        let sample = NEGOTIATION.replace(STAMP, &utc_sample(now).unwrap()).replace(
+            "\"filtered_formats\":[]",
+            &format!("\"filtered_formats\":[{}]", [entry; 12].join(",")))
+            + &" ".repeat(3000);
+        assert!(sample.len() > LIMIT && sample.len() <= NEGOTIATION_LIMIT);
+        fs::write(&file, &sample).unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+        let resp = route_request_with_tools(&req, Some(&mut ctx));
+        assert_eq!(resp.code, "200 OK");
+        let d: AudioNegotiation = serde_json::from_slice(resp.body.as_ref()).unwrap();
+        assert_eq!(d.buffer_ms_target, 75);
+        assert_eq!(d.filtered_formats.len(), 12);
+        let post = format!("POST {NEGOTIATION_PATH} HTTP/1.1\r\nHost: 192.168.50.2:8080\r\nContent-Length: 0\r\n\r\n");
+        assert_eq!(route_request_with_tools(&parse_http_request(post.as_bytes()).unwrap(), Some(&mut ctx)).code, "405 Method Not Allowed");
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(route_request_with_tools(&req, Some(&mut ctx)).code, "503 Service Unavailable");
         fs::remove_dir_all(dir).unwrap();
     }
     #[test]

@@ -299,6 +299,9 @@ class UsbAdmissionFeedbackContracts(unittest.TestCase):
             "native_dashboard",
             "force_avc",
             "pause_auto_connect",
+            "audio_codec_profile",
+            "audio_fallback",
+            "audio_buffer_ms",
             "allow_phone_identifiers",
             "allow_log_export",
             "allow_quick_actions",
@@ -309,6 +312,20 @@ class UsbAdmissionFeedbackContracts(unittest.TestCase):
         self.assertIn("fn start_recovery_serialized", boot)
         self.assertIn("BootUltra::start_recovery_serialized(self.boot)", boot)
         self.assertNotIn("BootUltra::start_recovery_if_admitted(self.boot)", boot)
+
+    def test_audio_switches_bounds_and_negotiation_endpoint(self):
+        props = (OTALIB / "props.tsv").read_text()
+        for row in (
+            "audio_codec_profile\tenum\tauto,pcm_only,aac_eld\tauto",
+            "audio_fallback\tbool\t-\ttrue",
+            "audio_buffer_ms\tint\t20:250\t32",
+        ):
+            self.assertIn(f"\n{row}\n", props)
+        web = (WEB / "mod.rs").read_text()
+        self.assertIn('"/api/v1/diagnostics/audio/negotiation"', web)
+        deep = (WEB / "tools/deep.rs").read_text()
+        self.assertIn("const NEGOTIATION_LIMIT: usize = 8192;", deep)
+        self.assertIn('NEGOTIATION_PATH=>c"audio-negotiation-v1.json"', deep)
 
     def test_bounded_waits_and_panic_or_fork_failure_cannot_skip_recovery(self):
         system = (OTALIB / "src/system_util.rs").read_text()

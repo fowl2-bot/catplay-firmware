@@ -712,4 +712,24 @@ mod tests {
         let out = serialize_props_file(&props);
         assert!(out.contains("wifi.band\tenum\t2.4g,5g,auto\tauto"));
     }
+
+    #[test]
+    fn shipped_audio_switches_have_defaults_and_bounds() {
+        let props = parse_props_file(super::BUILTIN_PROP_DEFS).unwrap();
+        let find = |name: &str| props.iter().find(|p| p.name == name).unwrap();
+        for (name, default, good, bad) in [
+            ("audio_codec_profile", "auto", &["auto", "pcm_only", "aac_eld"][..], &["opus", "AUTO", ""][..]),
+            ("audio_fallback", "true", &["true", "false"][..], &["yes", ""][..]),
+            ("audio_buffer_ms", "32", &["20", "75", "250"][..], &["19", "251", "-1", "32ms", ""][..]),
+        ] {
+            let prop = find(name);
+            assert_eq!(prop.value, default, "{name}");
+            for value in good {
+                assert!(validate_value(&prop.ty, value).is_ok(), "{name}={value}");
+            }
+            for value in bad {
+                assert!(validate_value(&prop.ty, value).is_err(), "{name}={value}");
+            }
+        }
+    }
 }

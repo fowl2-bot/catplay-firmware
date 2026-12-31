@@ -13,8 +13,9 @@ BBAPPEND = ROOT / "meta-catplay/recipes-apps/catplay_git.bbappend"
 P5 = FILES / "0005-catplay-991-carready-and-perf.patch"
 P6 = FILES / "0006-catplay-1109-audio-fallback-heartbeat.patch"
 P7 = FILES / "0007-catplay-1108-system-v1-exporter.patch"
-P8 = FILES / "0008-catplay-1109-aac-eld-realtime.patch"
+P8 = FILES / "0008-catplay-1116-audio-negotiation-v2.patch"
 P9 = FILES / "0009-catplay-1110-ui-pairing-oem-icon.patch"
+P13 = FILES / "0013-catplay-1116-audio-knobs-and-diag.patch"
 
 
 class RuntimeAudioIntegrationTests(unittest.TestCase):
@@ -86,29 +87,47 @@ class RuntimeAudioIntegrationTests(unittest.TestCase):
             text.index("file://0007-catplay-1108-system-v1-exporter.patch"),
         )
 
-    def test_patch_0008_advertises_aac_eld_for_realtime_roles(self):
+    def test_patch_0008_negotiates_realtime_audio_in_the_carplay_crate(self):
         body = P8.read_text()
         for token in (
+            "carplay/catplay_carplay/src/audio/audio_negotiation.rs",
             "c2a/catplay_c2a/src/proxy_rpc/audio_info.rs",
-            "fn aac_eld_for_pcm",
-            "fn add_realtime_aac_eld",
-            "AudioFormat::AAC_ELD_16000_MONO",
-            "AudioFormat::AAC_ELD_24000_MONO",
-            "AudioFormat::AAC_ELD_44100_STEREO",
+            "fn negotiate_proxy_audio",
+            "fn compressed_for_pcm",
             "AudioFormat::AAC_ELD_48000_STEREO",
-            "hyundai_lg_pd_210_81_offers_aac_eld_realtime_formats",
             "Upstream-Status: Pending",
         ):
             with self.subTest(token=token):
                 self.assertIn(token, body)
 
+    def test_patch_0013_carries_audio_switches_and_negotiation_snapshot(self):
+        body = P13.read_text()
+        for token in (
+            "c2a/catplay_c2a/src/device_switches.rs",
+            "audio_codec_profile",
+            "audio_fallback",
+            "audio_buffer_ms",
+            "audio-negotiation-v1.json",
+            "MAX_AUDIO_NEGOTIATION_BYTES: usize = 8192",
+            "Upstream-Status: Pending",
+        ):
+            with self.subTest(token=token):
+                self.assertIn(token, body)
+
+    def test_recipe_applies_0013_after_0012(self):
+        text = BBAPPEND.read_text()
+        self.assertLess(
+            text.index("file://0012-catplay-1114-runtime-switches.patch"),
+            text.index("file://0013-catplay-1116-audio-knobs-and-diag.patch"),
+        )
+
     def test_recipe_applies_0008_after_0007(self):
         text = BBAPPEND.read_text()
         self.assertIn('file://0007-catplay-1108-system-v1-exporter.patch', text)
-        self.assertIn('file://0008-catplay-1109-aac-eld-realtime.patch', text)
+        self.assertIn('file://0008-catplay-1116-audio-negotiation-v2.patch', text)
         self.assertLess(
             text.index("file://0007-catplay-1108-system-v1-exporter.patch"),
-            text.index("file://0008-catplay-1109-aac-eld-realtime.patch"),
+            text.index("file://0008-catplay-1116-audio-negotiation-v2.patch"),
         )
 
 
@@ -134,10 +153,10 @@ class RuntimeAudioIntegrationTests(unittest.TestCase):
 
     def test_recipe_applies_0009_after_0008(self):
         text = BBAPPEND.read_text()
-        self.assertIn('file://0008-catplay-1109-aac-eld-realtime.patch', text)
+        self.assertIn('file://0008-catplay-1116-audio-negotiation-v2.patch', text)
         self.assertIn('file://0009-catplay-1110-ui-pairing-oem-icon.patch', text)
         self.assertLess(
-            text.index("file://0008-catplay-1109-aac-eld-realtime.patch"),
+            text.index("file://0008-catplay-1116-audio-negotiation-v2.patch"),
             text.index("file://0009-catplay-1110-ui-pairing-oem-icon.patch"),
         )
 

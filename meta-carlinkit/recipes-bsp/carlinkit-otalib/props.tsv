@@ -10,6 +10,13 @@ native_dashboard	bool	-	false
 force_avc	bool	-	false
 # Pause admission of new phones; an active projection is untouched.
 pause_auto_connect	bool	-	false
+# Head-unit audio negotiation profile; read live at the next negotiation.
+audio_codec_profile	enum	auto,pcm_only,aac_eld	auto
+# Offer one car PCM layout when a role has no strict format intersection.
+audio_fallback	bool	-	true
+# Car PCM buffer target in ms, applied at the next audio stream setup. The
+# default 32 keeps 75 ms for MainHighAudio; other values apply to all streams.
+audio_buffer_ms	int	20:250	32
 # Local preferences, not authentication; every existing gate still applies.
 allow_phone_identifiers	bool	-	true
 allow_log_export	bool	-	true

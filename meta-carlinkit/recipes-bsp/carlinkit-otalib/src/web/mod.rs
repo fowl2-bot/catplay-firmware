@@ -69,6 +69,7 @@ fn optional_read_only_path(path: &str) -> bool {
         "/api/v1/diagnostics/wifi" | "/api/v1/firmware" |
         "/api/v1/diagnostics/usb" | "/api/v1/diagnostics/audio" |
         "/api/v1/diagnostics/audio/pipeline" | "/api/v1/diagnostics/health" |
+        "/api/v1/diagnostics/audio/negotiation" |
         "/api/v1/diagnostics/system" | "/api/v1/diagnostics/recovery" |
         "/api/v1/diagnostics/logs" | "/api/v1/phones" | "/api/v1/actions")
 }
@@ -77,6 +78,9 @@ fn optional_read_only_path(path: &str) -> bool {
 /// authentication: they only add a denial in front of every existing gate.
 /// Read per request from the live store, so a saved change applies at once.
 /// Only an explicit `false` disables; a missing definition keeps it enabled.
+/// `/api/v1/diagnostics/audio/negotiation` is deliberately not behind
+/// `allow_log_export`: like the other audio snapshots it carries only fixed
+/// labels and format bit masks, no log text or identifiers.
 fn disabled_by_preference(props: &props::PropStore, path: &str) -> bool {
     let key = if path == "/api/v1/phones/identifiers" {
         "allow_phone_identifiers"
@@ -1245,6 +1249,7 @@ mod tests {
         assert!(!config.accepts([192,168,50,3], [192,168,50,100]));
         assert!(WebServer::bind(0, Some(c"catplay-none"), Some(config)).is_err());
         assert!(super::optional_read_only_path("/api/v1/diagnostics/system"));
+        assert!(super::optional_read_only_path("/api/v1/diagnostics/audio/negotiation"));
         assert!(super::optional_read_only_path("/api/v1/actions"));
         for path in ["/props", "/api/v1/phones/identifiers",
             "/api/v1/phones/select", "/api/v1/diagnostics/new"] {

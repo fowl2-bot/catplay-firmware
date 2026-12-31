@@ -1338,6 +1338,9 @@ impl BootUltra {
                     | "/prop/native_dashboard"
                     | "/prop/force_avc"
                     | "/prop/pause_auto_connect"
+                    | "/prop/audio_codec_profile"
+                    | "/prop/audio_fallback"
+                    | "/prop/audio_buffer_ms"
                     | "/prop/allow_phone_identifiers"
                     | "/prop/allow_log_export"
                     | "/prop/allow_quick_actions"
@@ -1771,6 +1774,9 @@ mod tests {
             "/prop/native_dashboard",
             "/prop/force_avc",
             "/prop/pause_auto_connect",
+            "/prop/audio_codec_profile",
+            "/prop/audio_fallback",
+            "/prop/audio_buffer_ms",
             "/prop/allow_phone_identifiers",
             "/prop/allow_log_export",
             "/prop/allow_quick_actions",

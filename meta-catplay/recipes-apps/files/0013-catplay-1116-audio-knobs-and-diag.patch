@@ -1,0 +1,1277 @@
+From: Orch <orch@localhost>
+Date: Wed, 23 Dec 2026 00:00:00 +0000
+Subject: [PATCH] catplay: #1116 runtime audio switches and diagnostics
+
+Read audio_codec_profile, audio_fallback and audio_buffer_ms from the
+persisted web settings at the next negotiation or audio SETUP. Export the
+latest negotiation to the private audio-negotiation-v1.json snapshot; the
+audio-v1 schema is unchanged.
+
+Includes upstream PR #44 (MainHighAudio 75 ms buffer was unreachable) and
+PR #86 (limit RTP packet loss concealment to the timestamp gap).
+
+Upstream-Status: Pending
+---
+diff --git a/c2a/catplay_c2a/src/audio_negotiation_snapshot.rs b/c2a/catplay_c2a/src/audio_negotiation_snapshot.rs
+new file mode 100644
+index 00000000..51429f3a
+--- /dev/null
++++ b/c2a/catplay_c2a/src/audio_negotiation_snapshot.rs
+@@ -0,0 +1,161 @@
++//! `audio-negotiation-v1.json`: the latest head-unit audio negotiation of the
++//! connected phone. Fixed labels and format bit masks only, never media bytes,
++//! ports or phone/car identifiers. Separate from the frozen `audio-v1`.
++use std::collections::VecDeque;
++
++use catplay_carplay::audio::audio_negotiation::{
++    CodecProfile, MissingCapability, Negotiation, NegotiationPolicy, RealtimeCodec,
++};
++use serde::Serialize;
++
++use crate::audio_diagnostics::{audio_type_label, stream_type_label};
++use crate::proxy_rpc::audio_negotiation::AudioNegotiationEvidence;
++
++pub(crate) const MAX_ISSUES: usize = 16;
++pub(crate) const MAX_EVENTS: usize = 8;
++
++#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
++pub struct FormatEntry {
++    pub stream_type: &'static str,
++    pub audio_type: &'static str,
++    pub input: Option<String>,
++    pub output: Option<String>,
++}
++
++#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
++pub struct Issue {
++    pub stream_type: &'static str,
++    pub audio_type: &'static str,
++    pub missing: &'static str,
++}
++
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub(crate) struct NegotiationRecord {
++    pub realtime_codec: &'static str,
++    pub codec_profile: &'static str,
++    pub fallback_enabled: bool,
++    pub fallback_applied: bool,
++    pub buffer_ms: u32,
++    pub car_raw_formats: Vec<FormatEntry>,
++    pub filtered_formats: Vec<FormatEntry>,
++    pub issues: Vec<Issue>,
++}
++
++impl NegotiationRecord {
++    pub(crate) fn new(
++        evidence: &AudioNegotiationEvidence,
++        negotiation: &Negotiation,
++        policy: NegotiationPolicy,
++        buffer_ms: u32,
++    ) -> Self {
++        Self {
++            realtime_codec: match (policy.profile, negotiation.realtime_codec) {
++                (CodecProfile::PcmOnly, _) => "none",
++                (_, RealtimeCodec::AacEld) => "aac_eld",
++                (_, RealtimeCodec::Opus) => "opus",
++            },
++            codec_profile: match policy.profile {
++                CodecProfile::Auto => "auto",
++                CodecProfile::PcmOnly => "pcm_only",
++                CodecProfile::AacEld => "aac_eld",
++            },
++            fallback_enabled: policy.fallback,
++            fallback_applied: negotiation.fallback_applied,
++            buffer_ms,
++            car_raw_formats: evidence
++                .car_formats
++                .iter()
++                .map(|e| FormatEntry {
++                    stream_type: e.stream_type,
++                    audio_type: e.audio_type,
++                    input: e.input_mask.clone(),
++                    output: e.output_mask.clone(),
++                })
++                .collect(),
++            filtered_formats: evidence
++                .entries
++                .iter()
++                .map(|e| FormatEntry {
++                    stream_type: e.stream_type,
++                    audio_type: e.audio_type,
++                    input: e.filtered_input_mask.clone(),
++                    output: e.filtered_output_mask.clone(),
++                })
++                .collect(),
++            issues: negotiation
++                .issues
++                .iter()
++                .take(MAX_ISSUES)
++                .map(|i| Issue {
++                    stream_type: stream_type_label(i.stream_type),
++                    audio_type: audio_type_label(i.audio_type),
++                    missing: match i.missing {
++                        MissingCapability::Pcm => "pcm",
++                        MissingCapability::RealtimeCompressed => "realtime_compressed",
++                        MissingCapability::MediaAacLc => "media_aac_lc",
++                    },
++                })
++                .collect(),
++        }
++    }
++}
++
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub(crate) struct ActiveStream {
++    pub stream_type: &'static str,
++    pub audio_type: &'static str,
++    pub negotiated_format: String,
++    pub duplex: bool,
++    pub recorder_ready: bool,
++    pub buffer_ms: u32,
++}
++
++#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
++pub struct ActiveStreamV1 {
++    pub stream_type: &'static str,
++    pub audio_type: &'static str,
++    pub negotiated_format: String,
++    pub duplex: bool,
++    pub playing: bool,
++    pub recorder_ready: bool,
++}
++
++#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
++pub struct Event {
++    pub at: String,
++    pub event: &'static str,
++}
++
++#[derive(Default)]
++pub(crate) struct NegotiationState {
++    pub record: Option<NegotiationRecord>,
++    /// Tagged with the audio stream generation that opened it.
++    pub stream: Option<(u64, ActiveStream)>,
++    pub events: VecDeque<Event>,
++}
++
++impl NegotiationState {
++    pub(crate) fn push(&mut self, at: Option<String>, event: &'static str) {
++        let Some(at) = at else { return };
++        if self.events.len() >= MAX_EVENTS {
++            self.events.pop_front();
++        }
++        self.events.push_back(Event { at, event });
++    }
++}
++
++#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
++pub struct AudioNegotiationV1 {
++    pub schema_version: u8,
++    pub sampled_at: String,
++    pub realtime_codec: &'static str,
++    pub codec_profile: &'static str,
++    pub fallback_enabled: bool,
++    pub fallback_applied: bool,
++    pub buffer_ms_target: u32,
++    pub active_stream: Option<ActiveStreamV1>,
++    pub car_raw_formats: Vec<FormatEntry>,
++    pub filtered_formats: Vec<FormatEntry>,
++    pub issues: Vec<Issue>,
++    pub recent_events: Vec<Event>,
++}
+diff --git a/c2a/catplay_c2a/src/audiov2/audio_proxy.rs b/c2a/catplay_c2a/src/audiov2/audio_proxy.rs
+index b8a2a20c..699977b5 100644
+--- a/c2a/catplay_c2a/src/audiov2/audio_proxy.rs
++++ b/c2a/catplay_c2a/src/audiov2/audio_proxy.rs
+@@ -1,5 +1,6 @@
+ use std::time::Duration;
+ 
++use crate::{audio_negotiation_snapshot::ActiveStream, device_switches::DEFAULT_AUDIO_BUFFER_MS};
+ use catplay_carplay::{
+     audio::{AudioPlayerBox, AudioRecorderBox, AudioStreamBasicDescription},
+     carplay_tx::{AirPlayTransmitter, AirPlayTransmitterProxyRef},
+@@ -32,6 +33,30 @@ fn rtsp_error_category(err: &RtspError) -> &'static str {
+     }
+ }
+ 
++/// The default buffer setting keeps the per-stream defaults (media uses a
++/// deeper buffer); any other configured value applies to every stream.
++fn pcm_latency(stream_type: StreamType, configured_ms: u32) -> Duration {
++    Duration::from_millis(match configured_ms {
++        DEFAULT_AUDIO_BUFFER_MS if stream_type == StreamType::MainHighAudio => 75,
++        ms => ms.into(),
++    })
++}
++
++#[cfg(test)]
++mod latency_tests {
++    use super::*;
++
++    #[test]
++    fn media_keeps_75ms_unless_a_buffer_is_configured() {
++        let ms = |stream, configured| pcm_latency(stream, configured).as_millis();
++        assert_eq!(ms(StreamType::MainHighAudio, 32), 75);
++        assert_eq!(ms(StreamType::MainAudio, 32), 32);
++        assert_eq!(ms(StreamType::AltAudio, 32), 32);
++        assert_eq!(ms(StreamType::MainHighAudio, 120), 120);
++        assert_eq!(ms(StreamType::MainAudio, 20), 20);
++    }
++}
++
+ pub struct AudioProxyUtil;
+ 
+ impl AudioProxyUtil {
+@@ -43,6 +68,7 @@ impl AudioProxyUtil {
+         audio_format: AudioFormat,
+         pcm_format: AudioStreamBasicDescription,
+         duplex: bool,
++        buffer_ms: u32,
+         audio_observer: Option<crate::status::AudioStatusHandle>,
+         source: &OutputLease,
+     ) -> RtspResult<(AudioPlayerBox<i16>, Option<AudioRecorderBox<i16>>)> {
+@@ -128,15 +154,13 @@ impl AudioProxyUtil {
+         }
+ 
+ 
++        // Choose the latency before MainHighAudio is remapped for the car.
++        let requested_stream_type = stream_type;
++        let pcm_latency = pcm_latency(stream_type, buffer_ms);
+         if stream_type == StreamType::MainHighAudio {
+             stream_type = StreamType::MainAudio;
+         }
+ 
+-        let mut pcm_latency = Duration::from_millis(32); // 75 too small
+-        if stream_type == StreamType::MainHighAudio {
+-            pcm_latency = Duration::from_millis(75);
+-        }
+-
+         let guard_fut = car.setup_audio(
+             pcm_latency,
+             stream_type,
+@@ -186,6 +210,14 @@ impl AudioProxyUtil {
+                 u32::try_from(pcm_latency.as_millis()).unwrap_or(0),
+             );
+             status.configured_input(duplex);
++            status.describe_stream(ActiveStream {
++                stream_type: stream_type_label(requested_stream_type),
++                audio_type: audio_type_label(audio_type),
++                negotiated_format: format_label(audio_format),
++                duplex,
++                recorder_ready: pending_mic.is_some(),
++                buffer_ms: u32::try_from(pcm_latency.as_millis()).unwrap_or(0),
++            });
+         }
+         info!(
+             "Audio proxy car SETUP accepted: stream_type={} audio_type={} audio_format={} input={} latency_ms={} pending_mic={}",
+diff --git a/c2a/catplay_c2a/src/device_switches.rs b/c2a/catplay_c2a/src/device_switches.rs
+index d90be2d8..c1efc6ee 100644
+--- a/c2a/catplay_c2a/src/device_switches.rs
++++ b/c2a/catplay_c2a/src/device_switches.rs
+@@ -1,7 +1,7 @@
+ //! Read-only view of the runtime switches the local web settings persist in
+ //! `/persist/c2a_config/props.tsv` (written by otalib; tab-separated
+-//! `name type spec value`). Only an exact `true`/`false` on a `bool` line is
+-//! honored. Anything else (missing file, symlink, oversized file, duplicate or
++//! `name type spec value`). Only an exact value on a line of the expected type
++//! is honored. Anything else (missing file, symlink, oversized file, duplicate or
+ //! malformed line) keeps the safe default for that switch. This module never
+ //! writes the file.
+ 
+@@ -11,12 +11,16 @@ use std::{
+     time::{Duration, Instant},
+ };
+ 
++use catplay_carplay::audio::audio_negotiation::CodecProfile;
++
+ pub const PROPS_PATH: &str = "/persist/c2a_config/props.tsv";
++pub const DEFAULT_AUDIO_BUFFER_MS: u32 = 32;
++pub const AUDIO_BUFFER_MS_RANGE: std::ops::RangeInclusive<u32> = 20..=250;
+ const MAX_PROPS_FILE_BYTES: u64 = 32 * 1024;
+ /// Live switches are re-read at most this often from the existing event loop.
+ pub const RECHECK_INTERVAL: Duration = Duration::from_secs(1);
+ 
+-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+ pub struct DeviceSwitches {
+     /// Show the native dashboard instead of the waiting screen while idle.
+     pub native_dashboard: bool,
+@@ -24,6 +28,25 @@ pub struct DeviceSwitches {
+     pub force_avc: bool,
+     /// Refuse admission of new phones; an active projection is untouched.
+     pub pause_auto_connect: bool,
++    /// Compressed codecs offered in the next head-unit audio negotiation.
++    pub audio_codec_profile: CodecProfile,
++    /// Offer a car-supported PCM layout when a role has no exact match.
++    pub audio_fallback: bool,
++    /// PCM buffer target for the next car audio SETUP.
++    pub audio_buffer_ms: u32,
++}
++
++impl Default for DeviceSwitches {
++    fn default() -> Self {
++        Self {
++            native_dashboard: false,
++            force_avc: false,
++            pause_auto_connect: false,
++            audio_codec_profile: CodecProfile::Auto,
++            audio_fallback: true,
++            audio_buffer_ms: DEFAULT_AUDIO_BUFFER_MS,
++        }
++    }
+ }
+ 
+ impl DeviceSwitches {
+@@ -31,6 +54,9 @@ impl DeviceSwitches {
+         let mut native_dashboard = Seen::default();
+         let mut force_avc = Seen::default();
+         let mut pause_auto_connect = Seen::default();
++        let mut audio_codec_profile = Seen::default();
++        let mut audio_fallback = Seen::default();
++        let mut audio_buffer_ms = Seen::default();
+         for line in text.lines() {
+             if line.is_empty() || line.starts_with('#') {
+                 continue;
+@@ -45,14 +71,29 @@ impl DeviceSwitches {
+                 "native_dashboard" => &mut native_dashboard,
+                 "force_avc" => &mut force_avc,
+                 "pause_auto_connect" => &mut pause_auto_connect,
++                "audio_codec_profile" => &mut audio_codec_profile,
++                "audio_fallback" => &mut audio_fallback,
++                "audio_buffer_ms" => &mut audio_buffer_ms,
+                 _ => continue,
+             };
+             slot.observe(ty, value);
+         }
+         Self {
+-            native_dashboard: native_dashboard.value(),
+-            force_avc: force_avc.value(),
+-            pause_auto_connect: pause_auto_connect.value(),
++            native_dashboard: native_dashboard.boolean().unwrap_or(false),
++            force_avc: force_avc.boolean().unwrap_or(false),
++            pause_auto_connect: pause_auto_connect.boolean().unwrap_or(false),
++            audio_codec_profile: match audio_codec_profile.typed("enum") {
++                Some("pcm_only") => CodecProfile::PcmOnly,
++                Some("aac_eld") => CodecProfile::AacEld,
++                _ => CodecProfile::Auto,
++            },
++            audio_fallback: audio_fallback.boolean().unwrap_or(true),
++            audio_buffer_ms: audio_buffer_ms
++                .typed("int")
++                .filter(|v| v.bytes().all(|b| b.is_ascii_digit()))
++                .and_then(|v| v.parse().ok())
++                .filter(|v| AUDIO_BUFFER_MS_RANGE.contains(v))
++                .unwrap_or(DEFAULT_AUDIO_BUFFER_MS),
+         }
+     }
+ 
+@@ -62,24 +103,30 @@ impl DeviceSwitches {
+ }
+ 
+ #[derive(Default)]
+-struct Seen {
++struct Seen<'a> {
+     count: u8,
+-    value: Option<bool>,
++    line: Option<(&'a str, &'a str)>,
+ }
+ 
+-impl Seen {
+-    fn observe(&mut self, ty: &str, value: &str) {
++impl<'a> Seen<'a> {
++    fn observe(&mut self, ty: &'a str, value: &'a str) {
+         self.count = self.count.saturating_add(1);
+-        self.value = match (ty, value) {
+-            ("bool", "true") => Some(true),
+-            ("bool", "false") => Some(false),
+-            _ => None,
+-        };
++        self.line = Some((ty, value));
+     }
+ 
+-    /// A duplicated key is ambiguous; fall back to the default (off).
+-    fn value(&self) -> bool {
+-        self.count == 1 && self.value == Some(true)
++    /// A duplicated key is ambiguous; the switch keeps its default.
++    fn typed(&self, expected: &str) -> Option<&'a str> {
++        self.line
++            .filter(|(ty, _)| self.count == 1 && *ty == expected)
++            .map(|(_, value)| value)
++    }
++
++    fn boolean(&self) -> Option<bool> {
++        match self.typed("bool") {
++            Some("true") => Some(true),
++            Some("false") => Some(false),
++            _ => None,
++        }
+     }
+ }
+ 
+@@ -161,7 +208,7 @@ mod tests {
+         .concat();
+         assert_eq!(
+             DeviceSwitches::parse(&all_on),
+-            DeviceSwitches { native_dashboard: true, force_avc: true, pause_auto_connect: true }
++            DeviceSwitches { native_dashboard: true, force_avc: true, pause_auto_connect: true, ..Default::default() }
+         );
+         for bad in ["TRUE", "1", "yes", " true", "true ", "maybe", ""] {
+             assert!(!DeviceSwitches::parse(&line("native_dashboard", bad)).native_dashboard, "{bad:?}");
+@@ -179,6 +226,28 @@ mod tests {
+         );
+     }
+ 
++    #[test]
++    fn audio_knobs_are_typed_bounded_and_default_safely() {
++        let text = "audio_codec_profile\tenum\tauto,pcm_only,aac_eld\tpcm_only\naudio_fallback\tbool\t-\tfalse\naudio_buffer_ms\tint\t20:250\t120\n";
++        let on = DeviceSwitches::parse(text);
++        assert_eq!(on.audio_codec_profile, CodecProfile::PcmOnly);
++        assert!(!on.audio_fallback);
++        assert_eq!(on.audio_buffer_ms, 120);
++        let defaults = DeviceSwitches::default();
++        assert_eq!(defaults.audio_codec_profile, CodecProfile::Auto);
++        assert!(defaults.audio_fallback);
++        assert_eq!(defaults.audio_buffer_ms, DEFAULT_AUDIO_BUFFER_MS);
++        for (value, expected) in [("19", 32), ("20", 20), ("250", 250), ("251", 32), ("+40", 32), ("-1", 32), ("x", 32)] {
++            let parsed = DeviceSwitches::parse(&format!("audio_buffer_ms\tint\t20:250\t{value}\n"));
++            assert_eq!(parsed.audio_buffer_ms, expected, "{value}");
++        }
++        assert_eq!(
++            DeviceSwitches::parse("audio_codec_profile\tstring\t0:8\taac_eld\n").audio_codec_profile,
++            CodecProfile::Auto
++        );
++        assert!(DeviceSwitches::parse(&[line("audio_fallback", "false"), line("audio_fallback", "false")].concat()).audio_fallback);
++    }
++
+     #[test]
+     fn live_reader_toggles_both_ways_and_fails_safe() {
+         let dir = std::env::temp_dir().join(format!("catplay-switches-{}", std::process::id()));
+diff --git a/c2a/catplay_c2a/src/lib.rs b/c2a/catplay_c2a/src/lib.rs
+index cc1d2f5e..b2471904 100644
+--- a/c2a/catplay_c2a/src/lib.rs
++++ b/c2a/catplay_c2a/src/lib.rs
+@@ -31,6 +31,7 @@ pub mod event_history;
+ pub mod headunit_diagnostics;
+ pub mod headunit_video_profile;
+ pub mod proxy_rpc;
++pub mod audio_negotiation_snapshot;
+ pub mod status;
+ pub mod status_export;
+ pub mod system_diagnostics;
+diff --git a/c2a/catplay_c2a/src/proxy_rpc/audio_info.rs b/c2a/catplay_c2a/src/proxy_rpc/audio_info.rs
+index 6c203046..6fabf1e1 100644
+--- a/c2a/catplay_c2a/src/proxy_rpc/audio_info.rs
++++ b/c2a/catplay_c2a/src/proxy_rpc/audio_info.rs
+@@ -1,11 +1,15 @@
+ use catplay_carplay::{
+-    audio::audio_negotiation::{Negotiation, negotiate_proxy_audio},
++    audio::audio_negotiation::{CodecSupport, Negotiation, NegotiationPolicy, negotiate_proxy_audio_with_policy},
+     msg::InfoMessageResponse,
+ };
+ 
+ /// Replace the phone-facing audio table with what the car can actually consume.
+-pub(super) fn merge_audio_formats(iphone: &mut InfoMessageResponse, car: &InfoMessageResponse) -> Negotiation {
+-    let result = negotiate_proxy_audio(car);
++pub(super) fn merge_audio_formats(
++    iphone: &mut InfoMessageResponse,
++    car: &InfoMessageResponse,
++    policy: NegotiationPolicy,
++) -> Negotiation {
++    let result = negotiate_proxy_audio_with_policy(car, CodecSupport::runtime(), policy);
+     iphone.audio_formats.clone_from(&result.formats);
+     result
+ }
+@@ -23,7 +27,7 @@ mod tests {
+         let mut car = InfoMessageResponse::default();
+         AirPlayReceiver::setup_audio_defaults(&mut car);
+         let mut iphone = InfoMessageResponse::default();
+-        let result = merge_audio_formats(&mut iphone, &car);
++        let result = merge_audio_formats(&mut iphone, &car, Default::default());
+         assert!(result.issues.is_empty(), "{:?}", result.issues);
+         let row = iphone
+             .audio_formats
+diff --git a/c2a/catplay_c2a/src/proxy_rpc/audio_negotiation.rs b/c2a/catplay_c2a/src/proxy_rpc/audio_negotiation.rs
+index 8740366e..b369de26 100644
+--- a/c2a/catplay_c2a/src/proxy_rpc/audio_negotiation.rs
++++ b/c2a/catplay_c2a/src/proxy_rpc/audio_negotiation.rs
+@@ -5,7 +5,7 @@
+ //! requested and filtered masks per stream/audio type, never media bytes,
+ //! ports, connection IDs, phone/device identifiers or pairing data.
+ use catplay_carplay::{
+-    audio::audio_negotiation::Negotiation,
++    audio::audio_negotiation::{Negotiation, NegotiationPolicy},
+     msg::{AudioFormat, AudioFormatStruct, AudioType, InfoMessageResponse, StreamType},
+ };
+ use log::{info, warn};
+@@ -158,6 +158,7 @@ impl AudioNegotiationEvidence {
+ pub(super) fn merge_audio_formats_observed(
+     info: &mut InfoMessageResponse,
+     car_info: &InfoMessageResponse,
++    policy: NegotiationPolicy,
+ ) -> (AudioNegotiationEvidence, Negotiation) {
+     let car = car_info.audio_formats.as_slice();
+     let car_latencies = car_info.audio_latencies.as_slice();
+@@ -174,7 +175,7 @@ pub(super) fn merge_audio_formats_observed(
+         })
+         .collect();
+ 
+-    let negotiation = merge_audio_formats(info, car_info);
++    let negotiation = merge_audio_formats(info, car_info, policy);
+     let iphone = info.audio_formats.as_slice();
+ 
+     // Negotiation rebuilds the table, so rows are matched by role, not index.
+@@ -284,7 +285,7 @@ mod tests {
+     #[test]
+     fn empty_car_audio_formats_advertise_nothing_and_warn() {
+         let mut iphone = defaults();
+-        let (evidence, negotiation) = merge_audio_formats_observed(&mut iphone, &InfoMessageResponse::default());
++        let (evidence, negotiation) = merge_audio_formats_observed(&mut iphone, &InfoMessageResponse::default(), Default::default());
+         assert!(!evidence.output_advertised);
+         assert!(!evidence.car_output_advertised);
+         assert_eq!(
+@@ -311,7 +312,7 @@ mod tests {
+             })
+             .collect();
+         let mut iphone = defaults();
+-        let (evidence, _) = merge_audio_formats_observed(&mut iphone, &car);
++        let (evidence, _) = merge_audio_formats_observed(&mut iphone, &car, Default::default());
+         assert!(evidence.output_advertised);
+         assert!(evidence.truncated);
+         assert_eq!(evidence.car_latencies.len(), MAX_CAR_ENTRIES);
+diff --git a/c2a/catplay_c2a/src/proxy_rpc/car_manager.rs b/c2a/catplay_c2a/src/proxy_rpc/car_manager.rs
+index 109c055b..24817e04 100644
+--- a/c2a/catplay_c2a/src/proxy_rpc/car_manager.rs
++++ b/c2a/catplay_c2a/src/proxy_rpc/car_manager.rs
+@@ -43,6 +43,8 @@ use crate::{
+ };
+ 
+ use super::audio_negotiation::merge_audio_formats_observed;
++use crate::audio_negotiation_snapshot::NegotiationRecord;
++use catplay_carplay::audio::audio_negotiation::NegotiationPolicy;
+ 
+ /// 104x104 PNG CatPlay launcher/return-to-car icon.
+ ///
+@@ -1357,12 +1359,13 @@ impl CarManager {
+                 // This notification is only for actual RTP audio SETUP.
+                 // Older detached callbacks are fenced to this car and stream.
+                 let audio_observer = self.status.as_ref().and_then(|status| status.begin_audio());
++                let buffer_ms = self.switches.fresh(Instant::now()).audio_buffer_ms;
+                 self.tx_queue.push_back(
+                     async move {
+                         if source.retired() { return Ok(()); }
+                         let result = AudioProxyUtil::open_audio(
+                             tx, latency, stream_type, audio_type, audio_format,
+-                            pcm_format, duplex, audio_observer, &source,
++                            pcm_format, duplex, buffer_ms, audio_observer, &source,
+                         ).await;
+                         // A late completion must not hand a recorder to a retired phone.
+                         if !source.retired() { let _ = response.send(result); }
+@@ -1458,7 +1461,15 @@ impl CarManager {
+             // Sync data based on car probe
+             // Time-sensitive fields: modes, night_mode (best-effort initial sync)
+             // Use cached info; protocol says /info could be called more than once, but that never happens in practice.
+-            let negotiation = merge_audio_formats_observed(info, &other).1;
++            let switches = self.switches.fresh(Instant::now());
++            let policy = NegotiationPolicy {
++                profile: switches.audio_codec_profile,
++                fallback: switches.audio_fallback,
++            };
++            let (evidence, negotiation) = merge_audio_formats_observed(info, &other, policy);
++            if let Some(status) = self.status.as_ref() {
++                status.record_negotiation(NegotiationRecord::new(&evidence, &negotiation, policy, switches.audio_buffer_ms));
++            }
+             info!("Audio negotiation realtime codec: {:?}", negotiation.realtime_codec);
+             for issue in &negotiation.issues {
+                 warn!("No exact audio capability for {:?}/{:?}: {:?}", issue.stream_type, issue.audio_type, issue.missing);
+diff --git a/c2a/catplay_c2a/src/proxy_rpc/car_manager_airplay_tests.rs b/c2a/catplay_c2a/src/proxy_rpc/car_manager_airplay_tests.rs
+index ecdc9d12..51b39b3b 100644
+--- a/c2a/catplay_c2a/src/proxy_rpc/car_manager_airplay_tests.rs
++++ b/c2a/catplay_c2a/src/proxy_rpc/car_manager_airplay_tests.rs
+@@ -1205,6 +1205,7 @@ async fn proxy_audio_returns_microphone(f: &mut Fixture, duplex: bool) -> bool {
+         AudioFormat::PCM_48000_STEREO,
+         AudioFormat::PCM_48000_STEREO.as_asbd().unwrap(),
+         duplex,
++        32,
+         None,
+         &lease,
+     );
+@@ -1252,6 +1253,7 @@ async fn observed_audio_routes(duplex: bool) -> crate::audio_diagnostics::AudioD
+         AudioFormat::PCM_48000_STEREO,
+         AudioFormat::PCM_48000_STEREO.as_asbd().unwrap(),
+         duplex,
++        32,
+         Some(observer.clone()),
+         &lease,
+     );
+diff --git a/c2a/catplay_c2a/src/proxy_rpc/mod.rs b/c2a/catplay_c2a/src/proxy_rpc/mod.rs
+index a619c0fd..49d23037 100644
+--- a/c2a/catplay_c2a/src/proxy_rpc/mod.rs
++++ b/c2a/catplay_c2a/src/proxy_rpc/mod.rs
+@@ -1,5 +1,5 @@
+ mod audio_info;
+-mod audio_negotiation;
++pub(crate) mod audio_negotiation;
+ mod alt_screen_manager;
+ mod car_manager;
+ mod car_to_iphone_command_task;
+diff --git a/c2a/catplay_c2a/src/status.rs b/c2a/catplay_c2a/src/status.rs
+index 239add8c..fb62fdb9 100644
+--- a/c2a/catplay_c2a/src/status.rs
++++ b/c2a/catplay_c2a/src/status.rs
+@@ -2,6 +2,9 @@
+ //! errors enter this module. One bounded latest value; serialization is outside
+ //! the lock. Physical radio, firmware acceptance and recovery remain unknown.
+ use crate::audio_diagnostics::AudioDiagnosticsV1;
++use crate::audio_negotiation_snapshot::{
++    ActiveStream, ActiveStreamV1, AudioNegotiationV1, NegotiationRecord, NegotiationState,
++};
+ use crate::audio_pipeline::{AudioPipelineV1, QueueObservation};
+ use crate::event_history::{EventRing, EventsDocument};
+ use crate::headunit_diagnostics::{ControllerCapabilities, HeadUnitDiagnosticsV1};
+@@ -168,6 +171,7 @@ struct State {
+     audio: Option<AudioDiagnosticsV1>,
+     audio_pipeline: Option<(AudioPipelineV1, Instant)>,
+     audio_generation: u64,
++    negotiation: NegotiationState,
+     captured: Instant,
+     wall: SystemTime,
+     generation: u64,
+@@ -316,6 +320,7 @@ impl RuntimeStatus {
+             audio: None,
+             audio_pipeline: None,
+             audio_generation: 0,
++            negotiation: NegotiationState::default(),
+             captured: mono,
+             wall,
+             generation: 0,
+@@ -355,6 +360,7 @@ impl Drop for RuntimeStatus {
+             s.audio = None;
+             s.audio_pipeline = None;
+             s.phone_identity = None;
++            s.negotiation = NegotiationState::default();
+             s.snapshot.source.availability = Availability::Unavailable;
+             s.snapshot.links = Links {
+                 car_usb: LinkState::Unavailable,
+@@ -488,6 +494,51 @@ impl StatusReader {
+             },
+         })
+     }
++    /// Negotiation evidence of the current phone, stamped with the latest
++    /// engine heartbeat so a stopped engine goes stale.
++    pub(crate) fn read_audio_negotiation(&self, max_age: Duration) -> Option<(AudioNegotiationV1, Freshness)> {
++        let state = self.0.lock().unwrap_or_else(|e| e.into_inner());
++        if !state.alive || !state.session {
++            return None;
++        }
++        let record = state.negotiation.record.clone()?;
++        let sampled_at = timestamp(state.wall)?;
++        let playing = state.audio.as_ref().is_some_and(|a| a.stream == "active");
++        let stream = state
++            .negotiation
++            .stream
++            .as_ref()
++            .filter(|(generation, _)| *generation == state.audio_generation && state.audio.is_some())
++            .map(|(_, stream)| stream.clone());
++        let buffer_ms_target = stream.as_ref().map_or(record.buffer_ms, |s| s.buffer_ms);
++        let document = AudioNegotiationV1 {
++            schema_version: 1,
++            sampled_at,
++            realtime_codec: record.realtime_codec,
++            codec_profile: record.codec_profile,
++            fallback_enabled: record.fallback_enabled,
++            fallback_applied: record.fallback_applied,
++            buffer_ms_target,
++            active_stream: stream.map(|s| ActiveStreamV1 {
++                stream_type: s.stream_type,
++                audio_type: s.audio_type,
++                negotiated_format: s.negotiated_format,
++                duplex: s.duplex,
++                playing,
++                recorder_ready: s.recorder_ready,
++            }),
++            car_raw_formats: record.car_raw_formats,
++            filtered_formats: record.filtered_formats,
++            issues: record.issues,
++            recent_events: state.negotiation.events.iter().cloned().collect(),
++        };
++        let freshness = if Instant::now().saturating_duration_since(state.captured) > max_age {
++            Freshness::Stale
++        } else {
++            Freshness::Fresh
++        };
++        Some((document, freshness))
++    }
+     pub fn read(&self, max_age: Duration) -> StatusRead {
+         self.read_at(Instant::now(), max_age)
+     }
+@@ -543,6 +594,7 @@ impl StatusPublisher {
+                 s.audio = None;
+                 s.audio_pipeline = None;
+                 s.phone_identity = None;
++                s.negotiation = NegotiationState::default();
+                 s.snapshot.links.phone_session = if car == LinkState::Unavailable {
+                     LinkState::Unavailable
+                 } else {
+@@ -575,6 +627,7 @@ impl StatusPublisher {
+             s.audio = None;
+             s.audio_pipeline = None; // Never retain the previous phone's audio observations.
+             s.phone_identity = None;
++            s.negotiation = NegotiationState::default();
+             s.alternate_supported = alternate_supported;
+             s.snapshot.links.car_usb = LinkState::Connected;
+             s.snapshot.links.phone_session = LinkState::Disconnected;
+@@ -668,6 +721,23 @@ impl AudioStatusHandle {
+             s.audio_pipeline = AudioPipelineV1::from_observation(stamp, rate, channels, observation, total).map(|doc| (doc, mono));
+         });
+     }
++    pub(crate) fn describe_stream(&self, stream: ActiveStream) {
++        let owner = &self.0;
++        owner.publisher.update(Some(owner.car_generation), |s| {
++            if s.audio_generation == owner.stream_generation && s.audio.is_some() {
++                s.negotiation.stream = Some((owner.stream_generation, stream));
++                s.negotiation.push(timestamp(SystemTime::now()), "stream_setup");
++            }
++        });
++    }
++    fn event(&self, event: &'static str) {
++        let owner = &self.0;
++        owner.publisher.update(Some(owner.car_generation), |s| {
++            if s.audio_generation == owner.stream_generation && s.audio.is_some() {
++                s.negotiation.push(timestamp(SystemTime::now()), event);
++            }
++        });
++    }
+     pub(crate) fn configured(&self, rate: u32, channels: u32) {
+         self.update(|v| v.configured(rate, channels));
+     }
+@@ -682,9 +752,11 @@ impl AudioStatusHandle {
+     }
+     pub(crate) fn started(&self) {
+         self.update(AudioDiagnosticsV1::started);
++        self.event("playing");
+     }
+     pub(crate) fn paused(&self) {
+         self.update(AudioDiagnosticsV1::paused);
++        self.event("paused");
+     }
+     pub(crate) fn stopped(&self) {
+         self.0.clear();
+@@ -694,6 +766,9 @@ impl AudioObservation {
+     fn clear(&self) {
+         self.publisher.update(Some(self.car_generation), |s| {
+             if s.audio_generation == self.stream_generation {
++                if s.negotiation.stream.take().is_some() {
++                    s.negotiation.push(timestamp(SystemTime::now()), "stream_stopped");
++                }
+                 s.audio = None;
+                 s.audio_pipeline = None;
+             }
+@@ -736,6 +811,13 @@ impl CarStatusSession {
+         self.publisher
+             .update(Some(self.generation), move |s| s.headunit = Some(value));
+     }
++    /// Replaces the evidence of the previous `/info` exchange.
++    pub(crate) fn record_negotiation(&self, record: NegotiationRecord) {
++        self.publisher.update(Some(self.generation), move |s| {
++            s.negotiation.record = Some(record);
++            s.negotiation.push(timestamp(SystemTime::now()), "negotiated");
++        });
++    }
+     pub(crate) fn phone_negotiated(&self, enabled: &[ControllerFeature]) {
+         let features = ControllerCapabilities::from_enabled(enabled);
+         self.publisher.update(Some(self.generation), move |s| {
+@@ -751,6 +833,7 @@ impl CarStatusSession {
+     }
+     pub(crate) fn clear_phone_negotiation(&self) {
+         self.publisher.update(Some(self.generation), |s| {
++            s.negotiation = NegotiationState::default();
+             if let Some(car) = s.headunit.as_mut() {
+                 car.phone_negotiated = None;
+             }
+@@ -792,6 +875,7 @@ impl CarStatusSession {
+             s.audio = None;
+             s.audio_pipeline = None;
+             s.phone_identity = None;
++            s.negotiation = NegotiationState::default();
+             if let Some(car) = s.headunit.as_mut() {
+                 car.phone_negotiated = None;
+             }
+@@ -825,6 +909,7 @@ impl Drop for CarStatusSession {
+             s.audio = None;
+             s.audio_pipeline = None;
+             s.phone_identity = None;
++            s.negotiation = NegotiationState::default();
+             s.snapshot.links.car_usb = LinkState::Disconnected;
+             s.snapshot.links.phone_session = LinkState::Disconnected;
+             s.snapshot.displays = Displays::default();
+@@ -890,6 +975,51 @@ mod tests {
+         assert!(reader.read_phone_identifiers(Duration::from_secs(60)).is_none());
+     }
+ 
++    #[test]
++    fn audio_negotiation_evidence_is_phone_scoped_and_bounded() {
++        use crate::audio_negotiation_snapshot::{MAX_EVENTS, NegotiationRecord};
++        let age = Duration::from_secs(60);
++        let runtime = RuntimeStatus::new();
++        let reader = runtime.reader();
++        let car = runtime.publisher().car_connected(dimensions(), false);
++        assert!(reader.read_audio_negotiation(age).is_none());
++        car.record_negotiation(NegotiationRecord {
++            realtime_codec: "aac_eld",
++            codec_profile: "auto",
++            fallback_enabled: true,
++            fallback_applied: false,
++            buffer_ms: 32,
++            car_raw_formats: vec![],
++            filtered_formats: vec![],
++            issues: vec![],
++        });
++        let handle = car.begin_audio().unwrap();
++        handle.configured(48_000, 2);
++        handle.describe_stream(ActiveStream {
++            stream_type: "main_high_audio",
++            audio_type: "media",
++            negotiated_format: "aac_lc:0x1".into(),
++            duplex: false,
++            recorder_ready: false,
++            buffer_ms: 75,
++        });
++        handle.started();
++        let (doc, freshness) = reader.read_audio_negotiation(age).unwrap();
++        assert_eq!(freshness, Freshness::Fresh);
++        assert_eq!(doc.buffer_ms_target, 75);
++        assert!(doc.active_stream.unwrap().playing);
++        for _ in 0..MAX_EVENTS {
++            handle.paused();
++        }
++        assert_eq!(reader.read_audio_negotiation(age).unwrap().0.recent_events.len(), MAX_EVENTS);
++        handle.stopped();
++        let doc = reader.read_audio_negotiation(age).unwrap().0;
++        assert!(doc.active_stream.is_none());
++        assert_eq!(doc.buffer_ms_target, 32);
++        car.phone_disconnected();
++        assert!(reader.read_audio_negotiation(age).is_none());
++    }
++
+     fn dimensions() -> Dimensions {
+         Dimensions::observed(800, 480, Some(30), 160.0)
+     }
+diff --git a/c2a/catplay_c2a/src/status_export.rs b/c2a/catplay_c2a/src/status_export.rs
+index 35612915..8c590100 100644
+--- a/c2a/catplay_c2a/src/status_export.rs
++++ b/c2a/catplay_c2a/src/status_export.rs
+@@ -23,6 +23,9 @@ pub const EVENTS_FILENAME: &str = "events-v1.json";
+ pub const HEADUNIT_FILENAME: &str = "headunit-v1.json";
+ pub const AUDIO_FILENAME: &str = "audio-v1.json";
+ pub const AUDIO_PIPELINE_FILENAME: &str = "audio-pipeline-v1.json";
++pub const AUDIO_NEGOTIATION_FILENAME: &str = "audio-negotiation-v1.json";
++/// Matches the firmware reader's limit.
++pub const MAX_AUDIO_NEGOTIATION_BYTES: usize = 8192;
+ pub const SYSTEM_FILENAME: &str = "system-v1.json";
+ pub const PHONE_IDENTIFIERS_FILENAME: &str = "phone-identifiers-v1.json";
+ pub const MAX_PHONE_IDENTIFIERS_BYTES: usize = 4096;
+@@ -277,6 +280,40 @@ impl AudioPipelineFileExporter {
+     }
+ }
+ 
++/// Latest head-unit audio negotiation; absent until a phone has asked `/info`.
++pub struct AudioNegotiationFileExporter {
++    reader: StatusReader,
++    dir: PathBuf,
++    max_age: Duration,
++}
++impl AudioNegotiationFileExporter {
++    pub fn new(reader: StatusReader, dir: impl AsRef<Path>, max_age: Duration) -> Result<Self, StatusExportError> {
++        let dir = dir.as_ref().to_path_buf();
++        private_dir(&dir)?;
++        Ok(Self { reader, dir, max_age })
++    }
++    pub fn path(&self) -> PathBuf {
++        self.dir.join(AUDIO_NEGOTIATION_FILENAME)
++    }
++    pub fn invalidate(&self) -> Result<(), StatusExportError> {
++        invalidate(&self.dir, AUDIO_NEGOTIATION_FILENAME)
++    }
++    pub fn publish_once(&self) -> Result<usize, StatusExportError> {
++        private_dir(&self.dir)?;
++        let Some((document, freshness)) = self.reader.read_audio_negotiation(self.max_age) else {
++            self.invalidate()?;
++            return Err(StatusExportError::Unavailable);
++        };
++        if freshness != Freshness::Fresh {
++            self.invalidate()?;
++            return Err(StatusExportError::Stale);
++        }
++        let mut body = Vec::with_capacity(2048);
++        serde_json::to_writer(&mut body, &document).map_err(|e| StatusExportError::Encode(StatusEncodeError::Serialize(e)))?;
++        publish_bytes(&self.dir, AUDIO_NEGOTIATION_FILENAME, &body, MAX_AUDIO_NEGOTIATION_BYTES)
++    }
++}
++
+ /// Identifiers of the currently admitted phone, written 0600 to the private
+ /// directory only. The firmware discloses this file solely after an
+ /// explicit, confirmed local POST; it is never merged into another export
+@@ -353,6 +390,7 @@ pub struct RuntimeSnapshotPublisher {
+     headunit: HeadUnitFileExporter,
+     audio: AudioFileExporter,
+     audio_pipeline: AudioPipelineFileExporter,
++    audio_negotiation: AudioNegotiationFileExporter,
+     phone_identifiers: PhoneIdentifiersFileExporter,
+     system: SystemFileExporter,
+     _lock: File,
+@@ -384,6 +422,7 @@ impl RuntimeSnapshotPublisher {
+             headunit: HeadUnitFileExporter::new(reader.clone(), dir, SNAPSHOT_PERIOD * 2)?,
+             audio: AudioFileExporter::new(reader.clone(), dir, SNAPSHOT_PERIOD * 2)?,
+             audio_pipeline: AudioPipelineFileExporter::new(reader.clone(), dir, SNAPSHOT_PERIOD * 2)?,
++            audio_negotiation: AudioNegotiationFileExporter::new(reader.clone(), dir, SNAPSHOT_PERIOD * 2)?,
+             phone_identifiers: PhoneIdentifiersFileExporter::new(reader, dir, SNAPSHOT_PERIOD * 2)?,
+             system: SystemFileExporter::new(dir)?,
+             _lock: file,
+@@ -402,6 +441,7 @@ impl RuntimeSnapshotPublisher {
+         invalidate(&self.headunit.dir, HEADUNIT_FILENAME)?;
+         invalidate(&self.audio.dir, AUDIO_FILENAME)?;
+         invalidate(&self.audio_pipeline.dir, AUDIO_PIPELINE_FILENAME)?;
++        self.audio_negotiation.invalidate()?;
+         self.phone_identifiers.invalidate()?;
+         self.system.invalidate()?;
+         Ok(())
+@@ -443,6 +483,13 @@ impl RuntimeSnapshotPublisher {
+                 log::warn!("CatPlay private PCM pipeline observation unavailable: {err}");
+             }
+         }
++        match self.audio_negotiation.publish_once() {
++            Ok(_) | Err(StatusExportError::Unavailable) => {}
++            Err(err) => {
++                let _ = self.audio_negotiation.invalidate();
++                log::warn!("CatPlay private audio negotiation export unavailable: {err}");
++            }
++        }
+         match self.phone_identifiers.publish_once() {
+             Ok(_) | Err(StatusExportError::Unavailable) => {}
+             Err(err) => {
+diff --git a/carplay/catplay_carplay/src/audio/audio_negotiation.rs b/carplay/catplay_carplay/src/audio/audio_negotiation.rs
+index e36ff020..68fcb97f 100644
+--- a/carplay/catplay_carplay/src/audio/audio_negotiation.rs
++++ b/carplay/catplay_carplay/src/audio/audio_negotiation.rs
+@@ -29,11 +29,72 @@ pub struct NegotiationIssue {
+     pub audio_type: A,
+     pub missing: MissingCapability,
+ }
++/// Operator override for the compressed codecs offered to the phone.
++#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
++pub enum CodecProfile {
++    /// AAC-ELD, or Opus when only Opus covers every realtime role.
++    #[default]
++    Auto,
++    /// Offer PCM only.
++    PcmOnly,
++    /// Realtime roles use AAC-ELD and never fall back to Opus.
++    AacEld,
++}
++
++#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
++pub struct NegotiationPolicy {
++    pub profile: CodecProfile,
++    /// Offer one car-supported PCM layout to a role whose strict intersection
++    /// is empty. Never invents a layout the car did not advertise.
++    pub fallback: bool,
++}
++
+ #[derive(Debug)]
+ pub struct Negotiation {
+     pub formats: Vec<AudioFormatStruct>,
+     pub issues: Vec<NegotiationIssue>,
+     pub realtime_codec: RealtimeCodec,
++    pub fallback_applied: bool,
++}
++const FALLBACK_PCM: [F; 12] = [
++    F::PCM_48000_STEREO,
++    F::PCM_44100_STEREO,
++    F::PCM_48000_MONO,
++    F::PCM_44100_MONO,
++    F::PCM_32000_MONO,
++    F::PCM_32000_STEREO,
++    F::PCM_24000_MONO,
++    F::PCM_24000_STEREO,
++    F::PCM_16000_MONO,
++    F::PCM_16000_STEREO,
++    F::PCM_8000_MONO,
++    F::PCM_8000_STEREO,
++];
++/// Substitute the preferred PCM layout from any car row of the same stream.
++/// A duplex role needs one layout the car both produces and consumes.
++fn apply_fallback(car: &[AudioFormatStruct], r: &mut AudioFormatStruct, excluded: F) -> bool {
++    if !mask(r).is_empty() {
++        return false;
++    }
++    let union = |get: fn(&AudioFormatStruct) -> Option<F>| {
++        car.iter()
++            .filter(|c| c.stream_type == r.stream_type)
++            .filter_map(get)
++            .fold(F::empty(), |m, f| m | f)
++    };
++    let mut pcm = pcm_only(union(|c| c.audio_output_formats));
++    if r.audio_input_formats.is_some() {
++        pcm &= pcm_only(union(|c| c.audio_input_formats));
++    }
++    pcm -= excluded;
++    let Some(choice) = FALLBACK_PCM.into_iter().find(|f| pcm.contains(*f)) else {
++        return false;
++    };
++    r.audio_output_formats = Some(choice);
++    if r.audio_input_formats.is_some() {
++        r.audio_input_formats = Some(choice);
++    }
++    true
+ }
+ fn pcm_only(mask: F) -> F {
+     mask.into_iter()
+@@ -152,6 +213,14 @@ pub fn negotiate_proxy_audio(car: &InfoMessageResponse) -> Negotiation {
+ }
+ 
+ pub fn negotiate_proxy_audio_with_support(car: &InfoMessageResponse, support: CodecSupport) -> Negotiation {
++    negotiate_proxy_audio_with_policy(car, support, NegotiationPolicy::default())
++}
++
++pub fn negotiate_proxy_audio_with_policy(
++    car: &InfoMessageResponse,
++    support: CodecSupport,
++    policy: NegotiationPolicy,
++) -> Negotiation {
+     let mut realtime = [
+         pcm_row(&car.audio_formats, S::MainAudio, A::Default, true),
+         pcm_row(&car.audio_formats, S::MainAudio, A::Telephony, true),
+@@ -161,17 +230,33 @@ pub fn negotiate_proxy_audio_with_support(car: &InfoMessageResponse, support: Co
+     ];
+     // The HU is wired even when the phone is wireless. Apply the known legacy
+     // EA quirk conservatively using typed /info identity (actual EA can differ).
+-    if is_24k_blacklisted(AccessoryIdentity {
++    let blacklisted = if is_24k_blacklisted(AccessoryIdentity {
+         manufacturer: &car.manufacturer,
+         model_number: &car.model,
+         firmware_revision: &car.firmware_revision,
+         supports_carplay: true,
+     }) {
++        F::PCM_24000_MONO | F::PCM_24000_STEREO
++    } else {
++        F::empty()
++    };
++    if !blacklisted.is_empty() {
+         let t = &mut realtime[1];
+-        let allowed = mask(t) - F::PCM_24000_MONO - F::PCM_24000_STEREO;
++        let allowed = mask(t) - blacklisted;
+         t.audio_input_formats = Some(allowed);
+         t.audio_output_formats = Some(allowed);
+     }
++    let mut fallback_applied = false;
++    if policy.fallback {
++        for r in &mut realtime {
++            let excluded = if r.audio_type == Some(A::Telephony) {
++                blacklisted
++            } else {
++                F::empty()
++            };
++            fallback_applied |= apply_fallback(&car.audio_formats, r, excluded);
++        }
++    }
+     // AirPlaySender rejects different codecs across the realtime group.
+     // Fall back to Opus only if *every* role has an exact Opus shape. Never
+     // mix Opus and ELD within or across realtime roles.
+@@ -181,7 +266,7 @@ pub fn negotiate_proxy_audio_with_support(car: &InfoMessageResponse, support: Co
+     let opus_ok = realtime
+         .iter()
+         .all(|r| !compressed_for_role(r, AudioCodec::Opus, support).is_empty());
+-    let realtime_codec = if !eld_ok && opus_ok {
++    let realtime_codec = if policy.profile == CodecProfile::Auto && !eld_ok && opus_ok {
+         RealtimeCodec::Opus
+     } else {
+         RealtimeCodec::AacEld
+@@ -211,8 +296,12 @@ pub fn negotiate_proxy_audio_with_support(car: &InfoMessageResponse, support: Co
+                 missing: MissingCapability::Pcm,
+             });
+         }
+-        let compressed = compressed_for_role(&r, codec, support);
+-        if compressed.is_empty() {
++        let compressed = if policy.profile == CodecProfile::PcmOnly {
++            F::empty()
++        } else {
++            compressed_for_role(&r, codec, support)
++        };
++        if compressed.is_empty() && policy.profile != CodecProfile::PcmOnly {
+             issues.push(NegotiationIssue {
+                 stream_type: r.stream_type,
+                 audio_type: r.audio_type.unwrap(),
+@@ -225,7 +314,10 @@ pub fn negotiate_proxy_audio_with_support(car: &InfoMessageResponse, support: Co
+         }
+         formats.push(r);
+     }
+-    let media = pcm_row(&car.audio_formats, S::MainAudio, A::Media, false);
++    let mut media = pcm_row(&car.audio_formats, S::MainAudio, A::Media, false);
++    if policy.fallback {
++        fallback_applied |= apply_fallback(&car.audio_formats, &mut media, F::empty());
++    }
+     let pcm = mask(&media);
+     if pcm.is_empty() {
+         issues.push(NegotiationIssue {
+@@ -235,7 +327,7 @@ pub fn negotiate_proxy_audio_with_support(car: &InfoMessageResponse, support: Co
+         });
+     }
+     let lc = compressed_for_role(&media, AudioCodec::Mpeg4Aac, support);
+-    if lc.is_empty() {
++    if lc.is_empty() && policy.profile != CodecProfile::PcmOnly {
+         issues.push(NegotiationIssue {
+             stream_type: S::MainHighAudio,
+             audio_type: A::Media,
+@@ -243,10 +335,13 @@ pub fn negotiate_proxy_audio_with_support(car: &InfoMessageResponse, support: Co
+         });
+     }
+     formats.push(media);
+-    formats.push(row(S::MainHighAudio, A::Media, None, lc));
++    if policy.profile != CodecProfile::PcmOnly {
++        formats.push(row(S::MainHighAudio, A::Media, None, lc));
++    }
+     Negotiation {
+         formats,
+         issues,
+         realtime_codec,
++        fallback_applied,
+     }
+ }
+diff --git a/carplay/catplay_carplay/src/rtp/play/rtp_player.rs b/carplay/catplay_carplay/src/rtp/play/rtp_player.rs
+index 16ea1fc9..292e1139 100644
+--- a/carplay/catplay_carplay/src/rtp/play/rtp_player.rs
++++ b/carplay/catplay_carplay/src/rtp/play/rtp_player.rs
+@@ -373,15 +373,12 @@ impl<T: AudioDecoder> RtpPlayer<T> {
+                 Err(err) => {
+                     debug!("Conceal returned error: {err:?}");
+                 }
+-                Ok(decoded_samples) if decoded_samples > 0 => {
+-                    debug!(
+-                        "Concealed {decoded_samples} samples x frame_size_in_samples {}",
+-                        frame_size_in_samples
+-                    );
+-                    self.ring.write_commit(decoded_samples);
+-
++                Ok(decoded_samples) if decoded_samples >= frame_size_in_samples.get() => {
++                    // A decoder may conceal a whole packet even when only part of it is missing.
+                     let decoded_frames = decoded_samples / frame_size_in_samples;
+                     let used = decoded_frames.min(gap_frames);
++                    debug!("Concealed {used} frames out of {decoded_frames} returned by the decoder");
++                    self.ring.write_commit(used * frame_size_in_samples.get());
+                     gap_frames -= used;
+                     continue;
+                 }
+diff --git a/carplay/catplay_carplay/src/rtp/play/rtp_session.rs b/carplay/catplay_carplay/src/rtp/play/rtp_session.rs
+index ede2f8e7..ccda607d 100644
+--- a/carplay/catplay_carplay/src/rtp/play/rtp_session.rs
++++ b/carplay/catplay_carplay/src/rtp/play/rtp_session.rs
+@@ -211,6 +211,11 @@ mod tests {
+             }
+             Ok((data.len(), data.len()))
+         }
++
++        fn conceal_lost_packet(&mut self, output: &mut [i16]) -> Result<usize, Infallible> {
++            output[..4].fill(-1);
++            Ok(4)
++        }
+     }
+ 
+     #[derive(Default)]
+@@ -234,6 +239,34 @@ mod tests {
+         }
+     }
+ 
++    #[test]
++    fn concealment_stops_at_the_next_rtp_timestamp() {
++        for gap in [0, 2, 4, 6] {
++            let playback = Arc::new(Mutex::new(Playback::default()));
++            let mut session =
++                RtpSession::new_with_cipher(RtpCipher::None, Duration::ZERO, Decoder, Box::new(Player(playback.clone()))).unwrap();
++            let mut header = RtpHeader::from_buf(&[0x80, 0x60, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]).unwrap();
++            for payload in [[1, 2, 3, 4], [5, 6, 7, 8]] {
++                let mut packet = header.to_buf().to_vec();
++                packet.extend_from_slice(&payload);
++                session.on_recv(&mut packet).unwrap();
++                header.sequence_number += 1;
++                header.timestamp += 4 + gap;
++            }
++            drop(session);
++
++            let mut expected = vec![1, 2, 3, 4];
++            expected.extend(std::iter::repeat_n(-1, gap as usize));
++            expected.extend([5, 6, 7, 8]);
++            let mut playback = playback.lock().unwrap();
++            let ring = playback.ring.as_mut().unwrap();
++            assert_eq!(ring.stat().readable, expected.len(), "gap = {gap}");
++            let mut actual = vec![0; expected.len()];
++            ring.read(&mut actual).unwrap();
++            assert_eq!(actual, expected);
++        }
++    }
++
+     #[tokio::test]
+     async fn player_stats_capture_pacing_gate_and_ring_occupancy() {
+         let playback = Arc::new(Mutex::new(Playback::default()));
+diff --git a/carplay/catplay_carplay/tests/audio_negotiation.rs b/carplay/catplay_carplay/tests/audio_negotiation.rs
+index 63de937f..7c3ae601 100644
+--- a/carplay/catplay_carplay/tests/audio_negotiation.rs
++++ b/carplay/catplay_carplay/tests/audio_negotiation.rs
+@@ -277,3 +277,59 @@ fn fallback_is_group_wide_if_one_eld_shape_is_unavailable() {
+         Ok(())
+     );
+ }
++
++#[test]
++fn operator_profile_limits_compressed_offers() {
++    let mut car = InfoMessageResponse::default();
++    catplay_carplay::carplay_rx::sink::AirPlayReceiver::setup_audio_defaults(&mut car);
++    let policy = |profile| NegotiationPolicy { profile, fallback: true };
++    let pcm = negotiate_proxy_audio_with_policy(&car, CodecSupport::runtime(), policy(CodecProfile::PcmOnly));
++    assert!(pcm.issues.is_empty(), "{:?}", pcm.issues);
++    assert!(pcm.formats.iter().all(|r| r.stream_type != S::MainHighAudio));
++    let offered = pcm.formats.iter().fold(F::empty(), |m, r| {
++        m | r.audio_output_formats.unwrap_or_default() | r.audio_input_formats.unwrap_or_default()
++    });
++    assert!(!offered.is_empty());
++    assert!(!offered.intersects(F::AAC_ELD_32000_MONO | F::OPUS_24000_MONO));
++
++    let no_eld = CodecSupport {
++        encode: F::OPUS_16000_MONO | F::OPUS_24000_MONO | F::OPUS_48000_MONO,
++        decode: F::OPUS_16000_MONO | F::OPUS_24000_MONO | F::OPUS_48000_MONO,
++    };
++    let forced = negotiate_proxy_audio_with_policy(&car, no_eld, policy(CodecProfile::AacEld));
++    assert_eq!(forced.realtime_codec, RealtimeCodec::AacEld);
++}
++
++#[test]
++fn fallback_offers_one_car_layout_only_when_enabled() {
++    // The car's telephony row has no layout it can both produce and consume.
++    let row = |audio_type, input, output| AudioFormatStruct {
++        stream_type: S::MainAudio,
++        audio_type: Some(audio_type),
++        audio_input_formats: Some(input),
++        audio_output_formats: Some(output),
++    };
++    let car = InfoMessageResponse {
++        audio_formats: vec![
++            row(A::Telephony, F::PCM_8000_MONO, F::PCM_48000_STEREO),
++            row(A::Default, F::PCM_16000_MONO, F::PCM_16000_MONO),
++        ],
++        ..Default::default()
++    };
++    let telephony = |fallback| {
++        let n = negotiate_proxy_audio_with_policy(
++            &car,
++            CodecSupport::runtime(),
++            NegotiationPolicy { profile: CodecProfile::PcmOnly, fallback },
++        );
++        let mask = n
++            .formats
++            .iter()
++            .find(|r| r.stream_type == S::MainAudio && r.audio_type == Some(A::Telephony))
++            .and_then(|r| r.audio_input_formats)
++            .unwrap();
++        (mask, n.fallback_applied)
++    };
++    assert_eq!(telephony(false), (F::empty(), false));
++    assert_eq!(telephony(true), (F::PCM_16000_MONO, true));
++}

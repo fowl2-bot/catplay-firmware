@@ -113,6 +113,21 @@ for s in p['steps']:
           s['blocks_needed'],(n+2047)//2048*2048,bad,s['size']//131072-bad-s['blocks_needed'])
 PY
 }
+PERSIST_BAD="676 677" # mtd5-local; check_bad_blocks pins the same
+# Persist restore slice k (0-11): offset length first_block blocks, then what the tool
+# must report. blocks_written excludes the bad blocks inside the slice; bad_skipped
+# is every bad block in the partition, whichever slice is being written.
+persist_slice() { # k [bad blocks...]
+  local k=$1 off len=8388608 start blocks written total=0 b
+  shift
+  off=$((k*8388608)); [ "$k" = 11 ] && len=3145728
+  start=$((off/131072)); blocks=$((len/131072)); written=$blocks
+  for b in "$@"; do
+    total=$((total+1))
+    if [ "$b" -ge "$start" ] && [ "$b" -lt $((start+blocks)) ]; then written=$((written-1)); fi
+  done
+  echo "$off $len $start $blocks $written $total"
+}
 # Only mtd5 may have bad blocks: local 676,677 = global 972,973.
 check_bad_blocks() {
   serial_sh_retry 30 '/tmp/v851se_mtd_ubi_tool --list-mtd' "$1.txt" || return 1

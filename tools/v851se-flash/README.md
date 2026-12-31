@@ -24,6 +24,9 @@ export EVID=<new evidence dir>; mkdir -p "$EVID"
 environment. The script names assume the fixed 1 Gbit NAND layout with bad
 blocks 972 and 973; another unit needs the plan and `check_bad_blocks` updated.
 
+`./test_rollback_slices.sh` checks the persist slice expectations offline, by running
+the real MTD tool against the mock flash of its host tests (needs only `gcc`).
+
 Notes from the e4b7f222 flash (2026-12-31):
 - The device console and API listen on port 8080, not 80.
 - `flasher-boot` accepts only the pinned RAM U-Boot (`RAM_UBOOT` in common.sh), not the

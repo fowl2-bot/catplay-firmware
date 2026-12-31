@@ -33,18 +33,16 @@ restore_small() { # mtd name size port
 }
 restore_small 3 fit_a 16777216 9312
 restore_small 4 fit_b 16777216 9313
-# mtd5 is larger than tmpfs: stream 8 MiB slices; local blocks 676,677 are bad.
+# mtd5 is larger than tmpfs: stream 8 MiB slices.
 RAW5="$BK/raw/mtd5.persist.pass1.bin"
 for k in $(seq 0 11); do
-  off=$((k*8388608)); len=8388608; [ "$k" = 11 ] && len=3145728
-  start=$((off/131072)); blocks=$((len/131072)); good=$blocks
-  for b in 676 677; do if [ $b -ge $start ] && [ $b -lt $((start+blocks)) ]; then good=$((good-1)); fi; done
+  read -r off len start blocks written bad <<<"$(persist_slice "$k" $PERSIST_BAD)"
   out="$EVID/rollback-persist-$k.txt"; port=$((9400+k))
   serial sh "$TTY" --timeout 300 "busybox nc -l -s 10.42.0.2 -p $port | /tmp/v851se_mtd_ubi_tool --write-mtd --dev /dev/mtd5 --expect-name persist --expect-size 95420416 --mode preserve --input - --input-offset $off --input-size $len" > "$out" 2>&1 & spid=$!
   sleep 2
   dd if="$RAW5" bs=131072 skip=$start count=$blocks 2>/dev/null | timeout 300 nc -N 10.42.0.2 $port || die "persist slice $k send failed"
   wait $spid || die "persist slice $k failed"
-  check "$out" $good 2 || die "persist slice $k verify failed"
+  check "$out" $written $bad || die "persist slice $k verify failed"
   log "restored mtd5 slice $k"
 done
 restore_small 1 uboot 3145728 9314

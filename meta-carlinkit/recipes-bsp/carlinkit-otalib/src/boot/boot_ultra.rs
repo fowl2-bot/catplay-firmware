@@ -1331,7 +1331,17 @@ impl BootUltra {
     ) -> bool {
         recovery_boot
             && method == "PUT"
-            && matches!(path, "/prop/ssh_enabled" | "/prop/unify_device_names")
+            && matches!(
+                path,
+                "/prop/ssh_enabled"
+                    | "/prop/unify_device_names"
+                    | "/prop/native_dashboard"
+                    | "/prop/force_avc"
+                    | "/prop/pause_auto_connect"
+                    | "/prop/allow_phone_identifiers"
+                    | "/prop/allow_log_export"
+                    | "/prop/allow_quick_actions"
+            )
     }
 
     /// In c2a_boot=recovery /persist is not mounted, so reject persisted
@@ -1755,7 +1765,16 @@ mod tests {
 
     #[test]
     fn recovery_boot_rejects_tmpfs_persisted_config_writes() {
-        for path in ["/prop/ssh_enabled", "/prop/unify_device_names"] {
+        for path in [
+            "/prop/ssh_enabled",
+            "/prop/unify_device_names",
+            "/prop/native_dashboard",
+            "/prop/force_avc",
+            "/prop/pause_auto_connect",
+            "/prop/allow_phone_identifiers",
+            "/prop/allow_log_export",
+            "/prop/allow_quick_actions",
+        ] {
             assert!(BootUltra::recovery_blocks_persisted_config_write(
                 true,
                 "PUT",

@@ -2,3 +2,15 @@
 # V851SE persisted WebUI setting: Wi-Fi SSH is on by default; false disables it.
 ssh_enabled	bool	-	true
 unify_device_names	bool	-	false
+# Runtime switches read live from /persist/c2a_config/props.tsv; a missing or
+# malformed value keeps the default. See docs for activation timing.
+# Idle native dashboard instead of the waiting screen (applies while idle, no restart).
+native_dashboard	bool	-	false
+# Restrict the next head-unit negotiation to AVC. Never weakens existing limits.
+force_avc	bool	-	false
+# Pause admission of new phones; an active projection is untouched.
+pause_auto_connect	bool	-	false
+# Local preferences, not authentication; every existing gate still applies.
+allow_phone_identifiers	bool	-	true
+allow_log_export	bool	-	true
+allow_quick_actions	bool	-	true

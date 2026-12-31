@@ -1,0 +1,671 @@
+From: CatPlay build integration <build@catplay.invalid>
+Date: Thu, 31 Dec 2026 00:00:00 +0000
+Subject: [PATCH] catplay: #1114 live runtime switches from device props
+
+Carry #1114 runtime switches on top of the reviewed 8fba0bf4 runtime pin
+plus patches 0001-0011. A read-only bounded reader (device_switches.rs:
+O_NOFOLLOW, 32 KiB, exact true/false, duplicates fall back to default)
+reads persisted props with a 1 s idle cache and a fresh read at phone
+admission and pending-drain completion.
+
+- native_dashboard (off): the negotiated native dashboard is parked and
+  switched in/out only while idle (no phone, pairing or mirror); pairing
+  keeps priority. CATPLAY_NATIVE_DASHBOARD=1 still forces it on.
+- force_avc (off): narrows the resolved head-unit video profile to AVC for
+  the next head-unit session; never widens it.
+- pause_auto_connect (off): rejects new phone admissions while set; the
+  active projection is untouched and clearing it needs no phone.
+
+Upstream-Status: Pending
+---
+diff --git a/c2a/catplay_c2a/src/device_switches.rs b/c2a/catplay_c2a/src/device_switches.rs
+new file mode 100644
+index 0000000..d90be2d
+--- /dev/null
++++ b/c2a/catplay_c2a/src/device_switches.rs
+@@ -0,0 +1,224 @@
++//! Read-only view of the runtime switches the local web settings persist in
++//! `/persist/c2a_config/props.tsv` (written by otalib; tab-separated
++//! `name type spec value`). Only an exact `true`/`false` on a `bool` line is
++//! honored. Anything else (missing file, symlink, oversized file, duplicate or
++//! malformed line) keeps the safe default for that switch. This module never
++//! writes the file.
++
++use std::{
++    io::Read,
++    path::{Path, PathBuf},
++    time::{Duration, Instant},
++};
++
++pub const PROPS_PATH: &str = "/persist/c2a_config/props.tsv";
++const MAX_PROPS_FILE_BYTES: u64 = 32 * 1024;
++/// Live switches are re-read at most this often from the existing event loop.
++pub const RECHECK_INTERVAL: Duration = Duration::from_secs(1);
++
++#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
++pub struct DeviceSwitches {
++    /// Show the native dashboard instead of the waiting screen while idle.
++    pub native_dashboard: bool,
++    /// Restrict the next head-unit session to AVC (never widens).
++    pub force_avc: bool,
++    /// Refuse admission of new phones; an active projection is untouched.
++    pub pause_auto_connect: bool,
++}
++
++impl DeviceSwitches {
++    pub fn parse(text: &str) -> Self {
++        let mut native_dashboard = Seen::default();
++        let mut force_avc = Seen::default();
++        let mut pause_auto_connect = Seen::default();
++        for line in text.lines() {
++            if line.is_empty() || line.starts_with('#') {
++                continue;
++            }
++            let mut fields = line.split('\t');
++            let (Some(name), Some(ty), Some(_spec), Some(value), None) =
++                (fields.next(), fields.next(), fields.next(), fields.next(), fields.next())
++            else {
++                continue;
++            };
++            let slot = match name {
++                "native_dashboard" => &mut native_dashboard,
++                "force_avc" => &mut force_avc,
++                "pause_auto_connect" => &mut pause_auto_connect,
++                _ => continue,
++            };
++            slot.observe(ty, value);
++        }
++        Self {
++            native_dashboard: native_dashboard.value(),
++            force_avc: force_avc.value(),
++            pause_auto_connect: pause_auto_connect.value(),
++        }
++    }
++
++    pub fn load(path: &Path) -> Self {
++        read_bounded(path).map(|text| Self::parse(&text)).unwrap_or_default()
++    }
++}
++
++#[derive(Default)]
++struct Seen {
++    count: u8,
++    value: Option<bool>,
++}
++
++impl Seen {
++    fn observe(&mut self, ty: &str, value: &str) {
++        self.count = self.count.saturating_add(1);
++        self.value = match (ty, value) {
++            ("bool", "true") => Some(true),
++            ("bool", "false") => Some(false),
++            _ => None,
++        };
++    }
++
++    /// A duplicated key is ambiguous; fall back to the default (off).
++    fn value(&self) -> bool {
++        self.count == 1 && self.value == Some(true)
++    }
++}
++
++fn read_bounded(path: &Path) -> Option<String> {
++    use std::os::unix::fs::OpenOptionsExt;
++    let file = std::fs::OpenOptions::new()
++        .read(true)
++        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)
++        .open(path)
++        .ok()?;
++    let meta = file.metadata().ok()?;
++    if !meta.is_file() || meta.len() > MAX_PROPS_FILE_BYTES {
++        return None;
++    }
++    let mut text = String::new();
++    file.take(MAX_PROPS_FILE_BYTES + 1).read_to_string(&mut text).ok()?;
++    (text.len() as u64 <= MAX_PROPS_FILE_BYTES).then_some(text)
++}
++
++/// Rate-limited live reader. With no path every switch stays at its default.
++#[derive(Debug)]
++pub struct LiveSwitches {
++    path: Option<PathBuf>,
++    next_check: Option<Instant>,
++    current: DeviceSwitches,
++}
++
++impl LiveSwitches {
++    pub fn new(path: Option<PathBuf>) -> Self {
++        Self {
++            path,
++            next_check: None,
++            current: DeviceSwitches::default(),
++        }
++    }
++
++    /// The persisted settings file in production; inert in unit tests.
++    pub fn system() -> Self {
++        Self::new((!cfg!(test)).then(|| PathBuf::from(PROPS_PATH)))
++    }
++
++    /// Cached view for the idle UI; re-read at most once per interval.
++    pub fn current(&mut self, now: Instant) -> DeviceSwitches {
++        if self.next_check.is_none_or(|due| now >= due) {
++            self.fresh(now);
++        }
++        self.current
++    }
++
++    /// Bounded read now, bypassing the cache. Used at phone admission so a
++    /// just-saved pause takes effect for the very next phone.
++    pub fn fresh(&mut self, now: Instant) -> DeviceSwitches {
++        self.next_check = now.checked_add(RECHECK_INTERVAL);
++        self.current = self
++            .path
++            .as_deref()
++            .map(DeviceSwitches::load)
++            .unwrap_or_default();
++        self.current
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    fn line(name: &str, value: &str) -> String {
++        format!("{name}\tbool\t-\t{value}\n")
++    }
++
++    #[test]
++    fn defaults_are_off_and_only_exact_true_enables() {
++        assert_eq!(DeviceSwitches::parse(""), DeviceSwitches::default());
++        let all_on = [
++            line("native_dashboard", "true"),
++            line("force_avc", "true"),
++            line("pause_auto_connect", "true"),
++        ]
++        .concat();
++        assert_eq!(
++            DeviceSwitches::parse(&all_on),
++            DeviceSwitches { native_dashboard: true, force_avc: true, pause_auto_connect: true }
++        );
++        for bad in ["TRUE", "1", "yes", " true", "true ", "maybe", ""] {
++            assert!(!DeviceSwitches::parse(&line("native_dashboard", bad)).native_dashboard, "{bad:?}");
++        }
++        assert!(!DeviceSwitches::parse("force_avc\tstring\t0:8\ttrue\n").force_avc);
++        assert!(!DeviceSwitches::parse("force_avc\tbool\ttrue\n").force_avc);
++        assert!(!DeviceSwitches::parse("force_avc\tbool\t-\ttrue\textra\n").force_avc);
++        let dup = [line("force_avc", "true"), line("force_avc", "true")].concat();
++        assert!(!DeviceSwitches::parse(&dup).force_avc);
++        // Unrelated or older settings do not disturb the switches.
++        let mixed = format!("# name\ttype\tspec\tvalue\nssh_enabled\tbool\t-\ttrue\n{}", line("pause_auto_connect", "true"));
++        assert_eq!(
++            DeviceSwitches::parse(&mixed),
++            DeviceSwitches { pause_auto_connect: true, ..Default::default() }
++        );
++    }
++
++    #[test]
++    fn live_reader_toggles_both_ways_and_fails_safe() {
++        let dir = std::env::temp_dir().join(format!("catplay-switches-{}", std::process::id()));
++        let _ = std::fs::remove_dir_all(&dir);
++        std::fs::create_dir_all(&dir).unwrap();
++        let path = dir.join("props.tsv");
++        let mut live = LiveSwitches::new(Some(path.clone()));
++        let t = Instant::now();
++
++        assert_eq!(live.current(t), DeviceSwitches::default(), "missing file keeps defaults");
++        std::fs::write(&path, line("native_dashboard", "true")).unwrap();
++        assert!(!live.current(t + Duration::from_millis(10)).native_dashboard, "rate limited");
++        assert!(live.current(t + RECHECK_INTERVAL).native_dashboard);
++        std::fs::write(&path, line("native_dashboard", "false")).unwrap();
++        assert!(!live.current(t + RECHECK_INTERVAL * 2).native_dashboard);
++        std::fs::write(&path, line("native_dashboard", "true")).unwrap();
++        assert!(live.current(t + RECHECK_INTERVAL * 3).native_dashboard);
++        std::fs::write(&path, line("native_dashboard", "garbage")).unwrap();
++        assert!(!live.current(t + RECHECK_INTERVAL * 4).native_dashboard);
++
++        // fresh() sees a just-saved value inside the cache window, both ways.
++        let t = t + RECHECK_INTERVAL * 4;
++        std::fs::write(&path, line("pause_auto_connect", "true")).unwrap();
++        assert!(!live.current(t).pause_auto_connect, "cached");
++        assert!(live.fresh(t).pause_auto_connect);
++        std::fs::write(&path, line("pause_auto_connect", "false")).unwrap();
++        assert!(!live.fresh(t).pause_auto_connect);
++
++        std::fs::write(&path, "#".repeat(MAX_PROPS_FILE_BYTES as usize + 1)).unwrap();
++        assert_eq!(DeviceSwitches::load(&path), DeviceSwitches::default());
++
++        let target = dir.join("target.tsv");
++        std::fs::write(&target, line("force_avc", "true")).unwrap();
++        let link = dir.join("link.tsv");
++        std::os::unix::fs::symlink(&target, &link).unwrap();
++        assert!(DeviceSwitches::load(&target).force_avc);
++        assert!(!DeviceSwitches::load(&link).force_avc, "symlinks are not followed");
++        assert!(!DeviceSwitches::load(&dir).force_avc, "directories are ignored");
++
++        assert_eq!(LiveSwitches::new(None).current(t), DeviceSwitches::default());
++        std::fs::remove_dir_all(&dir).unwrap();
++    }
++}
+diff --git a/c2a/catplay_c2a/src/headunit_video_profile.rs b/c2a/catplay_c2a/src/headunit_video_profile.rs
+index 6dd5f78..7d05dc3 100644
+--- a/c2a/catplay_c2a/src/headunit_video_profile.rs
++++ b/c2a/catplay_c2a/src/headunit_video_profile.rs
+@@ -100,6 +100,14 @@ fn optional_eq(selector: &Option<String>, actual: &str) -> bool {
+ }
+ 
+ impl ResolvedHeadUnitVideoProfile {
++    /// Local `force_avc` preference: may only narrow the resolved limit.
++    pub fn with_forced_avc(mut self, force: bool) -> Self {
++        if force {
++            self.codec_limit = CodecLimit::AvcOnly;
++        }
++        self
++    }
++
+     /// Profiles only narrow the existing negotiated feature intersection.
+     pub fn restrict_features(&self, features: &mut Vec<ControllerFeature>) {
+         if self.codec_limit == CodecLimit::AvcOnly {
+@@ -112,6 +120,18 @@ impl ResolvedHeadUnitVideoProfile {
+ mod tests {
+     use super::*;
+ 
++    #[test]
++    fn forced_avc_only_narrows_the_resolved_profile() {
++        let auto = ResolvedHeadUnitVideoProfile::default();
++        assert_eq!(auto.clone().with_forced_avc(false).codec_limit, CodecLimit::Auto);
++        assert_eq!(auto.with_forced_avc(true).codec_limit, CodecLimit::AvcOnly);
++        let avc = ResolvedHeadUnitVideoProfile { id: Some("p".into()), codec_limit: CodecLimit::AvcOnly };
++        assert_eq!(avc.clone().with_forced_avc(false), avc, "off never weakens a profile restriction");
++        let mut features = vec![ControllerFeature::Hevc, ControllerFeature::AltScreen];
++        ResolvedHeadUnitVideoProfile::default().with_forced_avc(true).restrict_features(&mut features);
++        assert_eq!(features, vec![ControllerFeature::AltScreen]);
++    }
++
+     fn info() -> InfoMessageResponse {
+         InfoMessageResponse {
+             manufacturer: "Acme".into(),
+diff --git a/c2a/catplay_c2a/src/lib.rs b/c2a/catplay_c2a/src/lib.rs
+index 6d6107a..cc1d2f5 100644
+--- a/c2a/catplay_c2a/src/lib.rs
++++ b/c2a/catplay_c2a/src/lib.rs
+@@ -26,6 +26,7 @@ pub use main_init::*;
+ pub use mfi_manager::*;
+ pub use prod_gadget::*;
+ 
++pub mod device_switches;
+ pub mod event_history;
+ pub mod headunit_diagnostics;
+ pub mod headunit_video_profile;
+diff --git a/c2a/catplay_c2a/src/proxy_rpc/car_manager.rs b/c2a/catplay_c2a/src/proxy_rpc/car_manager.rs
+index 606caec..3d6f730 100644
+--- a/c2a/catplay_c2a/src/proxy_rpc/car_manager.rs
++++ b/c2a/catplay_c2a/src/proxy_rpc/car_manager.rs
+@@ -253,6 +253,10 @@ pub struct CarManager {
+     tx_closed: Option<AirPlayTransmitterSessionError>,
+ 
+     overlay: OverlayManager,
++    /// Live local switches from the persisted web settings (read-only).
++    switches: crate::device_switches::LiveSwitches,
++    /// Developer override: `CATPLAY_NATIVE_DASHBOARD=1` keeps the dashboard on.
++    dashboard_env_forced: bool,
+     video_profile: crate::headunit_video_profile::ResolvedHeadUnitVideoProfile,
+     bluetooth_adapter: String,
+     alt_screen: AltScreenManager,
+@@ -277,6 +281,12 @@ pub struct CarManager {
+     proxy_rx: mpsc::UnboundedReceiver<TxAdapterOp>,
+ }
+ 
++fn reject_paused_admission(source: &PhoneSession, admitted: oneshot::Sender<RtspResult<()>>) {
++    info!("pause_auto_connect preference: refusing new phone admission");
++    source.retire();
++    let _ = admitted.send(Err(RtspError::UnexpectedState("phone admission paused by local preference".into())));
++}
++
+ struct PendingMirrorSource {
+     socket: AuthenticatedMirrorSocket,
+     capabilities: H264Capabilities,
+@@ -419,7 +429,13 @@ impl CarManager {
+         video_profiles: crate::headunit_video_profile::HeadUnitVideoProfiles,
+     ) -> RtspResult<Self> {
+         let info = car.info_cached();
+-        let video_profile = video_profiles.resolve(info);
++        let mut switches = crate::device_switches::LiveSwitches::system();
++        let initial = switches.current(Instant::now());
++        // Frozen for this head-unit session; a later change applies on the next one.
++        let video_profile = video_profiles.resolve(info).with_forced_avc(initial.force_avc);
++        if initial.force_avc {
++            info!("force_avc preference: restricting this head-unit session to AVC");
++        }
+         let car_media_clock = car.media_clock();
+         let screen = info.displays.first().ok_or(RtspError::Unknown)?;
+ 
+@@ -430,13 +446,22 @@ impl CarManager {
+             screen.dpi(),
+         );
+         let mut overlay = OverlayManager::new(width, height, fps, dpi, persist_dir, &bluetooth_adapter);
+-        if std::env::var("CATPLAY_NATIVE_DASHBOARD").as_deref() == Ok("1") && info.displays.len() == 1 {
+-            let dashboard = crate::ui::native_dashboard::controller::Controller::negotiate(screen, &info.hid_devices);
+-            if dashboard.is_some() {
+-                overlay.set_dashboard(dashboard);
+-            } else {
+-                warn!("Native dashboard unavailable: unsupported display or HID descriptor");
++        let dashboard_env_forced = std::env::var("CATPLAY_NATIVE_DASHBOARD").as_deref() == Ok("1");
++        let dashboard_wanted = dashboard_env_forced || initial.native_dashboard;
++        // Negotiate against this head unit's display/HID once; the live
++        // `native_dashboard` preference only decides whether it is shown.
++        let dashboard = (info.displays.len() == 1)
++            .then(|| crate::ui::native_dashboard::controller::Controller::negotiate(screen, &info.hid_devices))
++            .flatten();
++        match dashboard {
++            Some(dashboard) => {
++                overlay.offer_dashboard(dashboard);
++                overlay.apply_dashboard_preference(dashboard_wanted);
+             }
++            None if dashboard_wanted => {
++                warn!("Native dashboard unavailable: unsupported display or HID descriptor; using the waiting screen")
++            }
++            None => {}
+         }
+ 
+         let status = status.map(|publisher| {
+@@ -459,6 +484,8 @@ impl CarManager {
+             iphone_features: Default::default(),
+             cmd_next: None,
+             overlay,
++            switches,
++            dashboard_env_forced,
+             video_profile,
+             bluetooth_adapter,
+             alt_screen: Default::default(),
+@@ -991,7 +1018,11 @@ impl CarManager {
+             // A dropped completion is not evidence of downstream teardown.
+             result.map_err(|_| CarManagerError::CarFailedToRespond(RtspError::Closed))?;
+             if let Some((source, handle, identity, admitted)) = self.pending_phone_admission.take() {
+-                self.admit_phone(source, handle, identity, admitted);
++                if self.admission_paused() {
++                    reject_paused_admission(&source, admitted);
++                } else {
++                    self.admit_phone(source, handle, identity, admitted);
++                }
+             }
+         }
+ 
+@@ -1057,6 +1088,8 @@ impl CarManager {
+         self.flush_modes();
+ 
+         self.reconcile_airplay_owner();
++        let dashboard_wanted = self.dashboard_env_forced || self.switches.current(Instant::now()).native_dashboard;
++        self.overlay.apply_dashboard_preference(dashboard_wanted);
+         let phone = self.iphone_peer.is_some();
+         let phone_state = self
+             .status
+@@ -1192,6 +1225,11 @@ impl CarManager {
+         );
+     }
+ 
++    /// `pause_auto_connect`, read fresh (bounded) at each admission decision.
++    fn admission_paused(&mut self) -> bool {
++        self.switches.fresh(Instant::now()).pause_auto_connect
++    }
++
+     fn sanity_error(&mut self, error: CarManagerError) {
+         if self.error.is_none() {
+             self.error.replace(error);
+@@ -1215,6 +1253,11 @@ impl CarManager {
+                     let _ = admitted.send(result);
+                     return;
+                 }
++                // Only new admissions are paused; the active owner was handled above.
++                if self.admission_paused() {
++                    reject_paused_admission(&source, admitted);
++                    return;
++                }
+                 if self.pending_phone_drain.is_some() {
+                     if self.pending_phone_admission.is_some() {
+                         source.retire();
+diff --git a/c2a/catplay_c2a/src/proxy_rpc/car_manager_airplay_tests.rs b/c2a/catplay_c2a/src/proxy_rpc/car_manager_airplay_tests.rs
+index 835f7d1..ecdc9d1 100644
+--- a/c2a/catplay_c2a/src/proxy_rpc/car_manager_airplay_tests.rs
++++ b/c2a/catplay_c2a/src/proxy_rpc/car_manager_airplay_tests.rs
+@@ -1327,3 +1327,105 @@ async fn admitted_phone_identity_is_private_and_cleared_on_disconnect() {
+     f.manager.dispatch_tx_op(TxAdapterOp { source: first, action: TxAdapterAction::IphoneDisconnected });
+     assert!(reader.read_phone_identifiers(Duration::from_secs(60)).is_none());
+ }
++
++#[tokio::test]
++async fn pause_auto_connect_applies_immediately_blocks_only_new_admissions_and_is_reversible() {
++    let mut f = fixture().await;
++    let dir = std::env::temp_dir().join(format!("catplay-pause-{}", std::process::id()));
++    let _ = std::fs::remove_dir_all(&dir);
++    std::fs::create_dir_all(&dir).unwrap();
++    let path = dir.join("props.tsv");
++    // One reader for the whole test: every toggle below lands inside the
++    // one-second cache window, so admission must use a fresh read.
++    f.manager.switches = crate::device_switches::LiveSwitches::new(Some(path.clone()));
++    let _ = f.manager.switches.current(Instant::now());
++    let set = |_: &mut CarManager, value: &str| {
++        std::fs::write(&path, format!("pause_auto_connect\tbool\t-\t{value}\n")).unwrap();
++    };
++    let make_handle = || {
++        let (_, clock) = TimingServer::new();
++        let (tasks, _tasks_rx) = mpsc::unbounded();
++        let (close, _close_rx) = mpsc::channel(1);
++        let handle: AirPlayReceiverHandleRef = std::sync::Arc::new(
++            catplay_carplay::carplay_rx::sink::AirPlayReceiverHandleImpl::new(None, clock, tasks, "lo", false, close),
++        );
++        handle
++    };
++    let connect = |m: &mut CarManager, source: &PhoneSession| {
++        let (admitted, result) = oneshot::channel();
++        m.dispatch_tx_op(TxAdapterOp {
++            source: source.clone(),
++            action: TxAdapterAction::IphoneConnected { handle: make_handle(), identity: None, admitted },
++        });
++        result
++    };
++
++    // Paused: a new phone is refused and nothing is claimed.
++    set(&mut f.manager, "true");
++    let a = PhoneSession::default();
++    assert!(connect(&mut f.manager, &a).await.unwrap().is_err());
++    assert!(a.retired());
++    assert!(f.manager.phone_source.is_none());
++    assert!(f.manager.iphone_peer.is_none());
++    assert!(f.manager.pending_phone_admission.is_none());
++
++    // Malformed value keeps the default (admission allowed).
++    set(&mut f.manager, "paused");
++    let b = PhoneSession::default();
++    assert!(connect(&mut f.manager, &b).await.unwrap().is_ok());
++    assert!(f.manager.phone_source.as_ref().unwrap().same(&b));
++
++    // Pausing never disturbs the active projection owner.
++    set(&mut f.manager, "true");
++    assert!(connect(&mut f.manager, &b).await.unwrap().is_ok(), "active owner re-announce still accepted");
++    assert!(f.manager.phone_source.as_ref().unwrap().same(&b));
++    assert!(!b.retired());
++
++    // A queued handoff that completes while paused is refused, not stranded.
++    f.manager.dispatch_tx_op(TxAdapterOp { source: b.clone(), action: TxAdapterAction::IphoneDisconnected });
++    set(&mut f.manager, "false");
++    let c = PhoneSession::default();
++    let (done, drain) = oneshot::channel();
++    f.manager.pending_phone_drain = Some(drain);
++    let queued = connect(&mut f.manager, &c);
++    assert!(f.manager.pending_phone_admission.is_some());
++    set(&mut f.manager, "true");
++    done.send(()).unwrap();
++    f.manager.pending_phone_drain.sleep().await;
++    f.manager.reconcile().await.unwrap();
++    assert!(queued.await.unwrap().is_err());
++    assert!(c.retired());
++    assert!(f.manager.pending_phone_admission.is_none());
++
++    // Reversible without any phone connecting in between: pause, unpause,
++    // pause again, unpause, then the next phone is admitted.
++    for value in ["true", "false", "true", "false"] {
++        set(&mut f.manager, value);
++        f.manager.reconcile().await.unwrap();
++    }
++    let d = PhoneSession::default();
++    let result = connect(&mut f.manager, &d);
++    drive(&mut f.manager, |m| m.pending_phone_drain.is_none()).await;
++    assert!(result.await.unwrap().is_ok());
++    assert!(f.manager.phone_source.as_ref().unwrap().same(&d));
++    std::fs::remove_dir_all(&dir).unwrap();
++}
++
++#[tokio::test]
++async fn force_avc_only_affects_future_head_unit_sessions() {
++    let mut f = fixture().await;
++    assert_eq!(f.manager.video_profile.codec_limit, crate::headunit_video_profile::CodecLimit::Auto);
++    let dir = std::env::temp_dir().join(format!("catplay-avc-{}", std::process::id()));
++    let _ = std::fs::remove_dir_all(&dir);
++    std::fs::create_dir_all(&dir).unwrap();
++    let path = dir.join("props.tsv");
++    std::fs::write(&path, "force_avc\tbool\t-\ttrue\nnative_dashboard\tbool\t-\ttrue\n").unwrap();
++    f.manager.switches = crate::device_switches::LiveSwitches::new(Some(path));
++    f.manager.reconcile().await.unwrap();
++    assert!(f.manager.switches.current(Instant::now()).force_avc);
++    // The running session keeps the profile negotiated at construction.
++    assert_eq!(f.manager.video_profile.codec_limit, crate::headunit_video_profile::CodecLimit::Auto);
++    // Fixture display has no HID knob: dashboard falls back to the waiting screen.
++    assert!(!f.manager.overlay.dashboard_enabled());
++    std::fs::remove_dir_all(&dir).unwrap();
++}
+diff --git a/c2a/catplay_c2a/src/proxy_rpc/overlay_manager.rs b/c2a/catplay_c2a/src/proxy_rpc/overlay_manager.rs
+index 8227e47..dd9f95e 100644
+--- a/c2a/catplay_c2a/src/proxy_rpc/overlay_manager.rs
++++ b/c2a/catplay_c2a/src/proxy_rpc/overlay_manager.rs
+@@ -61,6 +61,8 @@ pub struct OverlayManager {
+ 
+     policy: OverlayPolicyDefault,
+     dashboard: Option<Controller>,
++    /// Negotiated for this display but disabled by the local preference.
++    dashboard_parked: Option<Controller>,
+     pairing: Option<(u64, catplay_bt::PairingRequest)>,
+     pairing_generation: u64,
+     // stream_state: ResourceTransferType,
+@@ -93,6 +95,7 @@ impl OverlayManager {
+ 
+             policy: OverlayPolicyDefault::new(hci),
+             dashboard: None,
++            dashboard_parked: None,
+             pairing: None,
+             pairing_generation: 0,
+             lazy_screen: None,
+@@ -249,6 +252,40 @@ impl OverlayManager {
+         self.dashboard.is_some()
+     }
+ 
++    /// Keep a dashboard negotiated for this head-unit display. It stays
++    /// parked (waiting screen) until the local preference enables it.
++    pub fn offer_dashboard(&mut self, dashboard: Controller) {
++        self.dashboard_parked = Some(dashboard);
++    }
++
++    /// Apply the live `native_dashboard` preference. The switch only happens
++    /// while idle (no phone, no pairing prompt, no mirror reservation), so an
++    /// active projection or pairing is never interrupted; otherwise it is
++    /// retried on a later reconcile. Without a supported display/HID the
++    /// waiting screen remains.
++    pub fn apply_dashboard_preference(&mut self, enabled: bool) {
++        if enabled == self.dashboard.is_some() || !self.dashboard_switch_idle() {
++            return;
++        }
++        if enabled {
++            self.dashboard = self.dashboard_parked.take();
++        } else if let Some(mut dashboard) = self.dashboard.take() {
++            dashboard.deactivate();
++            self.dashboard_parked = Some(dashboard);
++        }
++    }
++
++    fn dashboard_switch_idle(&self) -> bool {
++        self.iphone_peer.is_none()
++            && self.pairing.is_none()
++            && self.normal_screen_allowed()
++            && self.policy.pending_pairing().is_none()
++            && !matches!(
++                self.overlay_current,
++                Some(UiState::Pairing { .. } | UiState::NativePairing { .. })
++            )
++    }
++
+     pub fn on_dashboard_hid(&mut self, uuid: &str, report: &[u8], timestamp: Option<Instant>, owns_screen: bool) -> bool {
+         if !self.normal_screen_allowed() {
+             self.revoke_mirror();
+@@ -754,6 +791,71 @@ mod tests {
+         assert!(!overlay.on_dashboard_hid("fixture", &[1, 0], Some(Instant::now()), true));
+     }
+ 
++    fn dashboard_fixture() -> Controller {
++        use catplay_carplay::msg::{Display, HidDevice};
++        let display = Display {
++            uuid: "main".into(),
++            width_pixels: 800,
++            height_pixels: 480,
++            ..Default::default()
++        };
++        let knob = HidDevice {
++            uuid: "knob".into(),
++            display_uuid: "main".into(),
++            hid_descriptor: catplay_hid::KnobMinimalReport::descriptor().into(),
++            ..Default::default()
++        };
++        Controller::negotiate(&display, &[knob]).unwrap()
++    }
++
++    #[test]
++    fn native_dashboard_preference_toggles_both_ways_while_idle() {
++        let mut overlay = OverlayManager::new(800, 480, 30, 160.0, None, "unused");
++        overlay.apply_dashboard_preference(true);
++        assert!(!overlay.dashboard_enabled(), "unsupported display falls back to the waiting screen");
++        overlay.offer_dashboard(dashboard_fixture());
++        assert!(!overlay.dashboard_enabled(), "default off");
++        overlay.apply_dashboard_preference(true);
++        assert!(overlay.dashboard_enabled());
++        overlay.apply_dashboard_preference(true);
++        assert!(overlay.dashboard_enabled());
++        overlay.overlay_current = Some(UiState::WaitingForConnection);
++        overlay.apply_dashboard_preference(false);
++        assert!(!overlay.dashboard_enabled());
++        overlay.apply_dashboard_preference(true);
++        assert!(overlay.dashboard_enabled(), "re-enable reuses the negotiated controller");
++    }
++
++    #[test]
++    fn native_dashboard_preference_waits_for_pairing_and_mirror_to_finish() {
++        let mut overlay = OverlayManager::new(800, 480, 30, 160.0, None, "unused");
++        overlay.offer_dashboard(dashboard_fixture());
++        overlay.overlay_current = Some(UiState::Pairing {
++            device: "fixture".into(),
++            pin: "123456".into(),
++        });
++        overlay.apply_dashboard_preference(true);
++        assert!(!overlay.dashboard_enabled(), "pairing prompt keeps priority");
++        overlay.overlay_current = Some(UiState::WaitingForConnection);
++        overlay.apply_dashboard_preference(true);
++        assert!(overlay.dashboard_enabled());
++
++        overlay.overlay_current = Some(UiState::NativePairing { token: 1, device: String::new(), pin: Some(1) });
++        overlay.apply_dashboard_preference(false);
++        assert!(overlay.dashboard_enabled(), "native pairing is not torn down mid-prompt");
++        overlay.overlay_current = None;
++
++        assert!(overlay.reserve_mirror(eligible(1)).unwrap().is_none());
++        overlay.apply_dashboard_preference(false);
++        assert!(overlay.dashboard_enabled(), "mirror reservation keeps the display");
++        overlay.revoke_mirror();
++        overlay.apply_dashboard_preference(false);
++        assert!(overlay.dashboard_enabled(), "restore pending keeps the display");
++        overlay.acknowledge_mirror_restored(1).unwrap();
++        overlay.apply_dashboard_preference(false);
++        assert!(!overlay.dashboard_enabled());
++    }
++
+     #[test]
+     fn native_dashboard_overlay_pairing_state_supersedes_welcome() {
+         let mut overlay = OverlayManager::new(800, 480, 30, 160.0, None, "unused");

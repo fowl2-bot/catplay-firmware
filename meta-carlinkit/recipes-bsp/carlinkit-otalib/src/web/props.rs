@@ -38,6 +38,9 @@ pub struct Prop {
     pub name: String,
     pub ty: PropType,
     pub value: String,
+    /// Validated value from the device definitions; persisted overrides
+    /// never change it. Reported on GET /props so clients can show "default".
+    pub default: String,
 }
 
 pub struct PropStore {
@@ -105,6 +108,8 @@ pub fn props_to_json(props: &[Prop]) -> String {
         push_json_escaped(&mut out, &prop.name);
         out.push_str("\",\"value\":\"");
         push_json_escaped(&mut out, &prop.value);
+        out.push_str("\",\"default\":\"");
+        push_json_escaped(&mut out, &prop.default);
         out.push('"');
 
         match &prop.ty {
@@ -209,6 +214,7 @@ fn parse_line(line: &str) -> Result<Prop, &'static str> {
     Ok(Prop {
         name: name.to_string(),
         ty: parsed_type,
+        default: normalized.clone(),
         value: normalized,
     })
 }
@@ -514,7 +520,33 @@ fn push_json_escaped(out: &mut String, input: &str) {
 
 #[cfg(test)]
 mod tests {
-    use super::{PropType, parse_props_file, serialize_props_file, validate_value};
+    use super::{PropType, parse_props_file, props_to_json, serialize_props_file, validate_value};
+
+    #[test]
+    fn get_props_reports_definition_default_beside_persisted_value() {
+        let (dir, file) = private_fixture();
+        let defs = dir.join("definitions.tsv");
+        std::fs::write(&defs, "native_dashboard\tbool\t-\tfalse\nallow_log_export\tbool\t-\ttrue\n").unwrap();
+        let values: &'static str = std::boxed::Box::leak(file.to_string_lossy().into_owned().into_boxed_str());
+        let mut store = super::PropStore::load_with_paths(defs.to_str().unwrap(), values);
+        assert_eq!(props_to_json(store.all()),
+            r#"[{"name":"native_dashboard","value":"false","default":"false","type":"bool"},{"name":"allow_log_export","value":"true","default":"true","type":"bool"}]"#);
+        store.set("native_dashboard", "true").unwrap();
+        store.set("allow_log_export", "false").unwrap();
+        // Saved value differs from default, survives reload, default stays from definitions.
+        let reloaded = super::PropStore::load_with_paths(defs.to_str().unwrap(), values);
+        for store in [&store, &reloaded] {
+            let p = &store.all()[0];
+            assert_eq!((p.value.as_str(), p.default.as_str()), ("true", "false"));
+            let p = &store.all()[1];
+            assert_eq!((p.value.as_str(), p.default.as_str()), ("false", "true"));
+        }
+        assert!(props_to_json(reloaded.all()).contains(r#""name":"allow_log_export","value":"false","default":"true""#));
+        // The persisted file keeps its existing four-column format.
+        let saved = std::fs::read_to_string(&file).unwrap();
+        assert!(saved.contains("native_dashboard\tbool\t-\ttrue\n"), "{saved}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn parse_file_and_normalize() {

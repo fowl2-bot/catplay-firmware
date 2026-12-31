@@ -291,7 +291,21 @@ class UsbAdmissionFeedbackContracts(unittest.TestCase):
         self.assertIn("not_persisted_in_recovery", web)
         self.assertIn('"409 Conflict"', web)
         self.assertIn("fn recovery_blocks_persisted_config_write", boot)
-        self.assertIn('"/prop/ssh_enabled" | "/prop/unify_device_names"', boot)
+        # #1114: every persisted device switch is rejected in recovery boot.
+        blocked = boot.split("fn recovery_blocks_persisted_config_write", 1)[1].split("\n    }\n", 1)[0]
+        for key in (
+            "ssh_enabled",
+            "unify_device_names",
+            "native_dashboard",
+            "force_avc",
+            "pause_auto_connect",
+            "allow_phone_identifiers",
+            "allow_log_export",
+            "allow_quick_actions",
+        ):
+            self.assertIn(f'"/prop/{key}"', blocked)
+        self.assertIn('method == "PUT"', blocked)
+        self.assertIn("recovery_boot", blocked)
         self.assertIn("fn start_recovery_serialized", boot)
         self.assertIn("BootUltra::start_recovery_serialized(self.boot)", boot)
         self.assertNotIn("BootUltra::start_recovery_if_admitted(self.boot)", boot)

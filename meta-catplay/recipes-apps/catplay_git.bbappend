@@ -47,6 +47,10 @@ SRC_URI:append:v851se = " file://0010-catplay-1109-audio-buffer-target.patch"
 # commit) and the connected phone identity, exported only as private 0600
 # phone-identifiers-v1.json.
 SRC_URI:append:v851se = " file://0011-catplay-1111-dashboard-producers.patch"
+# #1114 runtime switches read from persisted device props: native_dashboard
+# (live while idle), force_avc (next head-unit session) and
+# pause_auto_connect (next phone admission, fresh read).
+SRC_URI:append:v851se = " file://0012-catplay-1114-runtime-switches.patch"
 
 # #991 8fba0bf4 feature switches: forward declared catplay_c2a features.
 # Risky/experimental features default off in v851se-yunlian.conf; enabling

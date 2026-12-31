@@ -13,18 +13,18 @@ import unittest
 ROOT = Path(__file__).resolve().parents[2]
 CRATE = ROOT / "meta-carlinkit/recipes-bsp/carlinkit-otalib"
 ASSETS = CRATE / "src/web/assets"
-JS = "/assets/admin-CBHiNZuu.js"
-SOURCE_SHA = "e645517f3166022e0a346af2cd3def1fd5bbd135"
+JS = "/assets/admin-DtRFQsU4.js"
+SOURCE_SHA = "ccdbea30313b5fc8ddaabb99616bafc369859463"
 PINNED = {
     '/admin.html': {
-        "identity": (39014, "60840952f7795c9eee953e139c776ee963d408513ce6f6f0d59af25b00c6f499"),
-        "br": (8657, "9232294ad6877e7d6ee0a9c47484e6ca9bffde28f418ff54896337e288972847"),
-        "gzip": (10296, "3e6fa6f2eec74e5daf4fac2482d5367deeb906434dfa548862e4b94f01df49ee"),
+        "identity": (39950, "8ffe8d769961ee105a8c44d1d2246c04af8502f2cdac0fa718deeb95c50415df"),
+        "br": (8879, "8ca0ab2b38891340751bb70868d83d3914d1343f4b34e49edfada28770b82361"),
+        "gzip": (10544, "899470ad21612c3ef129896a4e78ab696769b812ee6bb3b3b287c78c73918010"),
     },
-    '/assets/admin-CBHiNZuu.js': {
-        "identity": (75300, "a7936ace92e128ebfd679ca6cc1a18a8c947cf35191acab884ae4c133960ede5"),
-        "br": (19175, "e447e3e361ac37b68bb00696cbf6accc167b3b7cc647574c9d186878eaa56579"),
-        "gzip": (21898, "8c58d4d297b3ca9dc6de43b2b33364d744cdc0bc3e34b970a5f7a26137b4bc13"),
+    '/assets/admin-DtRFQsU4.js': {
+        "identity": (90820, "55e8577da44b54d76420aeff9b135020d478f8bc678491d30f2126f2a5477911"),
+        "br": (23623, "ab06c2dea95e0f8f0f74e8788e6469e4c73f68fbfef938a0cb061237afd54c6b"),
+        "gzip": (27107, "641a0998a301373942efda37412dbf0593f828760afc22fc12d14681a4390483"),
     },
 }
 
@@ -54,7 +54,7 @@ class FirmwareSpaAssetTests(unittest.TestCase):
             self.assertEqual(gzip.decompress(file_for(name, "gzip").read_bytes()), file_for(name, "identity").read_bytes())
         html = file_for("/admin.html", "identity").read_text()
         js = file_for(JS, "identity").read_text()
-        self.assertIn("./assets/admin-CBHiNZuu.js", html)
+        self.assertIn("./assets/admin-DtRFQsU4.js", html)
         self.assertIn("/api/v1/status", js)
         self.assertIn("/props", js)
         self.assertIn("/api/v1/diagnostics/audio", js)
@@ -64,7 +64,19 @@ class FirmwareSpaAssetTests(unittest.TestCase):
         self.assertIn('method:`POST`', js)
         self.assertIn('"X-CatPlay-Action":`1`', js)
         self.assertIn("JSON.stringify({confirm:!0})", js)
-        for forbidden in ("localStorage", "sessionStorage", "/api/v1/phones/select"):
+        # #1115 PR 961: exactly the reviewed browser preference storage is
+        # allowed: one localStorage access and one setItem, keyed only by the
+        # versioned preference key. Phone, identifier and credential storage
+        # stay forbidden.
+        self.assertEqual(js.count("localStorage"), 1)
+        self.assertEqual(js.count(".setItem("), 1)
+        self.assertEqual(js.count("catplay.dashboard.prefs"), 1)
+        key_var = re.search(r"let (\w+)=`catplay\.dashboard\.prefs\.v1`", js)
+        self.assertIsNotNone(key_var)
+        set_call = re.search(r"\.setItem\((\w+),JSON\.stringify\(\{v:1,\.\.\.\w+\}\)\)", js)
+        self.assertIsNotNone(set_call)
+        self.assertEqual(set_call.group(1), key_var.group(1))
+        for forbidden in ("sessionStorage", "indexedDB", "document.cookie", ".removeItem(", "/api/v1/phones/select"):
             self.assertNotIn(forbidden, js)
         self.assertNotIn("https://cdn", html + js)
 
@@ -72,7 +84,7 @@ class FirmwareSpaAssetTests(unittest.TestCase):
         rust = (CRATE / "src/web/assets.rs").read_text()
         self.assertIn(SOURCE_SHA, rust)
         self.assertIn('"/" | "/admin.html"', rust)
-        self.assertIn('"/assets/admin-CBHiNZuu.js"', rust)
+        self.assertIn('"/assets/admin-DtRFQsU4.js"', rust)
         self.assertNotIn('std::fs::', rust)
         self.assertNotIn('libc::open(', rust)
         self.assertIn("include_bytes!", rust)

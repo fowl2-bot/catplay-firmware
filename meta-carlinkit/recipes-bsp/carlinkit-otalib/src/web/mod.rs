@@ -73,6 +73,23 @@ fn optional_read_only_path(path: &str) -> bool {
         "/api/v1/diagnostics/logs" | "/api/v1/phones" | "/api/v1/actions")
 }
 
+/// User preferences that turn off a device-tools surface. They are not
+/// authentication: they only add a denial in front of every existing gate.
+/// Read per request from the live store, so a saved change applies at once.
+/// Only an explicit `false` disables; a missing definition keeps it enabled.
+fn disabled_by_preference(props: &props::PropStore, path: &str) -> bool {
+    let key = if path == "/api/v1/phones/identifiers" {
+        "allow_phone_identifiers"
+    } else if path == "/api/v1/diagnostics/logs" {
+        "allow_log_export"
+    } else if path == "/api/v1/actions" || path.starts_with("/api/v1/actions/") {
+        "allow_quick_actions"
+    } else {
+        return false;
+    };
+    props.get(key) == Some("false")
+}
+
 struct HttpRequest<'a> {
     method: &'a str,
     path: &'a str,
@@ -294,6 +311,9 @@ impl WebServer {
             }
             if is_props {
                 return route_request_with_context(req, None, Some(&mut self.props));
+            }
+            if disabled_by_preference(&self.props, req.path) {
+                return RouteResponse::json("403 Forbidden", b"{\"error\":\"disabled_by_preference\"}");
             }
             let is_action = req.path == "/api/v1/actions"
                 || req.path.starts_with("/api/v1/actions/");
@@ -1110,6 +1130,109 @@ mod tests {
     }
 
     #[test]
+    fn preference_helper_defaults_to_enabled_and_only_false_disables() {
+        let (dir, store) = fixture_admin_store();
+        // Old definition files without the new names keep every surface on.
+        for path in ["/api/v1/phones/identifiers", "/api/v1/diagnostics/logs",
+            "/api/v1/actions", "/api/v1/actions/reboot-dongle"] {
+            assert!(!super::disabled_by_preference(&store, path));
+        }
+        // Unrelated routes never depend on a preference.
+        assert!(!super::disabled_by_preference(&store, "/api/v1/phones"));
+        assert!(!super::disabled_by_preference(&store, "/api/v1/actionsx"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn device_preferences_disable_and_reenable_routes_live() {
+        let (now, boot_ms) = super::tools::read_boot_clock().unwrap();
+        let tmp = TempSnapshot(std::env::temp_dir().join(std::format!(
+            "catplay-prefs-{}-{}-{now}", std::process::id(), boot_ms)));
+        fs::create_dir(&tmp.0).unwrap();
+        fs::set_permissions(&tmp.0, fs::Permissions::from_mode(0o700)).unwrap();
+        let dir = std::ffi::CString::new(tmp.0.to_str().unwrap()).unwrap();
+        let mut server = WebServer::bind(0, Some(c"lo"), Some(LocalDiagnostics {
+            ip: [127, 0, 0, 1], snapshot_dir: std::boxed::Box::leak(dir.into_boxed_c_str()),
+            expected_uid: unsafe { libc::geteuid() }, usb_udc_dir: None,
+            live_sources: false, actions_enabled: false,
+        })).unwrap();
+        // Isolated store with the shipped definitions; never touches /persist.
+        let defs = tmp.0.join("definitions.tsv");
+        fs::write(&defs, include_str!("../../props.tsv")).unwrap();
+        let values = std::boxed::Box::leak(
+            tmp.0.join("props.tsv").to_string_lossy().into_owned().into_boxed_str());
+        server.props = super::props::PropStore::load_with_paths(defs.to_str().unwrap(), values);
+        let (_, port) = socket_ipv4(server.listen_fd.fd, false).unwrap();
+        let host = std::format!("127.0.0.1:{port}");
+        let origin = std::format!("Origin: http://{host}\r\n");
+        let call = |server: &mut WebServer, method: &str, path: &str, extra: &str, body: &str| {
+            let raw = std::format!("{method} {path} HTTP/1.1\r\nHost: {host}\r\n{extra}\
+                Content-Length: {}\r\n\r\n{body}", body.len());
+            let raw = if method == "GET" { raw.replace("Content-Length: 0\r\n", "") } else { raw };
+            let mut client = TcpStream::connect(("127.0.0.1", port)).unwrap();
+            client.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
+            client.write_all(raw.as_bytes()).unwrap();
+            let fd = unsafe { libc::accept(server.listen_fd.fd, core::ptr::null_mut(), core::ptr::null_mut()) };
+            assert!(fd >= 0);
+            let accepted = SocketFd::new(fd);
+            server.handle_client(fd);
+            drop(accepted);
+            let mut out = std::string::String::new();
+            client.read_to_string(&mut out).unwrap();
+            out
+        };
+        let put = |server: &mut WebServer, name: &str, value: &str| {
+            let out = call(server, "PUT", &std::format!("/prop/{name}"),
+                &std::format!("{origin}Content-Type: text/plain\r\n"), value);
+            assert!(out.starts_with("HTTP/1.1 200"), "{out}");
+        };
+        let denied = |out: &str| out.starts_with("HTTP/1.1 403") && out.contains("disabled_by_preference");
+        let action = std::format!("{origin}X-CatPlay-Action: 1\r\nContent-Type: application/json\r\n");
+        let probes: [(&str, &str, &str, &str); 4] = [
+            ("allow_log_export", "GET", "/api/v1/diagnostics/logs", ""),
+            ("allow_quick_actions", "GET", "/api/v1/actions", ""),
+            ("allow_quick_actions", "POST", "/api/v1/actions/reboot-dongle", r#"{"confirm":true}"#),
+            ("allow_phone_identifiers", "POST", "/api/v1/phones/identifiers", r#"{"confirm":true}"#),
+        ];
+        for (name, method, path, body) in probes {
+            let extra = if method == "GET" { std::string::String::new() } else { action.clone() };
+            // Default is enabled; the existing gates still answer.
+            let out = call(&mut server, method, path, &extra, body);
+            assert!(!denied(&out), "{path}: {out}");
+            put(&mut server, name, "false");
+            let out = call(&mut server, method, path, &extra, body);
+            assert!(denied(&out), "{path}: {out}");
+            put(&mut server, name, "true");
+            let out = call(&mut server, method, path, &extra, body);
+            assert!(!denied(&out), "{path} re-enabled: {out}");
+        }
+        // Each switch is independent of the others.
+        put(&mut server, "allow_log_export", "false");
+        let out = call(&mut server, "GET", "/api/v1/actions", "", "");
+        assert!(!denied(&out), "{out}");
+        let out = call(&mut server, "GET", "/api/v1/diagnostics/logs", "", "");
+        assert!(denied(&out), "{out}");
+        // Malformed values are rejected and do not change the preference.
+        let bad = call(&mut server, "PUT", "/prop/allow_log_export",
+            &std::format!("{origin}Content-Type: text/plain\r\n"), "maybe");
+        assert!(bad.starts_with("HTTP/1.1 400"), "{bad}");
+        let out = call(&mut server, "GET", "/api/v1/diagnostics/logs", "", "");
+        assert!(denied(&out), "{out}");
+        // Foreign host is forbidden for the right reason, not by preference.
+        let foreign = std::format!("GET /api/v1/diagnostics/logs HTTP/1.1\r\nHost: evil.example\r\n\r\n");
+        let mut client = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        client.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
+        client.write_all(foreign.as_bytes()).unwrap();
+        let fd = unsafe { libc::accept(server.listen_fd.fd, core::ptr::null_mut(), core::ptr::null_mut()) };
+        let accepted = SocketFd::new(fd);
+        server.handle_client(fd);
+        drop(accepted);
+        let mut out = std::string::String::new();
+        client.read_to_string(&mut out).unwrap();
+        assert!(out.starts_with("HTTP/1.1 403") && !out.contains("disabled_by_preference"), "{out}");
+    }
+
+    #[test]
     fn diagnostics_scope_is_exact() {
         let config = LocalDiagnostics { ip: [192, 168, 50, 2],
             snapshot_dir: c"/run/catplay", expected_uid: 0, usb_udc_dir: None,
@@ -1170,7 +1293,7 @@ mod tests {
         assert!(matches!(response.body, Cow::Borrowed(_)));
         let html = core::str::from_utf8(response.body.as_ref()).unwrap();
         assert!(html.contains("CatPlay"));
-        assert!(html.contains("./assets/admin-CBHiNZuu.js"));
+        assert!(html.contains("./assets/admin-DtRFQsU4.js"));
         assert!(!html.contains("innerHTML"));
         assert!(!html.contains("PUT /prop/"));
     }
@@ -1193,7 +1316,7 @@ mod tests {
     fn oversized_authenticated_property_json_response_is_unavailable() {
         let oversized = super::props::Prop { name: "x".into(),
             ty: super::props::PropType::String { min_len: 0, max_len: 32768 },
-            value: "A".repeat(32768) };
+            value: "A".repeat(32768), default: std::string::String::new() };
         let response = super::properties_response(&[oversized]);
         assert_eq!(response.code, "503 Service Unavailable");
         assert_eq!(response.body.as_ref(), b"{\"error\":\"unavailable\"}");
@@ -1327,7 +1450,7 @@ mod tests {
     fn static_asset_socketpair_headers_body_and_policy() {
         for (path, accept, encoding, mime, body) in [
             ("/", "gzip, deflate", Some("gzip"), "text/html; charset=utf-8", super::assets::select("/", Some("gzip")).unwrap().unwrap().bytes),
-            ("/assets/admin-CBHiNZuu.js", "br;q=1,gzip;q=0.4", Some("br"), "text/javascript; charset=utf-8", super::assets::select("/assets/admin-CBHiNZuu.js", Some("br")).unwrap().unwrap().bytes),
+            ("/assets/admin-DtRFQsU4.js", "br;q=1,gzip;q=0.4", Some("br"), "text/javascript; charset=utf-8", super::assets::select("/assets/admin-DtRFQsU4.js", Some("br")).unwrap().unwrap().bytes),
         ] {
             let raw = std::format!("GET {path} HTTP/1.1\r\nHost: 192.168.50.2:8080\r\nAccept-Encoding: {accept}\r\n\r\n");
             let req = parse_http_request(raw.as_bytes()).unwrap();

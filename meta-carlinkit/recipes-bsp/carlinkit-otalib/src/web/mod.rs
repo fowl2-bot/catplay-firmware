@@ -8,6 +8,7 @@ mod assets;
 mod phone;
 pub mod props;
 mod status;
+pub mod tls;
 mod tools;
 
 
@@ -344,6 +345,9 @@ impl WebServer {
             if phone::handles(req.path) {
                 return self.route_phone(req);
             }
+            if req.path == tls::STATUS_PATH {
+                return tls::status_response(req.method, self.persist_dir);
+            }
             if disabled_by_preference(&self.props, req.path) {
                 return RouteResponse::json("403 Forbidden", b"{\"error\":\"disabled_by_preference\"}");
             }
@@ -379,6 +383,9 @@ impl WebServer {
         }
         if phone::handles(req.path) {
             return self.route_phone(req);
+        }
+        if req.path == tls::STATUS_PATH {
+            return tls::status_response(req.method, self.persist_dir);
         }
         route_request_with_context(req, None, Some(&mut self.props))
     }
@@ -824,6 +831,50 @@ mod tests {
         assert_eq!(http_date(0).unwrap(), "Thu, 01 Jan 1970 00:00:00 GMT");
         assert_eq!(http_date(1_700_000_000).unwrap(), "Tue, 14 Nov 2023 22:13:20 GMT");
         assert!(http_date(-1).is_none());
+    }
+
+    // #1132: no TLS state may change the plaintext listener.
+    #[test]
+    fn plain_http_is_unchanged_for_every_tls_state() {
+        let tmp = TempSnapshot(std::env::temp_dir().join(std::format!(
+            "catplay-tls-http-{}", std::process::id())));
+        let config = tmp.0.join("c2a_config");
+        fs::create_dir_all(&config).unwrap();
+        let mut server = WebServer::bind(0, None, None).unwrap();
+        server.persist_dir = std::boxed::Box::leak(std::string::String::from(
+            tmp.0.to_str().unwrap()).into_boxed_str());
+        let (_, port) = socket_ipv4(server.listen_fd.fd, false).unwrap();
+        let mut get = |path: &str| {
+            let raw = std::format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n");
+            let mut client = TcpStream::connect(("127.0.0.1", port)).unwrap();
+            client.write_all(raw.as_bytes()).unwrap();
+            let fd = unsafe { libc::accept(server.listen_fd.fd, core::ptr::null_mut(), core::ptr::null_mut()) };
+            assert!(fd >= 0);
+            let accepted = SocketFd::new(fd);
+            server.handle_client(fd);
+            drop(accepted);
+            let mut out = Vec::new();
+            client.read_to_end(&mut out).unwrap();
+            assert!(out.starts_with(b"HTTP/1.1 200 OK"), "{path}");
+            out
+        };
+        let body = |out: Vec<u8>| out[out.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 4..].to_vec();
+        let page = body(get("/"));
+        let pem = |label: &str| std::format!("-----BEGIN {label}-----\nQUJD\n-----END {label}-----\n");
+        for (cert, reason) in [
+            (None, "missing"),
+            (Some("garbage".into()), "malformed_certificate"),
+            (Some(pem("CERTIFICATE")), "ready"),
+        ] {
+            if let Some(cert) = cert {
+                fs::write(config.join("tls_cert.pem"), cert).unwrap();
+                fs::write(config.join("tls_key.pem"), pem("PRIVATE KEY")).unwrap();
+                fs::set_permissions(config.join("tls_key.pem"), fs::Permissions::from_mode(0o600)).unwrap();
+            }
+            assert_eq!(body(get("/")), page, "{reason}");
+            let status = std::string::String::from_utf8(body(get("/api/v1/tls"))).unwrap();
+            assert!(status.contains(&std::format!("\"reason\":\"{reason}\"")), "{status}");
+        }
     }
 
     // Real TCP and the production accept/handle/parser/route/writer path.

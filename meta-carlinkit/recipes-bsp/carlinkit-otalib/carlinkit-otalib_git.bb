@@ -63,6 +63,8 @@ SRC_URI += "\
     file://src/telnet/mod.rs \
     \
     file://src/web/mod.rs \
+    file://src/web/phone.rs \
+    file://src/web/tls.rs \
     file://src/web/props.rs \
     file://src/web/status.rs \
     file://src/web/tools.rs \

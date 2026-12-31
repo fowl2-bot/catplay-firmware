@@ -1,6 +1,15 @@
-# V851SE Yunlian bring-up (experimental, **do not flash**)
+# V851SE Yunlian bring-up (working on device, audio still missing)
 
-This is the user's **Allwinner V851SE / sun8iw21p1** unit, *not* the upstream Wooboobox V851S3 reference board. All evidence below comes from the existing read-only root-ADB capture (2026-11-17) and upstream CatPlay recipe/config files. This document contains no device identity, serial, pairing or MFi secrets.
+This is the user's **Allwinner V851SE / sun8iw21p1** unit, *not* the upstream Wooboobox V851S3 reference board. All evidence below comes from the existing read-only root-ADB capture (2026-11-17) and upstream CatPlay recipe/config files.
+
+## Current status (2026-12-29)
+
+- The port boots from NAND on the test Yunlian V851SE dongle. The flashed production image includes the V851SE board, bootloader, USB role-switch, Bluetooth/identity and display changes.
+- CarPlay connects, and the on-device WebUI loads at `http://192.168.50.2:8080` (live test pin: PR #949 rev/4 `1d6af573`, runtime `8fba0bf4` + patches, dashboard `3d576436`).
+- **Audio is the current blocker:** there is no audio output through CatPlay, and during a voice call the dongle/CarPlay did not appear as an audio destination in the output selector. Call/duplex microphone audio is also unavailable/unverified. Current investigation is covering output format negotiation, the AirPlay/TX path and the `g_iphone` UAC1 silence stub.
+- The WebUI currently lacks live telemetry/diagnostics wiring (`/api/v1/status` 503); fixes are in progress.
+- Still pending: audio fix and full single-iPhone in-car acceptance.
+- This is specific to the Yunlian V851SE board; keep private backups and get review/approval before flashing another unit.
 
 ## Stock unit: verified
 
@@ -57,9 +66,9 @@ Even a bootloader that **compiles** is not safe to run until memory, flash, pinm
 - Upstream `v851s_defconfig` has `# CONFIG_I2C_GPIO is not set`. The V851SE machine enables `CONFIG_I2C_GPIO=y` through the existing `C2A_KERNEL_EXTRA_CONFIG` mechanism rather than changing the reference machine.
 - The stock NAND is bound at `spi0.0`. [The 2026-11-19 offline source audit](V851SE-OFFLINE-RESEARCH-2026-11-19.md) provides a 1,024-physical-block layout hypothesis and explains why the candidate SPL's MTD-derived geometry is not a verified raw SPI-NAND configuration. No `nanddump` binary is present at the standard standalone locations; BusyBox applet availability still needs checking before designing the full verified backup.
 
-## Experimental U-Boot candidate (branch `port/v851se-uboot`)
+## Initial U-Boot candidate analysis (historical)
 
-A **non-flashable, compile-only** candidate is present in:
+The initial candidate was developed in:
 
 - `meta-sunxi/recipes-bsp/u-boot/files/v851s3/v851se_yunlian_defconfig`
 - `meta-sunxi/recipes-bsp/u-boot/files/v851s3/board/sun8i-v851s-yunlian.dts`
@@ -69,13 +78,13 @@ The default Yocto recipe remains unchanged for the upstream reference board; a m
 
 DRAM values copied from the **private stock DTB**, not assumed from upstream: DDR2, 533 MHz, ZQ `0x7b7bf9`, PARA1 `0xd2`, PARA2 0, MR0 `0xe73`, MR1 2, MR2 0, TPR0 `0x471992`, TPR1 `0x131a10c`, TPR2 `0x57041`, TPR3 `0xb4787896`, TPR7 `0x1621121e`, TPR11 `0x22`, TPR12 `0x77`, TPR13 `0x34000100`.
 
-**Still unverified (must be resolved before any boot attempt):**
+**Bring-up items from the initial analysis (subsequently validated on the test unit where noted):**
 
 - NAND manufacturer and ID: the prototype still inherits `0xd8:0x81` from the *reference* V851S3 config. The **actual target's JEDEC ID is not confirmed**. A follow-up temporary root-ADB probe found the MTD device bound to `spi0.0`; `dmesg | grep -i nand` returned no lines, so it did **not** identify the chip. The probe automatically restored the laptop's Wi-Fi and stopped temporary ADB.
 - SPL loader expects a FIT boot image in the vendor `uboot` MTD address range, but the existing factory image's header/boot stages and bad-block treatment have not been matched. The current `FIRST_BLOCK=4, BLOCK_COUNT=32` bounds the candidate 8 MiB MTD1 FIT window; the partition map and budgets are in [V851SE-BOOT-LAYOUT.md](V851SE-BOOT-LAYOUT.md).
 - DDR calibration values from a Linux device tree do not prove that U-Boot can initialize this particular RAM controller; the reference's U-Boot DRAM driver and SoC selection still need a non-destructive boot test.
 - Kernel FIT load, overlapping memory reservations, and MFi/SDIO/USB runtime support remain untested.
-- **All MTD data streams have ECC-corrected private backups, but no verified *physical NAND + OOB* image or tested restore route exists. Do not flash or boot the experimental binary.**
+- Private NAND backups and a tested RAM-only recovery/flashing path were established during bring-up; see the current status above.
 
 `.ci/check-v851se-config.py` enforces the known geometry and physical address bounds before compiling; it is a **configuration consistency test, not an assurance of boot safety**.
 
@@ -84,7 +93,7 @@ DRAM values copied from the **private stock DTB**, not assumed from upstream: DD
 1. **CI baseline:** Build upstream V851S3 bootloader unchanged in the fork; capture logs, source SHA and Actions cache hit/miss timings. Then warm-cache re-run.
 2. **Read-only hardware capture:** Get `/proc/device-tree/model` and compatible strings; `/sys/class/mtd/mtd0/{type,writesize,oobsize,erasesize}`; check whether `/sys/firmware/fdt` exists. Keep raw reports private.
 3. **Board-specific sources:** Add a distinct machine, device tree, DRAM relocation and bootloader configuration. Do not claim a bootable firmware merely from a successful parse/compile. The stock UBI partitioning requires its own design.
-4. **Recovery first:** Verified private NAND+identity backup and a tested non-destructive RAM/FEL or recovery path. No guessed erase/write offsets or unreviewed sysfs reboot.
+4. **Recovery first:** Verified private NAND+identity backup and a tested non-destructive RAM/FEL or recovery path. No guessed erase/write offsets or unreviewed sysfs reboot. (This recovery-first path was used for the live bring-up.)
 5. **Boot and USB gates:** Prove kernel boot, gadget enumeration, MFi auth, Bluetooth/Wi-Fi, iAP2 and then an actual wireless CarPlay session individually.
 
 The local private report is under the Git-ignored `tools/carlinkit-diag/reports/v851se/adb/` directory. The automated Wi-Fi worker restores the original connection even if the remote tunnel drops.

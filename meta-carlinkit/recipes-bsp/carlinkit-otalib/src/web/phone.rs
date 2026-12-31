@@ -179,7 +179,7 @@ fn parse_status(text: &str) -> Option<Status<'_>> {
     if !(id.is_empty() || valid_id(id)) || !matches!(result, "none" | "ok" | "error") {
         return None;
     }
-    let known_error = matches!(error, "empty" | "malformed" | "unsupported_version" | "unknown_command"
+    let known_error = matches!(error, "malformed" | "unsupported_version" | "unknown_command"
         | "invalid_address" | "no_receiver" | "failed");
     if (result == "error") != known_error || !(known_error || error.is_empty()) {
         return None;
@@ -608,6 +608,15 @@ mod tests {
         fs::remove_file(&path).unwrap();
         fs::create_dir(&path).unwrap();
         check(&mut f, "directory");
+    }
+
+    #[test]
+    fn status_rejects_error_result_with_empty_error() {
+        // The receiver never writes `error=empty`; an empty error means no error.
+        let rejected = STATUS.replace("error=no_receiver", "error=empty");
+        assert!(parse_status(&rejected).is_none(), "{rejected}");
+        let no_error = STATUS.replace("result=error\nerror=no_receiver", "result=none\nerror=");
+        assert!(parse_status(&no_error).is_some(), "{no_error}");
     }
 
     #[test]

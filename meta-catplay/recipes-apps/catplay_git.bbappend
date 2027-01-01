@@ -72,6 +72,11 @@ SRC_URI:append:v851se = " file://catplay-1147-logo.png"
 # music SETUP. It reuses music_low_latency_target_ms as the start target.
 SRC_URI:append:v851se = " file://0017-catplay-1151-adaptive-music-queue.patch"
 SRC_URI:append:v851se = " file://0018-catplay-1151-music-adaptive-queue-switch.patch"
+# #1157 reviewed CatPlay PR 986 (#1153 native session home from the CarPlay
+# icon) and PR 987 (#1154 native pairing screen, setup guidance). Both stay
+# opt-in via the existing native_dashboard switch (default false).
+SRC_URI:append:v851se = " file://0019-catplay-1157-native-session-home.patch"
+SRC_URI:append:v851se = " file://0020-catplay-1157-native-pairing-screen.patch"
 do_patch:append:v851se() {
     install -m 0644 ${UNPACKDIR}/catplay-1147-logo.png ${S}/c2a/catplay_c2a/assets/logo.png
     rm -f ${S}/c2a/catplay_c2a/assets/logo.jpg

@@ -22,6 +22,8 @@ P16 = FILES / "0016-catplay-1147-charcoal-ui-logo.patch"
 LOGO = FILES / "catplay-1147-logo.png"
 P17 = FILES / "0017-catplay-1151-adaptive-music-queue.patch"
 P18 = FILES / "0018-catplay-1151-music-adaptive-queue-switch.patch"
+P19 = FILES / "0019-catplay-1157-native-session-home.patch"
+P20 = FILES / "0020-catplay-1157-native-pairing-screen.patch"
 
 
 class RuntimeAudioIntegrationTests(unittest.TestCase):
@@ -240,6 +242,50 @@ class RuntimeAudioIntegrationTests(unittest.TestCase):
             "0018-catplay-1151-music-adaptive-queue-switch.patch",
         )]
         self.assertEqual(order, sorted(order))
+
+    def _assert_text_only_ui_patch(self, body):
+        self.assertIn("Upstream-Status: Pending", body)
+        self.assertNotIn("GIT binary patch", body)
+        self.assertNotIn("Cargo.", body)
+        self.assertNotIn("diff --git a/meta-", body)
+        self.assertNotIn("phone_control", body)
+        self.assertNotIn("audio_proxy", body)
+        self.assertNotIn("carplay/catplay_carplay/", body)
+
+    def test_patch_0019_carries_1153_native_session_home(self):
+        body = P19.read_text()
+        for token in (
+            "c2a/catplay_c2a/src/proxy_rpc/car_manager.rs",
+            "c2a/catplay_c2a/src/ui/native_dashboard/controller.rs",
+            "enter_session_home",
+            "SessionAction",
+            "dashboard_env_forced = true",
+        ):
+            with self.subTest(token=token):
+                self.assertIn(token, body)
+        self._assert_text_only_ui_patch(body)
+
+    def test_patch_0020_carries_1154_native_pairing_screen(self):
+        body = P20.read_text()
+        for token in (
+            "c2a/catplay_c2a/src/proxy_rpc/overlay_default.rs",
+            "pairing_code_valid",
+            "car_confirms",
+            "NativePairingSetup",
+        ):
+            with self.subTest(token=token):
+                self.assertIn(token, body)
+        self._assert_text_only_ui_patch(body)
+
+    def test_recipe_applies_0019_0020_in_order_after_0018(self):
+        text = BBAPPEND.read_text()
+        order = [text.index(f"file://{n}") for n in (
+            "0018-catplay-1151-music-adaptive-queue-switch.patch",
+            "0019-catplay-1157-native-session-home.patch",
+            "0020-catplay-1157-native-pairing-screen.patch",
+        )]
+        self.assertEqual(order, sorted(order))
+        self.assertLess(order[-1], text.index("do_patch:append:v851se()"))
 
     def test_recipe_applies_0008_after_0007(self):
         text = BBAPPEND.read_text()

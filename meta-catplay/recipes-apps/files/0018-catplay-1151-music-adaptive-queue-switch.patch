@@ -1,0 +1,135 @@
+From: Orch <orch@localhost>
+Date: Thu, 31 Dec 2026 00:00:00 +0000
+Subject: [PATCH] catplay: #1151 music_adaptive_queue runtime switch
+
+Read the persisted bool music_adaptive_queue (default false) from props.tsv
+in device_switches.rs. When true it implies the music backlog trim and takes
+precedence over music_low_latency, as CATPLAY_MUSIC_ADAPTIVE_QUEUE does in
+#1146. It starts at music_low_latency_target_ms, clamped into the default
+60..400 ms adaptive bounds. Read at the next music SETUP by the existing
+car_manager call site; voice, mic and non-music streams still get None.
+
+Upstream-Status: Pending
+---
+diff --git a/c2a/catplay_c2a/src/device_switches.rs b/c2a/catplay_c2a/src/device_switches.rs
+index d368486..e3dc971 100644
+--- a/c2a/catplay_c2a/src/device_switches.rs
++++ b/c2a/catplay_c2a/src/device_switches.rs
+@@ -40,6 +40,10 @@ pub struct DeviceSwitches {
+     pub music_low_latency: bool,
+     /// Standing music backlog kept after a trim, for the next music SETUP.
+     pub music_low_latency_target_ms: u32,
++    /// Opt-in adaptive music queue for the next music SETUP. Implies the
++    /// music backlog trim, as CATPLAY_MUSIC_ADAPTIVE_QUEUE does, and starts at
++    /// `music_low_latency_target_ms` inside the default 60..=400 ms bounds.
++    pub music_adaptive_queue: bool,
+ }
+ 
+ impl Default for DeviceSwitches {
+@@ -53,6 +57,7 @@ impl Default for DeviceSwitches {
+             audio_buffer_ms: DEFAULT_AUDIO_BUFFER_MS,
+             music_low_latency: false,
+             music_low_latency_target_ms: DEFAULT_MUSIC_LOW_LATENCY_TARGET_MS,
++            music_adaptive_queue: false,
+         }
+     }
+ }
+@@ -67,6 +72,7 @@ impl DeviceSwitches {
+         let mut audio_buffer_ms = Seen::default();
+         let mut music_low_latency = Seen::default();
+         let mut music_low_latency_target_ms = Seen::default();
++        let mut music_adaptive_queue = Seen::default();
+         for line in text.lines() {
+             if line.is_empty() || line.starts_with('#') {
+                 continue;
+@@ -86,6 +92,7 @@ impl DeviceSwitches {
+                 "audio_buffer_ms" => &mut audio_buffer_ms,
+                 "music_low_latency" => &mut music_low_latency,
+                 "music_low_latency_target_ms" => &mut music_low_latency_target_ms,
++                "music_adaptive_queue" => &mut music_adaptive_queue,
+                 _ => continue,
+             };
+             slot.observe(ty, value);
+@@ -107,16 +114,27 @@ impl DeviceSwitches {
+             music_low_latency_target_ms: music_low_latency_target_ms
+                 .bounded_int(&MUSIC_LOW_LATENCY_TARGET_MS_RANGE)
+                 .unwrap_or(DEFAULT_MUSIC_LOW_LATENCY_TARGET_MS),
++            music_adaptive_queue: music_adaptive_queue.boolean().unwrap_or(false),
+         }
+     }
+ 
+     /// Music backlog bound for the next music SETUP; `None` (off) by default.
++    /// `music_adaptive_queue` implies enabled and takes precedence over the
++    /// fixed mode, like CATPLAY_MUSIC_ADAPTIVE_QUEUE. It starts at the same
++    /// target inside the default adaptive bounds (60 and 400 ms).
+     pub fn music_backlog_trim(&self) -> Option<catplay_carplay::audio::BacklogTrim> {
+-        self.music_low_latency.then(|| {
+-            catplay_carplay::audio::BacklogTrim::with_target(Duration::from_millis(u64::from(
+-                self.music_low_latency_target_ms,
+-            )))
+-        })
++        use catplay_carplay::audio::{AdaptiveBounds, BacklogTrim};
++        let target = Duration::from_millis(u64::from(self.music_low_latency_target_ms));
++        if self.music_adaptive_queue {
++            return Some(BacklogTrim::with_adaptive(
++                target,
++                AdaptiveBounds {
++                    min: BacklogTrim::DEFAULT_ADAPTIVE_MIN,
++                    max: BacklogTrim::DEFAULT_ADAPTIVE_MAX,
++                },
++            ));
++        }
++        self.music_low_latency.then(|| BacklogTrim::with_target(target))
+     }
+ 
+     pub fn load(path: &Path) -> Self {
+@@ -308,6 +326,49 @@ mod tests {
+         assert!(on.audio_fallback);
+     }
+ 
++    #[test]
++    fn music_adaptive_queue_is_opt_in_implies_trim_and_reuses_the_target() {
++        use catplay_carplay::audio::{AdaptiveBounds, BacklogTrim};
++        let defaults = DeviceSwitches::default();
++        assert!(!defaults.music_adaptive_queue);
++        assert_eq!(defaults.music_backlog_trim(), None);
++        // Bounds and the adaptive start target alone never enable anything.
++        assert_eq!(
++            DeviceSwitches::parse("music_low_latency_target_ms\tint\t20:2000\t80\n").music_backlog_trim(),
++            None
++        );
++        let bounds = AdaptiveBounds { min: Duration::from_millis(60), max: Duration::from_millis(400) };
++        // Adaptive alone implies enabled and starts at the default 150 ms.
++        let on = DeviceSwitches::parse(&line("music_adaptive_queue", "true"));
++        assert!(!on.music_low_latency);
++        let trim = on.music_backlog_trim().unwrap();
++        assert_eq!(trim, BacklogTrim::with_adaptive(Duration::from_millis(150), bounds));
++        assert_eq!(trim.adaptive, Some(bounds));
++        // Adaptive wins over the fixed flag; both on still yields adaptive.
++        let both = format!("{}{}", line("music_low_latency", "true"), line("music_adaptive_queue", "true"));
++        assert_eq!(DeviceSwitches::parse(&both).music_backlog_trim(), Some(trim));
++        // Fixed mode is unchanged and has no bounds.
++        let fixed = DeviceSwitches::parse(&format!("{}{}", line("music_low_latency", "true"), line("music_adaptive_queue", "false")));
++        assert_eq!(fixed.music_backlog_trim().unwrap().adaptive, None);
++        // music_low_latency_target_ms is the start target, clamped into the bounds.
++        for (value, expected) in [("20", 60), ("59", 60), ("60", 60), ("80", 80), ("400", 400), ("401", 400), ("2000", 400), ("19", 150), ("2001", 150), ("x", 150)] {
++            let text = format!("{}music_low_latency_target_ms\tint\t20:2000\t{value}\n", line("music_adaptive_queue", "true"));
++            let trim = DeviceSwitches::parse(&text).music_backlog_trim().unwrap();
++            assert_eq!(trim.target, Duration::from_millis(expected), "{value}");
++            assert_eq!(trim.adaptive, Some(bounds));
++        }
++        // Only an exact, single, bool-typed true enables it.
++        for bad in ["TRUE", "1", "on", "yes", " true", ""] {
++            assert!(!DeviceSwitches::parse(&line("music_adaptive_queue", bad)).music_adaptive_queue, "{bad:?}");
++        }
++        assert!(!DeviceSwitches::parse("music_adaptive_queue\tstring\t0:8\ttrue\n").music_adaptive_queue);
++        let dup = [line("music_adaptive_queue", "true"), line("music_adaptive_queue", "true")].concat();
++        assert!(!DeviceSwitches::parse(&dup).music_adaptive_queue);
++        // Other switches stay at their defaults.
++        assert_eq!(on.audio_buffer_ms, DEFAULT_AUDIO_BUFFER_MS);
++        assert!(on.audio_fallback);
++    }
++
+     #[test]
+     fn live_reader_toggles_both_ways_and_fails_safe() {
+         let dir = std::env::temp_dir().join(format!("catplay-switches-{}", std::process::id()));

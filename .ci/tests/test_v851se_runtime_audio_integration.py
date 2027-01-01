@@ -20,6 +20,8 @@ P14 = FILES / "0014-catplay-1142-pr977-and-music-low-latency.patch"
 P15 = FILES / "0015-catplay-1147-phone-controls.patch"
 P16 = FILES / "0016-catplay-1147-charcoal-ui-logo.patch"
 LOGO = FILES / "catplay-1147-logo.png"
+P17 = FILES / "0017-catplay-1151-adaptive-music-queue.patch"
+P18 = FILES / "0018-catplay-1151-music-adaptive-queue-switch.patch"
 
 
 class RuntimeAudioIntegrationTests(unittest.TestCase):
@@ -193,6 +195,49 @@ class RuntimeAudioIntegrationTests(unittest.TestCase):
             "0014-catplay-1142-pr977-and-music-low-latency.patch",
             "0015-catplay-1147-phone-controls.patch",
             "0016-catplay-1147-charcoal-ui-logo.patch",
+        )]
+        self.assertEqual(order, sorted(order))
+
+    def test_patch_0017_carries_1146_adaptive_queue_and_ramp(self):
+        body = P17.read_text()
+        for token in (
+            "carplay/catplay_carplay/src/audio/backlog_trim.rs",
+            "carplay/catplay_carplay/src/rtp/record/rtp_recorder.rs",
+            "carplay/catplay_carplay/src/rtp/record/rtp_session_tx.rs",
+            "carplay/catplay_carplay/src/rtp/record/rtp_tx_pacer.rs",
+            "CATPLAY_MUSIC_ADAPTIVE_QUEUE",
+            "pub struct AdaptiveBounds",
+            "fn lateness",
+            "Upstream-Status: Pending",
+        ):
+            with self.subTest(token=token):
+                self.assertIn(token, body)
+        self.assertNotIn("GIT binary patch", body)
+        self.assertNotIn("Cargo.", body)
+        self.assertNotIn("diff --git a/meta-", body)
+
+    def test_patch_0018_wires_persisted_switch_without_touching_voice_or_fixed(self):
+        body = P18.read_text()
+        self.assertEqual(body.count("\ndiff --git "), 1)
+        self.assertIn("diff --git a/c2a/catplay_c2a/src/device_switches.rs", body)
+        for token in (
+            "pub music_adaptive_queue: bool",
+            "music_adaptive_queue: false,",
+            '"music_adaptive_queue" =>',
+            "BacklogTrim::with_adaptive",
+            "BacklogTrim::DEFAULT_ADAPTIVE_MIN",
+            "Upstream-Status: Pending",
+        ):
+            with self.subTest(token=token):
+                self.assertIn(token, body)
+        self.assertNotIn("audio_proxy.rs", body)
+
+    def test_recipe_applies_0017_0018_in_order_after_0016(self):
+        text = BBAPPEND.read_text()
+        order = [text.index(f"file://{n}") for n in (
+            "0016-catplay-1147-charcoal-ui-logo.patch",
+            "0017-catplay-1151-adaptive-music-queue.patch",
+            "0018-catplay-1151-music-adaptive-queue-switch.patch",
         )]
         self.assertEqual(order, sorted(order))
 

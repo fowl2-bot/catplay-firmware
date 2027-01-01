@@ -22,6 +22,9 @@ audio_buffer_ms	int	20:250	32
 music_low_latency	bool	-	false
 # Music backlog target in ms while music_low_latency is on.
 music_low_latency_target_ms	int	20:2000	150
+# Opt-in adaptive music queue (implies the music trim; starts at the target
+# above, bounded 60..400 ms), applied at the next music stream SETUP.
+music_adaptive_queue	bool	-	false
 # Local preferences, not authentication; every existing gate still applies.
 allow_phone_identifiers	bool	-	true
 allow_log_export	bool	-	true

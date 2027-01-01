@@ -67,6 +67,11 @@ SRC_URI:append:v851se = " file://0015-catplay-1147-phone-controls.patch"
 SRC_URI:append:v851se = " file://0016-catplay-1147-charcoal-ui-logo.patch"
 # The #1137 logo is binary, so it is not part of a text patch.
 SRC_URI:append:v851se = " file://catplay-1147-logo.png"
+# #1151 merged CatPlay #1146 (adaptive music queue, 5 ms handoff fade-in) and
+# wires the persisted music_adaptive_queue switch (default false) for the next
+# music SETUP. It reuses music_low_latency_target_ms as the start target.
+SRC_URI:append:v851se = " file://0017-catplay-1151-adaptive-music-queue.patch"
+SRC_URI:append:v851se = " file://0018-catplay-1151-music-adaptive-queue-switch.patch"
 do_patch:append:v851se() {
     install -m 0644 ${UNPACKDIR}/catplay-1147-logo.png ${S}/c2a/catplay_c2a/assets/logo.png
     rm -f ${S}/c2a/catplay_c2a/assets/logo.jpg

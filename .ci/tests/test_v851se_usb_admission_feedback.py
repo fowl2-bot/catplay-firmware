@@ -304,6 +304,7 @@ class UsbAdmissionFeedbackContracts(unittest.TestCase):
             "audio_buffer_ms",
             "music_low_latency",
             "music_low_latency_target_ms",
+            "music_adaptive_queue",
             "allow_phone_identifiers",
             "allow_log_export",
             "allow_quick_actions",
@@ -323,6 +324,7 @@ class UsbAdmissionFeedbackContracts(unittest.TestCase):
             "audio_buffer_ms\tint\t20:250\t32",
             "music_low_latency\tbool\t-\tfalse",
             "music_low_latency_target_ms\tint\t20:2000\t150",
+            "music_adaptive_queue\tbool\t-\tfalse",
         ):
             self.assertIn(f"\n{row}\n", props)
         web = (WEB / "mod.rs").read_text()

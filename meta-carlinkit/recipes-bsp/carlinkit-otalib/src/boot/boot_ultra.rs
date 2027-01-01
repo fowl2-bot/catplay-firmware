@@ -1351,6 +1351,7 @@ impl BootUltra {
                     | "/prop/audio_buffer_ms"
                     | "/prop/music_low_latency"
                     | "/prop/music_low_latency_target_ms"
+                    | "/prop/music_adaptive_queue"
                     | "/prop/allow_phone_identifiers"
                     | "/prop/allow_log_export"
                     | "/prop/allow_quick_actions"
@@ -1789,6 +1790,7 @@ mod tests {
             "/prop/audio_buffer_ms",
             "/prop/music_low_latency",
             "/prop/music_low_latency_target_ms",
+            "/prop/music_adaptive_queue",
             "/prop/allow_phone_identifiers",
             "/prop/allow_log_export",
             "/prop/allow_quick_actions",

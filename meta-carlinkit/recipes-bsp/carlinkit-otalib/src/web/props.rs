@@ -723,6 +723,7 @@ mod tests {
             ("audio_buffer_ms", "32", &["20", "75", "250"][..], &["19", "251", "-1", "32ms", ""][..]),
             ("music_low_latency", "false", &["true", "false", "1", "0"][..], &["on", "TRUE", ""][..]),
             ("music_low_latency_target_ms", "150", &["20", "150", "2000"][..], &["19", "2001", "-1", "150ms", ""][..]),
+            ("music_adaptive_queue", "false", &["true", "false", "1", "0"][..], &["on", "TRUE", ""][..]),
         ] {
             let prop = find(name);
             assert_eq!(prop.value, default, "{name}");

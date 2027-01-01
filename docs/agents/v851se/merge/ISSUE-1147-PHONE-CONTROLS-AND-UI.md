@@ -32,5 +32,5 @@ The firmware CI tests under `.ci/tests` cover the recipe wiring.
 
 - No BitBake build, no ARMv7 cross build, no device run. Multi-HID, low latency, pairing and an active session are unchanged by source inspection only; nothing was measured.
 - The runtime only acts on commands while a car session is live (`no_receiver` otherwise). The device name applies at next boot, and hostapd SSID alignment is not done (out of scope).
-- The dashboard (#981) has no controls for these commands in the embedded asset; only the `/api/v1/phones/control` and `/api/v1/device/name` routes exist.
+- Correction (PR 983 review, nonblocking): the embedded dashboard bundle `admin-XHcPmVHX.js` does contain phone command and device name controls; an earlier version of this note said it had none. They call the `/api/v1/phones/control` and `/api/v1/device/name` routes. Whether they work on a device is not verified here.
 - Logo: the visual result was not inspected on the 800x480 target.

@@ -77,6 +77,12 @@ SRC_URI:append:v851se = " file://0018-catplay-1151-music-adaptive-queue-switch.p
 # opt-in via the existing native_dashboard switch (default false).
 SRC_URI:append:v851se = " file://0019-catplay-1157-native-session-home.patch"
 SRC_URI:append:v851se = " file://0020-catplay-1157-native-pairing-screen.patch"
+# #1156 reviewed CatPlay PR 989 (#1155 native phone picker), PR 990 (#1158
+# dismissible setup guidance) and PR 992 (#1159 single session home). The
+# native screens stay behind the native_dashboard switch (default false).
+SRC_URI:append:v851se = " file://0021-catplay-1156-native-phone-picker.patch"
+SRC_URI:append:v851se = " file://0022-catplay-1156-dismissible-setup-guidance.patch"
+SRC_URI:append:v851se = " file://0023-catplay-1156-single-session-home.patch"
 do_patch:append:v851se() {
     install -m 0644 ${UNPACKDIR}/catplay-1147-logo.png ${S}/c2a/catplay_c2a/assets/logo.png
     rm -f ${S}/c2a/catplay_c2a/assets/logo.jpg

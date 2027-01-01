@@ -24,6 +24,9 @@ P17 = FILES / "0017-catplay-1151-adaptive-music-queue.patch"
 P18 = FILES / "0018-catplay-1151-music-adaptive-queue-switch.patch"
 P19 = FILES / "0019-catplay-1157-native-session-home.patch"
 P20 = FILES / "0020-catplay-1157-native-pairing-screen.patch"
+P21 = FILES / "0021-catplay-1156-native-phone-picker.patch"
+P22 = FILES / "0022-catplay-1156-dismissible-setup-guidance.patch"
+P23 = FILES / "0023-catplay-1156-single-session-home.patch"
 
 
 class RuntimeAudioIntegrationTests(unittest.TestCase):
@@ -284,6 +287,42 @@ class RuntimeAudioIntegrationTests(unittest.TestCase):
             "0019-catplay-1157-native-session-home.patch",
             "0020-catplay-1157-native-pairing-screen.patch",
         )]
+        self.assertEqual(order, sorted(order))
+        self.assertLess(order[-1], text.index("do_patch:append:v851se()"))
+
+    def test_patch_0021_carries_1155_phone_picker(self):
+        body = P21.read_text()
+        for token in (
+            "c2a/catplay_c2a/src/phone_picker.rs",
+            "c2a/catplay_c2a/src/ui/native_dashboard/phones.rs",
+            "catplay_carplay_rx_gadget/src/server_wireless.rs",
+            "release_orphan_phone_contact",
+            "overlay.apply_dashboard_preference(dashboard_wanted);",
+            "overlay.set_phone_bridge(",
+            "Upstream-Status: Pending",
+        ):
+            with self.subTest(token=token):
+                self.assertIn(token, body)
+        # The picker drives phone control in-process; the file IPC contract the
+        # WebUI uses lives under carplay/ and is not changed.
+        for token in ("GIT binary patch", "Cargo.", "diff --git a/meta-", "audio_proxy", "diff --git a/carplay/"):
+            with self.subTest(token=token):
+                self.assertNotIn(token, body)
+
+    def test_patches_0022_0023_carry_setup_dismissal_and_single_home(self):
+        for patch, tokens in (
+            (P22, ("Back to CatPlay", "setup_input")),
+            (P23, ("Resume CarPlay", "Back to car", "Connections", "Diagnostics", "About")),
+        ):
+            body = patch.read_text()
+            for token in tokens:
+                with self.subTest(patch=patch.name, token=token):
+                    self.assertIn(token, body)
+            self._assert_text_only_ui_patch(body)
+
+    def test_recipe_applies_0021_to_0023_in_order_after_0020(self):
+        text = BBAPPEND.read_text()
+        order = [text.index(f"file://{p.name}") for p in (P20, P21, P22, P23)]
         self.assertEqual(order, sorted(order))
         self.assertLess(order[-1], text.index("do_patch:append:v851se()"))
 

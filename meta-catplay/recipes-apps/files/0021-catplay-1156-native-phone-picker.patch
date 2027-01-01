@@ -1,0 +1,4526 @@
+From: Orch <orch@localhost>
+Date: Thu, 31 Dec 2026 00:00:00 +0000
+Subject: [PATCH] catplay: #1156 native phone picker
+
+Port reviewed CatPlay PR 989 (#1155, 5f575ea8, including its orphan touch
+release fixes) onto 8fba0bf4 plus patches 0001-0020.
+
+Context-only adaptations to the pinned tree: the wireless server keeps the
+pinned durable last-connect cache writes next to the new phone selection code,
+the overlay manager keeps the parked dashboard next to the phone bridge, and
+the dashboard keeps the pinned live native_dashboard switch in place of the
+upstream environment-only gate. The phone bridge is attached even while the
+dashboard is parked; a parked dashboard never reads or acts through it. The
+touch dashboard test helper enables the pinned switch.
+
+Upstream-Status: Pending
+---
+diff --git a/bluetooth/catplay_bt/src/backend.rs b/bluetooth/catplay_bt/src/backend.rs
+index a04bed9..757786a 100644
+--- a/bluetooth/catplay_bt/src/backend.rs
++++ b/bluetooth/catplay_bt/src/backend.rs
+@@ -88,6 +88,19 @@ pub async fn disconnect_peer(adapter: &str, peer: MacAddr6) -> io::Result<()> {
+     }
+ }
+ 
++/// Paired devices with names and link state. `None` on the kernel backend,
++/// which has no device database to ask.
++pub async fn paired_devices(adapter: &str) -> io::Result<Option<Vec<crate::PairedDevice>>> {
++    match configured_backend()? {
++        BluetoothBackend::Bluez => BluezManager::new()
++            .paired_devices(adapter)
++            .await
++            .map(Some)
++            .map_err(io::Error::other),
++        BluetoothBackend::Kernel => Ok(None),
++    }
++}
++
+ #[cfg(test)]
+ mod tests {
+     use super::*;
+diff --git a/bluetooth/catplay_bt/src/bluez_manager.rs b/bluetooth/catplay_bt/src/bluez_manager.rs
+index c6976a2..906ae33 100644
+--- a/bluetooth/catplay_bt/src/bluez_manager.rs
++++ b/bluetooth/catplay_bt/src/bluez_manager.rs
+@@ -22,6 +22,93 @@ use crate::{
+ 
+ pub type BluezValue = dbus::arg::Variant<Box<dyn RefArg + 'static>>;
+ 
++type ManagedObjects = HashMap<dbus::Path<'static>, HashMap<String, HashMap<String, BluezValue>>>;
++
++/// One bonded device as BlueZ reports it. The name is the remote's own alias
++/// and must never be logged.
++#[derive(Clone, PartialEq, Eq)]
++pub struct PairedDevice {
++    pub addr: MacAddr6,
++    pub name: Option<String>,
++    pub connected: bool,
++}
++
++impl std::fmt::Debug for PairedDevice {
++    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
++        f.debug_struct("PairedDevice").field("connected", &self.connected).finish_non_exhaustive()
++    }
++}
++
++fn prop_bool(props: &HashMap<String, BluezValue>, key: &str) -> bool {
++    props
++        .get(key)
++        .is_some_and(|v| v.0.as_i64().unwrap_or(0) != 0 || v.0.as_u64().unwrap_or(0) != 0)
++}
++
++fn prop_str(props: &HashMap<String, BluezValue>, key: &str) -> Option<String> {
++    props.get(key)?.0.as_str().map(ToString::to_string)
++}
++
++fn parse_paired_devices(adapter: &str, objects: &ManagedObjects) -> Vec<PairedDevice> {
++    let prefix = format!("/org/bluez/{adapter}/dev_");
++    let mut out: Vec<PairedDevice> = objects
++        .iter()
++        .filter_map(|(path, interfaces)| {
++            let rest = path.strip_prefix(&prefix)?;
++            let addr: MacAddr6 = rest.replace('_', ":").parse().ok()?;
++            let props = interfaces.get("org.bluez.Device1")?;
++            prop_bool(props, "Paired").then(|| PairedDevice {
++                addr,
++                name: prop_str(props, "Alias").or_else(|| prop_str(props, "Name")),
++                connected: prop_bool(props, "Connected"),
++            })
++        })
++        .collect();
++    out.sort_by_key(|d| d.addr.into_array());
++    out
++}
++
++#[cfg(test)]
++mod paired_device_tests {
++    use super::*;
++
++    fn props(pairs: &[(&str, Box<dyn RefArg>)]) -> HashMap<String, BluezValue> {
++        pairs
++            .iter()
++            .map(|(k, v)| ((*k).to_string(), dbus::arg::Variant(v.box_clone())))
++            .collect()
++    }
++
++    #[test]
++    fn lists_only_paired_devices_of_the_adapter() {
++        let mut objects = ManagedObjects::new();
++        let mut add = |path: &str, p: HashMap<String, BluezValue>| {
++            objects.insert(dbus::Path::new(path.to_string()).unwrap(), HashMap::from([("org.bluez.Device1".to_string(), p)]));
++        };
++        add(
++            "/org/bluez/hci0/dev_AA_BB_CC_DD_EE_01",
++            props(&[("Paired", Box::new(true)), ("Connected", Box::new(true)), ("Alias", Box::new("Ann".to_string()))]),
++        );
++        add(
++            "/org/bluez/hci0/dev_AA_BB_CC_DD_EE_02",
++            props(&[("Paired", Box::new(true)), ("Name", Box::new("Bo".to_string()))]),
++        );
++        add("/org/bluez/hci0/dev_AA_BB_CC_DD_EE_03", props(&[("Paired", Box::new(false))]));
++        add("/org/bluez/hci1/dev_AA_BB_CC_DD_EE_04", props(&[("Paired", Box::new(true))]));
++        add("/org/bluez/hci0/dev_not_a_mac", props(&[("Paired", Box::new(true))]));
++        let found = parse_paired_devices("hci0", &objects);
++        assert_eq!(found.len(), 2);
++        assert_eq!(found[0].addr.to_string(), "AA:BB:CC:DD:EE:01");
++        assert_eq!(found[0].name.as_deref(), Some("Ann"));
++        assert!(found[0].connected);
++        assert_eq!(found[1].name.as_deref(), Some("Bo"));
++        assert!(!found[1].connected);
++        assert!(!format!("{:?}", found[0]).contains("Ann"), "name must not appear in Debug");
++    }
++}
++
++
++
+ struct DbusConnection {
+     conn: Arc<SyncConnection>,
+     resource_task: AbortOnDropHandle<()>,
+@@ -599,9 +686,7 @@ impl BluezManager {
+             .method_call("org.bluez.Device1", "Disconnect", ())
+             .await;
+ 
+-        disconnect?;
+-
+-        Ok(())
++        already_disconnected_is_ok(disconnect)
+     }
+ 
+     /// Removes a BlueZ device object and its stored bond state.
+@@ -629,6 +714,16 @@ impl BluezManager {
+         Ok(value)
+     }
+ 
++    /// Every paired BlueZ device of one adapter, in no particular order.
++    pub async fn paired_devices(&self, adapter: &str) -> BluezResult<Vec<PairedDevice>> {
++        let conn = Self::open_client_connection().await?;
++        let proxy = Proxy::new("org.bluez", "/", Duration::from_secs(10), conn.conn.clone());
++        let (objects,): (ManagedObjects,) = proxy
++            .method_call("org.freedesktop.DBus.ObjectManager", "GetManagedObjects", ())
++            .await?;
++        Ok(parse_paired_devices(adapter, &objects))
++    }
++
+     pub async fn is_device_paired(&self, adapter: &str, addr: MacAddr6) -> BluezResult<bool> {
+         let value = self.get_device_prop(adapter, addr, "Paired").await?;
+         Ok(value.0.as_i64().unwrap_or(0) != 0 || value.0.as_u64().unwrap_or(0) != 0)
+@@ -640,6 +735,30 @@ impl BluezManager {
+     }
+ }
+ 
++/// A peer without a link is already where a disconnect would leave it.
++fn already_disconnected_is_ok(result: Result<(), dbus::Error>) -> BluezResult<()> {
++    match result {
++        Err(err) if err.name() == Some("org.bluez.Error.NotConnected") => Ok(()),
++        other => Ok(other?),
++    }
++}
++
++#[cfg(test)]
++mod disconnect_tests {
++    use super::already_disconnected_is_ok;
++
++    #[test]
++    fn a_peer_without_a_link_counts_as_disconnected() {
++        let not_connected = dbus::Error::new_custom("org.bluez.Error.NotConnected", "Not Connected");
++        assert!(already_disconnected_is_ok(Err(not_connected)).is_ok());
++        assert!(already_disconnected_is_ok(Ok(())).is_ok());
++        let failed = dbus::Error::new_custom("org.bluez.Error.Failed", "boom");
++        assert!(already_disconnected_is_ok(Err(failed)).is_err());
++        let timeout = dbus::Error::new_custom("org.freedesktop.DBus.Error.NoReply", "timeout");
++        assert!(already_disconnected_is_ok(Err(timeout)).is_err());
++    }
++}
++
+ #[cfg(test)]
+ mod registration_recovery_tests {
+     use super::{AtomicU32, Ordering, bluez_owner_changed, retire_registration};
+diff --git a/c2a/catplay_c2a/src/lib.rs b/c2a/catplay_c2a/src/lib.rs
+index 9021a07..3d38533 100644
+--- a/c2a/catplay_c2a/src/lib.rs
++++ b/c2a/catplay_c2a/src/lib.rs
+@@ -6,6 +6,7 @@ mod homekit_manager;
+ mod main_init;
+ mod mfi_manager;
+ mod phone_control;
++pub mod phone_picker;
+ mod prod_gadget;
+ pub mod proxy;
+ mod ui;
+diff --git a/c2a/catplay_c2a/src/phone_control.rs b/c2a/catplay_c2a/src/phone_control.rs
+index a9c6f1b..be990da 100644
+--- a/c2a/catplay_c2a/src/phone_control.rs
++++ b/c2a/catplay_c2a/src/phone_control.rs
+@@ -2,10 +2,16 @@
+ //! to the running wireless receiver.
+ 
+ use std::{
++    io,
+     path::Path,
++    sync::Arc,
+     time::{Duration, Instant},
+ };
+ 
++use futures::future::BoxFuture;
++
++use macaddr::MacAddr6;
++
+ use catplay_carplay::{
+     carplay_rx::AirPlayReceiverSink,
+     phone_control::{PhoneCommand, PhoneControlError, PhoneControlFiles, PhoneControlStatus},
+@@ -14,25 +20,220 @@ use catplay_carplay::{
+ use catplay_carplay_rx_gadget::CarPlayWirelessGadget;
+ use log::{info, warn};
+ 
++use crate::phone_picker::{
++    ActionKind, MAX_PHONES, Notice, PhoneAction, PhoneBridge, PhoneEntry, PhoneId, PhoneList, SubmitError, sanitize_name,
++};
++
+ const POLL_INTERVAL: Duration = Duration::from_millis(500);
++/// How often the picker's list is rebuilt while the picker is reachable.
++const SNAPSHOT_INTERVAL: Duration = Duration::from_secs(2);
++/// The list is only kept fresh this long after the car UI last asked for it.
++const WANT_WINDOW: Duration = Duration::from_secs(10);
++/// A switch that has not connected by then is given up.
++const SWITCH_TIMEOUT: Duration = Duration::from_secs(45);
++const NOTICE_TTL: Duration = Duration::from_secs(10);
++/// One bond listing may take this long. It runs beside the render loop, never in it.
++const LOOKUP_TIMEOUT: Duration = Duration::from_secs(1);
++/// While lookups fail, the last listing is shown this long, then none.
++const BONDS_MAX_AGE: Duration = Duration::from_secs(10);
++
++/// Lists the adapter's bonded devices; `Ok(None)` when there is no bond database.
++pub(crate) type BondLookup =
++    Arc<dyn Fn(String) -> BoxFuture<'static, io::Result<Option<Vec<catplay_bt::PairedDevice>>>> + Send + Sync>;
++
++#[cfg(target_os = "linux")]
++fn bluez_lookup() -> BondLookup {
++    Arc::new(|adapter: String| Box::pin(async move { catplay_bt::paired_devices(&adapter).await }))
++}
++
++#[cfg(not(target_os = "linux"))]
++fn bluez_lookup() -> BondLookup {
++    Arc::new(|_adapter: String| Box::pin(async { Ok(None) }))
++}
++
++enum Found {
++    Listed(Vec<Bonded>),
++    NoDatabase,
++    Failed,
++}
++
++/// The newest bond listing. Lookups run as their own task with a timeout, so a
++/// slow or hung BlueZ never stalls the caller; the caller only reads the cache.
++struct BondCache {
++    lookup: BondLookup,
++    timeout: Duration,
++    task: Option<tokio::task::JoinHandle<Found>>,
++    /// The last answer and when it came; inner `None` means no database.
++    known: Option<(Instant, Option<Vec<Bonded>>)>,
++    next: Instant,
++}
++
++impl BondCache {
++    fn new(lookup: BondLookup) -> Self {
++        Self {
++            lookup,
++            timeout: LOOKUP_TIMEOUT,
++            task: None,
++            known: None,
++            next: Instant::now(),
++        }
++    }
++
++    /// Starts a lookup unless one is running or the last one is recent.
++    fn refresh(&mut self, adapter: &str) {
++        if self.task.is_some() || Instant::now() < self.next {
++            return;
++        }
++        self.next = Instant::now() + SNAPSHOT_INTERVAL;
++        let lookup = (self.lookup)(adapter.to_owned());
++        let timeout = self.timeout;
++        self.task = Some(tokio::spawn(async move {
++            match tokio::time::timeout(timeout, lookup).await {
++                Ok(Ok(Some(list))) => Found::Listed(
++                    list.into_iter()
++                        .map(|d| Bonded {
++                            addr: d.addr,
++                            name: d.name,
++                            connected: d.connected,
++                        })
++                        .collect(),
++                ),
++                Ok(Ok(None)) => Found::NoDatabase,
++                Ok(Err(err)) => {
++                    warn!("Listing paired phones failed: {}", err.kind());
++                    Found::Failed
++                }
++                Err(_) => {
++                    warn!("Listing paired phones timed out");
++                    Found::Failed
++                }
++            }
++        }));
++    }
++
++    /// Takes a finished lookup's answer without waiting. True if it arrived.
++    async fn collect(&mut self) -> bool {
++        if !self.task.as_ref().is_some_and(|task| task.is_finished()) {
++            return false;
++        }
++        let Some(task) = self.task.take() else {
++            return false;
++        };
++        let found = task.await.unwrap_or(Found::Failed);
++        let now = Instant::now();
++        match found {
++            Found::Listed(list) => self.known = Some((now, Some(list))),
++            Found::NoDatabase => self.known = Some((now, None)),
++            // A recent listing outlives one failed lookup; `current` ages it out.
++            Found::Failed if self.known.as_ref().is_some_and(|(_, list)| list.is_some()) => {}
++            Found::Failed => self.known = Some((now, None)),
++        }
++        true
++    }
++
++    /// `None` until the first answer. Then the listing, or `Some(None)` when
++    /// there is no database or the last good listing is too old.
++    fn current(&self) -> Option<Option<&[Bonded]>> {
++        let (at, list) = self.known.as_ref()?;
++        Some(list.as_deref().filter(|_| at.elapsed() <= BONDS_MAX_AGE))
++    }
++}
++
++impl Drop for BondCache {
++    fn drop(&mut self) {
++        if let Some(task) = self.task.take() {
++            task.abort();
++        }
++    }
++}
++
++/// A switch to one phone, in progress. The receiver holds the selection in
++/// memory; the configured priority list is never written for it.
++struct SwitchState {
++    target: MacAddr6,
++    deadline: Instant,
++}
++
++#[derive(Clone, Copy, PartialEq, Eq)]
++enum SwitchEnd {
++    Connected,
++    Abandoned,
++    Failed,
++}
+ 
+ pub(crate) struct PhoneControlRunner {
+     files: PhoneControlFiles,
+     /// Must be the list the receiver itself uses.
+     priority: PhonePriorityStore,
+     next_poll: Instant,
++    bridge: Arc<PhoneBridge>,
++    bt_name: String,
++    switch: Option<SwitchState>,
++    notice: Option<(Notice, Instant)>,
++    next_snapshot: Instant,
++    bonds: BondCache,
++    /// The confirmed active phone of the last published list. Disconnects and
++    /// switches act on this phone only.
++    active_peer: Option<MacAddr6>,
++    /// Tests stand in for BlueZ: `Some(list)` is what it reports.
++    #[cfg(test)]
++    bonded: Option<Option<Vec<catplay_bt::PairedDevice>>>,
++    /// Tests stand in for the receiver's projection check.
++    #[cfg(test)]
++    projecting: Option<bool>,
++    /// Tests stand in for the receiver's link: the last linked phone and
++    /// whether a session runs.
++    #[cfg(test)]
++    link: Option<(Option<MacAddr6>, bool)>,
++    /// Tests make the Bluetooth disconnect fail.
++    #[cfg(test)]
++    disconnect_fails: bool,
++    /// Tests see which phone each disconnect was aimed at.
++    #[cfg(test)]
++    disconnected: Vec<Option<MacAddr6>>,
++}
++
++/// One bonded phone as BlueZ reports it. Never printed.
++#[derive(Clone)]
++struct Bonded {
++    addr: MacAddr6,
++    name: Option<String>,
++    connected: bool,
+ }
+ 
+ impl PhoneControlRunner {
+-    pub(crate) fn new(persist_dir: &Path) -> Self {
+-        Self::with_store(persist_dir, PhonePriorityStore::default())
++    pub(crate) fn new(persist_dir: &Path, bridge: Arc<PhoneBridge>, bt_name: &str) -> Self {
++        Self::with_store(persist_dir, PhonePriorityStore::default(), bridge, bt_name, bluez_lookup())
+     }
+ 
+-    fn with_store(persist_dir: &Path, priority: PhonePriorityStore) -> Self {
++    fn with_store(
++        persist_dir: &Path,
++        priority: PhonePriorityStore,
++        bridge: Arc<PhoneBridge>,
++        bt_name: &str,
++        lookup: BondLookup,
++    ) -> Self {
+         Self {
+             files: PhoneControlFiles::new(persist_dir),
+             priority,
+             next_poll: Instant::now(),
++            bridge,
++            bt_name: sanitize_name(bt_name).unwrap_or_default(),
++            switch: None,
++            notice: None,
++            next_snapshot: Instant::now(),
++            bonds: BondCache::new(lookup),
++            active_peer: None,
++            #[cfg(test)]
++            bonded: None,
++            #[cfg(test)]
++            projecting: None,
++            #[cfg(test)]
++            link: None,
++            #[cfg(test)]
++            disconnect_fails: false,
++            #[cfg(test)]
++            disconnected: Vec::new(),
+         }
+     }
+ 
+@@ -49,8 +250,12 @@ impl PhoneControlRunner {
+             return;
+         }
+         self.next_poll = Instant::now() + POLL_INTERVAL;
++        let mut refresh = self.bonds.collect().await;
+         match self.files.poll() {
+             Some(Ok(request)) => {
++                // Another controller (the WebUI) decides from here on.
++                self.end_switch(SwitchEnd::Abandoned, gadget.as_deref_mut());
++                refresh = true;
+                 let result = self.execute(request.command, gadget.as_deref_mut()).await;
+                 info!("Phone control request {}: {:?}", request.id, result);
+                 self.files.complete(Some(&request.id), result);
+@@ -62,12 +267,294 @@ impl PhoneControlRunner {
+             }
+             None => {}
+         }
++        if let Some(action) = self.bridge.take_action() {
++            self.run_action(action, gadget.as_deref_mut()).await;
++            refresh = true;
++        }
++        // Reported after the queued action ran: a notice changes the list, and
++        // so the generation that action was chosen on.
++        if let Some(rejected) = self.bridge.take_rejection() {
++            self.set_notice(if rejected == SubmitError::Busy { Notice::Busy } else { Notice::Stale });
++            refresh = true;
++        }
++        self.advance_switch(gadget.as_deref_mut()).await;
++        if self.notice.is_some_and(|(_, at)| at.elapsed() >= NOTICE_TTL) {
++            self.notice = None;
++            refresh = true;
++        }
++        let wanted = self.bridge.wanted_within(WANT_WINDOW);
++        if wanted && let Some(rx) = gadget.as_deref() {
++            self.bonds.refresh(rx.bluetooth_adapter());
++        }
++        if refresh || (wanted && Instant::now() >= self.next_snapshot) {
++            self.next_snapshot = Instant::now() + SNAPSHOT_INTERVAL;
++            self.publish_list(gadget.as_deref_mut());
++        }
+         let status = self.status(gadget.as_deref());
+         if let Err(err) = self.files.publish(status) {
+             warn!("Failed to write phone control status: {err}");
+         }
+     }
+ 
++    /// The cached bond listing; see [`BondCache::current`].
++    fn bonded(&self) -> Option<Option<Vec<Bonded>>> {
++        #[cfg(test)]
++        if let Some(fixed) = self.bonded.as_ref() {
++            return Some(fixed.as_ref().map(|list| {
++                list.iter()
++                    .map(|d| Bonded {
++                        addr: d.addr,
++                        name: d.name.clone(),
++                        connected: d.connected,
++                    })
++                    .collect()
++            }));
++        }
++        self.bonds.current().map(|list| list.map(<[Bonded]>::to_vec))
++    }
++
++    /// The last phone to link and whether a session runs.
++    fn link<T: AirPlayReceiverSink>(&self, gadget: &mut CarPlayWirelessGadget<T>) -> (Option<MacAddr6>, bool) {
++        #[cfg(test)]
++        if let Some(link) = self.link {
++            return link;
++        }
++        (gadget.last_linked_phone(), gadget.has_session())
++    }
++
++    /// Rebuilds and publishes the picker's list from the receiver's state now
++    /// and the cached bond listing. Returns its generation, or `None` before
++    /// the first bond lookup has answered.
++    fn publish_list<T: AirPlayReceiverSink>(&mut self, gadget: Option<&mut CarPlayWirelessGadget<T>>) -> Option<(u64, PhoneList)> {
++        let gadget = gadget?;
++        let bonded = self.bonded()?;
++        let bonds_unavailable = bonded.is_none();
++        // Only the bond database says which phones are paired. The priority
++        // list only orders them: it can name phones whose bond is gone, so
++        // without the database nothing is listed at all.
++        let bonded = bonded.unwrap_or_default();
++        let priority = self.priority.load().unwrap_or_default();
++        let mut order: Vec<MacAddr6> = priority
++            .iter()
++            .copied()
++            .filter(|mac| bonded.iter().any(|d| d.addr == *mac))
++            .collect();
++        for device in &bonded {
++            if !order.contains(&device.addr) {
++                order.push(device.addr);
++            }
++        }
++        order.truncate(MAX_PHONES);
++        let entries: Vec<PhoneEntry> = order
++            .iter()
++            .filter_map(|mac| bonded.iter().find(|d| d.addr == *mac))
++            .map(|device| PhoneEntry {
++                id: PhoneId(device.addr),
++                name: device.name.as_deref().and_then(sanitize_name),
++                connected: device.connected,
++            })
++            .collect();
++        let listed = |mac: MacAddr6| entries.iter().any(|e| e.id.0 == mac);
++        // The last-linked record outlives the link: only a running session or
++        // the adapter's live link makes that phone the active one.
++        let (last, session) = self.link(gadget);
++        let active = last.filter(|mac| session || bonded.iter().any(|d| d.addr == *mac && d.connected));
++        self.active_peer = active;
++        // A switch to a phone whose bond went away cannot finish.
++        if let Some(target) = self.switch.as_ref().map(|sw| sw.target)
++            && !bonds_unavailable
++            && !listed(target)
++        {
++            self.end_switch(SwitchEnd::Abandoned, Some(&mut *gadget));
++        }
++        let list = PhoneList {
++            active: active.filter(|mac| listed(*mac)).map(PhoneId),
++            linked: active.is_some() || session,
++            held: gadget.is_user_disconnected(),
++            switching: self.switch.as_ref().map(|sw| PhoneId(sw.target)).filter(|id| listed(id.0)),
++            notice: self.notice.map(|(notice, _)| notice),
++            bt_name: self.bt_name.clone(),
++            bonds_unavailable,
++            entries,
++        };
++        let generation = self.bridge.publish(list.clone());
++        Some((generation, list))
++    }
++
++    /// Runs one picker action, but only against a list rebuilt right now: an
++    /// action chosen on an older screen is dropped.
++    async fn run_action<T: AirPlayReceiverSink>(&mut self, action: PhoneAction, mut gadget: Option<&mut CarPlayWirelessGadget<T>>) {
++        let fresh = self.publish_list(gadget.as_deref_mut());
++        let Some((generation, list)) = fresh else {
++            self.set_notice(Notice::ActionFailed);
++            return;
++        };
++        if generation != action.generation || !Self::still_offered(&action, &list) {
++            self.set_notice(Notice::Stale);
++            return;
++        }
++        let result = match (action.kind, action.id) {
++            (ActionKind::Switch, _) if self.switch.is_some() => Err(PhoneControlError::Failed),
++            (ActionKind::Switch, Some(PhoneId(mac))) => self.start_switch(mac, gadget.as_deref_mut()).await,
++            (ActionKind::Resume, _) => self.execute(PhoneCommand::Resume, gadget.as_deref_mut()).await,
++            (ActionKind::Disconnect, _) => {
++                self.end_switch(SwitchEnd::Abandoned, gadget.as_deref_mut());
++                match gadget.as_deref_mut() {
++                    Some(rx) => self.disconnect(rx, self.active_peer).await,
++                    None => Err(PhoneControlError::NoReceiver),
++                }
++            }
++            (ActionKind::Forget, Some(PhoneId(mac))) => {
++                self.end_switch(SwitchEnd::Abandoned, gadget.as_deref_mut());
++                self.execute(PhoneCommand::Forget(mac), gadget.as_deref_mut()).await
++            }
++            // `still_offered` rejects these.
++            (ActionKind::Switch | ActionKind::Forget, None) => Err(PhoneControlError::Failed),
++        };
++        info!("Phone picker action {:?}: {:?}", action.kind, result);
++        match (result, action.kind) {
++            (Ok(()), _) => {}
++            (Err(_), ActionKind::Switch) => self.set_notice(Notice::SwitchFailed),
++            (Err(_), _) => self.set_notice(Notice::ActionFailed),
++        }
++    }
++
++    /// Whether the fresh list still offers the action. A forget needs a paired
++    /// phone that is listed now, and a switch one that is not already active. A
++    /// resume needs the hold. A disconnect needs no hold and the chosen phone
++    /// to be the active one or, with no phone chosen, a session or link.
++    fn still_offered(action: &PhoneAction, list: &PhoneList) -> bool {
++        let listed = action.id.is_some_and(|id| list.entries.iter().any(|e| e.id == id));
++        match action.kind {
++            ActionKind::Forget => listed,
++            ActionKind::Switch => listed && list.active != action.id,
++            ActionKind::Resume => list.held && (listed || action.id.is_none()),
++            ActionKind::Disconnect => {
++                !list.held
++                    && match action.id {
++                        Some(id) => list.active == Some(id),
++                        None => list.linked,
++                    }
++            }
++        }
++    }
++
++    /// Holds connections, ends the session and drops the link to `peer`, the
++    /// confirmed active phone, and no other.
++    #[cfg(target_os = "linux")]
++    async fn disconnect<T: AirPlayReceiverSink>(
++        &mut self,
++        gadget: &mut CarPlayWirelessGadget<T>,
++        peer: Option<MacAddr6>,
++    ) -> Result<(), PhoneControlError> {
++        #[cfg(test)]
++        let peer = {
++            // No Bluetooth in tests: record the target instead of calling BlueZ.
++            self.disconnected.push(peer);
++            let _ = peer;
++            None
++        };
++        let result = gadget.disconnect_phone_peer(peer).await;
++        #[cfg(test)]
++        let result = if self.disconnect_fails { Err(io::Error::other("test")) } else { result };
++        result.map_err(|err| {
++            warn!("Phone disconnect failed: {}", err.kind());
++            PhoneControlError::Failed
++        })
++    }
++
++    #[cfg(not(target_os = "linux"))]
++    async fn disconnect<T: AirPlayReceiverSink>(
++        &mut self,
++        _gadget: &mut CarPlayWirelessGadget<T>,
++        _peer: Option<MacAddr6>,
++    ) -> Result<(), PhoneControlError> {
++        Err(PhoneControlError::NoReceiver)
++    }
++
++    fn set_notice(&mut self, notice: Notice) {
++        self.notice = Some((notice, Instant::now()));
++    }
++
++    /// Moves to one phone once: the receiver is told to page and invite only
++    /// that phone, the active one (if any) is disconnected and connections
++    /// resume. Nothing is written to the priority list, so a power loss
++    /// mid-switch leaves the configured order as it was. If the disconnect
++    /// fails, the selection is dropped and the hold is put back as it was.
++    async fn start_switch<T: AirPlayReceiverSink>(
++        &mut self,
++        target: MacAddr6,
++        gadget: Option<&mut CarPlayWirelessGadget<T>>,
++    ) -> Result<(), PhoneControlError> {
++        let Some(gadget) = gadget else {
++            return Err(PhoneControlError::NoReceiver);
++        };
++        let was_held = gadget.is_user_disconnected();
++        gadget.select_phone_once(target);
++        if let Err(err) = self.disconnect(gadget, self.active_peer).await {
++            gadget.clear_phone_selection();
++            if !was_held {
++                gadget.resume_phone_connections();
++            }
++            return Err(err);
++        }
++        gadget.resume_phone_connections();
++        self.switch = Some(SwitchState {
++            target,
++            deadline: Instant::now() + SWITCH_TIMEOUT,
++        });
++        Ok(())
++    }
++
++    /// Ends the switch once the selected phone projects. A Bluetooth link to it
++    /// is not enough: the session must be its own.
++    async fn advance_switch<T: AirPlayReceiverSink>(&mut self, mut gadget: Option<&mut CarPlayWirelessGadget<T>>) {
++        let Some(target) = self.switch.as_ref().map(|sw| sw.target) else {
++            // Only a switch selects. A selection that outlived it is dropped.
++            if let Some(rx) = gadget
++                && rx.selected_phone().is_some()
++            {
++                rx.clear_phone_selection();
++            }
++            return;
++        };
++        let Some(rx) = gadget.as_deref_mut() else {
++            self.end_switch(SwitchEnd::Abandoned, None::<&mut CarPlayWirelessGadget<T>>);
++            return;
++        };
++        // A recreated receiver or a forget dropped the selection.
++        if rx.selected_phone() != Some(target) {
++            self.end_switch(SwitchEnd::Abandoned, gadget);
++            return;
++        }
++        #[cfg(test)]
++        let projecting = self.projecting.unwrap_or_else(|| rx.selected_phone_projecting());
++        #[cfg(not(test))]
++        let projecting = rx.selected_phone_projecting();
++        let timed_out = self.switch.as_ref().is_some_and(|sw| Instant::now() >= sw.deadline);
++        if projecting {
++            self.end_switch(SwitchEnd::Connected, gadget);
++        } else if timed_out {
++            self.end_switch(SwitchEnd::Failed, gadget);
++        }
++    }
++
++    /// Drops the receiver's one-time selection, so paging follows the
++    /// configured order again.
++    fn end_switch<T: AirPlayReceiverSink>(&mut self, end: SwitchEnd, gadget: Option<&mut CarPlayWirelessGadget<T>>) {
++        let Some(sw) = self.switch.take() else {
++            return;
++        };
++        if let Some(gadget) = gadget
++            && gadget.selected_phone() == Some(sw.target)
++        {
++            gadget.clear_phone_selection();
++        }
++        if end == SwitchEnd::Failed {
++            self.set_notice(Notice::SwitchFailed);
++        }
++    }
++
+     async fn execute<T: AirPlayReceiverSink>(
+         &self,
+         command: PhoneCommand,
+@@ -114,6 +601,11 @@ mod tests {
+     use super::*;
+     use crate::proxy_rpc::CarPlayRxSession;
+ 
++    /// Tests that fix the bond list never need a real lookup.
++    fn no_lookup() -> BondLookup {
++        Arc::new(|_| Box::pin(async { Ok(None) }))
++    }
++
+     /// Never reconciled: no Bluetooth, network or D-Bus access.
+     fn gadget() -> Reconciler<CarPlayWirelessGadget<CarPlayRxSession>> {
+         CarPlayWirelessGadget::new(
+@@ -160,7 +652,7 @@ mod tests {
+         let dir = std::env::temp_dir().join(format!("catplay-phone-control-{}", std::process::id()));
+         fs::create_dir_all(&dir).unwrap();
+         let store = PhonePriorityStore::new(dir.join("phone_priority.txt"));
+-        let mut runner = PhoneControlRunner::with_store(&dir, store.clone());
++        let mut runner = PhoneControlRunner::with_store(&dir, store.clone(), PhoneBridge::new(), "CatPlay", no_lookup());
+         let mut rx = gadget();
+         let disconnect = "v1\nid=1\ncommand=disconnect_phone\n";
+ 
+@@ -206,4 +698,685 @@ mod tests {
+         );
+         fs::remove_dir_all(dir).unwrap();
+     }
++
++    // ---- phone picker authority ----
++
++    use catplay_bt::PairedDevice;
++    use catplay_carplay::phone_priority::PhonePriorityStore as Store;
++
++    fn mac(last: u8) -> MacAddr6 {
++        MacAddr6::new(2, 0x11, 0x22, 0x33, 0x44, last)
++    }
++
++    fn bonded(last: u8, connected: bool) -> PairedDevice {
++        PairedDevice {
++            addr: mac(last),
++            name: Some(format!("Phone {last}")),
++            connected,
++        }
++    }
++
++    struct Fixture {
++        dir: std::path::PathBuf,
++        runner: PhoneControlRunner,
++        store: Store,
++        bridge: Arc<PhoneBridge>,
++        rx: Reconciler<CarPlayWirelessGadget<CarPlayRxSession>>,
++    }
++
++    impl Fixture {
++        fn new(name: &str, priority: &[u8], devices: Vec<PairedDevice>) -> Self {
++            let dir = std::env::temp_dir().join(format!("catplay-picker-{name}-{}", std::process::id()));
++            let _ = fs::remove_dir_all(&dir);
++            fs::create_dir_all(&dir).unwrap();
++            let store = Store::new(dir.join("phone_priority.txt"));
++            let text: Vec<String> = priority.iter().map(|m| mac(*m).to_string()).collect();
++            store.set(&text).unwrap();
++            let bridge = PhoneBridge::new();
++            let mut runner = PhoneControlRunner::with_store(&dir, store.clone(), bridge.clone(), "CatPlay", no_lookup());
++            runner.bonded = Some(Some(devices));
++            bridge.want();
++            Self {
++                dir,
++                runner,
++                store,
++                bridge,
++                rx: gadget(),
++            }
++        }
++
++        async fn tick(&mut self) {
++            self.runner.next_poll = Instant::now();
++            self.runner.next_snapshot = Instant::now();
++            self.bridge.want();
++            self.runner.tick(Some(self.rx.child_mut())).await;
++        }
++
++        fn devices(&mut self, devices: Vec<PairedDevice>) {
++            self.runner.bonded = Some(Some(devices));
++        }
++
++        fn order(&self) -> Vec<MacAddr6> {
++            self.store.load().unwrap()
++        }
++
++        async fn act(&mut self, last: u8, kind: ActionKind, generation: u64) {
++            self.bridge
++                .submit(PhoneAction {
++                    generation,
++                    id: Some(PhoneId(mac(last))),
++                    kind,
++                })
++                .unwrap();
++            self.tick().await;
++        }
++
++        fn snapshot(&self) -> crate::phone_picker::Snapshot {
++            self.bridge.snapshot().expect("published")
++        }
++    }
++
++    impl Drop for Fixture {
++        fn drop(&mut self) {
++            let _ = fs::remove_dir_all(&self.dir);
++        }
++    }
++
++    fn three() -> Vec<PairedDevice> {
++        vec![bonded(1, true), bonded(2, false), bonded(3, false)]
++    }
++
++    #[tokio::test]
++    async fn list_follows_the_priority_order_then_unlisted_bonds() {
++        let mut f = Fixture::new("order", &[2, 9], three());
++        f.tick().await;
++        let list = f.snapshot().list;
++        let ids: Vec<_> = list.entries.iter().map(|e| e.id.0).collect();
++        // 9 is in the priority file but not paired, so it is not offered.
++        assert_eq!(ids, vec![mac(2), mac(1), mac(3)]);
++        assert_eq!(list.entries[0].name.as_deref(), Some("Phone 2"));
++        assert!(list.entries[1].connected);
++        assert_eq!(list.bt_name, "CatPlay");
++        assert!(!list.held);
++    }
++
++    #[tokio::test]
++    async fn nothing_is_published_until_the_picker_asks() {
++        let dir = std::env::temp_dir().join(format!("catplay-picker-idle-{}", std::process::id()));
++        fs::create_dir_all(&dir).unwrap();
++        let bridge = PhoneBridge::new();
++        let mut runner = PhoneControlRunner::with_store(&dir, Store::new(dir.join("p.txt")), bridge.clone(), "CatPlay", no_lookup());
++        runner.bonded = Some(Some(vec![bonded(1, false)]));
++        let mut rx = gadget();
++        runner.tick(Some(rx.child_mut())).await;
++        assert!(bridge.snapshot().is_none());
++        fs::remove_dir_all(dir).unwrap();
++    }
++
++    #[tokio::test]
++    async fn empty_and_many_lists_are_bounded() {
++        let mut f = Fixture::new("empty", &[], vec![]);
++        f.tick().await;
++        assert!(f.snapshot().list.entries.is_empty());
++        f.devices((1..=60).map(|i| bonded(i, false)).collect());
++        f.tick().await;
++        assert_eq!(f.snapshot().list.entries.len(), crate::phone_picker::MAX_PHONES);
++        let mut long = bonded(1, false);
++        long.name = Some("x".repeat(300));
++        f.devices(vec![long]);
++        f.tick().await;
++        assert_eq!(f.snapshot().list.entries[0].name.as_ref().unwrap().chars().count(), crate::phone_picker::MAX_NAME_CHARS);
++    }
++
++    #[tokio::test]
++    async fn without_a_bond_database_no_saved_phone_is_offered() {
++        let mut f = Fixture::new("kernel", &[4, 5], vec![]);
++        f.runner.bonded = Some(None);
++        f.tick().await;
++        let snapshot = f.snapshot();
++        assert!(snapshot.list.bonds_unavailable);
++        assert!(snapshot.list.entries.is_empty());
++        assert_eq!(snapshot.list.active, None);
++        let before = f.bytes();
++        // An action naming a saved priority entry is never carried out.
++        for kind in [ActionKind::Switch, ActionKind::Forget, ActionKind::Disconnect] {
++            f.act(4, kind, f.snapshot().generation).await;
++            assert_eq!(f.snapshot().list.notice, Some(Notice::Stale), "{kind:?}");
++            assert_eq!(f.selected(), None);
++            assert!(!f.rx.child_mut().is_user_disconnected());
++        }
++        assert_eq!(f.bytes(), before);
++    }
++
++    #[tokio::test]
++    async fn without_a_bond_database_resume_and_disconnect_stay_reachable() {
++        let mut f = Fixture::new("kernel-hold", &[4], vec![]);
++        f.runner.bonded = Some(None);
++        // Nothing linked: a listless disconnect is not on offer.
++        f.tick().await;
++        let generation = f.snapshot().generation;
++        f.bridge
++            .submit(PhoneAction { generation, id: None, kind: ActionKind::Disconnect })
++            .unwrap();
++        f.tick().await;
++        assert!(!f.rx.child_mut().is_user_disconnected());
++        assert_eq!(f.snapshot().list.notice, Some(Notice::Stale));
++
++        // A deliberate disconnect from the WebUI is held; resume is offered.
++        send(&mut f.runner, &f.dir, Some(f.rx.child_mut()), "v1\nid=1\ncommand=disconnect_phone\n").await;
++        f.tick().await;
++        let snapshot = f.snapshot();
++        assert!(snapshot.list.held && snapshot.list.bonds_unavailable);
++        f.bridge
++            .submit(PhoneAction { generation: snapshot.generation, id: None, kind: ActionKind::Resume })
++            .unwrap();
++        f.tick().await;
++        assert!(!f.rx.child_mut().is_user_disconnected());
++        assert!(!f.snapshot().list.held);
++    }
++
++    #[tokio::test]
++    async fn a_stale_priority_file_is_never_offered() {
++        // 4 and 5 were forgotten outside CatPlay; only 1 is still bonded.
++        let mut f = Fixture::new("stale-file", &[4, 5, 1], vec![bonded(1, false)]);
++        f.tick().await;
++        let list = f.snapshot().list;
++        assert!(!list.bonds_unavailable);
++        let ids: Vec<_> = list.entries.iter().map(|e| e.id.0).collect();
++        assert_eq!(ids, vec![mac(1)]);
++        f.switch_to(4).await;
++        assert_eq!(f.selected(), None);
++        assert_eq!(f.snapshot().list.notice, Some(Notice::Stale));
++    }
++
++    impl Fixture {
++        fn bytes(&self) -> Vec<u8> {
++            fs::read(self.store.path()).unwrap()
++        }
++
++        fn selected(&mut self) -> Option<MacAddr6> {
++            self.rx.child_mut().selected_phone()
++        }
++
++        async fn switch_to(&mut self, last: u8) {
++            let generation = self.snapshot().generation;
++            self.act(last, ActionKind::Switch, generation).await;
++        }
++    }
++
++    #[tokio::test]
++    async fn a_switch_never_writes_the_priority_file() {
++        let mut f = Fixture::new("switch", &[1, 2, 3], three());
++        f.tick().await;
++        let before = f.bytes();
++        f.switch_to(3).await;
++        // Disconnected once, connections resumed, only 3 paged and invited.
++        assert!(!f.rx.child_mut().is_user_disconnected());
++        assert_eq!(f.selected(), Some(mac(3)));
++        assert_eq!(f.bytes(), before);
++        assert_eq!(f.snapshot().list.switching, Some(PhoneId(mac(3))));
++        // BlueZ reports 3 connected, but no session of its own yet.
++        f.devices(vec![bonded(1, false), bonded(2, false), bonded(3, true)]);
++        f.tick().await;
++        assert!(f.runner.switch.is_some());
++        assert_eq!(f.bytes(), before);
++        f.runner.projecting = Some(true);
++        f.tick().await;
++        assert!(f.runner.switch.is_none());
++        assert_eq!(f.selected(), None);
++        assert_eq!(f.snapshot().list.switching, None);
++        assert_eq!(f.bytes(), before);
++    }
++
++    #[tokio::test]
++    async fn a_full_list_keeps_all_sixteen_phones() {
++        let all: Vec<u8> = (1..=16).collect();
++        let mut f = Fixture::new("full", &all, all.iter().map(|i| bonded(*i, *i == 1)).collect());
++        f.tick().await;
++        let before = f.bytes();
++        f.switch_to(16).await;
++        assert_eq!(f.selected(), Some(mac(16)));
++        f.runner.projecting = Some(true);
++        f.tick().await;
++        assert_eq!(f.bytes(), before);
++        assert_eq!(f.order().len(), 16);
++    }
++
++    #[tokio::test]
++    async fn a_switch_that_never_projects_is_given_up_and_reported() {
++        let mut f = Fixture::new("failed", &[1, 2], vec![bonded(1, true), bonded(2, false)]);
++        f.tick().await;
++        let before = f.bytes();
++        f.switch_to(2).await;
++        // Bluetooth alone never counts.
++        f.devices(vec![bonded(1, false), bonded(2, true)]);
++        f.tick().await;
++        assert!(f.runner.switch.is_some());
++        f.runner.switch.as_mut().unwrap().deadline = Instant::now() - Duration::from_secs(1);
++        f.tick().await;
++        assert!(f.runner.switch.is_none());
++        assert_eq!(f.selected(), None);
++        assert_eq!(f.bytes(), before);
++        f.tick().await;
++        assert_eq!(f.snapshot().list.notice, Some(Notice::SwitchFailed));
++    }
++
++    #[tokio::test]
++    async fn a_failed_disconnect_leaves_no_selection() {
++        let mut f = Fixture::new("nodisc", &[1, 2], vec![bonded(1, true), bonded(2, false)]);
++        f.tick().await;
++        let before = f.bytes();
++        let generation = f.snapshot().generation;
++        // No receiver: the switch cannot be done.
++        f.runner.next_poll = Instant::now();
++        f.bridge
++            .submit(PhoneAction {
++                generation,
++                id: Some(PhoneId(mac(2))),
++                kind: ActionKind::Switch,
++            })
++            .unwrap();
++        f.runner.tick::<CarPlayRxSession>(None).await;
++        assert!(f.runner.switch.is_none());
++        assert_eq!(f.selected(), None);
++        assert_eq!(f.bytes(), before);
++    }
++
++    #[tokio::test]
++    async fn a_webui_command_during_a_switch_ends_it() {
++        let mut f = Fixture::new("race", &[1, 2, 3], three());
++        f.tick().await;
++        f.switch_to(3).await;
++        assert!(f.runner.switch.is_some());
++        let request = "v1\nid=1\ncommand=set_phone_priority\nmac=02:11:22:33:44:02\nmac=02:11:22:33:44:01\n";
++        fs::write(f.dir.join(PHONE_CONTROL_FILE_NAME), request).unwrap();
++        f.tick().await;
++        assert!(f.runner.switch.is_none());
++        assert_eq!(f.selected(), None);
++        assert_eq!(f.order(), vec![mac(2), mac(1)]);
++        f.runner.projecting = Some(true);
++        f.tick().await;
++        assert_eq!(f.order(), vec![mac(2), mac(1)]);
++    }
++
++    #[tokio::test]
++    async fn web_edits_of_the_file_during_a_switch_are_kept() {
++        let mut f = Fixture::new("edits", &[1, 2, 3], three());
++        f.tick().await;
++        f.switch_to(3).await;
++        // Several edits while the switch runs, each written straight to the file.
++        f.store.set(&[mac(2).to_string()]).unwrap();
++        f.tick().await;
++        f.store.set(&[mac(3).to_string(), mac(1).to_string()]).unwrap();
++        let edited = f.bytes();
++        f.tick().await;
++        assert!(f.runner.switch.is_some());
++        assert_eq!(f.bytes(), edited);
++        f.runner.projecting = Some(true);
++        f.tick().await;
++        assert!(f.runner.switch.is_none());
++        assert_eq!(f.bytes(), edited);
++        // An edit after the switch is not undone either.
++        f.store.set(&[mac(1).to_string()]).unwrap();
++        f.tick().await;
++        assert_eq!(f.order(), vec![mac(1)]);
++    }
++
++    #[tokio::test]
++    async fn a_second_switch_waits_and_a_disconnect_cancels_the_first() {
++        let mut f = Fixture::new("second", &[1, 2, 3], three());
++        f.runner.link = Some((Some(mac(1)), true));
++        f.tick().await;
++        f.switch_to(2).await;
++        f.switch_to(3).await;
++        assert_eq!(f.selected(), Some(mac(2)));
++        f.tick().await;
++        assert_eq!(f.snapshot().list.notice, Some(Notice::SwitchFailed));
++        let generation = f.snapshot().generation;
++        f.act(1, ActionKind::Disconnect, generation).await;
++        assert!(f.runner.switch.is_none());
++        assert_eq!(f.selected(), None);
++        assert!(f.rx.child_mut().is_user_disconnected());
++    }
++
++    #[tokio::test]
++    async fn a_lost_selection_ends_the_switch_without_a_failure() {
++        let mut f = Fixture::new("lost", &[1, 2], vec![bonded(1, true), bonded(2, false)]);
++        f.tick().await;
++        f.switch_to(2).await;
++        // For example, the receiver was recreated.
++        f.rx.child_mut().clear_phone_selection();
++        f.tick().await;
++        assert!(f.runner.switch.is_none());
++        f.tick().await;
++        assert_eq!(f.snapshot().list.notice, None);
++    }
++
++    #[tokio::test]
++    async fn an_action_from_an_older_list_is_dropped() {
++        let mut f = Fixture::new("stale", &[1, 2], vec![bonded(1, true), bonded(2, false)]);
++        f.tick().await;
++        let generation = f.snapshot().generation;
++        // A phone paired through the WebUI after the screen was drawn.
++        f.devices(vec![bonded(1, true), bonded(2, false), bonded(4, false)]);
++        f.act(2, ActionKind::Switch, generation).await;
++        assert_eq!(f.order(), vec![mac(1), mac(2)]);
++        assert!(f.runner.switch.is_none());
++        f.tick().await;
++        assert_eq!(f.snapshot().list.notice, Some(Notice::Stale));
++        // The bridge refuses it outright once the list has moved.
++        assert_eq!(
++            f.bridge.submit(PhoneAction {
++                generation,
++                id: Some(PhoneId(mac(2))),
++                kind: ActionKind::Switch
++            }),
++            Err(crate::phone_picker::SubmitError::Stale)
++        );
++    }
++
++    #[tokio::test]
++    async fn an_action_for_a_forgotten_phone_is_dropped() {
++        let mut f = Fixture::new("gone", &[1, 2], vec![bonded(1, true), bonded(2, false)]);
++        f.tick().await;
++        let generation = f.snapshot().generation;
++        f.devices(vec![bonded(1, true), bonded(2, false)]);
++        f.act(5, ActionKind::Disconnect, generation).await;
++        assert!(!f.rx.child_mut().is_user_disconnected());
++    }
++
++    #[tokio::test]
++    async fn disconnect_holds_and_resume_releases() {
++        let mut f = Fixture::new("hold", &[1, 2], vec![bonded(1, true), bonded(2, false)]);
++        f.runner.link = Some((Some(mac(1)), false));
++        f.tick().await;
++        let generation = f.snapshot().generation;
++        f.act(1, ActionKind::Disconnect, generation).await;
++        assert!(f.rx.child_mut().is_user_disconnected());
++        f.tick().await;
++        let snapshot = f.snapshot();
++        assert!(snapshot.list.held);
++        f.act(1, ActionKind::Resume, snapshot.generation).await;
++        assert!(!f.rx.child_mut().is_user_disconnected());
++        assert_eq!(f.order(), vec![mac(1), mac(2)]);
++    }
++
++    #[tokio::test]
++    async fn forgetting_needs_bluetooth_and_never_happens_by_switching() {
++        let mut f = Fixture::new("forget", &[1, 2], vec![bonded(1, true), bonded(2, false)]);
++        f.tick().await;
++        let generation = f.snapshot().generation;
++        f.act(2, ActionKind::Forget, generation).await;
++        // The test receiver has no Bluetooth, so nothing was removed and the
++        // driver is told.
++        f.tick().await;
++        let list = f.snapshot().list;
++        assert_eq!(list.notice, Some(Notice::ActionFailed));
++        assert_eq!(list.entries.len(), 2);
++        assert_eq!(f.order(), vec![mac(1), mac(2)]);
++    }
++
++    #[tokio::test]
++    async fn a_repaired_phone_is_offered_again() {
++        let mut f = Fixture::new("repair", &[1, 2], vec![bonded(1, true)]);
++        f.tick().await;
++        assert_eq!(f.snapshot().list.entries.len(), 1);
++        f.devices(vec![bonded(1, true), bonded(2, false)]);
++        f.tick().await;
++        let ids: Vec<_> = f.snapshot().list.entries.iter().map(|e| e.id.0).collect();
++        assert_eq!(ids, vec![mac(1), mac(2)]);
++    }
++
++    #[tokio::test]
++    async fn runner_logs_and_debug_carry_no_phone_identity() {
++        let mut f = Fixture::new("debug", &[1], vec![bonded(1, true)]);
++        f.tick().await;
++        let text = format!("{:?}", f.snapshot());
++        assert!(!text.contains("Phone 1") && !text.to_lowercase().contains("44:01"));
++    }
++
++    // ---- review findings on rev/1 ----
++
++    #[tokio::test]
++    async fn a_switch_whose_disconnect_fails_resumes_connections() {
++        let mut f = Fixture::new("discfail", &[1, 2], vec![bonded(1, true), bonded(2, false)]);
++        f.runner.link = Some((Some(mac(1)), true));
++        f.runner.disconnect_fails = true;
++        f.tick().await;
++        let before = f.bytes();
++        f.switch_to(2).await;
++        assert_eq!(f.runner.disconnected, vec![Some(mac(1))]);
++        assert!(!f.rx.child_mut().is_user_disconnected(), "a failed switch must not leave connections held");
++        assert!(f.runner.switch.is_none());
++        assert_eq!(f.selected(), None);
++        assert_eq!(f.bytes(), before);
++        f.tick().await;
++        assert_eq!(f.snapshot().list.notice, Some(Notice::SwitchFailed));
++        assert!(!f.snapshot().list.held);
++    }
++
++    #[tokio::test]
++    async fn a_failed_switch_keeps_an_earlier_hold() {
++        let mut f = Fixture::new("heldfail", &[1, 2], vec![bonded(1, false), bonded(2, false)]);
++        send(&mut f.runner, &f.dir, Some(f.rx.child_mut()), "v1\nid=1\ncommand=disconnect_phone\n").await;
++        f.runner.disconnect_fails = true;
++        f.tick().await;
++        assert!(f.snapshot().list.held);
++        f.switch_to(2).await;
++        assert!(f.rx.child_mut().is_user_disconnected());
++        assert_eq!(f.selected(), None);
++    }
++
++    #[tokio::test]
++    async fn an_idle_switch_touches_no_link() {
++        // Phone 1 linked earlier, but has neither a session nor a link now.
++        let mut f = Fixture::new("idle", &[1, 2], vec![bonded(1, false), bonded(2, false)]);
++        f.runner.link = Some((Some(mac(1)), false));
++        f.tick().await;
++        let before = f.bytes();
++        f.switch_to(2).await;
++        assert_eq!(f.runner.disconnected, vec![None]);
++        assert!(f.runner.switch.is_some());
++        assert_eq!(f.selected(), Some(mac(2)));
++        assert!(!f.rx.child_mut().is_user_disconnected());
++        assert_eq!(f.bytes(), before);
++    }
++
++    #[tokio::test]
++    async fn a_phone_that_linked_earlier_is_not_active() {
++        let mut f = Fixture::new("earlier", &[1, 2], vec![bonded(1, false), bonded(2, false)]);
++        f.runner.link = Some((Some(mac(1)), false));
++        f.tick().await;
++        let list = f.snapshot().list;
++        assert_eq!((list.active, list.linked), (None, false));
++        f.act(1, ActionKind::Disconnect, f.snapshot().generation).await;
++        assert!(!f.rx.child_mut().is_user_disconnected());
++        assert!(f.runner.disconnected.is_empty());
++        assert_eq!(f.snapshot().list.notice, Some(Notice::Stale));
++        // A live link confirms it.
++        f.devices(vec![bonded(1, true), bonded(2, false)]);
++        f.tick().await;
++        assert_eq!(f.snapshot().list.active, Some(PhoneId(mac(1))));
++        // So does a running session.
++        f.devices(vec![bonded(1, false), bonded(2, false)]);
++        f.runner.link = Some((Some(mac(1)), true));
++        f.tick().await;
++        assert_eq!(f.snapshot().list.active, Some(PhoneId(mac(1))));
++        // A Bluetooth link to another phone does not make that one active.
++        f.devices(vec![bonded(1, false), bonded(2, true)]);
++        f.runner.link = Some((Some(mac(1)), false));
++        f.tick().await;
++        assert_eq!(f.snapshot().list.active, None);
++    }
++
++    #[tokio::test]
++    async fn disconnect_is_bound_to_the_active_phone() {
++        // 1 projects; 2 also has a Bluetooth link.
++        let mut f = Fixture::new("bound", &[1, 2], vec![bonded(1, true), bonded(2, true)]);
++        f.runner.link = Some((Some(mac(1)), true));
++        f.tick().await;
++        f.act(2, ActionKind::Disconnect, f.snapshot().generation).await;
++        assert!(!f.rx.child_mut().is_user_disconnected());
++        assert!(f.runner.disconnected.is_empty());
++        assert_eq!(f.snapshot().list.notice, Some(Notice::Stale));
++        f.act(1, ActionKind::Disconnect, f.snapshot().generation).await;
++        assert!(f.rx.child_mut().is_user_disconnected());
++        assert_eq!(f.runner.disconnected, vec![Some(mac(1))]);
++    }
++
++    #[tokio::test]
++    async fn the_active_phone_cannot_be_switched_to() {
++        let mut f = Fixture::new("self", &[1, 2], vec![bonded(1, true), bonded(2, false)]);
++        f.runner.link = Some((Some(mac(1)), true));
++        f.tick().await;
++        f.switch_to(1).await;
++        assert!(f.runner.switch.is_none());
++        assert!(f.runner.disconnected.is_empty());
++        assert_eq!(f.snapshot().list.notice, Some(Notice::Stale));
++    }
++
++    #[tokio::test]
++    async fn a_refused_press_is_reported() {
++        let mut f = Fixture::new("refused", &[1, 2, 3], three());
++        f.tick().await;
++        let generation = f.snapshot().generation;
++        let action = |last, generation| PhoneAction {
++            generation,
++            id: Some(PhoneId(mac(last))),
++            kind: ActionKind::Switch,
++        };
++        f.bridge.submit(action(2, generation)).unwrap();
++        assert_eq!(f.bridge.submit(action(3, generation)), Err(crate::phone_picker::SubmitError::Busy));
++        f.tick().await;
++        assert_eq!(f.selected(), Some(mac(2)));
++        assert_eq!(f.snapshot().list.notice, Some(Notice::Busy));
++        assert_eq!(
++            f.bridge.submit(action(3, generation.wrapping_sub(1))),
++            Err(crate::phone_picker::SubmitError::Stale)
++        );
++        f.tick().await;
++        assert_eq!(f.snapshot().list.notice, Some(Notice::Stale));
++    }
++
++    #[tokio::test]
++    async fn a_selection_without_a_switch_is_dropped() {
++        let mut f = Fixture::new("orphan", &[1, 2], vec![bonded(1, false), bonded(2, false)]);
++        f.tick().await;
++        f.rx.child_mut().select_phone_once(mac(2));
++        f.tick().await;
++        assert_eq!(f.selected(), None);
++    }
++
++    #[tokio::test]
++    async fn a_switch_to_a_phone_whose_bond_went_away_is_abandoned() {
++        let mut f = Fixture::new("unbonded", &[1, 2, 3], three());
++        f.tick().await;
++        f.switch_to(3).await;
++        assert_eq!(f.selected(), Some(mac(3)));
++        f.devices(vec![bonded(1, true), bonded(2, false)]);
++        f.tick().await;
++        assert!(f.runner.switch.is_none());
++        assert_eq!(f.selected(), None);
++        assert_eq!(f.snapshot().list.switching, None);
++    }
++
++    // ---- bond lookups run beside the render path, bounded ----
++
++    type Answers = Arc<std::sync::Mutex<std::collections::VecDeque<io::Result<Option<Vec<PairedDevice>>>>>>;
++
++    /// Answers lookups in order; with nothing queued, never answers.
++    fn scripted(answers: &Answers) -> BondLookup {
++        let answers = answers.clone();
++        Arc::new(move |_| {
++            let next = answers.lock().unwrap().pop_front();
++            Box::pin(async move {
++                match next {
++                    Some(answer) => answer,
++                    None => std::future::pending().await,
++                }
++            })
++        })
++    }
++
++    impl Fixture {
++        fn looked_up(name: &str, priority: &[u8], lookup: BondLookup, timeout: Duration) -> Self {
++            let mut f = Self::new(name, priority, vec![]);
++            f.runner.bonded = None;
++            f.runner.bonds = BondCache::new(lookup);
++            f.runner.bonds.timeout = timeout;
++            f
++        }
++
++        /// Lets the lookup task finish, then ticks.
++        async fn settle(&mut self) {
++            for _ in 0..10_000 {
++                if self.runner.bonds.task.as_ref().is_none_or(|task| task.is_finished()) {
++                    break;
++                }
++                tokio::task::yield_now().await;
++            }
++            assert!(self.runner.bonds.task.as_ref().is_none_or(|task| task.is_finished()));
++            self.tick().await;
++        }
++
++        fn lookup_again(&mut self) {
++            self.runner.bonds.next = Instant::now();
++        }
++    }
++
++    #[tokio::test]
++    async fn a_hung_bond_lookup_never_blocks_the_tick() {
++        let answers = Answers::default();
++        let mut f = Fixture::looked_up("hung", &[1], scripted(&answers), Duration::from_secs(3600));
++        tokio::time::timeout(Duration::from_secs(5), f.tick()).await.expect("tick returned");
++        tokio::time::timeout(Duration::from_secs(5), f.tick()).await.expect("tick returned");
++        assert!(f.runner.bonds.task.as_ref().is_some_and(|task| !task.is_finished()));
++        // No answer yet: nothing is offered, not even a guess.
++        assert!(f.bridge.snapshot().is_none());
++    }
++
++    #[tokio::test]
++    async fn a_timed_out_lookup_shows_the_bonds_unavailable() {
++        let answers = Answers::default();
++        let mut f = Fixture::looked_up("timeout", &[1], scripted(&answers), Duration::ZERO);
++        f.tick().await;
++        f.settle().await;
++        let list = f.snapshot().list;
++        assert!(list.bonds_unavailable);
++        assert!(list.entries.is_empty());
++    }
++
++    #[tokio::test]
++    async fn a_good_listing_outlives_a_failed_lookup_then_ages_out() {
++        let answers = Answers::default();
++        answers.lock().unwrap().push_back(Ok(Some(vec![bonded(1, false)])));
++        answers.lock().unwrap().push_back(Err(io::Error::other("dbus")));
++        let mut f = Fixture::looked_up("aging", &[1], scripted(&answers), Duration::from_secs(3600));
++        f.tick().await;
++        f.settle().await;
++        let ids: Vec<_> = f.snapshot().list.entries.iter().map(|e| e.id.0).collect();
++        assert_eq!(ids, vec![mac(1)]);
++        f.lookup_again();
++        f.tick().await;
++        f.settle().await;
++        assert!(answers.lock().unwrap().is_empty());
++        assert!(!f.snapshot().list.bonds_unavailable);
++        assert_eq!(f.snapshot().list.entries.len(), 1);
++        // Too old to be trusted.
++        let at = &mut f.runner.bonds.known.as_mut().unwrap().0;
++        *at -= BONDS_MAX_AGE + Duration::from_secs(1);
++        f.tick().await;
++        assert!(f.snapshot().list.bonds_unavailable);
++        assert!(f.snapshot().list.entries.is_empty());
++    }
++
++    #[tokio::test]
++    async fn the_kernel_backend_answer_is_no_database() {
++        let answers = Answers::default();
++        answers.lock().unwrap().push_back(Ok(None));
++        let mut f = Fixture::looked_up("nodb", &[1], scripted(&answers), Duration::from_secs(3600));
++        f.tick().await;
++        f.settle().await;
++        assert!(f.snapshot().list.bonds_unavailable);
++    }
+ }
+diff --git a/c2a/catplay_c2a/src/phone_picker.rs b/c2a/catplay_c2a/src/phone_picker.rs
+new file mode 100644
+index 0000000..fbba87d
+--- /dev/null
++++ b/c2a/catplay_c2a/src/phone_picker.rs
+@@ -0,0 +1,348 @@
++//! Data and hand-off between the native phone picker (car screen) and the
++//! phone control runner, which owns the receiver.
++//!
++//! The picker never touches the receiver. It reads the latest [`Snapshot`] and
++//! leaves at most one [`PhoneAction`] for the runner. The runner revalidates the
++//! action against a fresh listing before doing anything, so a screen that was
++//! drawn from an older list cannot act on it.
++//!
++//! Phone names and Bluetooth addresses are private. Nothing in this module
++//! prints them: every `Debug` impl shows only counts and flags.
++
++use std::{
++    sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError},
++    time::{Duration, Instant},
++};
++
++use macaddr::MacAddr6;
++
++/// Longest phone or Bluetooth name kept, in characters.
++pub const MAX_NAME_CHARS: usize = 24;
++/// Most phones offered; matches the priority list plus some unlisted bonds.
++pub const MAX_PHONES: usize = 32;
++
++/// Bounded, printable text from a remote device, or `None` when nothing is left.
++pub fn sanitize_name(raw: &str) -> Option<String> {
++    let cleaned: String = raw
++        .chars()
++        .map(|c| if c.is_control() { ' ' } else { c })
++        .take(MAX_NAME_CHARS * 2)
++        .collect();
++    let trimmed: String = cleaned.trim().chars().take(MAX_NAME_CHARS).collect();
++    let trimmed = trimmed.trim_end().to_owned();
++    (!trimmed.is_empty()).then_some(trimmed)
++}
++
++#[derive(Clone, Copy, PartialEq, Eq)]
++pub struct PhoneId(pub MacAddr6);
++
++impl std::fmt::Debug for PhoneId {
++    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
++        f.write_str("PhoneId(..)")
++    }
++}
++
++#[derive(Clone, PartialEq, Eq)]
++pub struct PhoneEntry {
++    pub id: PhoneId,
++    /// `None` when the backend cannot tell the phone's name.
++    pub name: Option<String>,
++    pub connected: bool,
++}
++
++impl std::fmt::Debug for PhoneEntry {
++    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
++        f.debug_struct("PhoneEntry").field("connected", &self.connected).finish_non_exhaustive()
++    }
++}
++
++/// Why the last picker action did not do what was asked. Shown for a few seconds.
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub enum Notice {
++    SwitchFailed,
++    ActionFailed,
++    /// The list changed under the screen, so the action was dropped.
++    Stale,
++    /// An earlier action was still waiting, so this one was dropped.
++    Busy,
++}
++
++impl Notice {
++    pub const fn label(self) -> &'static str {
++        match self {
++            Self::SwitchFailed => "Switch failed. Try again",
++            Self::ActionFailed => "That did not work",
++            Self::Stale => "Phone list changed. Try again",
++            Self::Busy => "Still working. Try again",
++        }
++    }
++}
++
++/// Everything the picker displays. Two lists that are equal draw equal screens.
++#[derive(Clone, PartialEq, Eq)]
++pub struct PhoneList {
++    /// Priority order first, then bonded phones that are not in the priority list.
++    pub entries: Vec<PhoneEntry>,
++    /// What this car advertises over Bluetooth; what a new phone looks for.
++    pub bt_name: String,
++    /// A deliberate disconnect is holding connections off.
++    pub held: bool,
++    /// The listed phone the receiver is using now: the last phone to link,
++    /// confirmed by a running session or a live Bluetooth link. A phone that
++    /// merely linked earlier is not active.
++    pub active: Option<PhoneId>,
++    /// The target of a switch in progress.
++    pub switching: Option<PhoneId>,
++    pub notice: Option<Notice>,
++    /// The bond database could not be read (kernel backend, BlueZ down). Then
++    /// `entries` is empty: a saved priority list may name phones that are no
++    /// longer paired, so it is never offered in their place.
++    pub bonds_unavailable: bool,
++    /// The receiver has a session or a confirmed phone link. Lets a disconnect
++    /// be offered even when that phone cannot be listed.
++    pub linked: bool,
++}
++
++impl std::fmt::Debug for PhoneList {
++    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
++        f.debug_struct("PhoneList")
++            .field("phones", &self.entries.len())
++            .field("held", &self.held)
++            .field("bonds_unavailable", &self.bonds_unavailable)
++            .field("linked", &self.linked)
++            .field("switching", &self.switching.is_some())
++            .field("notice", &self.notice)
++            .finish_non_exhaustive()
++    }
++}
++
++#[derive(Clone, PartialEq, Eq, Debug)]
++pub struct Snapshot {
++    /// Changes whenever the list changes. An action is only valid for the
++    /// generation it was chosen on.
++    pub generation: u64,
++    pub list: PhoneList,
++}
++
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub enum ActionKind {
++    /// Move to this phone once. The configured priority order is kept.
++    Switch,
++    Resume,
++    Disconnect,
++    Forget,
++}
++
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub struct PhoneAction {
++    pub generation: u64,
++    /// The listed phone acted on. `None` only for a resume or disconnect of
++    /// whatever the receiver is doing, offered when no list can be shown.
++    pub id: Option<PhoneId>,
++    pub kind: ActionKind,
++}
++
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub enum SubmitError {
++    /// An earlier action has not been taken by the runner yet.
++    Busy,
++    /// The list moved on since the action was chosen.
++    Stale,
++    NoList,
++}
++
++#[derive(Default)]
++struct Inner {
++    snapshot: Option<Snapshot>,
++    pending: Option<PhoneAction>,
++    wanted_at: Option<Instant>,
++    /// Why the last submit was refused, until the runner reports it.
++    rejected: Option<SubmitError>,
++}
++
++/// One per process in production (see [`PhoneBridge::shared`]); tests make their own.
++#[derive(Default)]
++pub struct PhoneBridge {
++    inner: Mutex<Inner>,
++}
++
++impl PhoneBridge {
++    pub fn new() -> Arc<Self> {
++        Arc::new(Self::default())
++    }
++
++    pub fn shared() -> Arc<Self> {
++        static SHARED: OnceLock<Arc<PhoneBridge>> = OnceLock::new();
++        SHARED.get_or_init(Self::new).clone()
++    }
++
++    fn lock(&self) -> MutexGuard<'_, Inner> {
++        self.inner.lock().unwrap_or_else(PoisonError::into_inner)
++    }
++
++    /// Stores the list, bumping the generation only when it differs.
++    pub fn publish(&self, list: PhoneList) -> u64 {
++        let mut inner = self.lock();
++        let generation = match inner.snapshot.as_ref() {
++            Some(old) if old.list == list => return old.generation,
++            Some(old) => old.generation.wrapping_add(1),
++            None => 1,
++        };
++        inner.snapshot = Some(Snapshot { generation, list });
++        generation
++    }
++
++    pub fn snapshot(&self) -> Option<Snapshot> {
++        self.lock().snapshot.clone()
++    }
++
++    pub fn generation(&self) -> Option<u64> {
++        self.lock().snapshot.as_ref().map(|s| s.generation)
++    }
++
++    /// The picker is on screen or reachable, so the runner should keep the list fresh.
++    pub fn want(&self) {
++        self.lock().wanted_at = Some(Instant::now());
++    }
++
++    pub fn wanted_within(&self, window: Duration) -> bool {
++        self.lock().wanted_at.is_some_and(|at| at.elapsed() <= window)
++    }
++
++    /// Queues `action` for the runner. A refusal is also kept for the runner,
++    /// which tells the driver, so no press is dropped silently.
++    pub fn submit(&self, action: PhoneAction) -> Result<(), SubmitError> {
++        let mut inner = self.lock();
++        let result = match inner.snapshot.as_ref() {
++            None => Err(SubmitError::NoList),
++            Some(snapshot) if snapshot.generation != action.generation => Err(SubmitError::Stale),
++            Some(_) if inner.pending.is_some() => Err(SubmitError::Busy),
++            Some(_) => Ok(()),
++        };
++        match result {
++            Ok(()) => inner.pending = Some(action),
++            // Without a list there is nothing to show the notice on.
++            Err(SubmitError::NoList) => {}
++            Err(err) => inner.rejected = Some(err),
++        }
++        result
++    }
++
++    /// The refusal of the last rejected submit, at most once.
++    pub fn take_rejection(&self) -> Option<SubmitError> {
++        self.lock().rejected.take()
++    }
++
++    /// Takes the waiting action, at most once.
++    pub fn take_action(&self) -> Option<PhoneAction> {
++        self.lock().pending.take()
++    }
++}
++
++#[cfg(test)]
++pub(crate) fn sample_mac(last: u8) -> MacAddr6 {
++    MacAddr6::new(2, 0x11, 0x22, 0x33, 0x44, last)
++}
++
++#[cfg(test)]
++pub(crate) fn sample_list(n: u8) -> PhoneList {
++    PhoneList {
++        entries: (1..=n)
++            .map(|i| PhoneEntry {
++                id: PhoneId(sample_mac(i)),
++                name: Some(format!("Phone {i}")),
++                connected: false,
++            })
++            .collect(),
++        bt_name: "CatPlay".into(),
++        held: false,
++        active: None,
++        switching: None,
++        notice: None,
++        bonds_unavailable: false,
++        linked: false,
++    }
++}
++
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    use super::sample_list as list;
++    use super::sample_mac as mac;
++
++    #[test]
++    fn names_are_bounded_and_printable() {
++        assert_eq!(sanitize_name("  Ana\u{7}'s\nphone  ").as_deref(), Some("Ana 's phone"));
++        assert_eq!(sanitize_name("\u{0}\u{1} "), None);
++        assert_eq!(sanitize_name(&"x".repeat(200)).unwrap().chars().count(), MAX_NAME_CHARS);
++    }
++
++    #[test]
++    fn debug_output_never_contains_names_or_addresses() {
++        let mut l = list(2);
++        l.entries[0].name = Some("SecretName".into());
++        let text = format!("{l:?} {:?} {:?}", l.entries[0], Snapshot { generation: 3, list: l.clone() });
++        assert!(!text.contains("SecretName"));
++        assert!(!text.to_lowercase().contains("22:33"));
++        assert!(!text.contains("CatPlay"));
++        let action = PhoneAction {
++            generation: 1,
++            id: Some(l.entries[0].id),
++            kind: ActionKind::Forget,
++        };
++        assert!(!format!("{action:?}").to_lowercase().contains("22:33"));
++    }
++
++    #[test]
++    fn generation_changes_only_with_the_content() {
++        let bridge = PhoneBridge::new();
++        assert_eq!(bridge.publish(list(2)), 1);
++        assert_eq!(bridge.publish(list(2)), 1);
++        assert_eq!(bridge.publish(list(3)), 2);
++        let mut flipped = list(3);
++        flipped.entries[1].connected = true;
++        assert_eq!(bridge.publish(flipped), 3);
++    }
++
++    #[test]
++    fn one_action_at_a_time_and_only_for_the_current_generation() {
++        let bridge = PhoneBridge::new();
++        let id = Some(PhoneId(mac(1)));
++        let action = |generation| PhoneAction {
++            generation,
++            id,
++            kind: ActionKind::Switch,
++        };
++        assert_eq!(bridge.submit(action(1)), Err(SubmitError::NoList));
++        bridge.publish(list(2));
++        assert_eq!(bridge.submit(action(9)), Err(SubmitError::Stale));
++        assert_eq!(bridge.submit(action(1)), Ok(()));
++        assert_eq!(bridge.submit(action(1)), Err(SubmitError::Busy));
++        assert_eq!(bridge.take_action(), Some(action(1)));
++        assert_eq!(bridge.take_action(), None);
++        bridge.publish(list(3));
++        assert_eq!(bridge.submit(action(1)), Err(SubmitError::Stale));
++    }
++
++    #[test]
++    fn a_refused_submit_is_kept_for_the_runner_to_report() {
++        let bridge = PhoneBridge::new();
++        let action = |generation| PhoneAction {
++            generation,
++            id: Some(PhoneId(mac(1))),
++            kind: ActionKind::Switch,
++        };
++        assert_eq!(bridge.submit(action(1)), Err(SubmitError::NoList));
++        assert_eq!(bridge.take_rejection(), None);
++        bridge.publish(list(2));
++        assert_eq!(bridge.submit(action(1)), Ok(()));
++        assert_eq!(bridge.take_rejection(), None);
++        assert_eq!(bridge.submit(action(1)), Err(SubmitError::Busy));
++        assert_eq!(bridge.take_rejection(), Some(SubmitError::Busy));
++        assert_eq!(bridge.take_rejection(), None);
++        assert_eq!(bridge.submit(action(7)), Err(SubmitError::Stale));
++        assert_eq!(bridge.take_rejection(), Some(SubmitError::Stale));
++    }
++}
+diff --git a/c2a/catplay_c2a/src/prod_gadget.rs b/c2a/catplay_c2a/src/prod_gadget.rs
+index a2c234a..e8f0de8 100644
+--- a/c2a/catplay_c2a/src/prod_gadget.rs
++++ b/c2a/catplay_c2a/src/prod_gadget.rs
+@@ -140,7 +140,10 @@ impl ProdGadget {
+     }
+ 
+     pub(crate) fn new_with_status(cfg: ProdGadgetConfig, status: Option<crate::status::StatusPublisher>) -> Reconciler<Self> {
+-        let phone_control = cfg.persist_dir.as_deref().map(PhoneControlRunner::new);
++        let phone_control = cfg
++            .persist_dir
++            .as_deref()
++            .map(|dir| PhoneControlRunner::new(dir, crate::phone_picker::PhoneBridge::shared(), &cfg.bt_name));
+         Reconciler::new(
+             Self {
+                 phone_control,
+diff --git a/c2a/catplay_c2a/src/proxy_rpc/car_manager.rs b/c2a/catplay_c2a/src/proxy_rpc/car_manager.rs
+index 5bf322d..62adef5 100644
+--- a/c2a/catplay_c2a/src/proxy_rpc/car_manager.rs
++++ b/c2a/catplay_c2a/src/proxy_rpc/car_manager.rs
+@@ -8,7 +8,7 @@ use catplay_carplay::{
+     clock::{MediaClockBox, NtpU64},
+     events::CommandPending,
+     modes::{ChangeModesResponse, ResourceTransferPriority},
+-    msg::{Command, CommandRequestUI, CommandType, ControllerFeature, InfoMessageResponse, OemIcon, negotiate_proxied_features},
++    msg::{Command, CommandHidSendReport, CommandRequestUI, CommandType, ControllerFeature, InfoMessageResponse, OemIcon, negotiate_proxied_features},
+     rtsp_frame::{HttpStatus, RtspError, RtspResponse, RtspResult},
+     screen::tx::ScreenTransmitProxy,
+     video::Pts,
+@@ -246,6 +246,9 @@ pub struct CarManager {
+     car_media_clock: MediaClockBox,
+ 
+     iphone_peer: Option<IphonePeer>,
++    /// Touch contact last forwarded to the phone as pressed: device uuid and the
++    /// 5-byte report. Cleared by any later report for that device and by peer changes.
++    phone_contact: Option<(String, [u8; 5])>,
+     phone_source: Option<OutputLease>,
+     pending_phone_drain: Option<oneshot::Receiver<()>>,
+     pending_phone_admission: Option<PendingPhoneAdmission>,
+@@ -459,6 +462,7 @@ impl CarManager {
+             Some(Ok(dashboard)) => {
+                 overlay.offer_dashboard(dashboard);
+                 overlay.apply_dashboard_preference(dashboard_wanted);
++                overlay.set_phone_bridge(crate::phone_picker::PhoneBridge::shared());
+             }
+             Some(Err(reason)) if dashboard_wanted => {
+                 warn!("Native dashboard unavailable: {reason:?}; using the waiting screen")
+@@ -480,6 +484,7 @@ impl CarManager {
+             car_media_clock,
+             car_had_record: false,
+             iphone_peer: None,
++            phone_contact: None,
+             phone_source: None,
+             pending_phone_drain: None,
+             pending_phone_admission: None,
+@@ -1384,6 +1389,7 @@ impl CarManager {
+         self.revoke_airplay();
+         debug!("iPhone: peer");
+ 
++        self.phone_contact = None;
+         self.iphone_peer.replace(IphonePeer {
+             car_to_iphone_proxy: Default::default(),
+             iphone: handle.clone(),
+@@ -1421,6 +1427,7 @@ impl CarManager {
+             status.phone_disconnected();
+         }
+         debug!("iPhone gone?");
++        self.phone_contact = None;
+         if let Some(peer) = self.iphone_peer.take() {
+             // If iPhone happened to disconnect while we were proxying commands
+             // treat this as a hard sanity error
+@@ -1537,6 +1544,7 @@ impl CarManager {
+             }
+             if self.overlay.enter_session_home(self.modes.has_screen()) {
+                 info!("Phone RequestUI answered with the native session home");
++                self.release_orphan_phone_contact();
+                 self.modes.mark_dirty();
+                 let _ = response.send(RtspResponse::new(None, HttpStatus::Ok));
+                 return;
+@@ -1652,6 +1660,11 @@ impl CarManager {
+ 
+         let peer = self.iphone_peer.as_mut().expect("iPhone peer missing");
+         let phone = peer.iphone.clone();
++        if let Command::HidSendReport(hid) = cmd.command()
++            && self.overlay.touch_device_uuid() == Some(hid.uuid.as_str())
++        {
++            Self::track_phone_contact(&mut self.phone_contact, &hid.uuid, hid.hid_report.as_ref());
++        }
+         if let Command::HidSendReport(hid) = cmd.command_mut() {
+             let car_media_clock = &mut self.car_media_clock;
+ 
+@@ -1719,6 +1732,42 @@ impl CarManager {
+         }
+     }
+ 
++    /// Remembers whether the phone last saw a touch-down on a device. Only the
++    /// 5-byte touch report (bit 0 = contact, then x and y) can leave contact open.
++    /// The caller passes only reports from the negotiated touch device: a
++    /// five-byte report from any other device is not a touch.
++    fn track_phone_contact(contact: &mut Option<(String, [u8; 5])>, uuid: &str, report: &[u8]) {
++        match <[u8; 5]>::try_from(report) {
++            Ok(r) if r[0] & 1 != 0 => *contact = Some((uuid.to_owned(), r)),
++            Ok(_) => {
++                if contact.as_ref().is_some_and(|(u, _)| u == uuid) {
++                    *contact = None;
++                }
++            }
++            Err(_) => {}
++        }
++    }
++
++    /// The native session took the display while the phone still holds a
++    /// forwarded touch-down. The car's release will now be swallowed, so send
++    /// the phone a release at the same point. Otherwise it keeps an orphan contact.
++    fn release_orphan_phone_contact(&mut self) {
++        let Some((uuid, mut report)) = self.phone_contact.take() else {
++            return;
++        };
++        let Some(peer) = self.iphone_peer.as_ref() else {
++            return;
++        };
++        report[0] &= !1;
++        let timestamp = peer.iphone.media_clock().encode_remote(Instant::now()).map(|t| t.0);
++        info!("Releasing forwarded touch contact before the session home takes input");
++        peer.iphone.send_command_and_forget(Command::HidSendReport(CommandHidSendReport {
++            hid_report: report.to_vec().into(),
++            timestamp,
++            uuid,
++        }));
++    }
++
+     /// Acts on a choice made on the native session home. Resume needs nothing
+     /// more here: the overlay has cleared and requests a decodable keyframe.
+     fn on_session_action(&mut self, action: SessionAction) {
+diff --git a/c2a/catplay_c2a/src/proxy_rpc/car_manager_airplay_tests.rs b/c2a/catplay_c2a/src/proxy_rpc/car_manager_airplay_tests.rs
+index 9eb6708..eb9d5b1 100644
+--- a/c2a/catplay_c2a/src/proxy_rpc/car_manager_airplay_tests.rs
++++ b/c2a/catplay_c2a/src/proxy_rpc/car_manager_airplay_tests.rs
+@@ -1463,6 +1463,7 @@ mod session_home {
+     struct Recording {
+         inner: AirPlayReceiverHandleRef,
+         log: Arc<Mutex<Vec<ToPhone>>>,
++        hids: Arc<Mutex<Vec<(String, Vec<u8>)>>>,
+     }
+     impl Recording {
+         fn push(&self, e: ToPhone) {
+@@ -1475,10 +1476,16 @@ mod session_home {
+             self.inner.media_clock()
+         }
+         fn send_command(&self, cmd: Command) -> RtspResult<RtspFuture> {
++            if let Command::HidSendReport(h) = &cmd {
++                self.hids.lock().unwrap().push((h.uuid.clone(), h.hid_report.as_ref().to_vec()));
++            }
+             self.push(ToPhone::Command(cmd.get_type()));
+             self.inner.send_command(cmd)
+         }
+         fn send_command_and_forget(&self, cmd: Command) {
++            if let Command::HidSendReport(h) = &cmd {
++                self.hids.lock().unwrap().push((h.uuid.clone(), h.hid_report.as_ref().to_vec()));
++            }
+             self.push(ToPhone::Command(cmd.get_type()));
+         }
+         fn send_hid_report(&self, _ts: Instant, _device: &HidDevice, _report: &[u8]) {
+@@ -1528,8 +1535,12 @@ mod session_home {
+     struct Phone {
+         source: PhoneSession,
+         log: Arc<Mutex<Vec<ToPhone>>>,
++        hids: Arc<Mutex<Vec<(String, Vec<u8>)>>>,
+     }
+     impl Phone {
++        fn take_hids(&self) -> Vec<(String, Vec<u8>)> {
++            std::mem::take(&mut *self.hids.lock().unwrap())
++        }
+         fn take(&self) -> Vec<ToPhone> {
+             std::mem::take(&mut *self.log.lock().unwrap())
+         }
+@@ -1559,6 +1570,24 @@ mod session_home {
+         f.manager.dashboard_env_forced = true;
+     }
+ 
++    /// Negotiates a touch screen ("touch") as the dashboard input.
++    fn enable_touch_dashboard(f: &mut Fixture) {
++        let display = Display {
++            uuid: "fixture".into(),
++            width_pixels: 800,
++            height_pixels: 480,
++            ..Default::default()
++        };
++        let device = HidDevice {
++            uuid: "touch".into(),
++            display_uuid: "fixture".into(),
++            hid_descriptor: catplay_hid::TouchScreenSingleReport::descriptor(999, 999).into(),
++            ..Default::default()
++        };
++        f.manager.overlay.set_dashboard(Some(Controller::negotiate(&display, &[device]).unwrap()));
++        f.manager.dashboard_env_forced = true;
++    }
++
+     async fn connect(f: &mut Fixture) -> Phone {
+         let (_, clock) = TimingServer::new();
+         let (tasks, _tasks_rx) = mpsc::unbounded();
+@@ -1567,7 +1596,8 @@ mod session_home {
+             catplay_carplay::carplay_rx::sink::AirPlayReceiverHandleImpl::new(None, clock, tasks, "lo", false, close),
+         );
+         let log = Arc::new(Mutex::new(Vec::new()));
+-        let handle: AirPlayReceiverHandleRef = Arc::new(Recording { inner, log: log.clone() });
++        let hids = Arc::new(Mutex::new(Vec::new()));
++        let handle: AirPlayReceiverHandleRef = Arc::new(Recording { inner, log: log.clone(), hids: hids.clone() });
+         let phone = PhoneSession::default();
+         let (admitted, result) = oneshot::channel();
+         f.manager.dispatch_tx_op(TxAdapterOp {
+@@ -1575,7 +1605,7 @@ mod session_home {
+             action: TxAdapterAction::IphoneConnected { handle, identity: None, admitted },
+         });
+         assert!(result.await.unwrap().is_ok());
+-        Phone { source: phone, log }
++        Phone { source: phone, log, hids }
+     }
+ 
+     /// Sends a phone command through the real dispatch path and returns the
+@@ -1599,6 +1629,10 @@ mod session_home {
+ 
+     /// A car HID report through the same dispatch the head unit's commands use.
+     async fn car_knob(f: &mut Fixture, report: [u8; 2]) -> RtspResponse {
++        car_report(f, "knob", &report).await
++    }
++
++    async fn car_report(f: &mut Fixture, uuid: &str, report: &[u8]) -> RtspResponse {
+         let (queue, drain) = CommandQueue::new();
+         // Car HID reports carry the car clock; unstamped input cannot be ordered
+         // against what was on screen and is never acted on.
+@@ -1606,7 +1640,7 @@ mod session_home {
+         let command = Command::HidSendReport(CommandHidSendReport {
+             hid_report: report.to_vec().into(),
+             timestamp: Some(stamp),
+-            uuid: "knob".into(),
++            uuid: uuid.into(),
+         });
+         let run = tokio::spawn(async move { queue.run(command).await });
+         let pending = timeout(LIMIT, async {
+@@ -1929,4 +1963,153 @@ mod session_home {
+         settle(&mut f).await;
+         assert!(next.take().contains(&ToPhone::Command(CommandType::HidSendReport)));
+     }
++
++    const TOUCH_DOWN: [u8; 5] = [1, 0x10, 0x01, 0x20, 0x01];
++    const TOUCH_UP: [u8; 5] = [0, 0x10, 0x01, 0x20, 0x01];
++
++    #[tokio::test]
++    async fn takeover_during_a_forwarded_touch_sends_the_phone_a_clean_release() {
++        let mut f = fixture().await;
++        enable_touch_dashboard(&mut f);
++        let _screen = normal_screen(&mut f).await;
++        let phone = connect(&mut f).await;
++        phone.take();
++        car_report(&mut f, "touch", &TOUCH_DOWN).await;
++        settle(&mut f).await;
++        assert_eq!(phone.take_hids(), vec![("touch".to_string(), TOUCH_DOWN.to_vec())]);
++
++        let rx = phone_command(&mut f, &phone, request_ui(None));
++        assert_eq!(timeout(LIMIT, rx).await.unwrap().unwrap().status, HttpStatus::Ok);
++        assert!(f.manager.overlay.captures_hid());
++        // Same point, contact bit cleared, exactly once.
++        assert_eq!(phone.take_hids(), vec![("touch".to_string(), TOUCH_UP.to_vec())]);
++        // The car's own release is swallowed by the session and adds nothing.
++        car_report(&mut f, "touch", &TOUCH_UP).await;
++        settle(&mut f).await;
++        assert_eq!(phone.take_hids(), vec![]);
++        // A repeated RequestUI does not release again.
++        let again = phone_command(&mut f, &phone, request_ui(None));
++        timeout(LIMIT, again).await.unwrap().unwrap();
++        assert_eq!(phone.take_hids(), vec![]);
++    }
++
++    #[tokio::test]
++    async fn takeover_after_a_completed_touch_sends_no_release() {
++        let mut f = fixture().await;
++        enable_touch_dashboard(&mut f);
++        let _screen = normal_screen(&mut f).await;
++        let phone = connect(&mut f).await;
++        car_report(&mut f, "touch", &TOUCH_DOWN).await;
++        car_report(&mut f, "touch", &TOUCH_UP).await;
++        settle(&mut f).await;
++        phone.take_hids();
++        let rx = phone_command(&mut f, &phone, request_ui(None));
++        timeout(LIMIT, rx).await.unwrap().unwrap();
++        assert!(f.manager.overlay.captures_hid());
++        assert_eq!(phone.take_hids(), vec![]);
++    }
++
++    /// A five-byte report with bit 0 set is not proof of a touch screen. Only the
++    /// negotiated touch device is tracked, and only it is ever sent a release.
++    async fn foreign_five_byte_report_is_not_a_contact(negotiate: fn(&mut Fixture), foreign: &str) {
++        let mut f = fixture().await;
++        negotiate(&mut f);
++        let _screen = normal_screen(&mut f).await;
++        let phone = connect(&mut f).await;
++        phone.take();
++        car_report(&mut f, foreign, &TOUCH_DOWN).await;
++        settle(&mut f).await;
++        // Still forwarded to the phone untouched.
++        assert_eq!(phone.take_hids(), vec![(foreign.to_string(), TOUCH_DOWN.to_vec())]);
++        let rx = phone_command(&mut f, &phone, request_ui(None));
++        timeout(LIMIT, rx).await.unwrap().unwrap();
++        assert!(f.manager.overlay.captures_hid());
++        assert_eq!(phone.take_hids(), vec![]);
++    }
++
++    #[tokio::test]
++    async fn foreign_five_byte_report_on_another_device_is_not_released() {
++        foreign_five_byte_report_is_not_a_contact(enable_touch_dashboard, "other").await;
++    }
++
++    #[tokio::test]
++    async fn five_byte_report_is_not_released_when_the_negotiated_device_is_a_knob() {
++        foreign_five_byte_report_is_not_a_contact(enable_dashboard, "touch").await;
++    }
++
++    #[tokio::test]
++    async fn foreign_report_does_not_end_or_replace_the_touch_contact() {
++        let mut f = fixture().await;
++        enable_touch_dashboard(&mut f);
++        let _screen = normal_screen(&mut f).await;
++        let phone = connect(&mut f).await;
++        car_report(&mut f, "touch", &TOUCH_DOWN).await;
++        car_report(&mut f, "other", &[1, 0, 0, 0, 0]).await;
++        car_report(&mut f, "other", &[0, 0, 0, 0, 0]).await;
++        settle(&mut f).await;
++        phone.take_hids();
++        let rx = phone_command(&mut f, &phone, request_ui(None));
++        timeout(LIMIT, rx).await.unwrap().unwrap();
++        assert_eq!(phone.take_hids(), vec![("touch".to_string(), TOUCH_UP.to_vec())]);
++    }
++
++    #[test]
++    fn contact_tracking_follows_only_touch_reports_per_device() {
++        let mut c = None;
++        CarManager::track_phone_contact(&mut c, "touch", &TOUCH_DOWN);
++        assert_eq!(c, Some(("touch".to_string(), TOUCH_DOWN)));
++        // Other devices and non-touch reports do not clear or replace it.
++        CarManager::track_phone_contact(&mut c, "other", &TOUCH_UP);
++        CarManager::track_phone_contact(&mut c, "knob", &[0, 0]);
++        CarManager::track_phone_contact(&mut c, "knob", &[1, 0]);
++        assert_eq!(c, Some(("touch".to_string(), TOUCH_DOWN)));
++        CarManager::track_phone_contact(&mut c, "touch", &TOUCH_UP);
++        assert_eq!(c, None);
++    }
++
++    /// Opens the session home, leaves through Back to car and holds the car's
++    /// reply so the 10 s command timeout is the only thing that can end it.
++    #[tokio::test]
++    async fn back_to_car_with_no_car_response_times_out_like_a_proxied_command() {
++        let mut f = fixture().await;
++        enable_dashboard(&mut f);
++        let _screen = normal_screen(&mut f).await;
++        let phone = connect(&mut f).await;
++        let rx = phone_command(&mut f, &phone, request_ui(None));
++        timeout(LIMIT, rx).await.unwrap().unwrap();
++        present(&mut f).await;
++        for _ in 0..2 {
++            assert!(press(&mut f, NEXT).await.is_none());
++            present(&mut f).await;
++        }
++        let held = match press(&mut f, SELECT).await {
++            Some(req) => req,
++            None => expect_request_ui_none(&mut f).await,
++        };
++        // Keep `held.reply` alive and unanswered: the car never responds.
++        let started = tokio::time::Instant::now();
++        let err = loop {
++            assert!(started.elapsed() < Duration::from_secs(20), "no timeout observed");
++            let _ = f.manager.overlay.sleep().now_or_never();
++            match f.manager.reconcile().await {
++                Err(e) => break e,
++                Ok(_) => {}
++            }
++            if f.manager.tx_idle()
++                && let Some(task) = f.manager.tx_queue.pop_front()
++            {
++                f.manager.tx_current.replace(LazyAsync::new(move || task));
++            }
++            let _ = f.manager.tx_current.sleep().now_or_never();
++            tokio::time::sleep(Duration::from_millis(5)).await;
++        };
++        assert!(started.elapsed() >= Duration::from_secs(9), "failed before the 10 s timeout: {:?}", started.elapsed());
++        assert!(
++            matches!(err, CarManagerError::CarFailedToRespond(_)),
++            "expected CarFailedToRespond, got {err:?}"
++        );
++        // The phone was sent nothing for it, and the car was asked exactly once.
++        assert!(phone.take().iter().all(|e| *e == ToPhone::Keyframe));
++        drop(held);
++    }
+ }
+diff --git a/c2a/catplay_c2a/src/proxy_rpc/overlay_manager.rs b/c2a/catplay_c2a/src/proxy_rpc/overlay_manager.rs
+index 5f37509..64e2dcd 100644
+--- a/c2a/catplay_c2a/src/proxy_rpc/overlay_manager.rs
++++ b/c2a/catplay_c2a/src/proxy_rpc/overlay_manager.rs
+@@ -2,6 +2,7 @@ use super::proxy_screen::ScreenProxyOp;
+ use crate::{
+     airplay::{Authority, DisplayOwnership, DisplayPhase, Error as MirrorError},
+     airplay_bridge::AuthenticatedMirrorBridge,
++    phone_picker::PhoneBridge,
+     proxy_rpc::OverlayPolicyDefault,
+     ui::{
+         UiRenderer, UiResult, UiState,
+@@ -65,6 +66,8 @@ pub struct OverlayManager {
+     dashboard: Option<Controller>,
+     /// Negotiated for this display but disabled by the local preference.
+     dashboard_parked: Option<Controller>,
++    // The phone authority behind the picker. Absent: the picker is not offered.
++    phones: Option<Arc<PhoneBridge>>,
+     pairing: Option<(u64, catplay_bt::PairingRequest)>,
+     pairing_generation: u64,
+     // Car-side confirmation given: phone name and the time the guidance screen ends.
+@@ -102,6 +105,7 @@ impl OverlayManager {
+             policy: OverlayPolicyDefault::new(hci),
+             dashboard: None,
+             dashboard_parked: None,
++            phones: None,
+             pairing: None,
+             pairing_generation: 0,
+             pairing_setup: None,
+@@ -261,6 +265,28 @@ impl OverlayManager {
+         self.dashboard = dashboard;
+     }
+ 
++    pub fn set_phone_bridge(&mut self, bridge: Arc<PhoneBridge>) {
++        self.phones = Some(bridge);
++    }
++
++    /// Hands a phone action chosen in the picker to the phone authority. The
++    /// authority validates it again against its own current list.
++    fn forward_phone_action(&mut self) {
++        let (Some(dashboard), Some(bridge)) = (self.dashboard.as_mut(), self.phones.as_ref()) else {
++            return;
++        };
++        if let Some(action) = dashboard.take_phone_action()
++            && let Err(err) = bridge.submit(action)
++        {
++            debug!("Phone action not accepted: {err:?}");
++        }
++    }
++
++    /// The negotiated touch device's uuid, if the dashboard negotiated one.
++    pub fn touch_device_uuid(&self) -> Option<&str> {
++        self.dashboard.as_ref().and_then(|d| d.touch_device_uuid())
++    }
++
+     pub fn dashboard_enabled(&self) -> bool {
+         self.dashboard.is_some()
+     }
+@@ -339,10 +365,13 @@ impl OverlayManager {
+                     self.render_policy.hide(self.render_epoch);
+                 }
+             }
+-            Some(UiState::NativeDashboard(_)) if matches!(self.policy.overlay(), Some(UiState::WaitingForConnection)) => {
++            Some(UiState::NativeDashboard(_) | UiState::NativePhones(_))
++                if matches!(self.policy.overlay(), Some(UiState::WaitingForConnection)) =>
++            {
+                 if dashboard.input(uuid, report, timestamp, Instant::now()) {
+                     self.policy.open_kernel_pairing();
+                 }
++                self.forward_phone_action();
+             }
+             _ => dashboard.deactivate(),
+         }
+@@ -385,7 +414,7 @@ impl OverlayManager {
+         self.session_home
+             || matches!(
+                 self.overlay_current,
+-                Some(UiState::NativeSessionHome(_) | UiState::NativeSessionDashboard(_))
++                Some(UiState::NativeSessionHome(_) | UiState::NativeSessionDashboard(_) | UiState::NativePhones(_))
+             )
+     }
+ 
+@@ -411,6 +440,7 @@ impl OverlayManager {
+             .dashboard
+             .as_mut()?
+             .session_input(uuid, report, timestamp, Instant::now());
++        self.forward_phone_action();
+         if action.is_some() {
+             self.session_home = false;
+         }
+@@ -532,6 +562,11 @@ impl OverlayManager {
+                                     {
+                                         dashboard.presented(view, visible_at);
+                                     }
++                                    if let Some(UiState::NativePhones(view)) = self.overlay_current.as_ref()
++                                        && let Some(dashboard) = self.dashboard.as_mut()
++                                    {
++                                        dashboard.phones_presented(view, visible_at);
++                                    }
+                                     let session_screen = match self.overlay_current {
+                                         Some(UiState::NativeSessionHome(view)) => Some(SessionScreen::Home(view)),
+                                         Some(UiState::NativeSessionDashboard(menu)) => Some(SessionScreen::Menu(menu)),
+@@ -619,6 +654,14 @@ impl OverlayManager {
+             self.pairing_setup = None;
+         }
+         if let Some(dashboard) = self.dashboard.as_mut() {
++            if let Some(bridge) = self.phones.as_ref() {
++                if self.session_home || matches!(next, Some(UiState::WaitingForConnection)) {
++                    bridge.want();
++                    dashboard.set_phones(bridge.snapshot());
++                } else {
++                    dashboard.set_phones(None);
++                }
++            }
+             dashboard.set_status(Status {
+                 phone: phone_state.unwrap_or(if self.iphone_peer.is_some() {
+                     PhoneState::Connected
+@@ -640,7 +683,9 @@ impl OverlayManager {
+             });
+             if self.session_home {
+                 self.pairing = None;
++                let phones = dashboard.phones_view();
+                 match dashboard.session_screen() {
++                    _ if phones.is_some() => next = phones.map(UiState::NativePhones),
+                     Some(SessionScreen::Home(view)) => next = Some(UiState::NativeSessionHome(view)),
+                     Some(SessionScreen::Menu(menu)) => next = Some(UiState::NativeSessionDashboard(menu)),
+                     None => {
+@@ -700,6 +745,8 @@ impl OverlayManager {
+                     dashboard.activate_menu();
+                     if let Some(view) = dashboard.view() {
+                         next = Some(UiState::NativeDashboard(view));
++                    } else if let Some(view) = dashboard.phones_view() {
++                        next = Some(UiState::NativePhones(view));
+                     }
+                 } else {
+                     dashboard.deactivate();
+@@ -809,10 +856,17 @@ impl OverlayManager {
+         {
+             return;
+         }
++        if let Some(UiState::NativePhones(view)) = self.overlay_current.as_ref()
++            && !self.session_home
++            && (!matches!(self.policy.overlay(), Some(UiState::WaitingForConnection))
++                || self.dashboard.as_ref().and_then(Controller::phones_view).as_ref() != Some(view))
++        {
++            return;
++        }
+         if let Some(iphone) = self.iphone_peer.as_ref()
+             && !matches!(
+                 self.overlay_current,
+-                Some(UiState::NativeSessionHome(_) | UiState::NativeSessionDashboard(_))
++                Some(UiState::NativeSessionHome(_) | UiState::NativeSessionDashboard(_) | UiState::NativePhones(_))
+             )
+         {
+             iphone.request_keyframe();
+diff --git a/c2a/catplay_c2a/src/ui/native_dashboard/controller.rs b/c2a/catplay_c2a/src/ui/native_dashboard/controller.rs
+index db9692c..b94b27e 100644
+--- a/c2a/catplay_c2a/src/ui/native_dashboard/controller.rs
++++ b/c2a/catplay_c2a/src/ui/native_dashboard/controller.rs
+@@ -9,8 +9,10 @@ use super::{
+     hid::Decoder,
+     layout::{Geometry, Rect},
+     menu::{Context, Event, Input, Menu, Owner},
+-    presentation::{PhoneState, Status, View},
++    phones::{Ctx, Outcome, Picker, PhonesView},
++    presentation::{DETAIL, PhoneState, Status, View},
+ };
++use crate::phone_picker::{PhoneAction, Snapshot};
+ use catplay_carplay::msg::{Display, DisplayFeature, HidDevice, PrimaryInputDevice, StreamType};
+ use std::time::{Duration, Instant};
+ 
+@@ -183,6 +185,7 @@ pub struct Controller {
+     active: Option<Active>,
+     epoch: u64,
+     status: Status,
++    phones: Option<Snapshot>,
+ }
+ struct Active {
+     decoder: Decoder,
+@@ -198,9 +201,53 @@ struct Active {
+     cancel_pressed: bool,
+     pair_start_pressed: bool,
+     session: Option<Session>,
++    picker: Option<Picker>,
++    /// Knob focus on Connections: the Phone row (true) or Back.
++    phone_focus: bool,
++    phone_pressed: bool,
+ }
+ 
+ impl Active {
++    /// Opens or closes the picker. Whatever was on the display is gone, so
++    /// nothing drawn before counts as seen and the decoder needs fresh input.
++    fn set_picker(&mut self, open: bool) {
++        self.picker = open.then(Picker::new);
++        self.phone_pressed = false;
++        self.phone_focus = true;
++        self.decoder.cancel();
++        self.visible = None;
++        self.visible_since = None;
++        self.page_since = None;
++        if let Some(s) = self.session.as_mut() {
++            s.pressed = None;
++            s.pressed_return = false;
++            s.visible = None;
++            s.visible_since = None;
++            s.menu_visible = None;
++            s.menu_visible_since = None;
++            s.menu_page_since = None;
++        }
++    }
++
++    /// Feeds one decoded input to the open picker.
++    fn route_picker(&mut self, snapshot: Option<&Snapshot>, status: Status, input: Input, t: Instant) -> Outcome {
++        let Some(snapshot) = snapshot else {
++            self.set_picker(false);
++            return Outcome::Close;
++        };
++        let ctx = Ctx {
++            snapshot,
++            phone: status.phone,
++            idle: self.session.is_none(),
++            pairing_window: status.kernel_pairing_window,
++        };
++        let outcome = self.picker.as_mut().map_or(Outcome::Close, |p| p.input(input, t, &ctx));
++        if outcome != Outcome::None {
++            self.set_picker(false);
++        }
++        outcome
++    }
++
+     fn session_reset_menu_state(&mut self) {
+         self.menu = Menu::new(self.context);
+         self.decoder.cancel();
+@@ -310,8 +357,32 @@ impl Controller {
+                 phone: PhoneState::Disconnected,
+                 ..Status::default()
+             },
++            phones: None,
+         })
+     }
++    /// The negotiated input device's uuid, only when it is a supported touch
++    /// device (its descriptor decodes as touch). A knob, or a touch device that
++    /// lost negotiation, yields `None`.
++    pub fn touch_device_uuid(&self) -> Option<&str> {
++        let geometry = Geometry::new(self.width, self.height, 0, 0, self.width, self.height)?;
++        let context = Context {
++            owner: Owner::Dashboard,
++            epoch: 0,
++            display: 0,
++            device: 0,
++        };
++        let decoder = Decoder::new(
++            context,
++            &self.device.uuid,
++            &self.device.display_uuid,
++            self.device.hid_descriptor.as_ref(),
++            self.width,
++            self.height,
++            geometry,
++        )?;
++        decoder.is_touch().then_some(self.device.uuid.as_str())
++    }
++
+     pub fn activate(&mut self) {
+         if self.active.is_some() {
+             return;
+@@ -354,6 +425,9 @@ impl Controller {
+             cancel_pressed: false,
+             pair_start_pressed: false,
+             session: None,
++            picker: None,
++            phone_focus: true,
++            phone_pressed: false,
+         });
+     }
+ 
+@@ -399,8 +473,14 @@ impl Controller {
+         let (page, focus) = a.menu.view();
+         let status = Status {
+             kernel_pairing_window: None,
++            phones_available: self.phones.is_some(),
+             ..self.status
+         };
++        let focus = if page == super::menu::Page::Connections && status.phones_available {
++            usize::from(!a.phone_focus)
++        } else {
++            focus
++        };
+         Some(SessionScreen::Menu(SessionMenuView {
+             view: View::new(page, if s.back_focus { usize::MAX } else { focus }, status),
+             back_focus: s.back_focus,
+@@ -460,7 +540,12 @@ impl Controller {
+             return None;
+         };
+         let t = timestamp?;
++        if a.picker.is_some() {
++            a.route_picker(self.phones.as_ref(), self.status, event.input, t);
++            return None;
++        }
+         let mut fired = None;
++        let mut open_picker = false;
+         if let Some(SessionScreen::Home(_)) = screen {
+             let s = a.session.as_mut()?;
+             // Select only counts against the view the driver could see. Touch is
+@@ -520,7 +605,30 @@ impl Controller {
+             let home = page == super::menu::Page::Home;
+             let mut leave = false;
+             let mut forward = Some(event.input);
++            let phones = page == super::menu::Page::Connections && self.phones.is_some();
+             match event.input {
++                Input::Select if phones && a.phone_focus => {
++                    open_picker = true;
++                    forward = None;
++                }
++                Input::Next | Input::Previous if phones => {
++                    a.phone_focus = !a.phone_focus;
++                    forward = None;
++                }
++                Input::Down(x, y) if phones && DETAIL[0].contains(x, y) => {
++                    a.phone_pressed = true;
++                    s.back_focus = false;
++                    forward = Some(Input::Cancel);
++                }
++                Input::Move(x, y) if phones && a.phone_pressed => {
++                    a.phone_pressed &= DETAIL[0].contains(x, y);
++                    forward = Some(Input::Cancel);
++                }
++                Input::Up(x, y) if phones && a.phone_pressed => {
++                    open_picker = DETAIL[0].contains(x, y);
++                    a.phone_pressed = false;
++                    forward = None;
++                }
+                 Input::Back | Input::Home if home => {
+                     leave = true;
+                     forward = None;
+@@ -559,6 +667,7 @@ impl Controller {
+                 Input::Down(..) => {
+                     s.back_focus = false;
+                     s.pressed_return = false;
++                    a.phone_pressed = false;
+                 }
+                 _ => s.pressed_return = false,
+             }
+@@ -568,6 +677,9 @@ impl Controller {
+             if leave {
+                 a.session_close_menu();
+             }
++            if open_picker {
++                a.set_picker(true);
++            }
+         }
+         if fired.is_some() {
+             self.deactivate();
+@@ -655,8 +767,72 @@ impl Controller {
+         if active.pairing.is_some() || active.session.is_some() {
+             return None;
+         }
++        if active.picker.is_some() {
++            return None;
++        }
+         let (page, focus) = active.menu.view();
+-        Some(View::new(page, focus, self.status))
++        let status = Status {
++            phones_available: self.phones.is_some(),
++            ..self.status
++        };
++        let focus = if page == super::menu::Page::Connections && status.phones_available {
++            usize::from(!active.phone_focus)
++        } else {
++            focus
++        };
++        Some(View::new(page, focus, status))
++    }
++
++    /// Latest phone list from the phone authority. `None` closes the picker.
++    pub fn set_phones(&mut self, phones: Option<Snapshot>) {
++        if self.phones == phones {
++            return;
++        }
++        self.phones = phones;
++        let Some(a) = self.active.as_mut() else { return };
++        match (self.phones.as_ref(), a.picker.as_mut()) {
++            (None, Some(_)) => a.set_picker(false),
++            (Some(snapshot), Some(picker)) => picker.sync(&Ctx {
++                snapshot,
++                phone: self.status.phone,
++                idle: a.session.is_none(),
++                pairing_window: self.status.kernel_pairing_window,
++            }),
++            _ => {}
++        }
++    }
++
++    /// The picker screen to draw, if it is open.
++    pub fn phones_view(&self) -> Option<PhonesView> {
++        let a = self.active.as_ref()?;
++        let snapshot = self.phones.as_ref()?;
++        Some(a.picker.as_ref()?.view(&Ctx {
++            snapshot,
++            phone: self.status.phone,
++            idle: a.session.is_none(),
++            pairing_window: self.status.kernel_pairing_window,
++        }))
++    }
++
++    pub fn phones_presented(&mut self, view: &PhonesView, now: Instant) {
++        let (Some(a), Some(snapshot)) = (self.active.as_mut(), self.phones.as_ref()) else {
++            return;
++        };
++        let ctx = Ctx {
++            snapshot,
++            phone: self.status.phone,
++            idle: a.session.is_none(),
++            pairing_window: self.status.kernel_pairing_window,
++        };
++        if let Some(p) = a.picker.as_mut() {
++            a.since.get_or_insert(now);
++            p.presented(view, &ctx, now);
++        }
++    }
++
++    /// A chosen phone action. Single use.
++    pub fn take_phone_action(&mut self) -> Option<PhoneAction> {
++        self.active.as_mut()?.picker.as_mut()?.take_action()
+     }
+     pub fn presented(&mut self, view: View, now: Instant) {
+         if self.view() != Some(view) {
+@@ -701,6 +877,15 @@ impl Controller {
+     }
+ 
+     pub fn input(&mut self, uuid: &str, report: &[u8], timestamp: Option<Instant>, now: Instant) -> bool {
++        if self.active.as_ref().is_some_and(|a| a.picker.is_some()) {
++            let Some(event) = self.decode_input(uuid, report, timestamp, now) else {
++                return false;
++            };
++            let (Some(a), Some(t)) = (self.active.as_mut(), timestamp) else {
++                return false;
++            };
++            return a.route_picker(self.phones.as_ref(), self.status, event.input, t) == Outcome::OpenPairing;
++        }
+         let desired = self.view();
+         if desired.is_none() {
+             return false;
+@@ -728,11 +913,43 @@ impl Controller {
+                     Input::Next | Input::Previous | Input::Down(..) | Input::Move(..) | Input::Up(..)
+                 ));
+         if allowed {
+-            let pair_action = desired.is_some_and(|v| v.page == super::menu::Page::Connections)
+-                && self.status.kernel_pairing_window == Some(false);
+-            let bounds = super::presentation::DETAIL[3];
++            let connections = desired.is_some_and(|v| v.page == super::menu::Page::Connections);
++            let phones = connections && self.phones.is_some();
++            let pair_action = connections && self.status.kernel_pairing_window == Some(false);
++            let bounds = DETAIL[3];
+             let mut open = false;
+-            if pair_action && current_view {
++            let mut open_picker = false;
++            let mut event = event;
++            if phones {
++                let phone_row = DETAIL[0];
++                match event.input {
++                    Input::Next | Input::Previous => {
++                        a.phone_focus = !a.phone_focus;
++                        event.input = Input::Cancel;
++                    }
++                    Input::Select if current_view => {
++                        if a.phone_focus {
++                            open_picker = true;
++                            event.input = Input::Cancel;
++                        } else {
++                            event.input = Input::Back;
++                        }
++                    }
++                    Input::Down(x, y) if current_page => {
++                        a.phone_pressed = phone_row.contains(x, y);
++                    }
++                    Input::Move(x, y) => a.phone_pressed &= phone_row.contains(x, y),
++                    Input::Up(x, y) => {
++                        open_picker = current_page && a.phone_pressed && phone_row.contains(x, y);
++                        a.phone_pressed = false;
++                        if open_picker {
++                            event.input = Input::Cancel;
++                        }
++                    }
++                    _ => a.phone_pressed = false,
++                }
++            }
++            if pair_action && current_view && !(phones && matches!(event.input, Input::Select)) {
+                 match event.input {
+                     Input::Select => { open = true; a.pair_start_pressed = false; }
+                     Input::Down(x, y) => a.pair_start_pressed = bounds.contains(x, y),
+@@ -747,6 +964,10 @@ impl Controller {
+                 a.pair_start_pressed = false;
+             }
+             a.menu.apply(event);
++            if open_picker {
++                a.set_picker(true);
++                return false;
++            }
+             if open {
+                 // Force fresh neutral input before a subsequent action.
+                 a.decoder.cancel();
+@@ -1376,3 +1597,209 @@ mod session_tests {
+         assert_eq!(r.c.session_input("dev", &SELECT, Some(r.t), r.t), None);
+     }
+ }
++
++#[cfg(test)]
++mod picker_tests {
++    use super::*;
++    use crate::phone_picker::{ActionKind, PhoneId, sample_list, sample_mac};
++    use crate::ui::native_dashboard::menu::Page;
++
++    fn snapshot(generation: u64, phones: u8) -> Snapshot {
++        Snapshot {
++            generation,
++            list: sample_list(phones),
++        }
++    }
++
++    struct Rig {
++        c: Controller,
++        t: Instant,
++        uuid: &'static str,
++    }
++
++    impl Rig {
++        fn new(descriptor: Vec<u8>, session: bool) -> Self {
++            let display = Display {
++                uuid: "main".into(),
++                width_pixels: 800,
++                height_pixels: 480,
++                ..Default::default()
++            };
++            let device = HidDevice {
++                uuid: "dev".into(),
++                display_uuid: "main".into(),
++                hid_descriptor: descriptor.into(),
++                ..Default::default()
++            };
++            let mut c = Controller::negotiate(&display, &[device]).unwrap();
++            c.set_status(Status {
++                kernel_pairing_window: Some(false),
++                ..Status::default()
++            });
++            c.set_phones(Some(snapshot(1, 4)));
++            if session {
++                c.activate_session();
++            } else {
++                c.activate();
++            }
++            Self { c, t: Instant::now(), uuid: "dev" }
++        }
++        fn knob(session: bool) -> Self {
++            Self::new(catplay_hid::KnobMinimalReport::descriptor().into(), session)
++        }
++        fn touch() -> Self {
++            Self::new(catplay_hid::TouchScreenSingleReport::descriptor(799, 479).into(), false)
++        }
++        fn tick(&mut self) -> Instant {
++            self.t += Duration::from_millis(5);
++            self.t
++        }
++        /// Delivers whatever the car screen should show now.
++        fn present(&mut self) {
++            let now = self.tick();
++            if let Some(view) = self.c.phones_view() {
++                self.c.phones_presented(&view, now);
++            } else if let Some(view) = self.c.view() {
++                self.c.presented(view, now);
++            } else if let Some(screen) = self.c.session_screen() {
++                self.c.session_presented(screen, now);
++            }
++            self.tick();
++        }
++        /// Returns true when the idle path asked to open kernel pairing.
++        fn send(&mut self, report: &[u8]) -> bool {
++            let t = self.tick();
++            if self.c.session_engaged() {
++                self.c.session_input(self.uuid, report, Some(t), t);
++                false
++            } else {
++                self.c.input(self.uuid, report, Some(t), t)
++            }
++        }
++        fn knob_press(&mut self, report: &[u8]) -> bool {
++            self.send(&[0, 0]);
++            let opened = self.send(report);
++            self.send(&[0, 0]);
++            opened
++        }
++        fn tap(&mut self, b: Rect) -> bool {
++            let px = |n: u16, span: u32| (u32::from(n) * span / 1000) as u16;
++            let (x, y) = (px(b.x + b.w / 2, 799), px(b.y + b.h / 2, 479));
++            self.send(&catplay_hid::TouchScreenSingleReport::new(false, 0, 0).to_bytes());
++            self.send(&catplay_hid::TouchScreenSingleReport::new(true, x, y).to_bytes());
++            self.send(&catplay_hid::TouchScreenSingleReport::new(false, x, y).to_bytes())
++        }
++        fn picker_open(&self) -> bool {
++            self.c.phones_view().is_some()
++        }
++        fn labels(&self) -> Vec<String> {
++            self.c.phones_view().unwrap().lines.iter().map(|l| l.label.clone()).collect()
++        }
++    }
++
++    const SELECT: [u8; 2] = [1, 0];
++    const NEXT: [u8; 2] = [0, 1];
++
++    /// Idle: Home -> Connections.
++    fn to_connections(r: &mut Rig) {
++        r.present();
++        r.knob_press(&SELECT);
++        r.present();
++        assert_eq!(r.c.view().unwrap().page, Page::Connections);
++    }
++
++    #[test]
++    fn idle_knob_opens_the_picker_and_a_switch_needs_fresh_confirmed_screens() {
++        let mut r = Rig::knob(false);
++        to_connections(&mut r);
++        assert!(!r.knob_press(&SELECT), "the phone row opens the picker, not kernel pairing");
++        assert!(r.picker_open());
++        assert_eq!(r.c.view(), None);
++        // The picker was not drawn yet: Select does nothing.
++        r.knob_press(&SELECT);
++        assert!(r.labels().contains(&"Phones".to_string()));
++        r.present();
++        r.knob_press(&SELECT); // phone 1
++        r.present();
++        assert_eq!(r.c.phones_view().unwrap().lines[0].label, "Phone 1");
++        r.knob_press(&SELECT); // Switch to this phone
++        r.present();
++        assert!(r.labels().contains(&"Switch phone?".to_string()));
++        r.knob_press(&NEXT);
++        // The focus moved but that picture was not drawn: no action yet.
++        r.knob_press(&SELECT);
++        assert_eq!(r.c.take_phone_action(), None);
++        r.present();
++        r.knob_press(&SELECT);
++        let action = r.c.take_phone_action().expect("switch");
++        assert_eq!((action.kind, action.id, action.generation), (ActionKind::Switch, Some(PhoneId(sample_mac(1))), 1));
++        assert_eq!(r.c.take_phone_action(), None, "single use");
++    }
++
++    #[test]
++    fn knob_can_leave_connections_without_opening_the_picker() {
++        let mut r = Rig::knob(false);
++        to_connections(&mut r);
++        r.knob_press(&NEXT);
++        r.present();
++        r.knob_press(&SELECT);
++        assert!(!r.picker_open());
++        assert_eq!(r.c.view().unwrap().page, Page::Home);
++    }
++
++    #[test]
++    fn a_new_list_under_a_confirmation_asks_again_and_no_list_closes_the_picker() {
++        let mut r = Rig::knob(false);
++        to_connections(&mut r);
++        r.knob_press(&SELECT);
++        r.present();
++        r.knob_press(&SELECT);
++        r.present();
++        r.knob_press(&SELECT);
++        r.present();
++        r.knob_press(&NEXT);
++        r.present();
++        // The phone list changed between the drawn confirmation and Select.
++        r.c.set_phones(Some(snapshot(2, 5)));
++        r.knob_press(&SELECT);
++        assert_eq!(r.c.take_phone_action(), None);
++        assert!(!r.labels().contains(&"Switch phone?".to_string()), "back on the phone's actions");
++        r.c.set_phones(None);
++        assert!(!r.picker_open());
++        assert!(r.c.view().is_some());
++    }
++
++    #[test]
++    fn touch_opens_the_picker_from_the_phone_row_and_pairing_stays_reachable() {
++        let mut r = Rig::touch();
++        r.present();
++        r.tap(DETAIL[0]); // Home: Connections row
++        r.present();
++        assert_eq!(r.c.view().unwrap().page, Page::Connections);
++        assert!(!r.tap(DETAIL[0]));
++        assert!(r.picker_open());
++        r.present();
++        assert!(r.tap(super::super::phones::PAIR), "Pair new phone opens kernel pairing");
++        assert!(!r.picker_open());
++    }
++
++    #[test]
++    fn in_a_session_the_picker_opens_without_pairing() {
++        let mut r = Rig::knob(true);
++        r.present();
++        r.knob_press(&NEXT); // Dashboard
++        r.present();
++        r.knob_press(&SELECT);
++        r.present();
++        r.knob_press(&SELECT); // Connections
++        r.present();
++        r.knob_press(&SELECT);
++        assert!(r.picker_open());
++        let labels = r.labels();
++        assert!(!labels.iter().any(|l| l == "Pair new phone" || l == "Pairing open"), "{labels:?}");
++        r.present();
++        r.knob_press(&SELECT);
++        r.present();
++        assert_eq!(r.c.phones_view().unwrap().lines[0].label, "Phone 1");
++    }
++}
+diff --git a/c2a/catplay_c2a/src/ui/native_dashboard/mod.rs b/c2a/catplay_c2a/src/ui/native_dashboard/mod.rs
+index c5f4c53..1e09b6c 100644
+--- a/c2a/catplay_c2a/src/ui/native_dashboard/mod.rs
++++ b/c2a/catplay_c2a/src/ui/native_dashboard/mod.rs
+@@ -6,4 +6,5 @@ pub mod menu;
+ pub mod render_policy;
+ 
+ pub mod controller;
++pub mod phones;
+ pub mod presentation;
+diff --git a/c2a/catplay_c2a/src/ui/native_dashboard/phones.rs b/c2a/catplay_c2a/src/ui/native_dashboard/phones.rs
+new file mode 100644
+index 0000000..6b72138
+--- /dev/null
++++ b/c2a/catplay_c2a/src/ui/native_dashboard/phones.rs
+@@ -0,0 +1,909 @@
++// Phone picker screens on the native Connections page: list, one phone's
++// actions, and the confirmations for a switch and for forgetting a phone.
++//
++// The screens are a pure function of the picker state and a phone-list snapshot.
++// The same lines draw the screen and answer touch hits, so what is drawn is what
++// can be tapped. Choosing a change never acts here: it leaves one single-use
++// `PhoneAction` that the runner revalidates against a fresh list.
++//
++// An action fires only when the exact screen being asked about was presented
++// and the input is newer than that presentation. Anything else is dropped.
++use super::{
++    layout::{BACK, Rect},
++    menu::Input,
++    presentation::{PhoneState, Tone},
++};
++use crate::phone_picker::{ActionKind, PhoneAction, PhoneEntry, PhoneId, Snapshot};
++use std::time::Instant;
++
++pub const PAGE_SIZE: usize = 3;
++
++const fn rect(x: u16, y: u16, w: u16, h: u16) -> Rect {
++    Rect { x, y, w, h }
++}
++pub const HEADER: Rect = rect(60, 40, 880, 140);
++/// First row at y190, then every 110: three rows end at 510.
++pub const fn row(i: usize) -> Rect {
++    rect(60, 190 + 110 * i as u16, 880, 100)
++}
++pub const PREV: Rect = rect(60, 520, 430, 100);
++pub const NEXT: Rect = rect(510, 520, 430, 100);
++pub const PAIR: Rect = rect(60, 630, 880, 100);
++pub const NOTE: Rect = rect(60, 735, 880, 45);
++const CONFIRM_TEXT: Rect = rect(60, 190, 880, 100);
++const CONFIRM_NOTE: Rect = rect(60, 300, 880, 90);
++pub const CONFIRM_NO: Rect = rect(60, 420, 420, 200);
++pub const CONFIRM_YES: Rect = rect(520, 420, 420, 200);
++
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub enum Target {
++    Phone(usize),
++    Prev,
++    Next,
++    Pair,
++    Back,
++    Switch,
++    Resume,
++    Disconnect,
++    Forget,
++    Yes,
++    No,
++}
++
++#[derive(Clone, PartialEq, Eq)]
++pub struct Line {
++    pub bounds: Rect,
++    pub label: String,
++    pub value: String,
++    pub tone: Tone,
++    pub target: Option<Target>,
++}
++
++impl std::fmt::Debug for Line {
++    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
++        f.debug_struct("Line")
++            .field("tone", &self.tone)
++            .field("target", &self.target)
++            .finish_non_exhaustive()
++    }
++}
++
++#[derive(Clone, PartialEq, Eq)]
++struct Key {
++    screen: u8,
++    page: usize,
++    id: Option<PhoneId>,
++}
++
++/// What to draw. Carries phone names, so `Debug` shows only its shape.
++#[derive(Clone, PartialEq, Eq)]
++pub struct PhonesView {
++    pub lines: Vec<Line>,
++    key: Key,
++}
++
++impl std::fmt::Debug for PhonesView {
++    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
++        f.debug_struct("PhonesView")
++            .field("screen", &self.key.screen)
++            .field("lines", &self.lines.len())
++            .finish_non_exhaustive()
++    }
++}
++
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++enum Screen {
++    List,
++    Detail(PhoneId),
++    /// The list generation the confirmation was opened on.
++    ConfirmSwitch(PhoneId, u64),
++    ConfirmForget(PhoneId, u64),
++}
++
++/// What the surroundings allow and show.
++pub struct Ctx<'a> {
++    pub snapshot: &'a Snapshot,
++    pub phone: PhoneState,
++    /// No phone session is running, so pairing can be offered.
++    pub idle: bool,
++    /// The kernel backend's pairing window, when that backend is in use.
++    pub pairing_window: Option<bool>,
++}
++
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub enum Outcome {
++    None,
++    Close,
++    OpenPairing,
++}
++
++#[derive(Clone)]
++pub struct Picker {
++    screen: Screen,
++    page: usize,
++    focus: usize,
++    pressed: Option<Target>,
++    visible: Option<PhonesView>,
++    since: Option<Instant>,
++    key_since: Option<Instant>,
++    pending: Option<PhoneAction>,
++}
++
++fn pages(entries: usize) -> usize {
++    entries.div_ceil(PAGE_SIZE).max(1)
++}
++
++fn text(bounds: Rect, label: impl Into<String>, value: impl Into<String>, tone: Tone) -> Line {
++    Line {
++        bounds,
++        label: label.into(),
++        value: value.into(),
++        tone,
++        target: None,
++    }
++}
++
++fn button(bounds: Rect, label: impl Into<String>, value: impl Into<String>, target: Target) -> Line {
++    Line {
++        target: Some(target),
++        ..text(bounds, label, value, Tone::Normal)
++    }
++}
++
++fn display_name(entry: &PhoneEntry, index: usize) -> String {
++    entry.name.clone().unwrap_or_else(|| format!("Phone {}", index + 1))
++}
++
++fn state_label(ctx: &Ctx, entry: &PhoneEntry) -> &'static str {
++    let list = &ctx.snapshot.list;
++    if list.switching == Some(entry.id) {
++        return "Connecting";
++    }
++    let active = list.active == Some(entry.id);
++    if entry.connected || (active && ctx.phone == PhoneState::Connected) {
++        "Connected"
++    } else if active && ctx.phone == PhoneState::Connecting {
++        "Connecting"
++    } else {
++        "Paired"
++    }
++}
++
++impl Picker {
++    pub fn new() -> Self {
++        Self {
++            screen: Screen::List,
++            page: 0,
++            focus: 0,
++            pressed: None,
++            visible: None,
++            since: None,
++            key_since: None,
++            pending: None,
++        }
++    }
++
++    pub fn take_action(&mut self) -> Option<PhoneAction> {
++        self.pending.take()
++    }
++
++    /// Keeps the screen consistent with the newest list: a phone that vanished
++    /// sends the screen back to the list, and a confirmation opened on an older
++    /// list falls back to the phone's actions so it is asked again.
++    pub fn sync(&mut self, ctx: &Ctx) {
++        let entries = &ctx.snapshot.list.entries;
++        self.page = self.page.min(pages(entries.len()) - 1);
++        let listed = |id: PhoneId| entries.iter().any(|e| e.id == id);
++        let next = match self.screen {
++            Screen::List => return,
++            Screen::Detail(id) if !listed(id) => Screen::List,
++            Screen::ConfirmSwitch(id, _) | Screen::ConfirmForget(id, _) if !listed(id) => Screen::List,
++            Screen::ConfirmSwitch(id, g) | Screen::ConfirmForget(id, g) if g != ctx.snapshot.generation => Screen::Detail(id),
++            _ => return,
++        };
++        self.go(next);
++    }
++
++    fn go(&mut self, screen: Screen) {
++        self.screen = screen;
++        self.focus = 0;
++        self.pressed = None;
++    }
++
++    fn entry_of<'a>(ctx: &'a Ctx, id: PhoneId) -> Option<(usize, &'a PhoneEntry)> {
++        ctx.snapshot.list.entries.iter().enumerate().find(|(_, e)| e.id == id)
++    }
++
++    fn build(&self, ctx: &Ctx) -> (Key, Vec<Line>) {
++        let list = &ctx.snapshot.list;
++        let mut lines = vec![];
++        let mut key = Key {
++            screen: 0,
++            page: 0,
++            id: None,
++        };
++        match self.screen {
++            Screen::List => {
++                key.page = self.page;
++                lines.push(text(HEADER, "Phones", "", Tone::Title));
++                let start = self.page * PAGE_SIZE;
++                if list.bonds_unavailable {
++                    // Nothing says which phones are still paired, so none is
++                    // offered. What the receiver is doing stays controllable.
++                    lines.push(text(row(0), "Paired phones unavailable", "", Tone::Muted));
++                    if list.held {
++                        lines.push(button(row(1), "Resume connections", "", Target::Resume));
++                    } else if list.linked {
++                        lines.push(button(row(1), "Disconnect phone", "", Target::Disconnect));
++                    }
++                } else if list.entries.is_empty() {
++                    lines.push(text(row(0), "No paired phones", "", Tone::Muted));
++                }
++                for (slot, (i, e)) in list.entries.iter().enumerate().skip(start).take(PAGE_SIZE).enumerate() {
++                    lines.push(button(row(slot), display_name(e, i), state_label(ctx, e), Target::Phone(i)));
++                }
++                let total = pages(list.entries.len());
++                if total > 1 {
++                    if self.page > 0 {
++                        lines.push(button(PREV, "Previous", "", Target::Prev));
++                    }
++                    if self.page + 1 < total {
++                        lines.push(button(NEXT, "Next", "", Target::Next));
++                    }
++                }
++                if ctx.idle {
++                    let open = ctx.pairing_window == Some(true);
++                    let label = if open { "Pairing open" } else { "Pair new phone" };
++                    if ctx.pairing_window == Some(false) {
++                        lines.push(button(PAIR, label, list.bt_name.clone(), Target::Pair));
++                    } else {
++                        lines.push(text(PAIR, label, list.bt_name.clone(), Tone::Normal));
++                    }
++                }
++                if let Some(notice) = list.notice {
++                    lines.push(text(NOTE, notice.label(), "", Tone::Muted));
++                } else if total > 1 {
++                    lines.push(text(NOTE, format!("Page {} of {}", self.page + 1, total), "", Tone::Muted));
++                }
++            }
++            Screen::Detail(id) => {
++                key.screen = 1;
++                key.id = Some(id);
++                if let Some((i, e)) = Self::entry_of(ctx, id) {
++                    lines.push(text(HEADER, display_name(e, i), "", Tone::Title));
++                    lines.push(text(row(0), "Status", state_label(ctx, e), Tone::Normal));
++                    // Disconnect and switch act on the receiver's active phone,
++                    // which a Bluetooth link alone does not make.
++                    let active = list.active == Some(id);
++                    let mut slot = 1;
++                    let mut add = |label: &str, value: &str, target| {
++                        lines.push(button(row(slot), label, value, target));
++                        slot += 1;
++                    };
++                    if !active && list.switching.is_none() {
++                        add("Switch to this phone", "", Target::Switch);
++                    }
++                    if list.held {
++                        add("Resume connections", "", Target::Resume);
++                    }
++                    if active && !list.held {
++                        add("Disconnect", "", Target::Disconnect);
++                    }
++                    add("Forget this phone", "", Target::Forget);
++                    if let Some(notice) = list.notice {
++                        lines.push(text(NOTE, notice.label(), "", Tone::Muted));
++                    }
++                }
++            }
++            Screen::ConfirmSwitch(id, _) | Screen::ConfirmForget(id, _) => {
++                let switch = matches!(self.screen, Screen::ConfirmSwitch(..));
++                key.screen = if switch { 2 } else { 3 };
++                key.id = Some(id);
++                let name = Self::entry_of(ctx, id).map(|(i, e)| display_name(e, i)).unwrap_or_default();
++                lines.push(text(HEADER, if switch { "Switch phone?" } else { "Forget phone?" }, "", Tone::Title));
++                lines.push(text(CONFIRM_TEXT, name, "", Tone::Normal));
++                lines.push(text(
++                    CONFIRM_NOTE,
++                    if switch {
++                        "Disconnects the current phone once. Your phone order stays."
++                    } else {
++                        "Removes the pairing. It has to be paired again."
++                    },
++                    "",
++                    Tone::Muted,
++                ));
++                lines.push(button(CONFIRM_NO, "Cancel", "", Target::No));
++                lines.push(button(CONFIRM_YES, if switch { "Switch" } else { "Forget" }, "", Target::Yes));
++            }
++        }
++        if !matches!(self.screen, Screen::ConfirmSwitch(..) | Screen::ConfirmForget(..)) {
++            lines.push(button(BACK, "Back", "", Target::Back));
++        }
++        let targets = lines.iter().filter(|l| l.target.is_some()).count();
++        let focus = self.focus.min(targets.saturating_sub(1));
++        let mut seen = 0;
++        for line in lines.iter_mut().filter(|l| l.target.is_some()) {
++            if seen == focus {
++                line.tone = Tone::Focus;
++            }
++            seen += 1;
++        }
++        (key, lines)
++    }
++
++    pub fn view(&self, ctx: &Ctx) -> PhonesView {
++        let (key, lines) = self.build(ctx);
++        PhonesView { lines, key }
++    }
++
++    /// The renderer delivered `view`. Only what has been seen can be acted on.
++    pub fn presented(&mut self, view: &PhonesView, ctx: &Ctx, now: Instant) {
++        if self.view(ctx) != *view {
++            return;
++        }
++        if self.visible.as_ref().is_none_or(|old| old.key != view.key) {
++            self.key_since = Some(now);
++        }
++        if self.visible.as_ref() != Some(view) {
++            self.since = Some(now);
++        }
++        self.visible = Some(view.clone());
++    }
++
++    /// Forgets what was shown, e.g. after another screen used the display.
++    pub fn reset_visibility(&mut self) {
++        self.visible = None;
++        self.since = None;
++        self.key_since = None;
++        self.pressed = None;
++    }
++
++    fn hit(view: &PhonesView, x: u16, y: u16) -> Option<Target> {
++        view.lines.iter().find(|l| l.target.is_some() && l.bounds.contains(x, y)).and_then(|l| l.target)
++    }
++
++    pub fn input(&mut self, input: Input, t: Instant, ctx: &Ctx) -> Outcome {
++        self.sync(ctx);
++        let desired = self.view(ctx);
++        let current = self.visible.as_ref() == Some(&desired) && self.since.is_some_and(|s| t >= s);
++        let same_screen = self.visible.as_ref().is_some_and(|v| v.key == desired.key) && self.key_since.is_some_and(|s| t >= s);
++        let targets: Vec<Target> = desired.lines.iter().filter_map(|l| l.target).collect();
++        let focused = targets.get(self.focus.min(targets.len().saturating_sub(1))).copied();
++        match input {
++            Input::Next | Input::Previous if same_screen && !targets.is_empty() => {
++                let n = targets.len();
++                let at = self.focus.min(n - 1);
++                self.focus = if input == Input::Next { (at + 1) % n } else { (at + n - 1) % n };
++                self.pressed = None;
++            }
++            Input::Select if current => {
++                self.pressed = None;
++                if let Some(target) = focused {
++                    return self.activate(target, ctx);
++                }
++            }
++            Input::Back if current => {
++                self.pressed = None;
++                let target = if matches!(self.screen, Screen::ConfirmSwitch(..) | Screen::ConfirmForget(..)) {
++                    Target::No
++                } else {
++                    Target::Back
++                };
++                return self.activate(target, ctx);
++            }
++            Input::Home => {
++                self.pressed = None;
++                return Outcome::Close;
++            }
++            Input::Down(x, y) if same_screen => {
++                // A touch never moves the knob focus: that would change the
++                // picture and make the release look stale.
++                self.pressed = Self::hit(&desired, x, y);
++            }
++            Input::Move(x, y) => {
++                if self.pressed != Self::hit(&desired, x, y) {
++                    self.pressed = None;
++                }
++            }
++            Input::Up(x, y) => {
++                let pressed = self.pressed.take();
++                if current && pressed.is_some() && pressed == Self::hit(&desired, x, y) {
++                    return self.activate(pressed.unwrap_or(Target::Back), ctx);
++                }
++            }
++            _ => self.pressed = None,
++        }
++        Outcome::None
++    }
++
++    fn emit(&mut self, ctx: &Ctx, id: Option<PhoneId>, kind: ActionKind) {
++        if self.pending.is_none() {
++            self.pending = Some(PhoneAction {
++                generation: ctx.snapshot.generation,
++                id,
++                kind,
++            });
++        }
++    }
++
++    fn activate(&mut self, target: Target, ctx: &Ctx) -> Outcome {
++        let list = &ctx.snapshot.list;
++        match (target, self.screen) {
++            (Target::Phone(i), Screen::List) => {
++                if let Some(e) = list.entries.get(i) {
++                    self.go(Screen::Detail(e.id));
++                }
++            }
++            (Target::Prev, Screen::List) => {
++                self.page = self.page.saturating_sub(1);
++                self.focus = 0;
++            }
++            (Target::Next, Screen::List) => {
++                self.page = (self.page + 1).min(pages(list.entries.len()) - 1);
++                self.focus = 0;
++            }
++            (Target::Pair, Screen::List) if ctx.idle && ctx.pairing_window == Some(false) => return Outcome::OpenPairing,
++            (Target::Back, Screen::List) => return Outcome::Close,
++            (Target::Back, Screen::Detail(_)) => self.go(Screen::List),
++            (Target::Back | Target::No, Screen::ConfirmSwitch(id, _) | Screen::ConfirmForget(id, _)) => self.go(Screen::Detail(id)),
++            (Target::Switch, Screen::Detail(id)) => self.go(Screen::ConfirmSwitch(id, ctx.snapshot.generation)),
++            (Target::Forget, Screen::Detail(id)) => self.go(Screen::ConfirmForget(id, ctx.snapshot.generation)),
++            (Target::Resume, Screen::Detail(id)) => self.emit(ctx, Some(id), ActionKind::Resume),
++            (Target::Disconnect, Screen::Detail(id)) => self.emit(ctx, Some(id), ActionKind::Disconnect),
++            (Target::Resume, Screen::List) if list.bonds_unavailable && list.held => self.emit(ctx, None, ActionKind::Resume),
++            (Target::Disconnect, Screen::List) if list.bonds_unavailable && list.linked && !list.held => {
++                self.emit(ctx, None, ActionKind::Disconnect)
++            }
++            (Target::Yes, Screen::ConfirmSwitch(id, _)) => {
++                self.emit(ctx, Some(id), ActionKind::Switch);
++                self.go(Screen::List);
++            }
++            (Target::Yes, Screen::ConfirmForget(id, _)) => {
++                self.emit(ctx, Some(id), ActionKind::Forget);
++                self.go(Screen::List);
++            }
++            _ => {}
++        }
++        Outcome::None
++    }
++}
++
++/// Each picker screen for `ctx`, for renderer captures: the list pages, then
++/// the first phone's actions and both confirmations.
++#[cfg(test)]
++pub(crate) fn preview_screens(ctx: &Ctx) -> Vec<(String, PhonesView)> {
++    let mut out = vec![];
++    let list = &ctx.snapshot.list;
++    for page in 0..pages(list.entries.len()) {
++        let mut p = Picker::new();
++        p.page = page;
++        out.push((format!("list-{}", page + 1), p.view(ctx)));
++    }
++    if let Some(first) = list.entries.first() {
++        let g = ctx.snapshot.generation;
++        for (name, screen) in [
++            ("detail", Screen::Detail(first.id)),
++            ("confirm-switch", Screen::ConfirmSwitch(first.id, g)),
++            ("confirm-forget", Screen::ConfirmForget(first.id, g)),
++        ] {
++            let mut p = Picker::new();
++            p.screen = screen;
++            out.push((name.into(), p.view(ctx)));
++        }
++    }
++    out
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use crate::phone_picker::{sample_list, sample_mac};
++    use std::time::Duration;
++
++    const G: u64 = 7;
++
++    fn snap(n: u8) -> Snapshot {
++        Snapshot {
++            generation: G,
++            list: sample_list(n),
++        }
++    }
++
++    fn ctx(s: &Snapshot) -> Ctx<'_> {
++        Ctx {
++            snapshot: s,
++            phone: PhoneState::Disconnected,
++            idle: true,
++            pairing_window: None,
++        }
++    }
++
++    struct Rig {
++        p: Picker,
++        t0: Instant,
++        tick: u64,
++    }
++
++    impl Rig {
++        fn new() -> Self {
++            Rig {
++                p: Picker::new(),
++                t0: Instant::now(),
++                tick: 0,
++            }
++        }
++        fn at(&mut self) -> Instant {
++            self.tick += 10;
++            self.t0 + Duration::from_millis(self.tick)
++        }
++        /// Shows the current screen, then returns an input time after it.
++        fn show(&mut self, c: &Ctx) {
++            let v = self.p.view(c);
++            let now = self.at();
++            self.p.presented(&v, c, now);
++        }
++        fn press(&mut self, input: Input, c: &Ctx) -> Outcome {
++            let t = self.at();
++            self.p.input(input, t, c)
++        }
++        fn tap(&mut self, target: Target, c: &Ctx) -> Outcome {
++            let v = self.p.view(c);
++            let b = v.lines.iter().find(|l| l.target == Some(target)).expect("target drawn").bounds;
++            let (x, y) = (b.x + b.w / 2, b.y + b.h / 2);
++            assert_eq!(self.press(Input::Down(x, y), c), Outcome::None);
++            self.press(Input::Up(x, y), c)
++        }
++        fn targets(&self, c: &Ctx) -> Vec<Target> {
++            self.p.view(c).lines.iter().filter_map(|l| l.target).collect()
++        }
++    }
++
++    #[test]
++    fn empty_list_offers_only_pairing_and_back() {
++        let s = snap(0);
++        let rig = Rig::new();
++        let v = rig.p.view(&ctx(&s));
++        assert!(v.lines.iter().any(|l| l.label == "No paired phones" && l.target.is_none()));
++        assert_eq!(rig.targets(&ctx(&s)), vec![Target::Back]);
++    }
++
++    #[test]
++    fn many_phones_page_and_every_phone_is_reachable() {
++        let s = snap(8);
++        let c = ctx(&s);
++        let mut rig = Rig::new();
++        let mut seen = vec![];
++        for _ in 0..3 {
++            rig.show(&c);
++            for t in rig.targets(&c) {
++                if let Target::Phone(i) = t {
++                    seen.push(i);
++                }
++            }
++            if rig.targets(&c).contains(&Target::Next) {
++                assert_eq!(rig.tap(Target::Next, &c), Outcome::None);
++            }
++        }
++        assert_eq!(seen, (0..8).collect::<Vec<_>>());
++        // Page labels: the last page has a Previous and no Next.
++        rig.show(&c);
++        let t = rig.targets(&c);
++        assert!(t.contains(&Target::Prev) && !t.contains(&Target::Next));
++        assert!(rig.p.view(&c).lines.iter().any(|l| l.label == "Page 3 of 3"));
++    }
++
++    #[test]
++    fn knob_reaches_paging_and_pairing_rows() {
++        let s = snap(5);
++        let c = ctx(&s);
++        let mut rig = Rig::new();
++        rig.show(&c);
++        assert_eq!(rig.targets(&c), vec![Target::Phone(0), Target::Phone(1), Target::Phone(2), Target::Next, Target::Back]);
++        for _ in 0..3 {
++            rig.press(Input::Next, &c);
++            rig.show(&c);
++        }
++        rig.press(Input::Select, &c);
++        rig.show(&c);
++        assert!(rig.targets(&c).contains(&Target::Prev));
++    }
++
++    #[test]
++    fn input_before_the_screen_was_shown_does_nothing() {
++        let s = snap(2);
++        let c = ctx(&s);
++        let mut rig = Rig::new();
++        // Never presented.
++        assert_eq!(rig.press(Input::Select, &c), Outcome::None);
++        assert!(matches!(rig.p.screen, Screen::List));
++        rig.show(&c);
++        let shown = rig.at();
++        // Input older than the presentation is stale.
++        let stale = rig.t0;
++        rig.p.input(Input::Select, stale, &c);
++        assert!(matches!(rig.p.screen, Screen::List));
++        rig.p.input(Input::Select, shown, &c);
++        assert!(matches!(rig.p.screen, Screen::Detail(_)));
++    }
++
++    fn to_detail(rig: &mut Rig, c: &Ctx) {
++        rig.show(c);
++        rig.press(Input::Select, c);
++        rig.show(c);
++        assert!(matches!(rig.p.screen, Screen::Detail(_)));
++    }
++
++    #[test]
++    fn switch_needs_a_confirmation_and_fires_once() {
++        let s = snap(2);
++        let c = ctx(&s);
++        let mut rig = Rig::new();
++        to_detail(&mut rig, &c);
++        assert_eq!(rig.targets(&c), vec![Target::Switch, Target::Forget, Target::Back]);
++        rig.tap(Target::Switch, &c);
++        assert!(rig.p.take_action().is_none(), "the confirmation comes first");
++        rig.show(&c);
++        // Default focus is the safe choice.
++        assert_eq!(rig.targets(&c), vec![Target::No, Target::Yes]);
++        rig.press(Input::Select, &c);
++        assert!(rig.p.take_action().is_none());
++        rig.show(&c);
++        assert!(matches!(rig.p.screen, Screen::Detail(_)));
++        rig.tap(Target::Switch, &c);
++        rig.show(&c);
++        rig.tap(Target::Yes, &c);
++        let action = rig.p.take_action().expect("switch chosen");
++        assert_eq!((action.kind, action.generation, action.id), (ActionKind::Switch, G, Some(PhoneId(sample_mac(1)))));
++        assert!(rig.p.take_action().is_none());
++        assert!(matches!(rig.p.screen, Screen::List));
++    }
++
++    #[test]
++    fn forget_is_confirmed_and_cancel_leaves_the_bond_alone() {
++        let s = snap(1);
++        let c = ctx(&s);
++        let mut rig = Rig::new();
++        to_detail(&mut rig, &c);
++        rig.tap(Target::Forget, &c);
++        rig.show(&c);
++        rig.tap(Target::No, &c);
++        assert!(rig.p.take_action().is_none());
++        rig.show(&c);
++        rig.tap(Target::Forget, &c);
++        rig.show(&c);
++        rig.tap(Target::Yes, &c);
++        assert_eq!(rig.p.take_action().map(|a| a.kind), Some(ActionKind::Forget));
++    }
++
++    #[test]
++    fn a_tap_must_end_on_the_target_it_started_on() {
++        let s = snap(1);
++        let c = ctx(&s);
++        let mut rig = Rig::new();
++        to_detail(&mut rig, &c);
++        rig.tap(Target::Switch, &c);
++        rig.show(&c);
++        let yes = CONFIRM_YES;
++        let no = CONFIRM_NO;
++        rig.press(Input::Down(yes.x + 5, yes.y + 5), &c);
++        rig.press(Input::Up(no.x + 5, no.y + 5), &c);
++        assert!(rig.p.take_action().is_none());
++        // Slide off and back does not count either.
++        rig.press(Input::Down(yes.x + 5, yes.y + 5), &c);
++        rig.press(Input::Move(0, 0), &c);
++        rig.press(Input::Up(yes.x + 5, yes.y + 5), &c);
++        assert!(rig.p.take_action().is_none());
++    }
++
++    #[test]
++    fn a_list_change_under_a_confirmation_asks_again() {
++        let s = snap(2);
++        let c = ctx(&s);
++        let mut rig = Rig::new();
++        to_detail(&mut rig, &c);
++        rig.tap(Target::Forget, &c);
++        rig.show(&c);
++        // Same phones, but the list changed (for example a WebUI command ran).
++        let mut newer = snap(2);
++        newer.generation = G + 1;
++        let c2 = ctx(&newer);
++        assert_eq!(rig.tap_blocked(&c2), None);
++        assert!(matches!(rig.p.screen, Screen::Detail(_)));
++    }
++
++    impl Rig {
++        /// Taps Yes if a confirmation is still up; returns any action.
++        fn tap_blocked(&mut self, c: &Ctx) -> Option<PhoneAction> {
++            self.p.sync(c);
++            if self.targets(c).contains(&Target::Yes) {
++                self.show(c);
++                self.tap(Target::Yes, c);
++            }
++            self.p.take_action()
++        }
++    }
++
++    #[test]
++    fn a_vanished_phone_returns_to_the_list() {
++        let s = snap(3);
++        let c = ctx(&s);
++        let mut rig = Rig::new();
++        to_detail(&mut rig, &c);
++        let mut gone = snap(0);
++        gone.generation = G + 1;
++        rig.p.sync(&ctx(&gone));
++        assert!(matches!(rig.p.screen, Screen::List));
++    }
++
++    #[test]
++    fn connected_phone_offers_disconnect_and_held_offers_resume() {
++        let mut s = snap(2);
++        s.list.entries[0].connected = true;
++        s.list.active = Some(s.list.entries[0].id);
++        let c = ctx(&s);
++        let mut rig = Rig::new();
++        to_detail(&mut rig, &c);
++        assert_eq!(rig.targets(&c), vec![Target::Disconnect, Target::Forget, Target::Back]);
++        let mut held = s.clone();
++        held.list.entries[0].connected = false;
++        held.list.active = None;
++        held.list.held = true;
++        let c = ctx(&held);
++        assert_eq!(rig.targets(&c), vec![Target::Switch, Target::Resume, Target::Forget, Target::Back]);
++        rig.show(&c);
++        rig.tap(Target::Resume, &c);
++        assert_eq!(rig.p.take_action().map(|a| a.kind), Some(ActionKind::Resume));
++    }
++
++    #[test]
++    fn a_linked_phone_that_is_not_the_active_one_offers_no_disconnect() {
++        // Phone 1 projects; phone 2 only has a Bluetooth link.
++        let mut s = snap(2);
++        s.list.active = Some(s.list.entries[0].id);
++        s.list.entries[0].connected = true;
++        s.list.entries[1].connected = true;
++        let c = ctx(&s);
++        let mut rig = Rig::new();
++        rig.show(&c);
++        rig.tap(Target::Phone(1), &c);
++        assert_eq!(rig.targets(&c), vec![Target::Switch, Target::Forget, Target::Back]);
++        // The active phone itself cannot be switched to.
++        let mut rig = Rig::new();
++        to_detail(&mut rig, &c);
++        assert_eq!(rig.targets(&c), vec![Target::Disconnect, Target::Forget, Target::Back]);
++    }
++
++    #[test]
++    fn pairing_is_offered_only_when_idle_and_shows_the_bluetooth_name() {
++        let s = snap(1);
++        let mut idle = ctx(&s);
++        let rig = Rig::new();
++        let pair = |c: &Ctx| rig.p.view(c).lines.into_iter().find(|l| l.bounds == PAIR);
++        let line = pair(&idle).expect("idle row");
++        assert_eq!((line.label.as_str(), line.value.as_str(), line.target), ("Pair new phone", "CatPlay", None));
++        idle.pairing_window = Some(false);
++        assert_eq!(pair(&idle).unwrap().target, Some(Target::Pair));
++        idle.pairing_window = Some(true);
++        let open = pair(&idle).unwrap();
++        assert_eq!((open.label.as_str(), open.value.as_str(), open.target), ("Pairing open", "CatPlay", None));
++        let in_session = Ctx { idle: false, ..ctx(&s) };
++        assert!(pair(&in_session).is_none());
++    }
++
++    #[test]
++    fn kernel_pairing_window_opens_from_the_picker() {
++        let s = snap(1);
++        let c = Ctx {
++            pairing_window: Some(false),
++            ..ctx(&s)
++        };
++        let mut rig = Rig::new();
++        rig.show(&c);
++        assert_eq!(rig.tap(Target::Pair, &c), Outcome::OpenPairing);
++    }
++
++    #[test]
++    fn connecting_and_connected_states_are_shown() {
++        let mut s = snap(3);
++        s.list.entries[0].connected = true;
++        s.list.switching = Some(s.list.entries[1].id);
++        s.list.active = Some(s.list.entries[2].id);
++        let c = Ctx {
++            phone: PhoneState::Connecting,
++            ..ctx(&s)
++        };
++        let v = Picker::new().view(&c);
++        let values: Vec<_> = v.lines.iter().filter(|l| matches!(l.target, Some(Target::Phone(_)))).map(|l| l.value.as_str()).collect();
++        assert_eq!(values, vec!["Connected", "Connecting", "Connecting"]);
++    }
++
++    #[test]
++    fn unnamed_phones_get_generic_labels_and_debug_hides_names() {
++        let mut s = snap(2);
++        s.list.entries[0].name = None;
++        s.list.entries[1].name = Some("PrivateName".into());
++        let v = Picker::new().view(&ctx(&s));
++        assert!(v.lines.iter().any(|l| l.label == "Phone 1"));
++        assert!(!format!("{v:?} {:?}", v.lines).contains("PrivateName"));
++    }
++
++    fn unavailable(held: bool, linked: bool) -> Snapshot {
++        let mut s = snap(0);
++        s.list.bonds_unavailable = true;
++        s.list.held = held;
++        s.list.linked = linked;
++        s
++    }
++
++    #[test]
++    fn without_a_bond_database_no_phone_is_offered_but_disconnect_and_resume_stay() {
++        let s = unavailable(false, true);
++        let c = ctx(&s);
++        let v = Picker::new().view(&c);
++        assert!(v.lines.iter().any(|l| l.label == "Paired phones unavailable"));
++        assert!(!v.lines.iter().any(|l| l.label == "No paired phones"));
++        let mut rig = Rig::new();
++        assert_eq!(rig.targets(&c), vec![Target::Disconnect, Target::Back]);
++        rig.show(&c);
++        rig.tap(Target::Disconnect, &c);
++        let action = rig.p.take_action().expect("disconnect");
++        assert_eq!((action.kind, action.id, action.generation), (ActionKind::Disconnect, None, G));
++
++        let s = unavailable(true, true);
++        let c = ctx(&s);
++        let mut rig = Rig::new();
++        assert_eq!(rig.targets(&c), vec![Target::Resume, Target::Back]);
++        rig.show(&c);
++        rig.tap(Target::Resume, &c);
++        assert_eq!(rig.p.take_action().map(|a| (a.kind, a.id)), Some((ActionKind::Resume, None)));
++
++        // Nothing linked and nothing held: only pairing and Back.
++        let s = unavailable(false, false);
++        let c = Ctx { pairing_window: Some(false), ..ctx(&s) };
++        assert_eq!(Rig::new().targets(&c), vec![Target::Pair, Target::Back]);
++    }
++
++    #[test]
++    fn every_screen_fits_800x480_without_overlap() {
++        use super::super::layout::Geometry;
++        let g = Geometry::new(800, 480, 0, 0, 800, 480).unwrap();
++        let mut held = snap(8);
++        held.list.held = true;
++        held.list.notice = Some(crate::phone_picker::Notice::Stale);
++        let mut unavailable = snap(0);
++        unavailable.list.bonds_unavailable = true;
++        unavailable.list.linked = true;
++        for s in [snap(0), snap(1), snap(8), held, unavailable] {
++            for idle in [true, false] {
++                let c = Ctx { idle, pairing_window: Some(false), ..ctx(&s) };
++                let mut rig = Rig::new();
++                let mut screens = vec![rig.p.view(&c)];
++                if !s.list.entries.is_empty() {
++                    rig.show(&c);
++                    rig.press(Input::Select, &c);
++                    screens.push(rig.p.view(&c));
++                    for target in [Target::Switch, Target::Forget] {
++                        rig.show(&c);
++                        rig.tap(target, &c);
++                        screens.push(rig.p.view(&c));
++                        rig.show(&c);
++                        rig.tap(Target::No, &c);
++                    }
++                }
++                for v in screens {
++                    for (i, a) in v.lines.iter().enumerate() {
++                        let (x, y, w, h) = g.pixels(a.bounds).expect("inside the screen");
++                        assert!(w >= 40 && h >= 20, "{a:?}");
++                        for b in &v.lines[i + 1..] {
++                            let (bx, by, bw, bh) = g.pixels(b.bounds).unwrap();
++                            assert!(x + w <= bx || bx + bw <= x || y + h <= by || by + bh <= y, "{a:?} overlaps {b:?}");
++                        }
++                        if a.target.is_some() {
++                            assert!(h >= 45, "touch target too small");
++                        }
++                    }
++                }
++            }
++        }
++    }
++}
+diff --git a/c2a/catplay_c2a/src/ui/native_dashboard/presentation.rs b/c2a/catplay_c2a/src/ui/native_dashboard/presentation.rs
+index cc2120a..ec9083e 100644
+--- a/c2a/catplay_c2a/src/ui/native_dashboard/presentation.rs
++++ b/c2a/catplay_c2a/src/ui/native_dashboard/presentation.rs
+@@ -55,6 +55,8 @@ pub struct Status {
+     pub projection: Availability,
+     pub vehicle_data: Availability,
+     pub kernel_pairing_window: Option<bool>,
++    /// The phone picker is reachable from the Connections page.
++    pub phones_available: bool,
+ }
+ impl Default for Status {
+     fn default() -> Self {
+@@ -65,6 +67,7 @@ impl Default for Status {
+             projection: Availability::Unknown,
+             vehicle_data: Availability::Unknown,
+             kernel_pairing_window: None,
++            phones_available: false,
+         }
+     }
+ }
+@@ -166,8 +169,13 @@ impl View {
+                 lines[5] = Some(text(FOOTER, "Select a page", "", Tone::Muted));
+             }
+             Page::Connections => {
++                let phone_value = match (s.phones_available, s.phone) {
++                    (true, PhoneState::Connected) => "Connected - tap to switch",
++                    (true, _) => "Not connected - tap to choose",
++                    (false, phone) => phone.label(),
++                };
+                 for (i, (label, value)) in [
+-                    ("Phone", s.phone.label()),
++                    ("Phone", phone_value),
+                     ("Pairing agent", s.bluetooth.label()),
+                     ("Wi-Fi", s.wifi.label()),
+                     ("Projection", s.projection.label()),
+@@ -177,6 +185,13 @@ impl View {
+                 {
+                     lines[i + 1] = Some(text(DETAIL[i], label, value, Tone::Normal));
+                 }
++                if s.phones_available {
++                    lines[1] = Some(Line {
++                        target: None,
++                        tone: if focus == 0 { Tone::Focus } else { Tone::Normal },
++                        ..lines[1].unwrap_or(text(DETAIL[0], "Phone", "", Tone::Normal))
++                    });
++                }
+                 if let Some(open) = s.kernel_pairing_window {
+                     lines[4] = Some(text(DETAIL[3],
+                         if open { "Pairing open" } else { "Pair new phone" },
+@@ -207,7 +222,7 @@ impl View {
+                 bounds: BACK,
+                 label: "Back",
+                 value: "",
+-                tone: Tone::Focus,
++                tone: if page == Page::Connections && s.phones_available && focus == 0 { Tone::Normal } else { Tone::Focus },
+                 target: Some(Target::Back),
+             });
+         }
+diff --git a/c2a/catplay_c2a/src/ui/ui_renderer.rs b/c2a/catplay_c2a/src/ui/ui_renderer.rs
+index 98866e7..dd3017f 100644
+--- a/c2a/catplay_c2a/src/ui/ui_renderer.rs
++++ b/c2a/catplay_c2a/src/ui/ui_renderer.rs
+@@ -951,3 +951,70 @@ fn pairing_states_never_debug_print_the_code() {
+         assert!(!format!("{state:?}{state}{}", state.cache_hash()).contains("123456"));
+     }
+ }
++
++#[test]
++fn native_phone_picker_screens_draw_at_800x480_and_encode() {
++    use crate::phone_picker::{Notice, PhoneId, Snapshot, sample_list};
++    use crate::ui::native_dashboard::{
++        phones::{Ctx, preview_screens},
++        presentation::PhoneState,
++    };
++    let scenario = |n: u8, edit: &dyn Fn(&mut Snapshot)| {
++        let mut s = Snapshot {
++            generation: 1,
++            list: sample_list(n),
++        };
++        edit(&mut s);
++        s
++    };
++    let cases: Vec<(&str, Snapshot, bool)> = vec![
++        ("empty", scenario(0, &|_| {}), true),
++        (
++            "three",
++            scenario(3, &|s| {
++                s.list.entries[0].connected = true;
++                s.list.active = Some(s.list.entries[0].id);
++                s.list.switching = Some(s.list.entries[2].id);
++                s.list.entries[1].name = None;
++            }),
++            true,
++        ),
++        ("many", scenario(8, &|s| s.list.notice = Some(Notice::Stale)), true),
++        (
++            "session",
++            scenario(2, &|s| s.list.active = Some(PhoneId(s.list.entries[1].id.0))),
++            false,
++        ),
++        ("held", scenario(2, &|s| s.list.held = true), true),
++        (
++            "unavailable",
++            scenario(0, &|s| {
++                s.list.bonds_unavailable = true;
++                s.list.linked = true;
++            }),
++            true,
++        ),
++    ];
++    let mut drawn = 0;
++    for (case, snapshot, idle) in &cases {
++        let ctx = Ctx {
++            snapshot,
++            phone: PhoneState::Connected,
++            idle: *idle,
++            pairing_window: Some(false),
++        };
++        for (screen, view) in preview_screens(&ctx) {
++            let state = UiState::NativePhones(view);
++            let texts = session_texts(&state);
++            assert!(texts.iter().any(|t| t == "Back" || t == "Cancel"), "{case}/{screen}: {texts:?}");
++            assert_eq!(texts.iter().any(|t| t == "Pair new phone"), *idle && screen.starts_with("list"), "{case}/{screen}");
++            if *case == "unavailable" {
++                assert!(texts.iter().any(|t| t == "Paired phones unavailable"), "{texts:?}");
++                assert!(texts.iter().any(|t| t == "Disconnect phone"), "{texts:?}");
++            }
++            session_render_and_capture(state, &format!("phones-{case}-{screen}"));
++            drawn += 1;
++        }
++    }
++    assert!(drawn >= 15, "{drawn}");
++}
+diff --git a/c2a/catplay_c2a/src/ui/ui_state.rs b/c2a/catplay_c2a/src/ui/ui_state.rs
+index 8ea8979..d954151 100644
+--- a/c2a/catplay_c2a/src/ui/ui_state.rs
++++ b/c2a/catplay_c2a/src/ui/ui_state.rs
+@@ -1,5 +1,6 @@
+ use super::native_dashboard::{
+     controller::{SESSION_MENU_RETURN, SessionButton, SessionMenuView, SessionView},
++    phones::PhonesView,
+     presentation::{Tone, View},
+ };
+ use catplay_fb::{Anchor, AssetCache, AssetType, DirtyRect, RenderOp, TextAlign, UiRect, Unit};
+@@ -46,6 +47,8 @@ pub enum UiState {
+     NativeSessionHome(SessionView),
+     /// Native dashboard opened from the session home; idle-only actions are absent.
+     NativeSessionDashboard(SessionMenuView),
++    /// Phone picker, reachable idle and in a session.
++    NativePhones(PhonesView),
+     WaitingForConnection,
+     Connecting { device: String, ticks: usize },
+     /// Fallback prompt. `car_confirms` is true only when a key press on the car can accept.
+@@ -74,6 +77,9 @@ impl UiState {
+         if let Self::NativeSessionDashboard(menu) = self {
+             return dashboard_ops_inner(&menu.view, Some(menu.back_focus), width, height, dpi);
+         }
++        if let Self::NativePhones(view) = self {
++            return phone_picker_ops(view, width, height, dpi);
++        }
+         if let Self::NativePairing { device, pin, .. } = self {
+             return native_pairing_ops(device, *pin, width, height, dpi);
+         }
+@@ -88,6 +94,7 @@ impl UiState {
+             UiState::NativeDashboard(_)
+             | UiState::NativeSessionHome(_)
+             | UiState::NativeSessionDashboard(_)
++            | UiState::NativePhones(_)
+             | UiState::NativePairing { .. }
+             | UiState::NativePairingSetup { .. }
+             | UiState::Pairing { .. } => {
+@@ -148,6 +155,7 @@ impl std::fmt::Debug for UiState {
+             Self::NativePairingSetup { .. } => f.write_str("NativePairingSetup"),
+             Self::NativeSessionHome(view) => f.debug_tuple("NativeSessionHome").field(&view.focus).finish(),
+             Self::NativeSessionDashboard(menu) => f.debug_tuple("NativeSessionDashboard").field(menu).finish(),
++            Self::NativePhones(view) => f.debug_tuple("NativePhones").field(view).finish(),
+         }
+     }
+ }
+@@ -189,103 +197,7 @@ fn dashboard_ops_inner(view: &View, session_back: Option<bool>, width: i32, heig
+             // The idle footer hint is replaced by the return button below.
+             continue;
+         }
+-        let Some((x, y, w, h)) = geometry.pixels(line.bounds) else {
+-            continue;
+-        };
+-        let rect = DirtyRect { x, y, w, h };
+-        let pad = (w / 25).max(1);
+-        let focused = line.tone == Tone::Focus;
+-        let card = matches!(line.tone, Tone::Normal | Tone::Focus);
+-        if card {
+-            ops.push(RenderOp::FillRect {
+-                rect,
+-                rgba: if focused { 0x214B4BFF } else { CARD_COLOR },
+-            });
+-            if focused {
+-                ops.push(RenderOp::FillRect {
+-                    rect: DirtyRect {
+-                        x,
+-                        y,
+-                        w: (w / 90).max(2),
+-                        h,
+-                    },
+-                    rgba: 0x80E3D5FF,
+-                });
+-            }
+-        }
+-        let color = match line.tone {
+-            Tone::Title | Tone::Focus => 0xF5F8FCFF,
+-            Tone::Normal => 0xE0E7EFFF,
+-            Tone::Muted => 0xA6B3C2FF,
+-        };
+-        let content = DirtyRect {
+-            x: x + pad,
+-            y,
+-            w: w.saturating_sub(2 * pad),
+-            h,
+-        };
+-        if line.tone == Tone::Title {
+-            // Compact logo badge at the right end of the header; the title keeps the rest.
+-            let side = h.min(w / 4);
+-            ops.push(logo_op(DirtyRect {
+-                x: x + w - side,
+-                y: y + (h - side) / 2,
+-                w: side,
+-                h: side,
+-            }));
+-            push_text(
+-                &mut ops,
+-                line.label,
+-                DirtyRect {
+-                    w: content.w.saturating_sub(side),
+-                    ..content
+-                },
+-                dpi,
+-                color,
+-                type_scale.title,
+-                TextAlign::Left,
+-            );
+-        } else if line.value.is_empty() {
+-            push_text(
+-                &mut ops,
+-                line.label,
+-                content,
+-                dpi,
+-                color,
+-                if line.tone == Tone::Muted {
+-                    type_scale.caption
+-                } else {
+-                    type_scale.label
+-                },
+-                TextAlign::Left,
+-            );
+-        } else {
+-            // Separate label and value columns; no string concatenation or overlap.
+-            let label_w = content.w * 55 / 100;
+-            let gap = content.w / 25;
+-            push_text(
+-                &mut ops,
+-                line.label,
+-                DirtyRect { w: label_w, ..content },
+-                dpi,
+-                color,
+-                type_scale.label,
+-                TextAlign::Left,
+-            );
+-            push_text(
+-                &mut ops,
+-                line.value,
+-                DirtyRect {
+-                    x: content.x + label_w + gap,
+-                    w: content.w - label_w - gap,
+-                    ..content
+-                },
+-                dpi,
+-                if focused { 0xB5F5ECFF } else { 0xA6B3C2FF },
+-                type_scale.secondary,
+-                TextAlign::Right,
+-            );
+-        }
++        draw_line(&mut ops, &geometry, line.bounds, line.label, line.value, line.tone, dpi, &type_scale);
+     }
+     if let Some(focused) = session_back
+         && view.page == super::native_dashboard::menu::Page::Home
+@@ -297,6 +209,139 @@ fn dashboard_ops_inner(view: &View, session_back: Option<bool>, width: i32, heig
+     ops
+ }
+ 
++/// The phone picker. Names come from the paired phones, so this state is never
++/// logged except through the redacted `PhonesView` Debug.
++fn phone_picker_ops(view: &PhonesView, width: i32, height: i32, dpi: f32) -> Vec<RenderOp> {
++    use super::native_dashboard::layout::Geometry;
++    let mut ops = vec![RenderOp::SetBackground { rgba: THEME_BG }];
++    let (Ok(w), Ok(h)) = (u32::try_from(width), u32::try_from(height)) else {
++        return ops;
++    };
++    let Some(geometry) = Geometry::new(w, h, 0, 0, w, h) else {
++        return ops;
++    };
++    if !dpi.is_finite() || dpi <= 0.0 {
++        return ops;
++    }
++    ops.extend_from_slice(&ASSET_OPS);
++    let type_scale = TypeScale::new(width, height);
++    for line in &view.lines {
++        draw_line(&mut ops, &geometry, line.bounds, &line.label, &line.value, line.tone, dpi, &type_scale);
++    }
++    ops.push(RenderOp::ReleaseFont { id: "font".into() });
++    ops
++}
++
++#[allow(clippy::too_many_arguments)]
++fn draw_line(
++    ops: &mut Vec<RenderOp>,
++    geometry: &super::native_dashboard::layout::Geometry,
++    bounds: super::native_dashboard::layout::Rect,
++    label: &str,
++    value: &str,
++    tone: Tone,
++    dpi: f32,
++    type_scale: &TypeScale,
++) {
++    let Some((x, y, w, h)) = geometry.pixels(bounds) else {
++        return;
++    };
++    let rect = DirtyRect { x, y, w, h };
++    let pad = (w / 25).max(1);
++    let focused = tone == Tone::Focus;
++    let card = matches!(tone, Tone::Normal | Tone::Focus);
++    if card {
++        ops.push(RenderOp::FillRect {
++            rect,
++            rgba: if focused { 0x214B4BFF } else { CARD_COLOR },
++        });
++        if focused {
++            ops.push(RenderOp::FillRect {
++                rect: DirtyRect {
++                    x,
++                    y,
++                    w: (w / 90).max(2),
++                    h,
++                },
++                rgba: 0x80E3D5FF,
++            });
++        }
++    }
++    let color = match tone {
++        Tone::Title | Tone::Focus => 0xF5F8FCFF,
++        Tone::Normal => 0xE0E7EFFF,
++        Tone::Muted => 0xA6B3C2FF,
++    };
++    let content = DirtyRect {
++        x: x + pad,
++        y,
++        w: w.saturating_sub(2 * pad),
++        h,
++    };
++    if tone == Tone::Title {
++        // Compact logo badge at the right end of the header; the title keeps the rest.
++        let side = h.min(w / 4);
++        ops.push(logo_op(DirtyRect {
++            x: x + w - side,
++            y: y + (h - side) / 2,
++            w: side,
++            h: side,
++        }));
++        push_text(
++            ops,
++            label,
++            DirtyRect {
++                w: content.w.saturating_sub(side),
++                ..content
++            },
++            dpi,
++            color,
++            type_scale.title,
++            TextAlign::Left,
++        );
++    } else if value.is_empty() {
++        push_text(
++            ops,
++            label,
++            content,
++            dpi,
++            color,
++            if tone == Tone::Muted {
++                type_scale.caption
++            } else {
++                type_scale.label
++            },
++            TextAlign::Left,
++        );
++    } else {
++        // Separate label and value columns; no string concatenation or overlap.
++        let label_w = content.w * 55 / 100;
++        let gap = content.w / 25;
++        push_text(
++            ops,
++            label,
++            DirtyRect { w: label_w, ..content },
++            dpi,
++            color,
++            type_scale.label,
++            TextAlign::Left,
++        );
++        push_text(
++            ops,
++            value,
++            DirtyRect {
++                x: content.x + label_w + gap,
++                w: content.w - label_w - gap,
++                ..content
++            },
++            dpi,
++            if focused { 0xB5F5ECFF } else { 0xA6B3C2FF },
++            type_scale.secondary,
++            TextAlign::Right,
++        );
++    }
++}
++
+ /// Font sizes in pixels, shared by the dashboard and pairing screens. They follow
+ /// the screen height (limited by width on narrow screens), never the text length.
+ struct TypeScale {
+@@ -921,6 +966,7 @@ mod native_dashboard_visual_tests {
+             projection: Availability::Unavailable,
+             vehicle_data: Availability::Unavailable,
+             kernel_pairing_window: Some(true),
++            phones_available: false,
+         };
+         for (w, h) in SIZES {
+             for page in [Page::Home, Page::Connections, Page::Diagnostics, Page::About] {
+diff --git a/catplay_carplay_rx_gadget/src/server_wireless.rs b/catplay_carplay_rx_gadget/src/server_wireless.rs
+index 8d85ece..d84442e 100644
+--- a/catplay_carplay_rx_gadget/src/server_wireless.rs
++++ b/catplay_carplay_rx_gadget/src/server_wireless.rs
+@@ -122,6 +122,7 @@ pub struct CarPlayWirelessGadget<T: AirPlayReceiverSink> {
+     #[cfg(windows)]
+     last_bound_snapshot: Option<BoundSnapshot>,
+     allowed_peer: Option<MacAddr6>,
++    selection: Option<PhoneSelection>,
+     #[cfg(target_os = "linux")]
+     just_works_repair_window: catplay_bt::JustWorksRepairWindow,
+ 
+@@ -201,6 +202,7 @@ impl<T: AirPlayReceiverSink> CarPlayWirelessGadget<T> {
+                 #[cfg(windows)]
+                 last_bound_snapshot: None,
+                 allowed_peer: None,
++                selection: None,
+                 #[cfg(target_os = "linux")]
+                 just_works_repair_window: catplay_bt::JustWorksRepairWindow::default(),
+                 bt_last_connect_cache_file: bt_last_connect_cache_file.map(|p| p.into()),
+@@ -374,6 +376,47 @@ fn write_bt_last_connect_cache(path: &Path, mac: MacAddr6) -> io::Result<()> {
+     atomic_write_durable(path, content.as_bytes())
+ }
+ 
++/// A one-time move to one phone. Held in memory only: the configured
++/// priority list is never rewritten for it, so a restart forgets it.
++struct PhoneSelection {
++    peer: MacAddr6,
++    /// The session that was running when the selection was made. It does
++    /// not count as the selected phone's session.
++    before: Option<std::sync::Weak<dyn catplay_carplay::carplay_rx::AirPlayReceiverHandle>>,
++}
++
++/// Whether the selected phone is the one projecting: a session that started
++/// after the selection, with the selected phone as the Bluetooth link. A
++/// Bluetooth link alone is not enough, and neither is a session alone.
++fn selection_confirmed<H: ?Sized>(
++    peer: MacAddr6,
++    before: Option<&std::sync::Weak<H>>,
++    session: Option<&Arc<H>>,
++    bt_link: Option<MacAddr6>,
++) -> bool {
++    let Some(session) = session else {
++        return false;
++    };
++    let fresh = before.is_none_or(|before| !std::ptr::addr_eq(before.as_ptr(), Arc::as_ptr(session)));
++    fresh && bt_link == Some(peer)
++}
++
++/// Phones to page, in order. A pin pages only `peer`; a one-time selection
++/// pages only the selected phone; otherwise the priority list comes first.
++fn paging_candidates(
++    pinned: bool,
++    selected: Option<MacAddr6>,
++    priority: &[MacAddr6],
++    peer: MacAddr6,
++    last: Option<MacAddr6>,
++) -> Vec<MacAddr6> {
++    match (pinned, selected) {
++        (true, _) => vec![peer],
++        (false, Some(selected)) => vec![selected],
++        (false, None) => ordered_candidates(priority, [Some(peer), last]),
++    }
++}
++
+ fn cached_peer_to_page(invites_blocked: bool, last_bt_peer: Option<MacAddr6>) -> Option<MacAddr6> {
+     if invites_blocked { None } else { last_bt_peer }
+ }
+@@ -533,6 +576,53 @@ impl<T: AirPlayReceiverSink> CarPlayWirelessGadget<T> {
+         self.invites_blocked || self.user_disconnected
+     }
+ 
++    /// Bluetooth adapter this receiver pages on.
++    pub fn bluetooth_adapter(&self) -> &str {
++        &self.hci
++    }
++
++    /// The phone that last opened the Bluetooth link. The record outlives the
++    /// link, so on its own it does not say the phone is still here: confirm it
++    /// with [`Self::has_session`] or the adapter's link state.
++    pub fn last_linked_phone(&mut self) -> Option<MacAddr6> {
++        self.get_bt_last_connect()
++    }
++
++    /// Whether an AirPlay session is running on this receiver.
++    pub fn has_session(&mut self) -> bool {
++        self.find_active_session().is_some()
++    }
++
++    /// Pages and invites only `peer` until [`Self::clear_phone_selection`]. The
++    /// priority list on disk is not touched. A pinned peer still wins.
++    pub fn select_phone_once(&mut self, peer: MacAddr6) {
++        let before = self.find_active_session().map(|session| Arc::downgrade(&session));
++        self.selection = Some(PhoneSelection { peer, before });
++        // Restart paging so the selected phone is paged next.
++        self.last_bt_peer_task.take();
++    }
++
++    /// Back to the configured order.
++    pub fn clear_phone_selection(&mut self) {
++        if self.selection.take().is_some() {
++            self.last_bt_peer_task.take();
++        }
++    }
++
++    pub fn selected_phone(&self) -> Option<MacAddr6> {
++        self.selection.as_ref().map(|sel| sel.peer)
++    }
++
++    /// True once the selected phone has a new session and the Bluetooth link.
++    pub fn selected_phone_projecting(&mut self) -> bool {
++        let Some((peer, before)) = self.selection.as_ref().map(|sel| (sel.peer, sel.before.clone())) else {
++            return false;
++        };
++        let session = self.find_active_session();
++        let link = self.get_bt_last_connect();
++        selection_confirmed(peer, before.as_ref(), session.as_ref(), link)
++    }
++
+     /// Whether a deliberate disconnect or forget is holding paging and invites off.
+     pub fn is_user_disconnected(&self) -> bool {
+         self.user_disconnected
+@@ -554,6 +644,14 @@ impl<T: AirPlayReceiverSink> CarPlayWirelessGadget<T> {
+     #[cfg(target_os = "linux")]
+     pub async fn disconnect_phone(&mut self) -> io::Result<()> {
+         let peer = self.get_bt_last_connect().or(self.last_bt_peer);
++        self.disconnect_phone_peer(peer).await
++    }
++
++    /// Linux only. As [`Self::disconnect_phone`], but drops the link to `peer`
++    /// only, the phone the caller confirmed. With `None` no link is touched;
++    /// paging and invites are still held and the session ended.
++    #[cfg(target_os = "linux")]
++    pub async fn disconnect_phone_peer(&mut self, peer: Option<MacAddr6>) -> io::Result<()> {
+         self.user_disconnected = true;
+         self.last_bt_peer_task.take();
+         // Closing the listener cancels its sessions; `render` starts a new one.
+@@ -592,6 +690,9 @@ impl<T: AirPlayReceiverSink> CarPlayWirelessGadget<T> {
+ 
+     #[cfg(target_os = "linux")]
+     fn drop_remembered_peer(&mut self, peer: MacAddr6) -> Result<(), CarPlayWirelessGadgetError> {
++        if self.selected_phone() == Some(peer) {
++            self.selection = None;
++        }
+         if let Some(bt) = self.bluetooth.as_mut() {
+             bt.forget_last_connected(peer);
+         }
+@@ -997,9 +1098,10 @@ impl<T: AirPlayReceiverSink> Reconcilable for CarPlayWirelessGadget<T> {
+                 }
+                 self.server.replace(server);
+ 
+-                let preferred = match self.allowed_peer {
+-                    None => PhonePriorityStore::default().load().ok().and_then(|list| list.first().copied()),
+-                    Some(_) => None,
++                let preferred = match (self.allowed_peer, self.selected_phone()) {
++                    (None, Some(selected)) => Some(selected),
++                    (None, None) => PhonePriorityStore::default().load().ok().and_then(|list| list.first().copied()),
++                    (Some(_), _) => None,
+                 };
+                 if let Some(peer_mac) = cached_peer_to_page(self.paging_suppressed(), preferred.or(self.last_bt_peer)) {
+                     return LocalState::StartingLastConnect {
+@@ -1032,13 +1134,12 @@ impl<T: AirPlayReceiverSink> Reconcilable for CarPlayWirelessGadget<T> {
+                     else {
+                         return LocalError::Bluetooth(ArcBox::new(BluetoothError::ProfileLost)).into();
+                     };
+-                    let candidates = match self.allowed_peer {
+-                        None => ordered_candidates(
+-                            &PhonePriorityStore::default().load().unwrap_or_default(),
+-                            [Some(peer_mac), self.last_bt_peer],
+-                        ),
+-                        Some(_) => vec![peer_mac],
++                    let selected = self.selected_phone();
++                    let priority = match (self.allowed_peer, selected) {
++                        (None, None) => PhonePriorityStore::default().load().unwrap_or_default(),
++                        _ => Vec::new(),
+                     };
++                    let candidates = paging_candidates(self.allowed_peer.is_some(), selected, &priority, peer_mac, self.last_bt_peer);
+                     let status = Arc::new(Mutex::new((candidates[0], BluetoothPageOutcome::Attempting)));
+                     let task_status = status.clone();
+                     let task = spawn(async move {
+@@ -1136,6 +1237,7 @@ impl<T: AirPlayReceiverSink> Reconcilable for CarPlayWirelessGadget<T> {
+                 LocalState::Inviting.into()
+             }
+             LocalState::Inviting {} => {
++                let invite_target = self.allowed_peer.or(self.selected_phone());
+                 if self.find_active_session().is_some() {
+                     self.last_bt_peer_task.take();
+                     return LocalState::Receiving.into();
+@@ -1151,7 +1253,7 @@ impl<T: AirPlayReceiverSink> Reconcilable for CarPlayWirelessGadget<T> {
+                     return LocalState::Passive.into();
+                 }
+ 
+-                server.start_inviting_to(self.allowed_peer);
++                server.start_inviting_to(invite_target);
+                 LocalState::Inviting.into()
+             }
+             LocalState::Receiving | LocalState::Passive => {
+@@ -1516,6 +1618,40 @@ mod last_connect_cache_persistence_tests {
+     }
+ }
+ 
++#[cfg(test)]
++mod phone_selection_tests {
++    use super::*;
++
++    fn mac(last: u8) -> MacAddr6 {
++        MacAddr6::new(0x02, 0x11, 0x22, 0x33, 0x44, last)
++    }
++
++    #[test]
++    fn a_selection_pages_only_the_selected_phone_and_a_pin_still_wins() {
++        let priority = [mac(1), mac(2)];
++        assert_eq!(paging_candidates(false, None, &priority, mac(3), Some(mac(4))), vec![mac(1), mac(2), mac(3), mac(4)]);
++        assert_eq!(paging_candidates(false, Some(mac(2)), &priority, mac(1), Some(mac(1))), vec![mac(2)]);
++        assert_eq!(paging_candidates(true, Some(mac(2)), &priority, mac(5), None), vec![mac(5)]);
++    }
++
++    #[test]
++    fn only_a_new_session_with_the_selected_link_confirms() {
++        let old = Arc::new(());
++        let before = Some(Arc::downgrade(&old));
++        let new = Arc::new(());
++        // Bluetooth link alone.
++        assert!(!selection_confirmed(mac(2), before.as_ref(), None, Some(mac(2))));
++        // The session from before the selection, even with the right link.
++        assert!(!selection_confirmed(mac(2), before.as_ref(), Some(&old), Some(mac(2))));
++        // A new session, but another phone holds the link or none does.
++        assert!(!selection_confirmed(mac(2), before.as_ref(), Some(&new), Some(mac(1))));
++        assert!(!selection_confirmed(mac(2), before.as_ref(), Some(&new), None));
++        assert!(selection_confirmed(mac(2), before.as_ref(), Some(&new), Some(mac(2))));
++        // Nothing was running when the selection was made.
++        assert!(selection_confirmed(mac(2), None, Some(&old), Some(mac(2))));
++    }
++}
++
+ #[cfg(all(test, target_os = "linux"))]
+ mod forget_peer_records_tests {
+     use super::*;

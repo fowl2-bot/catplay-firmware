@@ -3,7 +3,8 @@ Upstream-Status: Pending
 +
 Keep the Bootlin H.264 engine for older IPs and select an E230/V2
 backend on V853. Extend shared V4L2 handling for encoder drain,
-configure the V853 ISP, and accept pixman-compatible RGBA input.
+configure the V853 ISP. Advertise only NV12 input: packed RGBA
+page-faults the IOMMU past the end of the buffer on E230.
 +
 ---
 --- a/drivers/staging/media/sunxi/cedrus/Makefile
@@ -160,13 +161,13 @@ configure the V853 ISP, and accept pixman-compatible RGBA input.
 +	},
 +};
 +
++/*
++ * No RGBA32: E230 reads past a page-exact 800x480 buffer (IOMMU fault).
++ * Re-enable only with a hardware-verified input buffer bound.
++ */
 +static const struct cedrus_format cedrus_enc_v2_formats[] = {
 +	{
 +		.pixelformat = V4L2_PIX_FMT_NV12,
-+		.type = CEDRUS_FORMAT_TYPE_PICTURE,
-+	},
-+	{
-+		.pixelformat = V4L2_PIX_FMT_RGBA32,
 +		.type = CEDRUS_FORMAT_TYPE_PICTURE,
  	},
  };

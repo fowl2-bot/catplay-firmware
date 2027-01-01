@@ -35,6 +35,7 @@ CHECKS = [
     ("header-port", "tools/cedrus-driver-tests/test-header-port.py"),
     ("para1-width", "tools/cedrus-driver-tests/test-para1-width.py"),
     ("qsub-padding", "tools/cedrus-driver-tests/test-qsub-padding.py"),
+    ("rgba-rejected", "tools/cedrus-driver-tests/test-rgba-rejected.py"),
     ("rgba-tail-probe", "tools/cedrus-driver-tests/test-rgba-tail-probe.py"),
 ]
 KERNEL_CHECK = ("guard-iova", "tools/cedrus-driver-tests/test-guard-iova.py")

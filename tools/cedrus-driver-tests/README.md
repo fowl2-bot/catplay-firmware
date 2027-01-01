@@ -194,7 +194,7 @@ All self-contained offline checks run through one entry point:
 
 It sequences the budget, smoke, colour/dashboard evidence, buffer-index,
 decoder-evidence, encoder-geometry, E230 trace, header-port, PARA1 width,
-qsub padding and RGBA tail-probe regressions. `test-guard-iova.py` needs
+qsub padding, RGBA32 rejection and RGBA tail-probe regressions. `test-guard-iova.py` needs
 the exact patched kernel source tree and is skipped unless
 `--kernel-source` is given. No hardware, kernel build or boot is involved.
 

@@ -1,5 +1,8 @@
 # Standalone encoder smoke (#813)
 
+The current E230 driver does not accept RGBA32 (#1133), so the `rgba` device
+run stops at format negotiation. Use `nv12`.
+
 Original offline-prepared diagnostic; no private libraries, persistent configuration,
 automatic device probing, or boot changes. The first stage is **320x240, 8 frames,
 one input in flight, at most four MMAP buffers per queue and 1 MiB per mapping**.

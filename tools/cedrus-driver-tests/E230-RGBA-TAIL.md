@@ -1,5 +1,12 @@
 # E230 packed RGB backing allocation (#889)
 
+**Current driver state (#1133):** the E230 encoder does not advertise
+RGBA32. TRY_FMT/S_FMT return NV12 instead, so a client must check the
+returned pixelformat, as `cedrus-smoke` does. The records below describe
+earlier builds that accepted RGBA. The `sizeimage` tail recommendation
+stays unapplied; re-enable RGBA only after guarded hardware verification.
+`test-rgba-rejected.py` checks the negotiation offline.
+
 ## Controlled live result, 2026-12-11
 
 Candidate #5 (PR592 + PR477 + PR484) failed on the second 800x480

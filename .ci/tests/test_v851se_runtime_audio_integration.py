@@ -17,6 +17,9 @@ P8 = FILES / "0008-catplay-1116-audio-negotiation-v2.patch"
 P9 = FILES / "0009-catplay-1110-ui-pairing-oem-icon.patch"
 P13 = FILES / "0013-catplay-1116-audio-knobs-and-diag.patch"
 P14 = FILES / "0014-catplay-1142-pr977-and-music-low-latency.patch"
+P15 = FILES / "0015-catplay-1147-phone-controls.patch"
+P16 = FILES / "0016-catplay-1147-charcoal-ui-logo.patch"
+LOGO = FILES / "catplay-1147-logo.png"
 
 
 class RuntimeAudioIntegrationTests(unittest.TestCase):
@@ -147,6 +150,51 @@ class RuntimeAudioIntegrationTests(unittest.TestCase):
             text.index("file://0013-catplay-1116-audio-knobs-and-diag.patch"),
             text.index("file://0014-catplay-1142-pr977-and-music-low-latency.patch"),
         )
+
+    def test_patch_0015_carries_phone_controls_without_new_actions(self):
+        body = P15.read_text()
+        for token in (
+            "carplay/catplay_carplay/src/phone_control.rs",
+            "c2a/catplay_c2a/src/phone_control.rs",
+            "carplay/catplay_carplay/src/phone_priority.rs",
+            "disconnect_phone",
+            "forget_phone",
+            "resume_phone_connections",
+            "set_phone_priority",
+            "Upstream-Status: Pending",
+        ):
+            with self.subTest(token=token):
+                self.assertIn(token, body)
+        self.assertNotIn("GIT binary patch", body)
+        self.assertNotIn("diff --git a/c2a/catplay_c2a/src/ui/", body)
+        self.assertNotIn("diff --git a/meta-", body)
+
+    def test_patch_0016_is_text_only_ui_polish(self):
+        body = P16.read_text()
+        self.assertIn("diff --git a/c2a/catplay_c2a/src/ui/ui_state.rs", body)
+        self.assertIn('include_bytes!("../../assets/logo.png")', body)
+        self.assertNotIn("GIT binary patch", body)
+        self.assertNotIn("Cargo.lock", body)
+
+    def test_logo_is_shipped_as_separate_file_and_installed_after_patch(self):
+        import hashlib
+        self.assertEqual(
+            hashlib.sha256(LOGO.read_bytes()).hexdigest(),
+            "ffd08c5ef5ca461bc8116436231bddcba4ffde6e7e142c255b2c6e908a4fdae7",
+        )
+        text = BBAPPEND.read_text()
+        self.assertIn('file://catplay-1147-logo.png', text)
+        self.assertIn("do_patch:append:v851se()", text)
+        self.assertIn("rm -f ${S}/c2a/catplay_c2a/assets/logo.jpg", text)
+
+    def test_recipe_applies_0015_0016_in_order_after_0014(self):
+        text = BBAPPEND.read_text()
+        order = [text.index(f"file://{n}") for n in (
+            "0014-catplay-1142-pr977-and-music-low-latency.patch",
+            "0015-catplay-1147-phone-controls.patch",
+            "0016-catplay-1147-charcoal-ui-logo.patch",
+        )]
+        self.assertEqual(order, sorted(order))
 
     def test_recipe_applies_0008_after_0007(self):
         text = BBAPPEND.read_text()

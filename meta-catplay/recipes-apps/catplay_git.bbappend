@@ -60,6 +60,18 @@ SRC_URI:append:v851se = " file://0013-catplay-1116-audio-knobs-and-diag.patch"
 # (music_low_latency, music_low_latency_target_ms; default off).
 SRC_URI:append:v851se = " file://0014-catplay-1142-pr977-and-music-low-latency.patch"
 
+# #1147 merged CatPlay #1118/#1122 phone controls (preferred order, deliberate
+# disconnect, forget, device name, radio validation, file-based
+# phone_control.txt IPC) and #1136/#1137 charcoal idle UI with logo.
+SRC_URI:append:v851se = " file://0015-catplay-1147-phone-controls.patch"
+SRC_URI:append:v851se = " file://0016-catplay-1147-charcoal-ui-logo.patch"
+# The #1137 logo is binary, so it is not part of a text patch.
+SRC_URI:append:v851se = " file://catplay-1147-logo.png"
+do_patch:append:v851se() {
+    install -m 0644 ${UNPACKDIR}/catplay-1147-logo.png ${S}/c2a/catplay_c2a/assets/logo.png
+    rm -f ${S}/c2a/catplay_c2a/assets/logo.jpg
+}
+
 # #991 8fba0bf4 feature switches: forward declared catplay_c2a features.
 # Risky/experimental features default off in v851se-yunlian.conf; enabling
 # CATPLAY_FEATURE_CODEC_C_FALLBACK_OPUS=1 links C Opus for stereo Opus /

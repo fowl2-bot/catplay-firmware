@@ -27,6 +27,8 @@ P20 = FILES / "0020-catplay-1157-native-pairing-screen.patch"
 P21 = FILES / "0021-catplay-1156-native-phone-picker.patch"
 P22 = FILES / "0022-catplay-1156-dismissible-setup-guidance.patch"
 P23 = FILES / "0023-catplay-1156-single-session-home.patch"
+P24 = FILES / "0024-catplay-1165-idle-clip-preview.patch"
+P25 = FILES / "0025-catplay-1165-headunit-inventory.patch"
 
 
 class RuntimeAudioIntegrationTests(unittest.TestCase):
@@ -323,6 +325,26 @@ class RuntimeAudioIntegrationTests(unittest.TestCase):
     def test_recipe_applies_0021_to_0023_in_order_after_0020(self):
         text = BBAPPEND.read_text()
         order = [text.index(f"file://{p.name}") for p in (P20, P21, P22, P23)]
+        self.assertEqual(order, sorted(order))
+        self.assertLess(order[-1], text.index("do_patch:append:v851se()"))
+
+    def test_patches_0024_0025_carry_idle_preview_and_inventory(self):
+        for patch, tokens in (
+            (P24, ("c2a/catplay_c2a/src/airplay/idle_clip.rs", "CATPLAY_IDLE_CLIPS_DIR",
+                   "dashboard_env_forced && !d.is_empty()")),
+            (P25, ("c2a/catplay_c2a/src/headunit_inventory.rs", "record_in_background",
+                   "MAX_ENTRIES: usize = 10;", "MAX_ENTRY_BYTES: usize = 64 * 1024;")),
+        ):
+            body = patch.read_text()
+            for token in tokens + ("Upstream-Status: Pending",):
+                with self.subTest(patch=patch.name, token=token):
+                    self.assertIn(token, body)
+            self.assertNotIn("GIT binary patch", body)
+            self.assertNotIn("diff --git a/meta-", body)
+
+    def test_recipe_applies_0024_0025_in_order_after_0023(self):
+        text = BBAPPEND.read_text()
+        order = [text.index(f"file://{p.name}") for p in (P23, P24, P25)]
         self.assertEqual(order, sorted(order))
         self.assertLess(order[-1], text.index("do_patch:append:v851se()"))
 

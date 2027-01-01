@@ -83,6 +83,11 @@ SRC_URI:append:v851se = " file://0020-catplay-1157-native-pairing-screen.patch"
 SRC_URI:append:v851se = " file://0021-catplay-1156-native-phone-picker.patch"
 SRC_URI:append:v851se = " file://0022-catplay-1156-dismissible-setup-guidance.patch"
 SRC_URI:append:v851se = " file://0023-catplay-1156-single-session-home.patch"
+# #1165 reviewed CatPlay PR 998 (#1149 idle clip preview; needs both
+# CATPLAY_NATIVE_DASHBOARD=1 and CATPLAY_IDLE_CLIPS_DIR, default off) and PR
+# 999/1000 (#1162/#1163 write-once head-unit /info inventory under persist_dir).
+SRC_URI:append:v851se = " file://0024-catplay-1165-idle-clip-preview.patch"
+SRC_URI:append:v851se = " file://0025-catplay-1165-headunit-inventory.patch"
 do_patch:append:v851se() {
     install -m 0644 ${UNPACKDIR}/catplay-1147-logo.png ${S}/c2a/catplay_c2a/assets/logo.png
     rm -f ${S}/c2a/catplay_c2a/assets/logo.jpg

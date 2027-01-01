@@ -1,0 +1,1203 @@
+From: Orch <orch@localhost>
+Date: Fri, 01 Jan 2027 00:00:00 +0000
+Subject: [PATCH] catplay: #1149 opt-in idle clip preview
+
+Port CatPlay PR 998 (#1149, 97368552) onto the pinned tree after 0023. Adapted for the
+live native_dashboard switch from 0012: clips load only when CATPLAY_NATIVE_DASHBOARD=1
+and CATPLAY_IDLE_CLIPS_DIR are both set (default off). The README status hunk is omitted.
+
+Upstream-Status: Pending
+---
+diff --git a/c2a/catplay_c2a/src/airplay/h264.rs b/c2a/catplay_c2a/src/airplay/h264.rs
+index 7e5d529..e874f39 100644
+--- a/c2a/catplay_c2a/src/airplay/h264.rs
++++ b/c2a/catplay_c2a/src/airplay/h264.rs
+@@ -265,7 +265,7 @@ fn slice(nal: &[u8], sps: &Sps, pps: &Pps) -> Result<(u32, PictureIdentity), Err
+ 
+ /// Immutable validated SPS/PPS header subset shared across picture frames.
+ /// This is not a decoder-conformance or negotiated-head-unit capability check.
+-#[derive(Debug, PartialEq, Eq)]
++#[derive(Debug, Clone, PartialEq, Eq)]
+ pub struct Configuration {
+     profile: u8,
+     level: u8,
+diff --git a/c2a/catplay_c2a/src/airplay/idle_clip.rs b/c2a/catplay_c2a/src/airplay/idle_clip.rs
+new file mode 100644
+index 0000000..e377772
+--- /dev/null
++++ b/c2a/catplay_c2a/src/airplay/idle_clip.rs
+@@ -0,0 +1,367 @@
++//! Opt-in one-shot idle clips for the native dashboard.
++//!
++//! A clip is a local H.264 Annex-B file that is parsed and validated once with
++//! the same [`ConfigGate`] as the mirror ingress, then replayed as it is. There
++//! is no decoder or encoder involved. Playback policy (when to start and stop)
++//! belongs to the screen owner, `OverlayManager`.
++use super::unit::{START, check_nal};
++use super::{AccessUnit, ConfigGate, Configuration};
++use catplay_carplay::video::{AvccConfig, AvccConfigExtended, EncodedVideoFrame, NalChunk};
++use catplay_fb::split_annexb_nals;
++use std::{
++    io::Read,
++    path::Path,
++    sync::Arc,
++    time::{Duration, Instant},
++};
++
++pub const CLIP_WIDTH: u32 = 800;
++pub const CLIP_HEIGHT: u32 = 480;
++pub const CLIP_FPS: u32 = 24;
++/// Ten seconds: an idle animation is short and never continuous.
++pub const MAX_CLIP_FRAMES: usize = 240;
++pub const MAX_CLIP_BYTES: u64 = 4 * 1024 * 1024;
++const MAX_UNIT_BYTES: usize = 512 * 1024;
++const MAX_UNIT_NALS: usize = 16;
++const BASELINE_PROFILE: u8 = 66;
++/// File names looked up in the configured directory, in preview order.
++pub const CLIP_NAMES: [&str; 3] = ["Pickup.h264", "Play.h264", "Charge.h264"];
++
++#[derive(Debug, Clone, PartialEq, Eq)]
++struct Picture {
++    data: Vec<u8>,
++    chunks: Vec<NalChunk>,
++    keyframe: bool,
++}
++
++/// A validated clip. The first picture is an IDR and every picture shares one
++/// SPS/PPS configuration.
++#[derive(Debug)]
++pub struct IdleClip {
++    sps_pps: Vec<u8>,
++    pictures: Vec<Picture>,
++}
++
++impl IdleClip {
++    pub fn parse(data: &[u8]) -> Result<Self, &'static str> {
++        if data.len() as u64 > MAX_CLIP_BYTES {
++            return Err("file too large");
++        }
++        let nals = split_annexb_nals(data).map_err(|_| "not an Annex-B stream")?;
++        let mut gate = ConfigGate::default();
++        let mut configuration: Option<Arc<Configuration>> = None;
++        let mut pictures = Vec::new();
++        // Non-picture NALs belong to the next picture. One slice ends a picture;
++        // the gate rejects a second slice of the same picture as a new unit.
++        let mut unit = AccessUnit {
++            timestamp: 0,
++            data: Vec::new(),
++            nals: Vec::new(),
++        };
++        for nal in nals {
++            let payload = nal.payload();
++            check_nal(payload).map_err(|_| "malformed NAL unit")?;
++            if unit.nals.len() >= MAX_UNIT_NALS || unit.data.len() + payload.len() + START.len() > MAX_UNIT_BYTES {
++                return Err("access unit too large");
++            }
++            unit.data.extend_from_slice(&START);
++            let start = unit.data.len();
++            unit.data.extend_from_slice(payload);
++            unit.nals.push(start..unit.data.len());
++            if !matches!(nal.nal_type(), 1 | 5) {
++                continue;
++            }
++            let complete = std::mem::replace(
++                &mut unit,
++                AccessUnit {
++                    timestamp: 0,
++                    data: Vec::new(),
++                    nals: Vec::new(),
++                },
++            );
++            let frame = gate
++                .push(complete)
++                .map_err(|_| "unsupported or broken H.264 stream")?
++                .ok_or("stream does not start with SPS, PPS and an IDR picture")?;
++            let config = frame.configuration();
++            if config.profile() != BASELINE_PROFILE {
++                return Err("not Baseline profile");
++            }
++            if (config.width(), config.height()) != (CLIP_WIDTH, CLIP_HEIGHT) {
++                return Err("not 800x480");
++            }
++            match configuration.as_ref() {
++                Some(first) if first.annex_b() != config.annex_b() => return Err("parameter sets change mid-clip"),
++                Some(_) => {}
++                None => configuration = Some(Arc::new(Configuration::clone(config))),
++            }
++            if pictures.len() >= MAX_CLIP_FRAMES {
++                return Err("too many pictures");
++            }
++            let keyframe = frame.is_keyframe();
++            let data = frame.into_annex_b();
++            let chunks = chunks(&data)?;
++            pictures.push(Picture { data, chunks, keyframe });
++        }
++        if !unit.nals.is_empty() {
++            return Err("data after the last picture");
++        }
++        let configuration = configuration.ok_or("no picture")?;
++        Ok(Self {
++            sps_pps: configuration.annex_b().to_vec(),
++            pictures,
++        })
++    }
++
++    pub fn load(path: &Path) -> Result<Self, &'static str> {
++        // Checked before opening: opening a FIFO would block.
++        if !std::fs::metadata(path).is_ok_and(|m| m.is_file()) {
++            return Err("not a readable file");
++        }
++        let mut data = Vec::new();
++        std::fs::File::open(path)
++            .and_then(|f| f.take(MAX_CLIP_BYTES + 1).read_to_end(&mut data))
++            .map_err(|_| "read failed")?;
++        Self::parse(&data)
++    }
++
++    /// Loads the known clips of `dir`. Unusable files are logged and skipped.
++    pub fn load_dir(dir: &Path) -> Vec<Arc<Self>> {
++        CLIP_NAMES
++            .iter()
++            .filter_map(|name| match Self::load(&dir.join(name)) {
++                Ok(clip) => Some(Arc::new(clip)),
++                Err(reason) => {
++                    log::warn!("Idle clip {name} unusable: {reason}");
++                    None
++                }
++            })
++            .collect()
++    }
++
++    pub fn len(&self) -> usize {
++        self.pictures.len()
++    }
++
++    /// Offset of picture `index` from the start of the clip.
++    pub fn offset(index: usize) -> Duration {
++        Duration::from_nanos(index as u64 * 1_000_000_000 / u64::from(CLIP_FPS))
++    }
++
++    /// Picture `index` ready for the screen transmitter.
++    pub fn frame(&self, index: usize, pts: Instant, latency: Duration) -> Option<EncodedVideoFrame> {
++        let picture = self.pictures.get(index)?;
++        Some(EncodedVideoFrame {
++            pts: pts.into(),
++            width: CLIP_WIDTH,
++            height: CLIP_HEIGHT,
++            data: picture.data.as_slice().into(),
++            config: Some(AvccConfigExtended {
++                hevc: false,
++                avcc: AvccConfig {
++                    nal_size_len: 4,
++                    sps_pps: self.sps_pps.clone(),
++                },
++                video_latency: latency,
++                width: CLIP_WIDTH,
++                height: CLIP_HEIGHT,
++                respect_timestamps: true,
++                view_rect: None,
++            }),
++            nal_offsets: Some(picture.chunks.clone()),
++            is_keyframe: Some(picture.keyframe),
++            chacha_tag_buf: Default::default(),
++            header_buf: Default::default(),
++        })
++    }
++}
++
++/// NAL positions in a buffer that uses four-byte start codes only.
++fn chunks(data: &[u8]) -> Result<Vec<NalChunk>, &'static str> {
++    let nals = split_annexb_nals(data).map_err(|_| "not an Annex-B stream")?;
++    let mut offset = 0;
++    Ok(nals
++        .iter()
++        .map(|nal| {
++            let chunk = NalChunk {
++                prefix_start: offset,
++                prefix_len: nal.start_code_len(),
++                data_size: nal.payload().len(),
++            };
++            offset += nal.as_annexb().len();
++            chunk
++        })
++        .collect())
++}
++
++/// Synthetic 800x480 streams built from the project clips' parameter sets and
++/// slice headers. Payloads are filler: only headers are parsed.
++#[cfg(test)]
++pub(crate) mod test_clip {
++    pub const SPS: &str = "6742c01fd980c83db011000003000100000300300f183268";
++    pub const PPS: &str = "68c961cb20";
++    pub const IDR: &str = "6588840af118740004ae5307c70006e5";
++    pub const P: [&str; 3] = [
++        "419a3815e263358cfffffffff2429974",
++        "419a540578bd8effffffffffe2b08fe2",
++        "419a760578ebd51d8f27ad7fc45f2fa9",
++    ];
++
++    pub fn nal(hex: &str, filler: usize) -> Vec<u8> {
++        let mut nal: Vec<u8> = (0..hex.len())
++            .step_by(2)
++            .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
++            .collect();
++        nal.resize(nal.len() + filler, 0xaa);
++        nal
++    }
++
++    /// Joins NALs with alternating four- and three-byte start codes.
++    pub fn annex_b(nals: &[Vec<u8>]) -> Vec<u8> {
++        let mut data = Vec::new();
++        for (i, nal) in nals.iter().enumerate() {
++            data.extend_from_slice(if i % 2 == 0 { &[0, 0, 0, 1] } else { &[0, 0, 1] });
++            data.extend_from_slice(nal);
++        }
++        data
++    }
++
++    /// SPS, PPS, IDR and `pictures - 1` delta pictures of distinct sizes.
++    pub fn nals(pictures: usize) -> Vec<Vec<u8>> {
++        let mut nals = vec![nal(SPS, 0), nal(PPS, 0), nal(IDR, 600)];
++        nals.extend((1..pictures).map(|i| nal(P[(i - 1) % 3], i)));
++        nals
++    }
++
++    pub fn stream(pictures: usize) -> Vec<u8> {
++        annex_b(&nals(pictures))
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::test_clip::{IDR, P, PPS, SPS, annex_b, nal, nals, stream};
++    use super::*;
++
++    fn error(data: &[u8]) -> &'static str {
++        IdleClip::parse(data).unwrap_err()
++    }
++
++    #[test]
++    fn splits_pictures_and_normalizes_start_codes() {
++        let mut source = nals(3);
++        // SEI belongs to the following picture.
++        source.insert(2, nal("0605", 20));
++        let clip = IdleClip::parse(&annex_b(&source)).unwrap();
++        assert_eq!(clip.len(), 3);
++        assert_eq!(clip.sps_pps, [&START[..], &source[0], &START[..], &source[1]].concat());
++        assert_eq!(clip.pictures[0].data, [&START[..], &source[2], &START[..], &source[3]].concat());
++        assert_eq!(clip.pictures[1].data, [&START[..], &source[4]].concat());
++        assert_eq!(clip.pictures.iter().map(|p| p.keyframe).collect::<Vec<_>>(), [true, false, false]);
++        let first = &clip.pictures[0];
++        assert_eq!(
++            first.chunks,
++            [
++                NalChunk {
++                    prefix_start: 0,
++                    prefix_len: 4,
++                    data_size: source[2].len()
++                },
++                NalChunk {
++                    prefix_start: 4 + source[2].len(),
++                    prefix_len: 4,
++                    data_size: source[3].len()
++                },
++            ]
++        );
++    }
++
++    #[test]
++    fn paces_at_24_fps_and_resets_on_the_first_picture() {
++        let clip = IdleClip::parse(&stream(3)).unwrap();
++        assert_eq!(IdleClip::offset(24), Duration::from_secs(1));
++        assert_eq!(IdleClip::offset(72), Duration::from_secs(3));
++        assert_eq!(IdleClip::offset(1), Duration::from_nanos(41_666_666));
++        let pts = Instant::now();
++        let first = clip.frame(0, pts, Duration::ZERO).unwrap();
++        assert!(first.is_known_keyframe());
++        assert_eq!((first.width, first.height), (800, 480));
++        let config = first.config.unwrap();
++        assert!(config.respect_timestamps && !config.hevc);
++        assert_eq!(config.avcc.sps_pps, clip.sps_pps);
++        assert!(
++            !clip
++                .frame(1, pts, Duration::ZERO)
++                .unwrap()
++                .is_known_keyframe()
++        );
++        assert!(clip.frame(3, pts, Duration::ZERO).is_none());
++    }
++
++    #[test]
++    fn rejects_unusable_streams() {
++        let good = || nals(3);
++        assert_eq!(error(b"not h264"), "not an Annex-B stream");
++        assert_eq!(error(&vec![0; MAX_CLIP_BYTES as usize + 1]), "file too large");
++        assert_eq!(
++            error(&annex_b(&[nal(P[0], 0)])),
++            "stream does not start with SPS, PPS and an IDR picture"
++        );
++        // No parameter sets before the IDR.
++        assert!(IdleClip::parse(&annex_b(&[nal(IDR, 8)])).is_err());
++        let mut trailing = good();
++        trailing.push(nal("0605", 4));
++        assert_eq!(error(&annex_b(&trailing)), "data after the last picture");
++        let mut main_profile = good();
++        main_profile[0][1] = 77;
++        assert_eq!(error(&annex_b(&main_profile)), "not Baseline profile");
++        let mut changed = good();
++        // A later, different SPS/PPS followed by its IDR.
++        let mut sps = nal(SPS, 0);
++        sps[3] = 30;
++        changed.extend([sps, nal(PPS, 0), nal(IDR, 8)]);
++        assert_eq!(error(&annex_b(&changed)), "parameter sets change mid-clip");
++        assert_eq!(error(&stream(MAX_CLIP_FRAMES + 1)), "too many pictures");
++        assert_eq!(IdleClip::parse(&stream(MAX_CLIP_FRAMES)).unwrap().len(), MAX_CLIP_FRAMES);
++        // 320x240 capture used by the AirPlay experiments.
++        assert!(IdleClip::parse(include_bytes!("../../../../experiments/airplay/sample.h264")).is_err());
++    }
++
++    #[test]
++    fn loads_only_usable_regular_files() {
++        let dir = std::env::temp_dir().join(format!("catplay-idle-clips-{}", std::process::id()));
++        std::fs::create_dir_all(dir.join("Charge.h264")).unwrap();
++        std::fs::write(dir.join("Pickup.h264"), stream(2)).unwrap();
++        std::fs::write(dir.join("Play.h264"), b"broken").unwrap();
++        std::fs::write(dir.join("Other.h264"), stream(2)).unwrap();
++        assert_eq!(IdleClip::load_dir(&dir).len(), 1);
++        std::fs::remove_dir_all(&dir).unwrap();
++        assert!(IdleClip::load_dir(&dir).is_empty());
++    }
++
++    /// Run with `CATPLAY_IDLE_CLIPS_DIR=<dir> cargo test ... -- --ignored`.
++    #[test]
++    #[ignore = "needs the project clips"]
++    fn project_clips_parse_without_rewriting_pictures() {
++        let dir = std::path::PathBuf::from(std::env::var_os("CATPLAY_IDLE_CLIPS_DIR").expect("clip directory"));
++        for name in CLIP_NAMES {
++            let source = std::fs::read(dir.join(name)).unwrap();
++            let clip = IdleClip::parse(&source).unwrap_or_else(|e| panic!("{name}: {e}"));
++            assert_eq!(clip.pictures.iter().filter(|p| p.keyframe).count(), 1, "{name}");
++            let sent: Vec<&[u8]> = clip
++                .pictures
++                .iter()
++                .flat_map(|p| split_annexb_nals(&p.data).unwrap())
++                .map(|n| n.payload())
++                .collect();
++            let original: Vec<&[u8]> = split_annexb_nals(&source)
++                .unwrap()
++                .iter()
++                .filter(|n| !matches!(n.nal_type(), 7 | 8))
++                .map(|n| n.payload())
++                .collect();
++            assert!(sent == original, "{name}: picture data differs");
++            println!("{name}: {} pictures, {:?}", clip.len(), IdleClip::offset(clip.len()));
++        }
++    }
++}
+diff --git a/c2a/catplay_c2a/src/airplay/mod.rs b/c2a/catplay_c2a/src/airplay/mod.rs
+index 6291354..97cbb1e 100644
+--- a/c2a/catplay_c2a/src/airplay/mod.rs
++++ b/c2a/catplay_c2a/src/airplay/mod.rs
+@@ -11,6 +11,7 @@ mod authority_feed;
+ mod clock;
+ mod h264;
+ mod handoff;
++mod idle_clip;
+ mod ingress;
+ mod ipc;
+ mod mirror;
+@@ -30,6 +31,9 @@ pub use audio_timeline::{AudioHandoff, AudioTimeline, PcmFormat, TimedPcm};
+ pub use clock::VideoClock;
+ pub use h264::{ConfigGate, Configuration, VideoFrame};
+ pub use handoff::{HandoffQueue, Invalidation};
++pub use idle_clip::{CLIP_FPS, CLIP_HEIGHT, CLIP_NAMES, CLIP_WIDTH, IdleClip, MAX_CLIP_BYTES, MAX_CLIP_FRAMES};
++#[cfg(test)]
++pub(crate) use idle_clip::test_clip;
+ pub use ingress::{TimedFrame, VideoIngress};
+ pub use ipc::{FramedRtp, ReadEvent};
+ pub use mirror::{MirrorDecoder, MirrorRecord};
+diff --git a/c2a/catplay_c2a/src/proxy_rpc/car_manager.rs b/c2a/catplay_c2a/src/proxy_rpc/car_manager.rs
+index 62adef5..fa61514 100644
+--- a/c2a/catplay_c2a/src/proxy_rpc/car_manager.rs
++++ b/c2a/catplay_c2a/src/proxy_rpc/car_manager.rs
+@@ -463,6 +463,11 @@ impl CarManager {
+                 overlay.offer_dashboard(dashboard);
+                 overlay.apply_dashboard_preference(dashboard_wanted);
+                 overlay.set_phone_bridge(crate::phone_picker::PhoneBridge::shared());
++                // Opt-in: needs CATPLAY_NATIVE_DASHBOARD=1 and the directory; otherwise
++                // no preview and no file access (the persisted switch is not enough).
++                if let Some(dir) = std::env::var_os("CATPLAY_IDLE_CLIPS_DIR").filter(|d| dashboard_env_forced && !d.is_empty()) {
++                    overlay.set_idle_clips(crate::airplay::IdleClip::load_dir(std::path::Path::new(&dir)));
++                }
+             }
+             Some(Err(reason)) if dashboard_wanted => {
+                 warn!("Native dashboard unavailable: {reason:?}; using the waiting screen")
+@@ -1861,6 +1866,7 @@ impl CarManager {
+             }
+             Command::RequestUI(_) => {
+                 warn!("requestUI during overlay!");
++                self.overlay.stop_preview(true);
+                 self.modes.request_ui();
+                 self.modes.mark_dirty();
+ 
+diff --git a/c2a/catplay_c2a/src/proxy_rpc/car_manager_airplay_tests.rs b/c2a/catplay_c2a/src/proxy_rpc/car_manager_airplay_tests.rs
+index 6718016..7abd812 100644
+--- a/c2a/catplay_c2a/src/proxy_rpc/car_manager_airplay_tests.rs
++++ b/c2a/catplay_c2a/src/proxy_rpc/car_manager_airplay_tests.rs
+@@ -1899,7 +1899,7 @@ mod session_home {
+         let mut f = fixture().await;
+         enable_dashboard(&mut f);
+         let _screen = normal_screen(&mut f).await;
+-        f.manager.overlay.arm_pairing_setup("Demo phone", Duration::from_millis(300));
++        f.manager.overlay.arm_pairing_setup("Demo phone", Duration::from_secs(1));
+         present_setup(&mut f).await;
+         let deadline = tokio::time::Instant::now() + LIMIT;
+         while f.manager.overlay.pairing_setup_active() {
+@@ -2147,4 +2147,207 @@ mod session_home {
+         assert!(phone.take().iter().all(|e| *e == ToPhone::Keyframe));
+         drop(held);
+     }
++
++    use crate::airplay::{IdleClip, test_clip};
++    use crate::ui::UiState;
++
++    const PICTURES: usize = 24;
++    const CHACHA_TAG: usize = 16;
++
++    /// Wire sizes of the video packets the head unit received, in order.
++    fn watch_video(mut screen: TcpStream) -> Arc<Mutex<Vec<usize>>> {
++        use tokio::io::AsyncReadExt;
++        let sizes = Arc::new(Mutex::new(Vec::new()));
++        let seen = sizes.clone();
++        tokio::spawn(async move {
++            let mut header = [0; 128];
++            while screen.read_exact(&mut header).await.is_ok() {
++                let size = u32::from_le_bytes(header[..4].try_into().unwrap()) as usize;
++                let mut body = vec![0; size];
++                if screen.read_exact(&mut body).await.is_err() {
++                    break;
++                }
++                if header[4] == 0 {
++                    seen.lock().unwrap().push(size);
++                }
++            }
++        });
++        sizes
++    }
++
++    fn clip_sizes(pictures: usize) -> Vec<usize> {
++        let clip = IdleClip::parse(&test_clip::stream(pictures)).unwrap();
++        (0..clip.len())
++            .map(|i| clip.frame(i, Instant::now(), Duration::ZERO).unwrap().data.len() + CHACHA_TAG)
++            .collect()
++    }
++
++    async fn run_for(f: &mut Fixture, window: Duration) {
++        if let Some(req) = next_car_request(f, window).await {
++            panic!("unexpected car request {:?}", req.command);
++        }
++    }
++
++    /// Input only acts on a page that is visible.
++    async fn visible(f: &mut Fixture) {
++        let deadline = tokio::time::Instant::now() + LIMIT * 5;
++        loop {
++            run_for(f, Duration::from_millis(30)).await;
++            if f.manager.overlay.static_visible() {
++                return;
++            }
++            assert!(tokio::time::Instant::now() < deadline, "page never shown");
++        }
++    }
++
++    async fn step(f: &mut Fixture, report: [u8; 2]) {
++        visible(f).await;
++        assert!(press(f, report).await.is_none());
++    }
++
++    struct Preview {
++        f: Fixture,
++        video: Arc<Mutex<Vec<usize>>>,
++    }
++
++    impl Preview {
++        /// Dashboard on its About page, over a real normal screen.
++        async fn about(enabled: bool) -> Self {
++            let mut f = fixture().await;
++            enable_dashboard(&mut f);
++            if enabled {
++                let clip = IdleClip::parse(&test_clip::stream(PICTURES)).unwrap();
++                f.manager.overlay.set_idle_clips(vec![std::sync::Arc::new(clip)]);
++            }
++            let video = watch_video(normal_screen(&mut f).await);
++            for report in [NEXT, NEXT, SELECT] {
++                step(&mut f, report).await;
++            }
++            visible(&mut f).await;
++            assert!(!f.manager.overlay.preview_playing(), "nothing plays on its own");
++            Self { f, video }
++        }
++
++        async fn start() -> Self {
++            let mut p = Self::about(true).await;
++            p.video.lock().unwrap().clear();
++            car_knob(&mut p.f, NEUTRAL).await;
++            car_knob(&mut p.f, SELECT).await;
++            car_knob(&mut p.f, NEUTRAL).await;
++            assert!(p.f.manager.overlay.preview_playing());
++            run_for(&mut p.f, Duration::from_millis(200)).await;
++            assert!(p.f.manager.overlay.preview_playing());
++            p
++        }
++
++        /// The clip was cut short and the static picture followed it at once.
++        async fn assert_handed_back(&mut self) {
++            assert!(!self.f.manager.overlay.preview_playing());
++            run_for(&mut self.f, Duration::from_millis(200)).await;
++            let video = self.video.lock().unwrap().clone();
++            let clip = clip_sizes(PICTURES);
++            let played = video.iter().zip(&clip).take_while(|(a, b)| a == b).count();
++            assert!(played > 0 && played < PICTURES, "{played} of {video:?}");
++            assert!(video.len() > played, "no static picture after the clip");
++            assert!(video[played..].iter().all(|size| !clip.contains(size)), "{video:?}");
++        }
++    }
++
++    #[tokio::test]
++    async fn idle_preview_plays_once_at_clip_rate_then_restores_the_page() {
++        let mut p = Preview::about(true).await;
++        p.video.lock().unwrap().clear();
++        car_knob(&mut p.f, NEUTRAL).await;
++        let started = Instant::now();
++        car_knob(&mut p.f, SELECT).await;
++        car_knob(&mut p.f, NEUTRAL).await;
++        assert!(p.f.manager.overlay.preview_playing());
++        while p.f.manager.overlay.preview_playing() {
++            assert!(started.elapsed() < LIMIT * 2, "preview never ended");
++            run_for(&mut p.f, Duration::from_millis(5)).await;
++        }
++        assert!(started.elapsed() >= IdleClip::offset(PICTURES), "{:?}", started.elapsed());
++        run_for(&mut p.f, Duration::from_millis(700)).await;
++        assert!(!p.f.manager.overlay.preview_playing(), "one-shot");
++        let video = p.video.lock().unwrap().clone();
++        let clip = clip_sizes(PICTURES);
++        assert_eq!(video[..PICTURES], clip[..], "every picture once, in order");
++        assert!(video.len() > PICTURES);
++        assert!(video[PICTURES..].iter().all(|size| !clip.contains(size)), "{video:?}");
++    }
++
++    #[tokio::test]
++    async fn idle_preview_is_off_without_clips() {
++        let mut p = Preview::about(false).await;
++        p.video.lock().unwrap().clear();
++        step(&mut p.f, SELECT).await;
++        assert!(!p.f.manager.overlay.preview_playing());
++        let clip = clip_sizes(PICTURES);
++        assert!(p.video.lock().unwrap().iter().all(|size| !clip.contains(size)));
++    }
++
++    #[tokio::test]
++    async fn idle_preview_stops_on_input_and_the_input_does_nothing_else() {
++        let mut p = Preview::start().await;
++        // Select would start a preview again if it reached the page.
++        car_knob(&mut p.f, SELECT).await;
++        p.assert_handed_back().await;
++        assert!(matches!(p.f.manager.overlay.overlay_state(), Some(UiState::NativeDashboard(_))));
++        // Controls work normally afterwards.
++        step(&mut p.f, SELECT).await;
++        assert!(p.f.manager.overlay.preview_playing());
++    }
++
++    #[tokio::test]
++    async fn idle_preview_stops_when_a_phone_arrives() {
++        let mut p = Preview::start().await;
++        let _phone = connect(&mut p.f).await;
++        assert!(!p.f.manager.overlay.preview_playing());
++    }
++
++    #[tokio::test]
++    async fn idle_preview_stops_for_car_requests() {
++        let mut p = Preview::start().await;
++        let (queue, drain) = CommandQueue::new();
++        let run = tokio::spawn(async move { queue.run(Command::ForceKeyFrame(Default::default())).await });
++        let pending = timeout(LIMIT, async {
++            loop {
++                if let Some(pending) = drain.pop() {
++                    return pending;
++                }
++                tokio::time::sleep(Duration::from_millis(1)).await;
++            }
++        })
++        .await
++        .unwrap();
++        p.f.manager.dispatch_car_command(pending).await;
++        run.await.unwrap().unwrap();
++        p.assert_handed_back().await;
++    }
++
++    #[tokio::test]
++    async fn idle_preview_stops_for_connecting_phones_and_lost_screen_ownership() {
++        use crate::ui::native_dashboard::presentation::PhoneState;
++        let mut p = Preview::start().await;
++        p.f.manager.overlay.reconcile(true, Some(PhoneState::Connecting)).await;
++        p.assert_handed_back().await;
++
++        let mut p = Preview::start().await;
++        p.f.manager.overlay.reconcile(false, None).await;
++        assert!(!p.f.manager.overlay.preview_playing());
++    }
++
++    #[tokio::test]
++    async fn idle_preview_yields_to_a_mirror_reservation() {
++        let mut p = Preview::start().await;
++        let (_source, admission, _publisher) = source().await;
++        let mut port = p.f.manager.attach_airplay_owner().unwrap();
++        let _reply = port.try_admit(admission).unwrap();
++        let deadline = tokio::time::Instant::now() + LIMIT;
++        while p.f.manager.overlay.normal_screen_allowed() {
++            assert!(tokio::time::Instant::now() < deadline, "never reserved");
++            tick(&mut p.f.manager).await;
++        }
++        assert!(!p.f.manager.overlay.preview_playing());
++    }
+ }
+diff --git a/c2a/catplay_c2a/src/proxy_rpc/overlay_manager.rs b/c2a/catplay_c2a/src/proxy_rpc/overlay_manager.rs
+index 3c04752..91e3f89 100644
+--- a/c2a/catplay_c2a/src/proxy_rpc/overlay_manager.rs
++++ b/c2a/catplay_c2a/src/proxy_rpc/overlay_manager.rs
+@@ -1,6 +1,6 @@
+ use super::proxy_screen::ScreenProxyOp;
+ use crate::{
+-    airplay::{Authority, DisplayOwnership, DisplayPhase, Error as MirrorError},
++    airplay::{Authority, CLIP_FPS, CLIP_HEIGHT, CLIP_WIDTH, DisplayOwnership, DisplayPhase, Error as MirrorError, IdleClip},
+     airplay_bridge::AuthenticatedMirrorBridge,
+     phone_picker::PhoneBridge,
+     proxy_rpc::OverlayPolicyDefault,
+@@ -32,9 +32,23 @@ use std::{
+ use tokio::task::spawn_blocking;
+ 
+ const OVERLAY_REPEAT: Duration = Duration::from_millis(500);
++/// Same presentation lead as the static overlay frames.
++const FRAME_LEAD: Duration = Duration::from_millis(75);
++/// A clip that falls this far behind is abandoned for the static screen.
++const CLIP_STALL: Duration = Duration::from_millis(500);
+ /// How long the "continue on your phone" screen may stay up after the car confirmed.
+ const PAIRING_SETUP_TIMEOUT: Duration = Duration::from_secs(60);
+ 
++/// One running preview. At most one picture is submitted per reconcile.
++struct Playback {
++    clip: Arc<IdleClip>,
++    next: usize,
++    /// Presentation time of picture 0. Moved forward after a late wakeup.
++    start: Instant,
++    /// When picture `next` is to be submitted, or when the last one ends.
++    due: Instant,
++}
++
+ pub struct OverlayManager {
+     width: u32,
+     height: u32,
+@@ -74,6 +88,10 @@ pub struct OverlayManager {
+     pairing_setup: Option<(String, Instant)>,
+     // Session home (Resume / Back to car) requested and not yet resolved.
+     session_home: bool,
++    // Opt-in idle clips; empty unless configured.
++    clips: Vec<Arc<IdleClip>>,
++    next_clip: usize,
++    playback: Option<Playback>,
+     // stream_state: ResourceTransferType,
+ }
+ 
+@@ -110,6 +128,9 @@ impl OverlayManager {
+             pairing_generation: 0,
+             pairing_setup: None,
+             session_home: false,
++            clips: Vec::new(),
++            next_clip: 0,
++            playback: None,
+             lazy_screen: None,
+             display_ownership: DisplayOwnership::default(),
+             mirror_bridge: None,
+@@ -239,6 +260,8 @@ impl OverlayManager {
+         if iphone.is_some() && !self.normal_screen_allowed() {
+             self.revoke_mirror();
+         }
++        // Before invalidation drops the cached static picture.
++        self.stop_preview(true);
+         self.invalidate_overlay();
+         self.iphone_chain_discontinuous = true;
+         // Projection starting or ending settles the setup guidance at once,
+@@ -253,6 +276,7 @@ impl OverlayManager {
+     }
+ 
+     pub fn set_iphone_peer_screen(&mut self, screen: Option<mpsc::UnboundedReceiver<ScreenProxyOp>>) {
++        self.stop_preview(true);
+         self.iphone_chain_discontinuous = true;
+         self.iphone_screen_rx = screen;
+         self.iphone_screen_active = false;
+@@ -265,6 +289,118 @@ impl OverlayManager {
+         self.dashboard = dashboard;
+     }
+ 
++    /// Offered only when the car screen matches the clips and can keep their rate.
++    pub fn set_idle_clips(&mut self, clips: Vec<Arc<IdleClip>>) {
++        let compatible = (self.width, self.height) == (CLIP_WIDTH, CLIP_HEIGHT) && self.fps >= CLIP_FPS;
++        self.clips = if compatible { clips } else { Vec::new() };
++    }
++
++    /// The current static picture was delivered and its presentation time passed.
++    #[cfg(test)]
++    pub fn static_visible(&self) -> bool {
++        self.overlay_last_keyframe.as_ref().is_some_and(|f| f.pts.0 <= Instant::now())
++    }
++
++    #[cfg(test)]
++    pub fn preview_playing(&self) -> bool {
++        self.playback.is_some()
++    }
++
++    /// Starts the next clip over the idle About page that requested it.
++    fn start_preview(&mut self) {
++        let idle = self.playback.is_none()
++            && self.normal_screen_allowed()
++            && self.iphone_peer.is_none()
++            && self.iphone_screen_rx.is_none()
++            && !self.session_home
++            && self.pairing_setup.is_none()
++            && self.policy.pending_pairing().is_none()
++            && self.policy.kernel_pairing_window() != Some(true)
++            && self.overlay_last_keyframe.is_some()
++            && matches!(self.overlay_current, Some(UiState::NativeDashboard(_)));
++        if !idle || self.clips.is_empty() {
++            return;
++        }
++        let Some(sink) = self.lazy_screen.as_mut() else { return };
++        sink.reset_reference_chain();
++        let clip = self.clips[self.next_clip % self.clips.len()].clone();
++        self.next_clip = self.next_clip.wrapping_add(1);
++        let now = Instant::now();
++        self.playback = Some(Playback {
++            clip,
++            next: 0,
++            start: now,
++            due: now,
++        });
++        self.next_overlay_repeat = Deadline::Never;
++    }
++
++    /// Ends a preview. With `handback` the cached static picture is submitted at
++    /// once; if the sink cannot take it now, the next reconcile repeats it.
++    pub fn stop_preview(&mut self, handback: bool) {
++        if self.playback.take().is_none() {
++            return;
++        }
++        let Some(sink) = self.lazy_screen.as_mut() else { return };
++        sink.reset_reference_chain();
++        self.next_overlay_repeat = deadline_after(Duration::ZERO);
++        if handback
++            && self.render_policy.cached().is_some()
++            && let Some(mut frame) = self.overlay_last_keyframe.clone()
++        {
++            frame.pts = (Instant::now() + FRAME_LEAD).into();
++            if let Some(Ok(())) = sink.push_frame(frame).now_or_never() {
++                self.next_overlay_repeat = deadline_after(OVERLAY_REPEAT);
++            }
++        }
++    }
++
++    /// Submits the next due picture. Never waits for the sink.
++    fn advance_preview(&mut self) {
++        let now = Instant::now();
++        let Some(playback) = self.playback.as_mut() else { return };
++        if now < playback.due {
++            return;
++        }
++        let Some(sink) = self.lazy_screen.as_mut().filter(|_| self.display_ownership.normal_allowed()) else {
++            self.playback = None;
++            return;
++        };
++        let late = now.duration_since(playback.due);
++        // The clip has one IDR: any loss of the reference chain ends it.
++        if playback.next >= playback.clip.len()
++            || late >= CLIP_STALL
++            || (playback.next > 0 && sink.needs_keyframe())
++        {
++            self.stop_preview(true);
++            return;
++        }
++        if sink.is_full() {
++            // Retry shortly; `due` is kept so a stuck sink reaches the stall limit.
++            return;
++        }
++        // Delta pictures cannot be skipped, so shift the schedule instead of bursting.
++        if late > IdleClip::offset(1) {
++            playback.start += late;
++            playback.due = now;
++        }
++        let pts = playback.start + IdleClip::offset(playback.next) + FRAME_LEAD;
++        let Some(frame) = playback.clip.frame(playback.next, pts, Duration::from_millis(25)) else {
++            self.stop_preview(true);
++            return;
++        };
++        match sink.push_frame(frame).now_or_never() {
++            Some(Ok(())) => {
++                playback.next += 1;
++                playback.due = playback.start + IdleClip::offset(playback.next);
++            }
++            _ => {
++                warn!("Sink rejected idle clip picture, returning to the static screen");
++                self.stop_preview(true);
++            }
++        }
++    }
++
+     pub fn set_phone_bridge(&mut self, bridge: Arc<PhoneBridge>) {
+         self.phones = Some(bridge);
+     }
+@@ -338,6 +474,13 @@ impl OverlayManager {
+             self.pairing = None;
+             return true;
+         }
++        if self.playback.is_some() {
++            // The input that ends a preview does nothing else.
++            if dashboard.preview_interrupted(uuid, report) {
++                self.stop_preview(true);
++            }
++            return true;
++        }
+         match self.overlay_current.as_ref() {
+             Some(UiState::NativePairing { token, .. }) => {
+                 let Some((bound, expected)) = self.pairing.as_ref() else {
+@@ -381,7 +524,11 @@ impl OverlayManager {
+                 if dashboard.input(uuid, report, timestamp, Instant::now()) {
+                     self.policy.open_kernel_pairing();
+                 }
++                let preview = dashboard.take_preview();
+                 self.forward_phone_action();
++                if preview {
++                    self.start_preview();
++                }
+             }
+             _ => dashboard.deactivate(),
+         }
+@@ -510,6 +657,8 @@ impl OverlayManager {
+     }
+ 
+     fn invalidate_overlay(&mut self) {
++        // No handback here: the sink may be leaving. Callers that keep it do it first.
++        self.stop_preview(false);
+         self.iphone_chain_discontinuous = true;
+         self.render_epoch = self
+             .render_epoch
+@@ -659,6 +808,11 @@ impl OverlayManager {
+             }
+         }
+ 
++        if self.playback.is_some() {
++            // The clip owns the sink; no static repeats in between.
++            self.advance_preview();
++            return;
++        }
+         if self.overlay_current.is_none() {
+             if self.overlay_render_queue.len() == 0 {
+                 self.release_renderer();
+@@ -725,6 +879,7 @@ impl OverlayManager {
+                     None => Availability::Unknown,
+                 },
+                 kernel_pairing_window: self.policy.kernel_pairing_window(),
++                preview_available: !self.clips.is_empty() && self.lazy_screen.is_some(),
+                 projection: if self.iphone_screen_active {
+                     Availability::Ready
+                 } else {
+@@ -804,6 +959,13 @@ impl OverlayManager {
+                 }
+             }
+         }
++        if self.playback.is_some() {
++            let pairing = self.policy.pending_pairing().is_some() || self.policy.kernel_pairing_window() == Some(true);
++            let connecting = matches!(phone_state, Some(PhoneState::Connecting | PhoneState::Connected));
++            if !owns_screen || pairing || connecting || self.iphone_peer.is_some() || self.overlay_current != next {
++                self.stop_preview(owns_screen);
++            }
++        }
+         if self.overlay_current != next {
+             self.iphone_chain_discontinuous = true;
+             self.overlay_last_keyframe = None;
+@@ -890,6 +1052,11 @@ impl OverlayManager {
+             self.revoke_mirror();
+             return;
+         }
++        if self.playback.is_some() {
++            // The clip has a single IDR, so only the static picture can answer.
++            self.stop_preview(true);
++            return;
++        }
+         if let Some(UiState::NativePairing { token, .. }) = self.overlay_current.as_ref()
+             && !self.pairing.as_ref().is_some_and(|(bound, expected)| {
+                 bound == token
+@@ -937,12 +1104,18 @@ impl OverlayManager {
+ impl EventSleeper for OverlayManager {
+     async fn sleep(&mut self) -> Option<EventToken> {
+         let interval = if self.normal_screen_allowed() { 200 } else { 10 };
++        let now = Instant::now();
++        let mut wake = now + Duration::from_millis(interval);
++        if let Some(playback) = self.playback.as_ref() {
++            // An overdue picture means the sink is full: poll, do not spin.
++            wake = wake.min(playback.due.max(now + Duration::from_millis(5)));
++        }
+         event_select!(
+             self.policy,
+             self.overlay_render_queue,
+             self.iphone_screen_rx,
+             self.next_overlay_repeat,
+-            deadline(Instant::now() + Duration::from_millis(interval))
++            deadline(wake)
+         )
+     }
+ }
+@@ -965,6 +1138,22 @@ pub trait OverlayPolicy: EventReconciler<Error = ()> + EventSleeper {
+ mod tests {
+     use super::*;
+ 
++    #[test]
++    fn idle_clips_need_a_matching_screen() {
++        let clip = Arc::new(IdleClip::parse(&crate::airplay::test_clip::stream(2)).unwrap());
++        for (width, height, fps, kept) in [
++            (800, 480, 24, 1),
++            (800, 480, 60, 1),
++            (800, 480, 20, 0),
++            (1280, 720, 30, 0),
++            (800, 481, 30, 0),
++        ] {
++            let mut overlay = OverlayManager::new(width, height, fps, 160.0, None, "unused");
++            overlay.set_idle_clips(vec![clip.clone()]);
++            assert_eq!(overlay.clips.len(), kept, "{width}x{height}@{fps}");
++        }
++    }
++
+     #[test]
+     fn native_dashboard_overlay_peer_invalidation_discards_running_work() {
+         let mut overlay = OverlayManager::new(800, 480, 30, 160.0, None, "unused");
+diff --git a/c2a/catplay_c2a/src/ui/native_dashboard/controller.rs b/c2a/catplay_c2a/src/ui/native_dashboard/controller.rs
+index e6cc0f0..ec3453a 100644
+--- a/c2a/catplay_c2a/src/ui/native_dashboard/controller.rs
++++ b/c2a/catplay_c2a/src/ui/native_dashboard/controller.rs
+@@ -223,6 +223,8 @@ struct Active {
+     confirm_pressed: bool,
+     cancel_pressed: bool,
+     pair_start_pressed: bool,
++    preview_pressed: bool,
++    preview_requested: bool,
+     session: Option<Session>,
+     picker: Option<Picker>,
+     /// Knob focus on Connections: the Phone row (true) or Back.
+@@ -459,6 +461,8 @@ impl Controller {
+             confirm_pressed: false,
+             cancel_pressed: false,
+             pair_start_pressed: false,
++            preview_pressed: false,
++            preview_requested: false,
+             session: None,
+             picker: None,
+             phone_focus: true,
+@@ -510,6 +514,7 @@ impl Controller {
+         let status = Status {
+             kernel_pairing_window: None,
+             phones_available: self.phones.is_some(),
++            preview_available: false,
+             ..self.status
+         };
+         let focus = if page == super::menu::Page::Connections && status.phones_available {
+@@ -925,6 +930,7 @@ impl Controller {
+             a.confirm_pressed = false;
+             a.cancel_pressed = false;
+             a.pair_start_pressed = false;
++            a.preview_pressed = false;
+             a.setup_pressed = false;
+             a.menu.apply(Event {
+                 context: a.context,
+@@ -978,6 +984,7 @@ impl Controller {
+             let phones = connections && self.phones.is_some();
+             let pair_action = connections && self.status.kernel_pairing_window == Some(false);
+             let bounds = DETAIL[3];
++            let preview_action = desired.is_some_and(|v| v.page == super::menu::Page::About) && self.status.preview_available;
+             let mut open = false;
+             let mut open_picker = false;
+             let mut event = event;
+@@ -1024,7 +1031,22 @@ impl Controller {
+             } else {
+                 a.pair_start_pressed = false;
+             }
++            if preview_action && current_view {
++                match event.input {
++                    Input::Select => a.preview_requested = true,
++                    Input::Down(x, y) => a.preview_pressed = bounds.contains(x, y),
++                    Input::Move(x, y) => a.preview_pressed &= bounds.contains(x, y),
++                    Input::Up(x, y) => a.preview_requested = std::mem::take(&mut a.preview_pressed) && bounds.contains(x, y),
++                    _ => a.preview_pressed = false,
++                }
++            } else {
++                a.preview_pressed = false;
++            }
+             a.menu.apply(event);
++            if a.preview_requested {
++                // Force fresh neutral input before a subsequent action.
++                a.decoder.cancel();
++            }
+             if open_picker {
+                 a.set_picker(true);
+                 return false;
+@@ -1036,6 +1058,7 @@ impl Controller {
+             }
+         } else {
+             a.pair_start_pressed = false;
++            a.preview_pressed = false;
+             a.menu.apply(Event {
+                 context: a.context,
+                 input: Input::Cancel,
+@@ -1044,6 +1067,37 @@ impl Controller {
+         false
+     }
+ 
++    /// A preview the driver asked for on the About page. Single use.
++    pub fn take_preview(&mut self) -> bool {
++        self.active
++            .as_mut()
++            .is_some_and(|a| std::mem::take(&mut a.preview_requested))
++    }
++
++    /// One report received while a preview plays. Returns false only for a
++    /// release/idle report of the bound device. Anything else is user input: the
++    /// clip must stop, and the report must not act on the hidden page.
++    pub fn preview_interrupted(&mut self, uuid: &str, report: &[u8]) -> bool {
++        let Some(a) = self.active.as_mut() else { return true };
++        let idle = uuid == self.device.uuid
++            && if a.decoder.is_touch() {
++                report.len() == 5 && report[0] == 0
++            } else {
++                !report.is_empty() && report.iter().all(|b| *b == 0)
++            };
++        if idle {
++            // Arms the decoder; an idle report never yields an action.
++            a.decoder
++                .decode(a.context, uuid, &self.device.display_uuid, report);
++            return false;
++        }
++        a.decoder.cancel();
++        a.menu.apply(Event {
++            context: a.context,
++            input: Input::Cancel,
++        });
++        true
++    }
+ }
+ #[cfg(test)]
+ mod tests {
+diff --git a/c2a/catplay_c2a/src/ui/native_dashboard/presentation.rs b/c2a/catplay_c2a/src/ui/native_dashboard/presentation.rs
+index ec9083e..339e0c4 100644
+--- a/c2a/catplay_c2a/src/ui/native_dashboard/presentation.rs
++++ b/c2a/catplay_c2a/src/ui/native_dashboard/presentation.rs
+@@ -57,6 +57,8 @@ pub struct Status {
+     pub kernel_pairing_window: Option<bool>,
+     /// The phone picker is reachable from the Connections page.
+     pub phones_available: bool,
++    /// An idle clip can be previewed from the About page.
++    pub preview_available: bool,
+ }
+ impl Default for Status {
+     fn default() -> Self {
+@@ -68,6 +70,7 @@ impl Default for Status {
+             vehicle_data: Availability::Unknown,
+             kernel_pairing_window: None,
+             phones_available: false,
++            preview_available: false,
+         }
+     }
+ }
+@@ -215,6 +218,9 @@ impl View {
+             Page::About => {
+                 lines[1] = Some(text(DETAIL[0], "CatPlay", "Native dashboard", Tone::Normal));
+                 lines[2] = Some(text(DETAIL[1], "Local display", "Read-only", Tone::Normal));
++                if s.preview_available {
++                    lines[4] = Some(text(DETAIL[3], "Preview animation", "Select or tap", Tone::Focus));
++                }
+             }
+         }
+         if page != Page::Home {
+@@ -222,7 +228,13 @@ impl View {
+                 bounds: BACK,
+                 label: "Back",
+                 value: "",
+-                tone: if page == Page::Connections && s.phones_available && focus == 0 { Tone::Normal } else { Tone::Focus },
++                tone: if (page == Page::Connections && s.phones_available && focus == 0)
++                    || (page == Page::About && s.preview_available)
++                {
++                    Tone::Normal
++                } else {
++                    Tone::Focus
++                },
+                 target: Some(Target::Back),
+             });
+         }
+diff --git a/c2a/catplay_c2a/src/ui/ui_state.rs b/c2a/catplay_c2a/src/ui/ui_state.rs
+index 8b1825f..1062708 100644
+--- a/c2a/catplay_c2a/src/ui/ui_state.rs
++++ b/c2a/catplay_c2a/src/ui/ui_state.rs
+@@ -985,6 +985,7 @@ mod native_dashboard_visual_tests {
+     fn dashboard_and_pairing_layouts_stay_within_bounds() {
+         use super::super::native_dashboard::presentation::{Availability, PhoneState};
+         let status = Status {
++            preview_available: false,
+             phone: PhoneState::Disconnected,
+             bluetooth: Availability::Unavailable,
+             wifi: Availability::Unavailable,
+diff --git a/docs/NATIVE-DASHBOARD.md b/docs/NATIVE-DASHBOARD.md
+index 7c3a5a2..9970b5c 100644
+--- a/docs/NATIVE-DASHBOARD.md
++++ b/docs/NATIVE-DASHBOARD.md
+@@ -167,3 +167,45 @@ RequestUI, the keyframe timing on Resume, and whether a touch still held
+ across Resume reaches the phone as a stale contact are unverified. The
+ 800x480 evidence is synthetic renders only. The 10 s timeout failure path
+ has no dedicated test.
++
++## Idle clip preview (#1149)
++A one-shot preview of a short H.264 clip on the idle dashboard. Off by default.
++No hardware run or head-unit decoder check has been done.
++
++Configuration (both are needed):
++
++- `CATPLAY_NATIVE_DASHBOARD=1`
++- `CATPLAY_IDLE_CLIPS_DIR=<directory>` containing any of `Pickup.h264`,
++  `Play.h264` and `Charge.h264`. Unset or empty means no file access. Files are
++  read once per car session; an unusable file is logged and skipped. The clips
++  are not part of this repository.
++
++Trigger: open About and press Select on the knob, or tap "Preview animation".
++Each trigger plays one clip once, in the order above, then shows the About page
++again. Nothing starts on its own: there is no parked signal to gate it.
++
++Restrictions:
++
++- Car display exactly 800x480 with a frame rate of at least 24.
++- Raw Annex-B, Baseline profile, 800x480, one SPS/PPS for the whole file, first
++  picture IDR, one slice per picture, at most 240 pictures and 4 MiB. SPS/PPS
++  are sent as stream configuration. Picture NAL units are sent unmodified,
++  without transcoding. Timing is a fixed 24 fps; timing data in the file is
++  ignored.
++- The dashboard's negotiated screen stream must accept these H.264 pictures.
++  This has not been checked on a head unit.
++
++The preview ends, and the static page follows with a new keyframe, on any car
++input (that input does nothing else), a phone or phone screen arriving, a phone
++connecting, a pairing request or window, a car RequestUI or keyframe request, a
++change of the dashboard page content, a stall of 500 ms or a sink that needs a
++keyframe. Losing the screen or a mirror reservation ends it without sending
++anything further. The animation does not indicate a connection.
++
++Playback submits at most one picture per reconcile and never waits for the sink.
++After a short delay the schedule shifts, because delta pictures cannot be
++dropped.
++
++Tests: `cargo test --offline -p catplay_c2a --lib idle`. To check the real
++clips, run the `project_clips` test with `-- --ignored` and
++`CATPLAY_IDLE_CLIPS_DIR` set.

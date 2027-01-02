@@ -64,8 +64,7 @@ def node_header(source: str, name: str, first_child: str | None = None) -> str:
 
 
 def _strip_dts_comments(source: str) -> str:
-    source = re.sub(r'/\*.*?\*/', '', source, flags=re.S)
-    return re.sub(r'//[^\n]*', '', source)
+    return re.sub(r'//[^\n]*|/\*.*?\*/', '', source, flags=re.S)
 
 
 def check_partition_map(dts: str) -> None:

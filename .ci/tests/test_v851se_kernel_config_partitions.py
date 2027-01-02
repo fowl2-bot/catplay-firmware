@@ -40,6 +40,17 @@ class PartitionMapTests(unittest.TestCase):
         with self.assertRaisesRegex(AssertionError, "label"):
             contract.check_partition_map(mutated)
 
+    def test_line_comment_before_block_comment_cannot_hide_partition(self):
+        mutated = insert_extra_node(
+            "            // comment /*\n"
+            "            partition@200000 {\n"
+            "                reg = <0x00200000 0x00100000>;\n"
+            "            };\n"
+            "            /* trailing */\n\n"
+        )
+        with self.assertRaisesRegex(AssertionError, "label"):
+            contract.check_partition_map(mutated)
+
     def test_unlabelled_named_overlap_is_rejected(self):
         mutated = insert_extra_node(
             "            evil@200000 {\n"

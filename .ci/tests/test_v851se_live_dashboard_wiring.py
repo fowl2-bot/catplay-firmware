@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -20,6 +21,7 @@ from v851se_webui_contract import OfflineServerContract  # noqa: E402
 OTALIB = ROOT / "meta-carlinkit/recipes-bsp/carlinkit-otalib"
 BOOT = OTALIB / "src/boot"
 WEB = OTALIB / "src/web"
+ASSETS = WEB / "assets"
 CATPLAY_INIT = ROOT / "meta-catplay/recipes-apps/files/catplay.sh"
 OVERLAY_INIT_C = ROOT / "meta-carplay/recipes-core/c2a-overlay-init/c2a-overlay-init.c"
 OVERLAY_INIT_SH = ROOT / "meta-carplay/recipes-core/c2a-overlay-init/c2a-overlay-init.sh"
@@ -128,6 +130,52 @@ class LiveDashboardWiringTests(unittest.TestCase):
         )
         self.assertIn('setup_ap_addresses("wlan0", "192.168.50.2/24"', radio)
         self.assertLess(radio.index("Self::setup_wlan()"), radio.index("Udhcpd::start(UdhcpdMode::Wlan)"))
+
+    def test_html_csp_allows_blob_album_art_only(self):
+        web = (WEB / "mod.rs").read_text()
+        html = (ASSETS / "admin.html").read_text()
+        header = (
+            "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; "
+            "connect-src 'self'; img-src blob:; form-action 'none'; base-uri 'none'; "
+            "frame-ancestors 'none'"
+        )
+        meta = (
+            "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; "
+            "connect-src 'self'; img-src blob:; form-action 'none'; base-uri 'none'"
+        )
+        header_csp = re.search(r'let csp = if resp\.is_html \{\s*"([^"]+)"', web)
+        self.assertIsNotNone(header_csp)
+        meta_csp = re.search(
+            r'<meta http-equiv="Content-Security-Policy" content="([^"]+)">', html
+        )
+        self.assertIsNotNone(meta_csp)
+        self.assertEqual(header_csp.group(1), header)
+        self.assertEqual(meta_csp.group(1), meta)
+        for text in (header_csp.group(1), meta_csp.group(1)):
+            self.assertIn("img-src blob:", text)
+            self.assertNotIn("img-src 'none'", text)
+            self.assertNotIn("img-src data:", text)
+            self.assertNotIn("img-src *", text)
+
+    def test_firmware_update_panel_routes_stay_gated(self):
+        web = (WEB / "mod.rs").read_text()
+        ota = (WEB / "ota.rs").read_text()
+        for token in (
+            'const UPDATE_PATH: &str = "/api/v1/firmware/update";',
+            'const STATUS_PATH: &str = "/api/v1/firmware/update/status";',
+            'const REBOOT_PATH: &str = "/api/v1/firmware/reboot";',
+        ):
+            with self.subTest(token=token):
+                self.assertIn(token, ota)
+        for token in (
+            "let is_firmware_update = req.path == ota::UPDATE_PATH;",
+            "let is_firmware_reboot = req.path == ota::REBOOT_PATH;",
+            '"/api/v1/firmware/update/status"',
+            'b"{\\"error\\":\\"ota_disabled\\"}"',
+            "Err(ReadError::OtaDisabled) =>",
+        ):
+            with self.subTest(token=token):
+                self.assertIn(token, web)
 
     def test_rootfs_run_is_tmpfs_before_runtime_prepares_directory(self):
         c_init = OVERLAY_INIT_C.read_text()

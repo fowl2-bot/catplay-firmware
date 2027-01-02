@@ -13,18 +13,18 @@ import unittest
 ROOT = Path(__file__).resolve().parents[2]
 CRATE = ROOT / "meta-carlinkit/recipes-bsp/carlinkit-otalib"
 ASSETS = CRATE / "src/web/assets"
-JS = "/assets/admin-BFxbIeb6.js"
-SOURCE_SHA = "2b6569b9eca17aad8addae3f8f4035a41487d898"
+JS = "/assets/admin-jIGHGFKW.js"
+SOURCE_SHA = "a48963fe9f843bb760bb5839b96c3d920e381a32"
 PINNED = {
     '/admin.html': {
-        "identity": (56890, "0cc3f0970d4c24aaf53636a7a53a066f6169de4d806f37236e2d18b12127a20d"),
-        "br": (12149, "5966cbe31c9fe4cc4c937b9e90975168f4db14c00c1303f7f5984a37dd7e7cc1"),
-        "gzip": (14281, "ffc10a38997ed629e047c993762fac79e348729d7c4b3d10aa652af962908937"),
+        "identity": (59495, "27d2f52942160a57086b067881f335f930ed10dd116a86c7ff6a13801fb16c44"),
+        "br": (12630, "f310df444c8986e67fe0e4b01c48a1e0b1fc2ecf6a0314df5f49e91e3036a6a9"),
+        "gzip": (14846, "ce0ad3b2f9ddd1f9161f645b2b7bbcfcbb39fc2b414e20c11d148e2d27e704e7"),
     },
-    '/assets/admin-BFxbIeb6.js': {
-        "identity": (158689, "516ea68f9e7caa97c4fba9af3f48e5a08e937f91dafd4e1e4c85a58cef5baa58"),
-        "br": (40174, "4f965084e665f16056ef6c0baa53529976e7a703b5cbff21c691ce6a3e9882c8"),
-        "gzip": (47324, "f94a73a2c3eb80616d2a7505973578cbe36b57ccb9189ab2b0dce9e75ca10b02"),
+    '/assets/admin-jIGHGFKW.js': {
+        "identity": (181650, "a21ab54168345846b3c2235e7abe9d328fe4500e7f58386824eabd1fd1e58f55"),
+        "br": (46101, "8996e78af016701457ec4f1e7a857e4e425f1f8591bcdce3e93fb42cff15b0b6"),
+        "gzip": (54620, "318f092c75cfa55e91b85b20763a5a8afd189a5ac1176ef7108ecf41b3f8ef10"),
     },
 }
 
@@ -54,11 +54,30 @@ class FirmwareSpaAssetTests(unittest.TestCase):
             self.assertEqual(gzip.decompress(file_for(name, "gzip").read_bytes()), file_for(name, "identity").read_bytes())
         html = file_for("/admin.html", "identity").read_text()
         js = file_for(JS, "identity").read_text()
-        self.assertIn("./assets/admin-BFxbIeb6.js", html)
+        self.assertIn("./assets/admin-jIGHGFKW.js", html)
+        self.assertIn("img-src blob:;", html)
+        self.assertNotIn("img-src 'none'", html)
+        self.assertNotIn("img-src data:", html)
+        self.assertNotIn("img-src *", html)
         self.assertIn("/api/v1/status", js)
         self.assertIn("/props", js)
         self.assertIn("/api/v1/diagnostics/audio", js)
         self.assertIn("/api/v1/actions", js)
+        # PR #1063: Now Playing album art is fetched as bytes and shown from a
+        # same-document blob: URL, revoked when replaced or cleared.
+        self.assertIn("/api/v1/media/album-art", js)
+        self.assertIn("createObjectURL", js)
+        self.assertIn("revokeObjectURL", js)
+        # PR #1069: A/B firmware update panel with pure-JS SHA-256 fallback,
+        # a manifest without byte_len, a calm 503 ota_disabled status and a
+        # separately confirmed reboot button.
+        for endpoint in ("/api/v1/firmware/update/status", "/api/v1/firmware/update", "/api/v1/firmware/reboot"):
+            self.assertIn(endpoint, js)
+        self.assertIn("sha256HexPure", js)
+        self.assertIn("subtle", js)
+        self.assertIn("schema_version:1,board:s,version:e,sha256:t,allow_downgrade:n===!0", js)
+        self.assertIn("OTA writes are disabled on this device (503 ota_disabled). Local provisioning is required.", js)
+        self.assertIn("Confirm reboot to new slot", js)
         # #1111/#1112: identifiers are disclosed only by one confirmed private POST.
         self.assertIn("/api/v1/phones/identifiers", js)
         self.assertIn('method:`POST`', js)
@@ -84,7 +103,7 @@ class FirmwareSpaAssetTests(unittest.TestCase):
         rust = (CRATE / "src/web/assets.rs").read_text()
         self.assertIn(SOURCE_SHA, rust)
         self.assertIn('"/" | "/admin.html"', rust)
-        self.assertIn('"/assets/admin-BFxbIeb6.js"', rust)
+        self.assertIn('"/assets/admin-jIGHGFKW.js"', rust)
         self.assertNotIn('std::fs::', rust)
         self.assertNotIn('libc::open(', rust)
         self.assertIn("include_bytes!", rust)
@@ -93,6 +112,10 @@ class FirmwareSpaAssetTests(unittest.TestCase):
 
     def test_yocto_recipe_includes_all_actual_sources_and_variants(self):
         recipe = (CRATE / "carlinkit-otalib_git.bb").read_text()
+        bbappend = (CRATE / "carlinkit-otalib_git.bbappend").read_text()
+        self.assertNotIn("admin-BFxbIeb6", recipe)
+        self.assertNotIn("admin-BFxbIeb6", bbappend)
+        self.assertIn("src/web/assets/assets/admin-jIGHGFKW.js.gz", bbappend)
         for relative in (
             "src/web/status.rs", "src/web/tools.rs", "src/web/tools/deep.rs", "src/web/assets.rs", "src/web/props.rs", "src/web/mod.rs", "src/web/phone.rs", "src/web/tls.rs",
             "src/web/assets/asset-manifest.json",

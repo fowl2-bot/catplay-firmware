@@ -4,31 +4,31 @@
     "/admin.html": {
       "mime": "text/html; charset=utf-8",
       "identity": {
-        "size": 56890,
-        "sha256": "0cc3f0970d4c24aaf53636a7a53a066f6169de4d806f37236e2d18b12127a20d"
+        "size": 59495,
+        "sha256": "27d2f52942160a57086b067881f335f930ed10dd116a86c7ff6a13801fb16c44"
       },
       "br": {
-        "size": 12149,
-        "sha256": "5966cbe31c9fe4cc4c937b9e90975168f4db14c00c1303f7f5984a37dd7e7cc1"
+        "size": 12630,
+        "sha256": "f310df444c8986e67fe0e4b01c48a1e0b1fc2ecf6a0314df5f49e91e3036a6a9"
       },
       "gzip": {
-        "size": 14281,
-        "sha256": "ffc10a38997ed629e047c993762fac79e348729d7c4b3d10aa652af962908937"
+        "size": 14846,
+        "sha256": "ce0ad3b2f9ddd1f9161f645b2b7bbcfcbb39fc2b414e20c11d148e2d27e704e7"
       }
     },
-    "/assets/admin-BFxbIeb6.js": {
+    "/assets/admin-jIGHGFKW.js": {
       "mime": "text/javascript; charset=utf-8",
       "identity": {
-        "size": 158689,
-        "sha256": "516ea68f9e7caa97c4fba9af3f48e5a08e937f91dafd4e1e4c85a58cef5baa58"
+        "size": 181650,
+        "sha256": "a21ab54168345846b3c2235e7abe9d328fe4500e7f58386824eabd1fd1e58f55"
       },
       "br": {
-        "size": 40174,
-        "sha256": "4f965084e665f16056ef6c0baa53529976e7a703b5cbff21c691ce6a3e9882c8"
+        "size": 46101,
+        "sha256": "8996e78af016701457ec4f1e7a857e4e425f1f8591bcdce3e93fb42cff15b0b6"
       },
       "gzip": {
-        "size": 47324,
-        "sha256": "f94a73a2c3eb80616d2a7505973578cbe36b57ccb9189ab2b0dce9e75ca10b02"
+        "size": 54620,
+        "sha256": "318f092c75cfa55e91b85b20763a5a8afd189a5ac1176ef7108ecf41b3f8ef10"
       }
     }
   }

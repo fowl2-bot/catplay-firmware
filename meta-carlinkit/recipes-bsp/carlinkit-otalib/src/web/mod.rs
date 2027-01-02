@@ -1013,7 +1013,7 @@ fn write_response_internal(fd: libc::c_int, resp: &RouteResponse) -> Result<(), 
     // The mobile-first page needs same-origin module JS and inline styles.
     // No inline JS, eval, remote connections, forms, frames or plugins.
     let csp = if resp.is_html {
-        "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src 'self'; img-src 'none'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'"
+        "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src 'self'; img-src blob:; form-action 'none'; base-uri 'none'; frame-ancestors 'none'"
     } else {
         "default-src 'none'; base-uri 'none'; frame-ancestors 'none'"
     };
@@ -2015,7 +2015,7 @@ mod tests {
         assert!(matches!(response.body, Cow::Borrowed(_)));
         let html = core::str::from_utf8(response.body.as_ref()).unwrap();
         assert!(html.contains("CatPlay"));
-        assert!(html.contains("./assets/admin-BFxbIeb6.js"));
+        assert!(html.contains("./assets/admin-jIGHGFKW.js"));
         assert!(!html.contains("innerHTML"));
         assert!(!html.contains("PUT /prop/"));
     }
@@ -2172,7 +2172,7 @@ mod tests {
     fn static_asset_socketpair_headers_body_and_policy() {
         for (path, accept, encoding, mime, body) in [
             ("/", "gzip, deflate", Some("gzip"), "text/html; charset=utf-8", super::assets::select("/", Some("gzip")).unwrap().unwrap().bytes),
-            ("/assets/admin-BFxbIeb6.js", "br;q=1,gzip;q=0.4", Some("br"), "text/javascript; charset=utf-8", super::assets::select("/assets/admin-BFxbIeb6.js", Some("br")).unwrap().unwrap().bytes),
+            ("/assets/admin-jIGHGFKW.js", "br;q=1,gzip;q=0.4", Some("br"), "text/javascript; charset=utf-8", super::assets::select("/assets/admin-jIGHGFKW.js", Some("br")).unwrap().unwrap().bytes),
         ] {
             let raw = std::format!("GET {path} HTTP/1.1\r\nHost: 192.168.50.2:8080\r\nAccept-Encoding: {accept}\r\n\r\n");
             let req = parse_http_request(raw.as_bytes()).unwrap();
@@ -2196,7 +2196,9 @@ mod tests {
             assert!(headers.contains("X-Content-Type-Options: nosniff"));
             if path == "/" {
                 assert!(headers.contains("Cache-Control: no-store"));
-                assert!(headers.contains("script-src 'self'; style-src 'unsafe-inline'; connect-src 'self'"));
+                assert!(headers.contains("script-src 'self'; style-src 'unsafe-inline'; connect-src 'self'; img-src blob:;"));
+                assert!(!headers.contains("img-src data:"));
+                assert!(!headers.contains("img-src *"));
             } else {
                 assert!(headers.contains("Cache-Control: public, max-age=31536000, immutable"));
                 assert!(headers.contains("default-src 'none'; base-uri"));

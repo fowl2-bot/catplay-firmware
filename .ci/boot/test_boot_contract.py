@@ -172,15 +172,16 @@ class ContractTests(unittest.TestCase):
 
     def test_unreviewed_raw_geometry_regression(self) -> None:
         changed = self.defconfig.replace(
-            "CONFIG_SPL_SUNXI_SPI_NAND_PAGE_SIZE=4096",
+            "CONFIG_SPL_SUNXI_SPI_NAND_PAGE_SIZE=2048",
             "CONFIG_SPL_SUNXI_SPI_NAND_PAGE_SIZE=8192",
         )
+        self.assertNotEqual(changed, self.defconfig)
         with self.assertRaisesRegex(AssertionError, "unreviewed NAND geometry"):
             contract.check_contract(self.patch, changed)
 
     def test_unreviewed_read_window_regression(self) -> None:
         changed = self.defconfig.replace(
-            "CONFIG_SPL_SUNXI_SPI_NAND_BLOCK_COUNT=32",
+            "CONFIG_SPL_SUNXI_SPI_NAND_BLOCK_COUNT=24",
             "CONFIG_SPL_SUNXI_SPI_NAND_BLOCK_COUNT=128",
         )
         self.assertNotEqual(changed, self.defconfig)
@@ -208,9 +209,10 @@ class ContractTests(unittest.TestCase):
 
     def test_resolved_config_rejects_nand_id_drift(self) -> None:
         corrupted = self.defconfig.replace(
-            "CONFIG_SPL_SUNXI_SPI_NAND_DEVID=0x81",
             "CONFIG_SPL_SUNXI_SPI_NAND_DEVID=0x71",
+            "CONFIG_SPL_SUNXI_SPI_NAND_DEVID=0x81",
         )
+        self.assertNotEqual(corrupted, self.defconfig)
         with self.assertRaisesRegex(AssertionError, "resolved NAND config differs"):
             contract.check_resolved_config(corrupted, self.defconfig)
 

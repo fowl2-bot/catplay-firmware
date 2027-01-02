@@ -23,7 +23,7 @@ class RadioStartupContract(unittest.TestCase):
         cls.cfg = (ROOT / "meta-sunxi/recipes-kernel/linux-sunxi/files/v851s_defconfig").read_text()
 
     def test_aic_fdrv_precedes_uart_hci_probe(self):
-        radio = self.radio.split("    pub fn boot_radio()", 1)[1].split("    pub fn boot_radio_p2p()", 1)[0]
+        radio = self.radio.split("    pub fn boot_radio(", 1)[1].split("    pub fn boot_radio_p2p()", 1)[0]
         # AIC BSP downloads the BT patch over SDIO. Only after the WLAN
         # device is available should the separate UART HCI serdev bind.
         self.assertRegex(radio, r"Radio::AIC8800D80\s*=>\s*\{[^}]*modprobe\(\"aic8800_fdrv\"\)")
@@ -38,7 +38,7 @@ class RadioStartupContract(unittest.TestCase):
         self.assertIn('_ => false,', radio)
 
     def test_wlan_link_precedes_dhcp_and_hostapd(self):
-        radio = self.radio.split("    pub fn boot_radio()", 1)[1].split("    pub fn boot_radio_p2p()", 1)[0]
+        radio = self.radio.split("    pub fn boot_radio(", 1)[1].split("    pub fn boot_radio_p2p()", 1)[0]
         self.assertLess(radio.index('Self::setup_wlan()'), radio.index('Udhcpd::start(UdhcpdMode::Wlan)'))
         setup = self.radio.split("    fn setup_wlan()", 1)[1].split("    fn setup_p2p()", 1)[0]
         # Runtime now centralises IPv4/IPv6 setup and the final link-up in
@@ -50,7 +50,7 @@ class RadioStartupContract(unittest.TestCase):
         self.assertIn('"failed to bring AP interface up"', helper)
         self.assertLess(helper.index('ipv4_result.map_err'), helper.index('ipv6_result.map_err'))
         self.assertLess(helper.index('ipv6_result.map_err'), helper.index('"link", "set", iface, "up"'))
-        ultra = self.ultra.split('match BootRadio::boot_radio()', 1)[1]
+        ultra = self.ultra.split('match BootRadio::boot_radio(', 1)[1]
         self.assertIn('if radio_started', ultra)
         self.assertLess(ultra.index('match BootRadio::boot_radio_p2p()'), ultra.index('Hostapd::start('))
         self.assertIn('&& let Some(radio) = radio', ultra)
@@ -99,7 +99,7 @@ class RadioStartupContract(unittest.TestCase):
         # (legacy boot_early and the V851SE SystemBootFlowActions) calls
         # boot_radio once and gates hostapd on its result, rather than
         # re-running the whole (modprobe) radio sequence.
-        self.assertEqual(self.ultra.count('BootRadio::boot_radio()'), 2)
+        self.assertEqual(self.ultra.count('BootRadio::boot_radio('), 2)
         self.assertIn('Udhcpd::start(UdhcpdMode::Wlan)', self.radio)
 
     def test_bluetooth_and_ap_readiness_remain_distinct(self):
@@ -107,7 +107,7 @@ class RadioStartupContract(unittest.TestCase):
         # Bluetooth adapter registration, mDNS, association or DHCP leases.
         # The runtime engine owns retries; the boot process advertises
         # no verified hci0 readiness or tested regulatory country here.
-        self.assertIn('Self::fork_bluez();', self.radio)
+        self.assertIn('Self::fork_bluez(bluetooth_name);', self.radio)
         self.assertIn('wait_file("/sys/class/net/wlan0/address", 10)', self.radio)
         self.assertIn('ModprobeUtil::modprobe_with_params("hci_uart"', self.radio)
 

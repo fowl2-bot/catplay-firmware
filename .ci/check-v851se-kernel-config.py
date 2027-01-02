@@ -131,9 +131,11 @@ def check() -> None:
     # (docs/V851SE-BOOT-LAYOUT.md), not an imported stock/reference map. Each
     # node's label and reg are checked together so a label swap cannot pass;
     # physical NAND identity and bootability remain unproven.
-    nodes = re.findall(r'\bpartition@([0-9a-fA-F]+)\s*\{([^{}]*)\}', dts)
+    nodes = re.findall(r'\b[A-Za-z0-9_-]+@([0-9a-fA-F]+)\s*\{([^{}]*)\}', dts)
     parsed = []
     for address, body in nodes:
+        if 'label =' not in body:
+            continue
         labels = re.findall(r'\blabel\s*=\s*"([^"]+)"\s*;', body)
         regs = re.findall(r'\breg\s*=\s*<\s*(0x[0-9a-fA-F]+)\s+(0x[0-9a-fA-F]+)\s*>\s*;', body)
         require(len(labels) == 1 and len(regs) == 1,
@@ -143,9 +145,11 @@ def check() -> None:
                 f'Candidate NAND partition node address disagrees with reg: {labels[0]}')
         parsed.append((labels[0], offset, size))
     require(parsed == [("boot0", 0x00000000, 0x00100000),
-                       ("uboot", 0x00100000, 0x00800000),
-                       ("rootfs", 0x00900000, 0x01000000),
-                       ("persist", 0x01900000, 0x02000000)],
+                       ("uboot", 0x00100000, 0x00300000),
+                       ("secure_storage", 0x00400000, 0x00100000),
+                       ("fit_a", 0x00500000, 0x01000000),
+                       ("fit_b", 0x01500000, 0x01000000),
+                       ("persist", 0x02500000, 0x05b00000)],
             f'Candidate NAND partition map drifted: {parsed}')
     require('status = "disabled"' in node_header(dts, 'spif'),
             'SPIF conflicts with stock-enabled SPI0')

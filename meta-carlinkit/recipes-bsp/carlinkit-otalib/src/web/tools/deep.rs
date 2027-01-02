@@ -1153,8 +1153,8 @@ fn redact_log_line(line: &str) -> String {
 
 fn redact_sensitive_assignments(line: &str) -> String {
     // Longest first so "ssid" does not shadow "bssid" and "name" does not
-    // shadow "device_name". Names/SSIDs are redacted to end of line because
-    // free-form values may contain spaces.
+    // shadow "device_name". Names/SSIDs and USB serial numbers are redacted
+    // to end of line because free-form values may contain spaces or punctuation.
     const KEYS: &[&str] = &[
         "bluetooth_name", "serial_number", "serialnumber", "device_name", "phone_name",
         "wifi_name",
@@ -1163,7 +1163,7 @@ fn redact_sensitive_assignments(line: &str) -> String {
     ];
     const TO_EOL_KEYS: &[&str] = &[
         "bluetooth_name", "device_name", "phone_name", "wifi_name", "local_name",
-        "hostname", "address", "alias", "ssid", "name",
+        "hostname", "address", "alias", "ssid", "name", "serialnumber",
     ];
     let bytes = line.as_bytes();
     let mut out = String::with_capacity(line.len());
@@ -2584,6 +2584,24 @@ mod tests {
         let stream = clean_log_stream(long.as_bytes(), false);
         assert!(stream.truncated);
         assert_eq!(stream.lines[0].len(), MAX_LOG_LINE_BYTES);
+    }
+
+    #[test]
+    fn usb_serialnumber_with_spaces_and_punctuation_is_redacted_to_eol() {
+        for (input, expected) in [
+            (
+                "usb 1-1: SerialNumber: 00008030 0012-3456/7890! trailing",
+                "usb 1-1: SerialNumber: <redacted>",
+            ),
+            (
+                "serialnumber=ABC 123,XYZ;next=value",
+                "serialnumber=<redacted>",
+            ),
+        ] {
+            assert_eq!(redact_log_line(input), expected, "{input}");
+            assert!(!redact_log_line(input).contains("00008030"));
+            assert!(!redact_log_line(input).contains("ABC 123"));
+        }
     }
 
     #[test]

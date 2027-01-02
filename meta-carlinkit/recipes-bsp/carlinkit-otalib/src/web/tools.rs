@@ -40,6 +40,8 @@ use super::{HttpRequest, RouteResponse};
 pub const MAX_EVENTS_BYTES: usize = 16 * 1024;
 pub const MAX_HEADUNIT_BYTES: usize = 16 * 1024;
 pub const MAX_NOW_PLAYING_BYTES: usize = 2 * 1024;
+pub const MAX_ALBUM_ART_METADATA_BYTES: usize = 1024;
+pub const MAX_ALBUM_ART_BYTES: usize = 262_144;
 pub const MAX_BT_METRICS_BYTES: usize = 4 * 1024;
 pub const MAX_UNKNOWN_PROTOCOL_BYTES: usize = 16 * 1024;
 pub const MAX_WIFI_BYTES: usize = 4 * 1024;
@@ -671,6 +673,120 @@ fn now_playing_json(raw: &[u8], now: i64, boot_elapsed_ms: u64) -> Result<Vec<u8
         return Err(());
     }
     Ok(bytes)
+}
+
+// ---------------------------------------------------------------------------
+// Media: Album art (/api/v1/media/album-art)
+//
+// Reads the private `album-art-v1.json` metadata and `album-art-v1.bin` pair
+// exported by catplay PR #1058. Both files pass the same private snapshot
+// checks as the other producers; the metadata is re-read after the binary to
+// detect any pair race, and the binary must match the declared length, MIME
+// magic and metadata identity. Refusals never expose paths, metadata or bytes.
+// ---------------------------------------------------------------------------
+
+const ALBUM_ART_METADATA_FILENAME: &CStr = c"album-art-v1.json";
+const ALBUM_ART_BIN_FILENAME: &CStr = c"album-art-v1.bin";
+const ALBUM_ART_BIN_FIELD: &str = "album-art-v1.bin";
+const ALBUM_ART_MIME_JPEG: &str = "image/jpeg";
+const ALBUM_ART_MIME_PNG: &str = "image/png";
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AlbumArtMetadata {
+    schema_version: u8,
+    sampled_at: String,
+    mime: String,
+    byte_len: usize,
+    transfer_id: u8,
+    generation: u64,
+    bin_file: String,
+}
+
+fn album_art_mime(value: &str) -> Option<&'static str> {
+    match value {
+        ALBUM_ART_MIME_JPEG => Some(ALBUM_ART_MIME_JPEG),
+        ALBUM_ART_MIME_PNG => Some(ALBUM_ART_MIME_PNG),
+        _ => None,
+    }
+}
+
+fn album_art_magic_matches(mime: &str, bytes: &[u8]) -> bool {
+    match mime {
+        ALBUM_ART_MIME_JPEG => bytes.starts_with(&[0xFF, 0xD8, 0xFF]),
+        ALBUM_ART_MIME_PNG => {
+            bytes.starts_with(&[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
+        }
+        _ => false,
+    }
+}
+
+fn parse_album_art_metadata(raw: &[u8], now: i64) -> Result<AlbumArtMetadata, ()> {
+    if raw.is_empty() || raw.len() > MAX_ALBUM_ART_METADATA_BYTES {
+        return Err(());
+    }
+    let doc: AlbumArtMetadata = serde_json::from_slice(raw).map_err(|_| ())?;
+    if doc.schema_version != 1
+        || doc.bin_file != ALBUM_ART_BIN_FIELD
+        || album_art_mime(&doc.mime).is_none()
+        || !(1..=MAX_ALBUM_ART_BYTES).contains(&doc.byte_len)
+    {
+        return Err(());
+    }
+    check_freshness(&doc.sampled_at, now)?;
+    Ok(doc)
+}
+
+fn album_art_pair_matches(
+    first: &AlbumArtMetadata,
+    bytes: &[u8],
+    second: &AlbumArtMetadata,
+) -> bool {
+    bytes.len() == first.byte_len
+        && album_art_magic_matches(&first.mime, bytes)
+        && second.byte_len == first.byte_len
+        && second.mime == first.mime
+        && second.transfer_id == first.transfer_id
+        && second.generation == first.generation
+}
+
+fn load_album_art(
+    ctx: &DeviceToolsContext<'_>,
+) -> Result<(&'static str, Vec<u8>), ()> {
+    let dir = ctx.snapshot_dir.ok_or(())?;
+    let mtime_now = Some(ctx.now_unix);
+    let boot_elapsed_ms = Some(ctx.now_monotonic_ms);
+    let first_raw = read_private_snapshot(
+        dir,
+        ALBUM_ART_METADATA_FILENAME,
+        ctx.expected_uid,
+        mtime_now,
+        boot_elapsed_ms,
+        MAX_ALBUM_ART_METADATA_BYTES,
+    )?;
+    let first = parse_album_art_metadata(&first_raw, ctx.now_unix)?;
+    let bytes = read_private_snapshot(
+        dir,
+        ALBUM_ART_BIN_FILENAME,
+        ctx.expected_uid,
+        mtime_now,
+        boot_elapsed_ms,
+        MAX_ALBUM_ART_BYTES,
+    )?;
+    let second_raw = read_private_snapshot(
+        dir,
+        ALBUM_ART_METADATA_FILENAME,
+        ctx.expected_uid,
+        mtime_now,
+        boot_elapsed_ms,
+        MAX_ALBUM_ART_METADATA_BYTES,
+    )?;
+    let second = parse_album_art_metadata(&second_raw, ctx.now_unix)?;
+    if !album_art_pair_matches(&first, &bytes, &second) {
+        return Err(());
+    }
+    let mime = album_art_mime(&second.mime).ok_or(())?;
+    Ok((mime, bytes))
 }
 
 // ---------------------------------------------------------------------------
@@ -2093,6 +2209,32 @@ pub(super) fn route(
         );
     }
 
+    if req.path == "/api/v1/media/album-art" {
+        if req.method != "GET" {
+            return Some(RouteResponse::method_not_allowed("GET"));
+        }
+        let Some(ctx) = tools else {
+            return Some(RouteResponse::json(
+                "503 Service Unavailable",
+                b"{\"error\":\"unavailable\"}",
+            ));
+        };
+        return Some(match load_album_art(ctx) {
+            Ok((mime, bytes)) => RouteResponse {
+                code: "200 OK",
+                mime,
+                body: Cow::Owned(bytes),
+                content_encoding: None,
+                is_static_asset: false,
+                is_html: false,
+                allowed_methods: "",
+            },
+            Err(()) => {
+                RouteResponse::json("503 Service Unavailable", b"{\"error\":\"unavailable\"}")
+            }
+        });
+    }
+
     if req.path == "/api/v1/diagnostics/bt-metrics" {
         if req.method != "GET" {
             return Some(RouteResponse::method_not_allowed("GET"));
@@ -2592,6 +2734,223 @@ mod tests {
         assert_eq!(linked.code, "503 Service Unavailable");
         assert_eq!(linked.body.as_ref(), br#"{"error":"unavailable"}"#);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    fn album_art_metadata(
+        byte_len: usize,
+        mime: &str,
+        transfer_id: u8,
+        generation: u64,
+        sampled_at: &str,
+    ) -> String {
+        format!(
+            r#"{{"schema_version":1,"sampled_at":"{sampled_at}","mime":"{mime}","byte_len":{byte_len},"transfer_id":{transfer_id},"generation":{generation},"bin_file":"album-art-v1.bin"}}"#
+        )
+    }
+
+    fn album_art_jpeg() -> Vec<u8> {
+        let mut bytes = std::vec![0xFF, 0xD8, 0xFF, 0xE0];
+        bytes.extend_from_slice(b"SECRET_ALBUM_ART_JPEG_PAYLOAD");
+        bytes
+    }
+
+    fn album_art_png() -> Vec<u8> {
+        let mut bytes = std::vec![0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A];
+        bytes.extend_from_slice(b"SECRET_ALBUM_ART_PNG_PAYLOAD");
+        bytes
+    }
+
+    #[test]
+    fn album_art_route_validates_private_snapshot_pair_and_never_leaks_bytes() {
+        let now = now_unix();
+        let jpeg = album_art_jpeg();
+        let png = album_art_png();
+        let dir = temp_private_dir("album-art");
+        let meta_path = dir.join("album-art-v1.json");
+        let bin_path = dir.join("album-art-v1.bin");
+        let cdir = std::ffi::CString::new(dir.to_str().unwrap()).unwrap();
+        let mut ctx = base_ctx();
+        ctx.snapshot_dir = Some(&cdir);
+        let raw = get_req("/api/v1/media/album-art");
+        let req = parse_http_request(&raw).unwrap();
+        let write_private = |path: &std::path::Path, bytes: &[u8]| {
+            std::fs::write(path, bytes).unwrap();
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).unwrap();
+            set_mtime(path, now - 2);
+        };
+        let write_pair = |bytes: &[u8], mime: &str, byte_len: usize,
+                          transfer_id: u8, generation: u64, sampled_at: &str| {
+            write_private(&bin_path, bytes);
+            write_private(
+                &meta_path,
+                album_art_metadata(byte_len, mime, transfer_id, generation, sampled_at)
+                    .as_bytes(),
+            );
+        };
+        let contains = |haystack: &[u8], needle: &[u8]| {
+            haystack.windows(needle.len()).any(|window| window == needle)
+        };
+        let leaks = |resp: &RouteResponse| {
+            let body = resp.body.as_ref();
+            !contains(body, b"SECRET_ALBUM_ART")
+                && !contains(body, b"album-art-v1")
+                && !contains(body, dir.to_str().unwrap().as_bytes())
+        };
+
+        // No context (unwired/default listener) fails closed.
+        let unwired = route_request(&req);
+        assert_eq!(unwired.code, "503 Service Unavailable");
+        assert_eq!(unwired.body.as_ref(), br#"{"error":"unavailable"}"#);
+
+        // GET-only route with an explicit Allow header on other methods.
+        let post_raw = b"POST /api/v1/media/album-art HTTP/1.1\r\nHost: 192.168.50.2:8080\r\n\r\n";
+        let post_req = parse_http_request(post_raw).unwrap();
+        let post_resp = route_request_with_tools(&post_req, Some(&mut ctx));
+        assert_eq!(post_resp.code, "405 Method Not Allowed");
+        assert_eq!(post_resp.allowed_methods, "GET");
+        assert_eq!(post_resp.body.as_ref(), br#"{"error":"method_not_allowed"}"#);
+
+        write_pair(&jpeg, ALBUM_ART_MIME_JPEG, jpeg.len(), 129, 42, NOW_STR);
+        let ok_jpeg = route_request_with_tools(&req, Some(&mut ctx));
+        assert_eq!(ok_jpeg.code, "200 OK");
+        assert_eq!(ok_jpeg.mime, "image/jpeg");
+        assert_eq!(ok_jpeg.body.as_ref(), jpeg.as_slice());
+        assert_eq!(ok_jpeg.allowed_methods, "");
+
+        write_pair(&png, ALBUM_ART_MIME_PNG, png.len(), 7, 99, NOW_STR);
+        let ok_png = route_request_with_tools(&req, Some(&mut ctx));
+        assert_eq!(ok_png.code, "200 OK");
+        assert_eq!(ok_png.mime, "image/png");
+        assert_eq!(ok_png.body.as_ref(), png.as_slice());
+
+        // Missing metadata or binary.
+        write_pair(&jpeg, ALBUM_ART_MIME_JPEG, jpeg.len(), 129, 42, NOW_STR);
+        std::fs::remove_file(&meta_path).unwrap();
+        let missing_meta = route_request_with_tools(&req, Some(&mut ctx));
+        assert_eq!(missing_meta.code, "503 Service Unavailable");
+        assert!(leaks(&missing_meta));
+        assert_eq!(missing_meta.body.as_ref(), br#"{"error":"unavailable"}"#);
+        write_pair(&jpeg, ALBUM_ART_MIME_JPEG, jpeg.len(), 129, 42, NOW_STR);
+        std::fs::remove_file(&bin_path).unwrap();
+        let missing_bin = route_request_with_tools(&req, Some(&mut ctx));
+        assert_eq!(missing_bin.code, "503 Service Unavailable");
+        assert!(leaks(&missing_bin));
+
+        // Oversized metadata or binary.
+        write_pair(&jpeg, ALBUM_ART_MIME_JPEG, jpeg.len(), 129, 42, NOW_STR);
+        write_private(&meta_path, &std::vec![b' '; MAX_ALBUM_ART_METADATA_BYTES + 1]);
+        assert_eq!(route_request_with_tools(&req, Some(&mut ctx)).code, "503 Service Unavailable");
+        write_private(&meta_path, album_art_metadata(jpeg.len(), "image/jpeg", 129, 42, NOW_STR).as_bytes());
+        let mut oversized_bin = std::vec![0u8; MAX_ALBUM_ART_BYTES + 1];
+        oversized_bin[..3].copy_from_slice(&[0xFF, 0xD8, 0xFF]);
+        write_private(&bin_path, &oversized_bin);
+        assert_eq!(route_request_with_tools(&req, Some(&mut ctx)).code, "503 Service Unavailable");
+
+        // Declared MIME magic must match the actual binary bytes.
+        for (bytes, mime) in [
+            (png.as_slice(), ALBUM_ART_MIME_JPEG),
+            (jpeg.as_slice(), ALBUM_ART_MIME_PNG),
+            (b"not an image".as_slice(), ALBUM_ART_MIME_JPEG),
+        ] {
+            write_pair(bytes, mime, bytes.len(), 129, 42, NOW_STR);
+            let bad = route_request_with_tools(&req, Some(&mut ctx));
+            assert_eq!(bad.code, "503 Service Unavailable", "{mime}");
+            assert!(leaks(&bad));
+        }
+
+        // Metadata length mismatch and strict schema rejections.
+        write_pair(&jpeg, ALBUM_ART_MIME_JPEG, jpeg.len() + 1, 129, 42, NOW_STR);
+        assert_eq!(route_request_with_tools(&req, Some(&mut ctx)).code, "503 Service Unavailable");
+        let valid_meta = album_art_metadata(jpeg.len(), "image/jpeg", 129, 42, NOW_STR);
+        let invalid_metadata = std::vec![
+            valid_meta.replace(r#""schema_version":1"#, r#""schema_version":2"#),
+            valid_meta.replace(r#""bin_file":"album-art-v1.bin""#, r#""bin_file":"other.bin""#),
+            valid_meta.replace(r#""mime":"image/jpeg""#, r#""mime":"image/gif""#),
+            valid_meta.replace(r#""schema_version":1"#, r#""schema_version":1,"extra":1"#),
+            valid_meta.replace(NOW_STR, "2000-01-01T00:00:00Z"),
+            std::string::String::from("{"),
+            std::string::String::new(),
+        ];
+        for bad_meta in invalid_metadata {
+            write_pair(&jpeg, ALBUM_ART_MIME_JPEG, jpeg.len(), 129, 42, NOW_STR);
+            write_private(&meta_path, bad_meta.as_bytes());
+            let refused = route_request_with_tools(&req, Some(&mut ctx));
+            assert_eq!(refused.code, "503 Service Unavailable", "{bad_meta}");
+            assert!(leaks(&refused));
+        }
+
+        // Stale, future and previous-boot mtimes, for both files.
+        write_pair(&jpeg, ALBUM_ART_MIME_JPEG, jpeg.len(), 129, 42, NOW_STR);
+        for mtime in [now - 61, now + 6] {
+            set_mtime(&meta_path, mtime);
+            assert_eq!(route_request_with_tools(&req, Some(&mut ctx)).code,
+                       "503 Service Unavailable");
+            set_mtime(&meta_path, now - 2);
+            set_mtime(&bin_path, mtime);
+            assert_eq!(route_request_with_tools(&req, Some(&mut ctx)).code,
+                       "503 Service Unavailable");
+            set_mtime(&bin_path, now - 2);
+        }
+        set_mtime(&meta_path, now - 55);
+        ctx.now_monotonic_ms = 50_000;
+        assert_eq!(route_request_with_tools(&req, Some(&mut ctx)).code, "503 Service Unavailable");
+        set_mtime(&meta_path, now - 2);
+
+        // Wrong file mode, wrong directory mode and symlinks are rejected.
+        std::fs::set_permissions(&meta_path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(route_request_with_tools(&req, Some(&mut ctx)).code, "503 Service Unavailable");
+        std::fs::set_permissions(&meta_path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        std::fs::set_permissions(&bin_path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(route_request_with_tools(&req, Some(&mut ctx)).code, "503 Service Unavailable");
+        std::fs::set_permissions(&bin_path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(route_request_with_tools(&req, Some(&mut ctx)).code, "503 Service Unavailable");
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let meta_victim = dir.join("meta-victim.json");
+        std::fs::rename(&meta_path, &meta_victim).unwrap();
+        symlink(&meta_victim, &meta_path).unwrap();
+        assert_eq!(route_request_with_tools(&req, Some(&mut ctx)).code, "503 Service Unavailable");
+        std::fs::remove_file(&meta_path).unwrap();
+        std::fs::rename(&meta_victim, &meta_path).unwrap();
+        let bin_victim = dir.join("bin-victim.bin");
+        std::fs::rename(&bin_path, &bin_victim).unwrap();
+        symlink(&bin_victim, &bin_path).unwrap();
+        assert_eq!(route_request_with_tools(&req, Some(&mut ctx)).code, "503 Service Unavailable");
+
+        // Restoring a valid private pair succeeds again.
+        std::fs::remove_file(&bin_path).unwrap();
+        std::fs::rename(&bin_victim, &bin_path).unwrap();
+        set_mtime(&bin_path, now - 2);
+        let restored = route_request_with_tools(&req, Some(&mut ctx));
+        assert_eq!(restored.code, "200 OK");
+        assert_eq!(restored.mime, "image/jpeg");
+        assert_eq!(restored.body.as_ref(), jpeg.as_slice());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn album_art_pair_race_on_metadata_identity_fails_closed() {
+        let now = now_unix();
+        let jpeg = album_art_jpeg();
+        let first_raw = album_art_metadata(jpeg.len(), ALBUM_ART_MIME_JPEG, 4, 11, NOW_STR);
+        let first = parse_album_art_metadata(first_raw.as_bytes(), now).unwrap();
+        let same = parse_album_art_metadata(first_raw.as_bytes(), now).unwrap();
+        assert!(album_art_pair_matches(&first, &jpeg, &same));
+
+        for changed in [
+            album_art_metadata(jpeg.len() + 1, ALBUM_ART_MIME_JPEG, 4, 11, NOW_STR),
+            album_art_metadata(jpeg.len(), ALBUM_ART_MIME_PNG, 4, 11, NOW_STR),
+            album_art_metadata(jpeg.len(), ALBUM_ART_MIME_JPEG, 5, 11, NOW_STR),
+            album_art_metadata(jpeg.len(), ALBUM_ART_MIME_JPEG, 4, 12, NOW_STR),
+        ] {
+            let second = parse_album_art_metadata(changed.as_bytes(), now).unwrap();
+            assert!(!album_art_pair_matches(&first, &jpeg, &second), "{changed}");
+        }
+        // The binary must also still satisfy the declared metadata length/magic.
+        assert!(!album_art_pair_matches(&first, &jpeg[..jpeg.len() - 1], &same));
+        let mut wrong_magic = jpeg.clone();
+        wrong_magic[0] = 0;
+        assert!(!album_art_pair_matches(&first, &wrong_magic, &same));
     }
 
     fn bt_backend_fixture(backend: &str) -> String {
@@ -3310,6 +3669,7 @@ mod tests {
             "/api/v1/events",
             "/api/v1/diagnostics/headunit",
             "/api/v1/media/now-playing",
+            "/api/v1/media/album-art",
             "/api/v1/diagnostics/wifi",
             "/api/v1/firmware",
             "/api/v1/actions",

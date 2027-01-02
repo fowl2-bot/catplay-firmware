@@ -65,11 +65,19 @@ resolve_bt_backend() {
         return 1
     fi
     bt_backend_seen=0
-    while IFS='	' read -r name ty spec value extra || [ -n "$name" ]; do
-        case "$name" in
+    while IFS= read -r line || [ -n "$line" ]; do
+        case "$line" in
             ''|'#'*) continue ;;
         esac
-        if [ "$name" != "bt_backend" ]; then
+        rest="$line"
+        while :; do
+            case "$rest" in
+                ' '*|'	'*) rest="${rest#?}" ;;
+                *) break ;;
+            esac
+        done
+        first="${rest%%[ 	]*}"
+        if [ "$first" != "bt_backend" ]; then
             continue
         fi
         if [ "$bt_backend_seen" -ne 0 ]; then
@@ -77,16 +85,19 @@ resolve_bt_backend() {
             return 1
         fi
         bt_backend_seen=1
-        if [ "$ty" != "enum" ] || [ "$spec" != "bluez,kernel" ] || [ -n "$extra" ]; then
-            echo "catplay: ERROR: invalid bt_backend definition in $props_file; refusing to start" >&2
-            return 1
-        fi
-        case "$value" in
-            bluez|kernel)
-                bt_backend="$value"
+        # Accept only the two exact tab-separated rows. props.rs trims lines
+        # and splits strictly on tabs, so whitespace-padded, space-separated,
+        # doubled-tab or extra-column variants must never be read differently
+        # by the WebUI and this init script.
+        case "$line" in
+            'bt_backend	enum	bluez,kernel	bluez')
+                bt_backend=bluez
+                ;;
+            'bt_backend	enum	bluez,kernel	kernel')
+                bt_backend=kernel
                 ;;
             *)
-                echo "catplay: ERROR: invalid bt_backend value '$value' in $props_file (expected bluez or kernel); refusing to start" >&2
+                echo "catplay: ERROR: invalid bt_backend definition in $props_file; refusing to start" >&2
                 return 1
                 ;;
         esac
@@ -95,15 +106,19 @@ resolve_bt_backend() {
     return 0
 }
 
-start_catplay() {
-    if ! resolve_bt_backend; then
-        return 1
-    fi
+launch_catplay() {
     prepare_snapshot_export
     start-stop-daemon --start --quiet \
         --background \
         --make-pidfile --pidfile "$pidfile" \
         --startas /bin/sh -- -c "${bt_backend_env}${snapshot_export_env}exec $catplay_bin >>'$logfile' 2>&1"
+}
+
+start_catplay() {
+    if ! resolve_bt_backend; then
+        return 1
+    fi
+    launch_catplay
 }
 
 case "$1" in
@@ -121,11 +136,16 @@ case "$1" in
         echo "."
         ;;
     restart)
+        # Validate before stopping so a bad value cannot leave catplay down.
+        if ! resolve_bt_backend; then
+            echo "Restart refused: invalid bt_backend; leaving running catplay unchanged." >&2
+            exit 1
+        fi
         echo -n "Stopping catplay: "
         start-stop-daemon --stop --quiet --pidfile "$pidfile"
         echo "."
         echo -n "Starting catplay: "
-        if ! start_catplay; then
+        if ! launch_catplay; then
             echo "failed."
             exit 1
         fi

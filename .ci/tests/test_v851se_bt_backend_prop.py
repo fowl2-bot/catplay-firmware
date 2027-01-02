@@ -62,11 +62,19 @@ class BtBackendPropTests(unittest.TestCase):
 
     def test_init_script_rejects_invalid_explicit_value_and_definition(self):
         cases = (
-            ("bad-value", "bt_backend\tenum\tbluez,kernel\tbogus\n", "invalid bt_backend value"),
-            ("empty-value", "bt_backend\tenum\tbluez,kernel\t\n", "invalid bt_backend value"),
+            ("bad-value", "bt_backend\tenum\tbluez,kernel\tbogus\n", "invalid bt_backend definition"),
+            ("empty-value", "bt_backend\tenum\tbluez,kernel\t\n", "invalid bt_backend definition"),
             ("wrong-type", "bt_backend\tbool\t-\tkernel\n", "invalid bt_backend definition"),
             ("wrong-spec", "bt_backend\tenum\tbluez\tkernel\n", "invalid bt_backend definition"),
             ("extra-column", "bt_backend\tenum\tbluez,kernel\tkernel\textra\n", "invalid bt_backend definition"),
+            ("doubled-tab-columns", "bt_backend\t\tenum\tbluez,kernel\tkernel\n", "invalid bt_backend definition"),
+            ("doubled-tab-before-value", "bt_backend\tenum\tbluez,kernel\t\tkernel\n", "invalid bt_backend definition"),
+            ("leading-tab", "\tbt_backend\tenum\tbluez,kernel\tkernel\n", "invalid bt_backend definition"),
+            ("trailing-tab", "bt_backend\tenum\tbluez,kernel\tkernel\t\n", "invalid bt_backend definition"),
+            ("leading-space", " bt_backend\tenum\tbluez,kernel\tkernel\n", "invalid bt_backend definition"),
+            ("leading-space-bluez", " bt_backend\tenum\tbluez,kernel\tbluez\n", "invalid bt_backend definition"),
+            ("space-separated", "bt_backend enum bluez,kernel kernel\n", "invalid bt_backend definition"),
+            ("trailing-space", "bt_backend\tenum\tbluez,kernel\tkernel \n", "invalid bt_backend definition"),
             ("duplicate",
              "bt_backend\tenum\tbluez,kernel\tbluez\n"
              "bt_backend\tenum\tbluez,kernel\tkernel\n",
@@ -116,6 +124,23 @@ class BtBackendPropTests(unittest.TestCase):
             self.assertEqual((tmp_path / "proc-env").read_text().splitlines(),
                              ["bluez", "kernel"])
             self.assertIn("stop", (tmp_path / "start-stop-daemon.log").read_text())
+
+    def test_restart_validates_before_stopping_running_service(self):
+        with tempfile.TemporaryDirectory(prefix="v851se-bt-backend-", dir="/tmp") as tmp:
+            tmp_path = Path(tmp)
+            props = tmp_path / "props.tsv"
+            props.write_text("bt_backend\tenum\tbluez,kernel\tbluez\n")
+            self.assertEqual(self.run_init(tmp_path, "start", props=props), ["bluez"])
+            before = (tmp_path / "start-stop-daemon.log").read_text()
+
+            props.write_text("bt_backend\tenum\tbluez,kernel\tbogus\n")
+            result = self.run_init_raw(tmp_path, "restart", props=props)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("invalid bt_backend", result.stderr)
+            # No stop was issued and the existing process env is unchanged.
+            self.assertEqual((tmp_path / "start-stop-daemon.log").read_text(), before)
+            self.assertNotIn("stop", (tmp_path / "start-stop-daemon.log").read_text())
+            self.assertEqual((tmp_path / "proc-env").read_text().splitlines(), ["bluez"])
 
     def test_reload_and_stop_do_not_invoke_backend_resolution(self):
         script = CATPLAY_INIT.read_text()

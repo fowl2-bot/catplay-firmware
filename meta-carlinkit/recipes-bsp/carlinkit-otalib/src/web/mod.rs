@@ -73,7 +73,9 @@ impl LocalDiagnostics {
 fn optional_read_only_path(path: &str) -> bool {
     matches!(path,
         "/api/v1/events" | "/api/v1/diagnostics/headunit" |
-        "/api/v1/media/now-playing" | "/api/v1/diagnostics/wifi" | "/api/v1/firmware" |
+        "/api/v1/media/now-playing" |
+        "/api/v1/diagnostics/bt-metrics" | "/api/v1/diagnostics/unknown-protocol" |
+        "/api/v1/diagnostics/wifi" | "/api/v1/firmware" |
         "/api/v1/diagnostics/usb" | "/api/v1/diagnostics/audio" |
         "/api/v1/diagnostics/audio/pipeline" | "/api/v1/diagnostics/health" |
         "/api/v1/diagnostics/audio/negotiation" |
@@ -375,7 +377,9 @@ impl WebServer {
                 live_host_diagnostics: config.live_sources,
                 wifi_disconnects,
                 event_ring: None,
-                headunit_json: None, now_playing_json: None, wifi_json: None, firmware_json: None,
+                headunit_json: None, now_playing_json: None,
+                bt_metrics_json: None, unknown_protocol_json: None,
+                wifi_json: None, firmware_json: None,
                 actions: self.actions.as_mut(),
                 fallback_scanner: self.fallback_scanner.as_mut(),
             };
@@ -1318,6 +1322,118 @@ mod tests {
     }
 
     #[test]
+    fn diagnostics_new_routes_enforce_local_gate_methods_and_fail_closed_snapshots() {
+        let (now, boot_ms) = super::tools::read_boot_clock().unwrap();
+        let tmp = TempSnapshot(std::env::temp_dir().join(std::format!(
+            "catplay-diagnostics-new-{}-{}", std::process::id(), boot_ms)));
+        fs::create_dir(&tmp.0).unwrap();
+        fs::set_permissions(&tmp.0, fs::Permissions::from_mode(0o700)).unwrap();
+        let dir = std::ffi::CString::new(tmp.0.to_str().unwrap()).unwrap();
+        let mut server = WebServer::bind(0, Some(c"lo"), Some(LocalDiagnostics {
+            ip: [127, 0, 0, 1], snapshot_dir: std::boxed::Box::leak(dir.into_boxed_c_str()),
+            expected_uid: unsafe { libc::geteuid() }, usb_udc_dir: None,
+            live_sources: false, actions_enabled: false,
+        })).unwrap();
+        let (_, port) = socket_ipv4(server.listen_fd.fd, false).unwrap();
+        let host = std::format!("127.0.0.1:{port}");
+        let origin = std::format!("http://{host}");
+        let good = std::format!("Host: {host}\r\n");
+        let same = std::format!("{good}Origin: {origin}\r\n");
+        let call = |server: &mut WebServer, method: &str, path: &str, headers: &str, expected: &str| {
+            let raw = std::format!("{method} {path} HTTP/1.1\r\n{headers}\r\n");
+            let mut client = TcpStream::connect(("127.0.0.1", port)).unwrap();
+            client.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
+            client.write_all(raw.as_bytes()).unwrap();
+            let fd = unsafe { libc::accept(server.listen_fd.fd, core::ptr::null_mut(), core::ptr::null_mut()) };
+            assert!(fd >= 0);
+            let accepted = SocketFd::new(fd);
+            server.handle_client(fd);
+            drop(accepted);
+            let mut out = std::string::String::new();
+            client.read_to_string(&mut out).unwrap();
+            assert!(out.starts_with(expected), "{out}");
+            assert!(out.contains("Cache-Control: no-store"), "{out}");
+            assert!(out.contains("X-Content-Type-Options: nosniff"), "{out}");
+            assert!(out.contains("Content-Type: application/json; charset=utf-8"), "{out}");
+            assert!(!out.contains("Access-Control-Allow-Origin"), "{out}");
+            assert!(!out.contains(tmp.0.to_str().unwrap()), "{out}");
+            out
+        };
+        let timestamp = time::OffsetDateTime::from_unix_timestamp(now).unwrap();
+        let stamp = std::format!("{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z",
+            timestamp.year(), timestamp.month() as u8, timestamp.day(), timestamp.hour(),
+            timestamp.minute(), timestamp.second());
+        let backend = |name: &str| std::format!(
+            r#"{{"backend":"{name}","connect_attempts":1,"connect_successes":1,"connect_failures":0,"reconnect_attempts":0,"reconnect_successes":0,"reconnect_failures":0,"pairing_attempts":0,"pairing_successes":0,"pairing_failures":0,"unexpected_drops":0,"connect_latency_ms":{{"count":0,"min_ms":null,"max_ms":null,"sum_ms":0,"average_ms":null,"last_ms":null}},"time_to_carplay_ms":{{"count":0,"min_ms":null,"max_ms":null,"sum_ms":0,"average_ms":null,"last_ms":null}},"pairing_latency_ms":{{"count":0,"min_ms":null,"max_ms":null,"sum_ms":0,"average_ms":null,"last_ms":null}}}}"#
+        );
+        let bt_valid = std::format!(
+            r#"{{"schema_version":1,"sampled_at":"{stamp}","backends":[{},{}]}}"#,
+            backend("bluez"), backend("kernel")
+        );
+        let unknown_valid = std::format!(
+            r#"{{"schema_version":1,"sampled_at":"{stamp}","entries":[{{"channel":"iap2","kind":"message_id","key":"0x1234","count":3}}],"dropped_distinct":2,"total_observations":7}}"#
+        );
+        let unknown_capture = std::format!(
+            r#"{{"schema_version":1,"sampled_at":"{stamp}","entries":[{{"channel":"iap2","kind":"message_id","key":"0x1234","count":3}}],"dropped_distinct":2,"total_observations":7,"capture":{{"schema_version":1,"enabled":true,"entries":[{{"channel":"iap2","kind":"message_id","key":"0x5678","count":1,"redacted":false,"byte_len":4,"hex":"deadbeef","truncated":false}}],"dropped_bytes":0,"dropped_entries":0,"truncated":false}}}}"#
+        );
+        let bt_path = "/api/v1/diagnostics/bt-metrics";
+        let unknown_path = "/api/v1/diagnostics/unknown-protocol";
+        let bt_file = tmp.0.join("bt-metrics-v1.json");
+        let unknown_file = tmp.0.join("unknown-protocol-v1.json");
+        let write_private = |path: &std::path::Path, body: &str| {
+            fs::write(path, body).unwrap();
+            fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
+        };
+
+        call(&mut server, "GET", bt_path, &good, "HTTP/1.1 503");
+        write_private(&bt_file, &bt_valid);
+        let bt_out = call(&mut server, "GET", bt_path, &good, "HTTP/1.1 200");
+        assert!(bt_out.contains(r#""backend":"bluez""#), "{bt_out}");
+        assert!(bt_out.contains(r#""backend":"kernel""#), "{bt_out}");
+        call(&mut server, "GET", bt_path, "Host: evil.example\r\n", "HTTP/1.1 403");
+        call(&mut server, "GET", bt_path, &std::format!("{good}Origin: http://evil.example\r\n"), "HTTP/1.1 403");
+        let bt_post = call(&mut server, "POST", bt_path, &same, "HTTP/1.1 405");
+        assert!(bt_post.contains("Allow: GET\r\n"), "{bt_post}");
+        write_private(&bt_file, r#"{"backend":"SECRET-BT-PAYLOAD""#);
+        let corrupt = call(&mut server, "GET", bt_path, &good, "HTTP/1.1 503");
+        assert!(corrupt.ends_with("\r\n\r\n{\"error\":\"unavailable\"}"), "{corrupt}");
+        assert!(!corrupt.contains("SECRET-BT-PAYLOAD"), "{corrupt}");
+        write_private(&bt_file, &" ".repeat(4097));
+        call(&mut server, "GET", bt_path, &good, "HTTP/1.1 503");
+        write_private(&bt_file, &bt_valid);
+        std::fs::File::open(&bt_file).unwrap()
+            .set_modified(std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs((now - 61) as u64)).unwrap();
+        call(&mut server, "GET", bt_path, &good, "HTTP/1.1 503");
+        write_private(&bt_file, &bt_valid);
+        fs::remove_file(&bt_file).unwrap();
+        std::os::unix::fs::symlink("/dev/null", &bt_file).unwrap();
+        call(&mut server, "GET", bt_path, &good, "HTTP/1.1 503");
+
+        call(&mut server, "GET", unknown_path, &good, "HTTP/1.1 503");
+        write_private(&unknown_file, &unknown_valid);
+        let unknown_out = call(&mut server, "GET", unknown_path, &good, "HTTP/1.1 200");
+        assert!(unknown_out.contains(r#""key":"0x1234""#), "{unknown_out}");
+        assert!(!unknown_out.contains("capture"), "{unknown_out}");
+        write_private(&unknown_file, &unknown_capture);
+        let capture_out = call(&mut server, "GET", unknown_path, &good, "HTTP/1.1 200");
+        assert!(capture_out.contains(r#""hex":"deadbeef""#), "{capture_out}");
+        call(&mut server, "GET", unknown_path, "Host: evil.example\r\n", "HTTP/1.1 403");
+        call(&mut server, "GET", unknown_path, &std::format!("{good}Origin: http://evil.example\r\n"), "HTTP/1.1 403");
+        let unknown_post = call(&mut server, "POST", unknown_path, &same, "HTTP/1.1 405");
+        assert!(unknown_post.contains("Allow: GET\r\n"), "{unknown_post}");
+        write_private(&unknown_file, r#"{"payload":"SECRET-UNKNOWN-PAYLOAD""#);
+        let corrupt = call(&mut server, "GET", unknown_path, &good, "HTTP/1.1 503");
+        assert!(corrupt.ends_with("\r\n\r\n{\"error\":\"unavailable\"}"), "{corrupt}");
+        assert!(!corrupt.contains("SECRET-UNKNOWN-PAYLOAD"), "{corrupt}");
+        write_private(&unknown_file, &" ".repeat(16385));
+        call(&mut server, "GET", unknown_path, &good, "HTTP/1.1 503");
+        write_private(&unknown_file, &unknown_valid);
+        fs::remove_file(&unknown_file).unwrap();
+        std::os::unix::fs::symlink("/dev/null", &unknown_file).unwrap();
+        call(&mut server, "GET", unknown_path, &good, "HTTP/1.1 503");
+    }
+
+    #[test]
     fn preference_helper_defaults_to_enabled_and_only_false_disables() {
         let (dir, store) = fixture_admin_store();
         // Old definition files without the new names keep every surface on.
@@ -1434,6 +1550,8 @@ mod tests {
         assert!(WebServer::bind(0, Some(c"catplay-none"), Some(config)).is_err());
         assert!(super::optional_read_only_path("/api/v1/diagnostics/system"));
         assert!(super::optional_read_only_path("/api/v1/media/now-playing"));
+        assert!(super::optional_read_only_path("/api/v1/diagnostics/bt-metrics"));
+        assert!(super::optional_read_only_path("/api/v1/diagnostics/unknown-protocol"));
         assert!(super::optional_read_only_path("/api/v1/diagnostics/audio/negotiation"));
         assert!(super::optional_read_only_path("/api/v1/actions"));
         for path in ["/props", "/api/v1/phones/identifiers",

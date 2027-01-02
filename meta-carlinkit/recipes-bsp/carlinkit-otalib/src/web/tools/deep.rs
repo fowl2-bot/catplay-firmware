@@ -1632,7 +1632,7 @@ mod tests {
             now_unix:parse_rfc3339(STAMP).unwrap(),now_monotonic_ms:50_000,
             snapshot_dir:None,usb_udc_dir:None,phone_session_only:false,phone_identifiers_enabled:false,expected_uid:unsafe {libc::geteuid()},platform_radio:None,
             live_host_diagnostics:false,wifi_disconnects:None,
-            event_ring:None,headunit_json:None,now_playing_json:None,wifi_json:None,firmware_json:None,actions:None,fallback_scanner:None}
+            event_ring:None,headunit_json:None,now_playing_json:None,bt_metrics_json:None,unknown_protocol_json:None,wifi_json:None,firmware_json:None,actions:None,fallback_scanner:None}
     }
     fn request(path:&str)->Vec<u8> {
         format!("GET {path} HTTP/1.1\r\nHost: 192.168.50.2:8080\r\n\r\n").into_bytes()

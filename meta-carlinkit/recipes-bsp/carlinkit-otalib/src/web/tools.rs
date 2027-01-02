@@ -40,6 +40,8 @@ use super::{HttpRequest, RouteResponse};
 pub const MAX_EVENTS_BYTES: usize = 16 * 1024;
 pub const MAX_HEADUNIT_BYTES: usize = 16 * 1024;
 pub const MAX_NOW_PLAYING_BYTES: usize = 2 * 1024;
+pub const MAX_BT_METRICS_BYTES: usize = 4 * 1024;
+pub const MAX_UNKNOWN_PROTOCOL_BYTES: usize = 16 * 1024;
 pub const MAX_WIFI_BYTES: usize = 4 * 1024;
 pub const MAX_FIRMWARE_BYTES: usize = 4 * 1024;
 pub const MAX_ACTIONS_BYTES: usize = 2 * 1024;
@@ -666,6 +668,331 @@ fn now_playing_json(raw: &[u8], now: i64, boot_elapsed_ms: u64) -> Result<Vec<u8
         serde_json::to_vec(&NowPlayingUnavailableDoc { available: false }).map_err(|_| ())?
     };
     if bytes.len() > MAX_NOW_PLAYING_BYTES {
+        return Err(());
+    }
+    Ok(bytes)
+}
+
+// ---------------------------------------------------------------------------
+// Diagnostics: BT metrics (/api/v1/diagnostics/bt-metrics)
+//
+// Strict reader for the private `bt-metrics-v1.json` snapshot exported by
+// catplay PR #1050. Only fixed backend discriminators and numeric aggregates
+// are accepted; unknown fields, wrong backend ordering, invalid latency
+// summaries and stale/future/previous-boot samples fail closed.
+// ---------------------------------------------------------------------------
+
+const MAX_UNKNOWN_PROTOCOL_ENTRIES: usize = 64;
+const MAX_UNKNOWN_PROTOCOL_KEY_BYTES: usize = 48;
+const MAX_UNKNOWN_PROTOCOL_CAPTURE_ENTRIES: usize = 64;
+const MAX_UNKNOWN_PROTOCOL_CAPTURE_BYTES: usize = 1024;
+const MAX_UNKNOWN_PROTOCOL_CAPTURE_HEX_BYTES: usize = MAX_UNKNOWN_PROTOCOL_CAPTURE_BYTES * 2;
+
+fn required_nullable<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::<T>::deserialize(deserializer)
+}
+
+fn present_required<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    T::deserialize(deserializer).map(Some)
+}
+
+fn check_active_sampled_at(sampled_at: &str, now: i64, boot_elapsed_ms: u64) -> Result<(), ()> {
+    if !sampled_at.is_ascii() {
+        return Err(());
+    }
+    let ts = parse_rfc3339(sampled_at)?;
+    let year = sampled_at
+        .get(..4)
+        .and_then(|value| value.parse::<u16>().ok())
+        .ok_or(())?;
+    if !(1970..=2200).contains(&year) {
+        return Err(());
+    }
+    check_freshness(sampled_at, now)?;
+    // Same-boot check on the embedded sample timestamp as well as file mtime.
+    let elapsed_secs = i64::try_from(boot_elapsed_ms.div_ceil(1000)).map_err(|_| ())?;
+    let boot_epoch = now.checked_sub(elapsed_secs).ok_or(())?;
+    if ts < boot_epoch {
+        return Err(());
+    }
+    Ok(())
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum BtBackend {
+    Bluez,
+    Kernel,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct BtLatencyWire {
+    count: u64,
+    #[serde(deserialize_with = "required_nullable")]
+    min_ms: Option<u64>,
+    #[serde(deserialize_with = "required_nullable")]
+    max_ms: Option<u64>,
+    sum_ms: u64,
+    #[serde(deserialize_with = "required_nullable")]
+    average_ms: Option<f64>,
+    #[serde(deserialize_with = "required_nullable")]
+    last_ms: Option<u64>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct BtMetricsSnapshotWire {
+    backend: BtBackend,
+    connect_attempts: u64,
+    connect_successes: u64,
+    connect_failures: u64,
+    reconnect_attempts: u64,
+    reconnect_successes: u64,
+    reconnect_failures: u64,
+    pairing_attempts: u64,
+    pairing_successes: u64,
+    pairing_failures: u64,
+    unexpected_drops: u64,
+    connect_latency_ms: BtLatencyWire,
+    time_to_carplay_ms: BtLatencyWire,
+    pairing_latency_ms: BtLatencyWire,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct BtMetricsWire {
+    schema_version: u8,
+    sampled_at: String,
+    backends: [BtMetricsSnapshotWire; 2],
+}
+
+fn valid_bt_latency(latency: &BtLatencyWire) -> bool {
+    if latency.average_ms.is_some_and(|avg| !avg.is_finite() || avg < 0.0) {
+        return false;
+    }
+    if latency.count == 0 {
+        latency.sum_ms == 0
+            && latency.min_ms.is_none()
+            && latency.max_ms.is_none()
+            && latency.average_ms.is_none()
+            && latency.last_ms.is_none()
+    } else {
+        match (latency.min_ms, latency.max_ms, latency.last_ms) {
+            (Some(min), Some(max), Some(last)) => {
+                min <= max && min <= last && last <= max && latency.average_ms.is_some()
+            }
+            _ => false,
+        }
+    }
+}
+
+fn parse_bt_metrics(raw: &[u8], now: i64, boot_elapsed_ms: u64) -> Result<BtMetricsWire, ()> {
+    if raw.is_empty() || raw.len() > MAX_BT_METRICS_BYTES {
+        return Err(());
+    }
+    let doc: BtMetricsWire = serde_json::from_slice(raw).map_err(|_| ())?;
+    if doc.schema_version != 1
+        || doc.backends[0].backend != BtBackend::Bluez
+        || doc.backends[1].backend != BtBackend::Kernel
+    {
+        return Err(());
+    }
+    check_active_sampled_at(&doc.sampled_at, now, boot_elapsed_ms)?;
+    for backend in &doc.backends {
+        if !valid_bt_latency(&backend.connect_latency_ms)
+            || !valid_bt_latency(&backend.time_to_carplay_ms)
+            || !valid_bt_latency(&backend.pairing_latency_ms)
+        {
+            return Err(());
+        }
+    }
+    Ok(doc)
+}
+
+#[allow(dead_code)]
+pub(super) fn validate_bt_metrics_json(
+    raw: &[u8],
+    now: i64,
+    boot_elapsed_ms: u64,
+) -> Result<(), ()> {
+    parse_bt_metrics(raw, now, boot_elapsed_ms).map(|_| ())
+}
+
+fn bt_metrics_json(raw: &[u8], now: i64, boot_elapsed_ms: u64) -> Result<Vec<u8>, ()> {
+    let doc = parse_bt_metrics(raw, now, boot_elapsed_ms)?;
+    let bytes = serde_json::to_vec(&doc).map_err(|_| ())?;
+    if bytes.len() > MAX_BT_METRICS_BYTES {
+        return Err(());
+    }
+    Ok(bytes)
+}
+
+// ---------------------------------------------------------------------------
+// Diagnostics: unknown protocol (/api/v1/diagnostics/unknown-protocol)
+//
+// Strict reader for the private `unknown-protocol-v1.json` snapshot exported
+// by catplay PR #1050. Optional `capture` is omitted when disabled and
+// accepted when present; raw hex is never logged by this module.
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct UnknownProtocolEntryWire {
+    channel: String,
+    kind: String,
+    key: String,
+    count: u64,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct UnknownProtocolCaptureEntryWire {
+    channel: String,
+    kind: String,
+    key: String,
+    count: u64,
+    redacted: bool,
+    byte_len: usize,
+    #[serde(deserialize_with = "required_nullable")]
+    hex: Option<String>,
+    truncated: bool,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct UnknownProtocolCaptureWire {
+    schema_version: u8,
+    enabled: bool,
+    entries: Vec<UnknownProtocolCaptureEntryWire>,
+    dropped_bytes: u64,
+    dropped_entries: u64,
+    truncated: bool,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct UnknownProtocolWire {
+    schema_version: u8,
+    sampled_at: String,
+    entries: Vec<UnknownProtocolEntryWire>,
+    dropped_distinct: u64,
+    total_observations: u64,
+    #[serde(
+        default,
+        deserialize_with = "present_required",
+        skip_serializing_if = "Option::is_none"
+    )]
+    capture: Option<UnknownProtocolCaptureWire>,
+}
+
+fn valid_unknown_protocol_label(value: &str) -> bool {
+    (1..=MAX_UNKNOWN_PROTOCOL_KEY_BYTES).contains(&value.len())
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+}
+
+fn valid_unknown_protocol_key(value: &str) -> bool {
+    (1..=MAX_UNKNOWN_PROTOCOL_KEY_BYTES).contains(&value.len())
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+}
+
+fn valid_unknown_protocol_entry(entry: &UnknownProtocolEntryWire) -> bool {
+    valid_unknown_protocol_label(&entry.channel)
+        && valid_unknown_protocol_label(&entry.kind)
+        && valid_unknown_protocol_key(&entry.key)
+}
+
+fn valid_unknown_protocol_capture_entry(entry: &UnknownProtocolCaptureEntryWire) -> bool {
+    if !valid_unknown_protocol_label(&entry.channel)
+        || !valid_unknown_protocol_label(&entry.kind)
+        || !valid_unknown_protocol_key(&entry.key)
+    {
+        return false;
+    }
+    if entry.redacted && entry.hex.is_some() {
+        return false;
+    }
+    if let Some(hex) = &entry.hex {
+        if hex.is_empty()
+            || hex.len() > MAX_UNKNOWN_PROTOCOL_CAPTURE_HEX_BYTES
+            || hex.len() % 2 != 0
+            || !hex
+                .bytes()
+                .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
+            || hex.len() / 2 > entry.byte_len
+        {
+            return false;
+        }
+    }
+    true
+}
+
+fn parse_unknown_protocol(
+    raw: &[u8],
+    now: i64,
+    boot_elapsed_ms: u64,
+) -> Result<UnknownProtocolWire, ()> {
+    if raw.is_empty() || raw.len() > MAX_UNKNOWN_PROTOCOL_BYTES {
+        return Err(());
+    }
+    let doc: UnknownProtocolWire = serde_json::from_slice(raw).map_err(|_| ())?;
+    if doc.schema_version != 1 || doc.entries.len() > MAX_UNKNOWN_PROTOCOL_ENTRIES {
+        return Err(());
+    }
+    check_active_sampled_at(&doc.sampled_at, now, boot_elapsed_ms)?;
+    if !doc.entries.iter().all(valid_unknown_protocol_entry) {
+        return Err(());
+    }
+    if let Some(capture) = &doc.capture {
+        if capture.schema_version != 1
+            || capture.entries.len() > MAX_UNKNOWN_PROTOCOL_CAPTURE_ENTRIES
+        {
+            return Err(());
+        }
+        if !capture
+            .entries
+            .iter()
+            .all(valid_unknown_protocol_capture_entry)
+        {
+            return Err(());
+        }
+        if !capture.enabled
+            && (!capture.entries.is_empty()
+                || capture.dropped_bytes != 0
+                || capture.dropped_entries != 0
+                || capture.truncated)
+        {
+            return Err(());
+        }
+    }
+    Ok(doc)
+}
+
+#[allow(dead_code)]
+pub(super) fn validate_unknown_protocol_json(
+    raw: &[u8],
+    now: i64,
+    boot_elapsed_ms: u64,
+) -> Result<(), ()> {
+    parse_unknown_protocol(raw, now, boot_elapsed_ms).map(|_| ())
+}
+
+fn unknown_protocol_json(raw: &[u8], now: i64, boot_elapsed_ms: u64) -> Result<Vec<u8>, ()> {
+    let doc = parse_unknown_protocol(raw, now, boot_elapsed_ms)?;
+    let bytes = serde_json::to_vec(&doc).map_err(|_| ())?;
+    if bytes.len() > MAX_UNKNOWN_PROTOCOL_BYTES {
         return Err(());
     }
     Ok(bytes)
@@ -1464,6 +1791,8 @@ pub struct DeviceToolsContext<'a> {
     pub event_ring: Option<&'a EventRing>,
     pub headunit_json: Option<&'a [u8]>,
     pub now_playing_json: Option<&'a [u8]>,
+    pub bt_metrics_json: Option<&'a [u8]>,
+    pub unknown_protocol_json: Option<&'a [u8]>,
     pub wifi_json: Option<&'a [u8]>,
     pub firmware_json: Option<&'a [u8]>,
     pub actions: Option<&'a mut QuickActionsController>,
@@ -1760,6 +2089,62 @@ pub(super) fn route(
         );
     }
 
+    if req.path == "/api/v1/diagnostics/bt-metrics" {
+        if req.method != "GET" {
+            return Some(RouteResponse::method_not_allowed("GET"));
+        }
+        let Some(ctx) = tools else {
+            return Some(RouteResponse::json(
+                "503 Service Unavailable",
+                b"{\"error\":\"unavailable\"}",
+            ));
+        };
+        let bytes = load_active_snapshot(
+            ctx.bt_metrics_json,
+            ctx,
+            c"bt-metrics-v1.json",
+            MAX_BT_METRICS_BYTES,
+        )
+        .ok();
+        return Some(
+            match bytes.and_then(|b| bt_metrics_json(&b, ctx.now_unix, ctx.now_monotonic_ms).ok()) {
+                Some(valid) => ok_json_bytes(valid),
+                None => {
+                    RouteResponse::json("503 Service Unavailable", b"{\"error\":\"unavailable\"}")
+                }
+            },
+        );
+    }
+
+    if req.path == "/api/v1/diagnostics/unknown-protocol" {
+        if req.method != "GET" {
+            return Some(RouteResponse::method_not_allowed("GET"));
+        }
+        let Some(ctx) = tools else {
+            return Some(RouteResponse::json(
+                "503 Service Unavailable",
+                b"{\"error\":\"unavailable\"}",
+            ));
+        };
+        let bytes = load_active_snapshot(
+            ctx.unknown_protocol_json,
+            ctx,
+            c"unknown-protocol-v1.json",
+            MAX_UNKNOWN_PROTOCOL_BYTES,
+        )
+        .ok();
+        return Some(
+            match bytes
+                .and_then(|b| unknown_protocol_json(&b, ctx.now_unix, ctx.now_monotonic_ms).ok())
+            {
+                Some(valid) => ok_json_bytes(valid),
+                None => {
+                    RouteResponse::json("503 Service Unavailable", b"{\"error\":\"unavailable\"}")
+                }
+            },
+        );
+    }
+
     if req.path == "/api/v1/firmware" {
         if req.method != "GET" {
             return Some(RouteResponse::method_not_allowed("GET"));
@@ -1884,6 +2269,8 @@ mod tests {
             event_ring: None,
             headunit_json: None,
             now_playing_json: None,
+            bt_metrics_json: None,
+            unknown_protocol_json: None,
             wifi_json: None,
             firmware_json: None,
             actions: None,
@@ -2198,6 +2585,230 @@ mod tests {
         let linked = route_request_with_tools(&req, Some(&mut fctx));
         assert_eq!(linked.code, "503 Service Unavailable");
         assert_eq!(linked.body.as_ref(), br#"{"error":"unavailable"}"#);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    fn bt_backend_fixture(backend: &str) -> String {
+        std::format!(
+            r#"{{"backend":"{backend}","connect_attempts":3,"connect_successes":2,"connect_failures":1,"reconnect_attempts":1,"reconnect_successes":1,"reconnect_failures":0,"pairing_attempts":2,"pairing_successes":2,"pairing_failures":0,"unexpected_drops":0,"connect_latency_ms":{{"count":3,"min_ms":80,"max_ms":160,"sum_ms":360,"average_ms":120.0,"last_ms":160}},"time_to_carplay_ms":{{"count":0,"min_ms":null,"max_ms":null,"sum_ms":0,"average_ms":null,"last_ms":null}},"pairing_latency_ms":{{"count":1,"min_ms":40,"max_ms":40,"sum_ms":40,"average_ms":40.0,"last_ms":40}}}}"#
+        )
+    }
+
+    fn bt_metrics_fixture() -> String {
+        std::format!(
+            r#"{{"schema_version":1,"sampled_at":"{NOW_STR}","backends":[{},{}]}}"#,
+            bt_backend_fixture("bluez"),
+            bt_backend_fixture("kernel"),
+        )
+    }
+
+    fn unknown_protocol_fixture(capture: Option<&str>) -> String {
+        let capture = capture.map_or(String::new(), |value| std::format!(r#","capture":{value}"#));
+        std::format!(
+            r#"{{"schema_version":1,"sampled_at":"{NOW_STR}","entries":[{{"channel":"iap2","kind":"message_id","key":"0x1234","count":3}}],"dropped_distinct":2,"total_observations":7{capture}}}"#
+        )
+    }
+
+    #[test]
+    fn bt_metrics_route_validates_private_snapshot_and_never_leaks_data() {
+        let now = now_unix();
+        let valid = bt_metrics_fixture();
+        assert!(validate_bt_metrics_json(valid.as_bytes(), now, 50_000).is_ok());
+
+        let mut ctx = base_ctx();
+        ctx.bt_metrics_json = Some(valid.as_bytes());
+        let raw = get_req("/api/v1/diagnostics/bt-metrics");
+        let req = parse_http_request(&raw).unwrap();
+        let resp = route_request_with_tools(&req, Some(&mut ctx));
+        assert_eq!(resp.code, "200 OK");
+        assert_eq!(resp.mime, "application/json; charset=utf-8");
+        let body: serde_json::Value = serde_json::from_slice(resp.body.as_ref()).unwrap();
+        assert_eq!(body["schema_version"], 1);
+        assert_eq!(body["sampled_at"], NOW_STR);
+        assert_eq!(body["backends"][0]["backend"], "bluez");
+        assert_eq!(body["backends"][1]["backend"], "kernel");
+        assert_eq!(body["backends"][0]["connect_attempts"], 3);
+        assert_eq!(body["backends"][0]["connect_latency_ms"]["average_ms"], 120.0);
+        assert!(body["backends"][0].get("mac").is_none());
+
+        let post_raw = b"POST /api/v1/diagnostics/bt-metrics HTTP/1.1\r\nHost: 192.168.50.2:8080\r\n\r\n";
+        let post_req = parse_http_request(post_raw).unwrap();
+        let post_resp = route_request_with_tools(&post_req, Some(&mut ctx));
+        assert_eq!(post_resp.code, "405 Method Not Allowed");
+        assert_eq!(post_resp.allowed_methods, "GET");
+        assert_eq!(route_request(&req).code, "503 Service Unavailable");
+
+        let null_latency = r#"{"count":0,"min_ms":null,"max_ms":null,"sum_ms":0,"average_ms":null,"last_ms":null}"#;
+        let missing_min = r#"{"count":0,"max_ms":null,"sum_ms":0,"average_ms":null,"last_ms":null}"#;
+        let bad_count_zero = r#"{"count":0,"min_ms":0,"max_ms":null,"sum_ms":0,"average_ms":null,"last_ms":null}"#;
+        let bad_latency_bounds = r#"{"count":1,"min_ms":9,"max_ms":8,"sum_ms":17,"average_ms":8.5,"last_ms":8}"#;
+        let mut invalid = std::vec![
+            String::new(),
+            "{".to_string(),
+            valid.replace(r#""schema_version":1"#, r#""schema_version":2"#),
+            valid.replace(r#""schema_version":1"#, r#""schema_version":1,"mac":"aa:bb:cc:dd:ee:ff""#),
+            valid.replace(r#""backend":"bluez""#, r#""backend":"hci0""#),
+            valid.replace(r#""backend":"kernel""#, r#""backend":"bluez""#),
+            valid.replace(&std::format!(r#""backends":[{},{}]"#, bt_backend_fixture("bluez"), bt_backend_fixture("kernel")),
+                &std::format!(r#""backends":[{}]"#, bt_backend_fixture("bluez"))),
+            valid.replace(null_latency, missing_min),
+            valid.replace(null_latency, bad_count_zero),
+            valid.replace(
+                r#"{"count":3,"min_ms":80,"max_ms":160,"sum_ms":360,"average_ms":120.0,"last_ms":160}"#,
+                bad_latency_bounds,
+            ),
+            valid.replace(NOW_STR, "2026-11-23T08:58:30Z"),
+            valid.replace(NOW_STR, "2026-11-23T09:00:10Z"),
+            valid.replace(NOW_STR, "2026-11-23T08:59:05Z"),
+        ];
+        let mut oversized = Vec::new();
+        oversized.resize(MAX_BT_METRICS_BYTES + 1, b' ');
+        invalid.push(String::from_utf8(oversized).unwrap());
+        for bad in &invalid {
+            assert!(
+                validate_bt_metrics_json(bad.as_bytes(), now, 50_000).is_err(),
+                "accepted invalid bt-metrics snapshot: {bad}"
+            );
+            ctx.bt_metrics_json = Some(bad.as_bytes());
+            let refused = route_request_with_tools(&req, Some(&mut ctx));
+            assert_eq!(refused.code, "503 Service Unavailable");
+            assert_eq!(refused.body.as_ref(), br#"{"error":"unavailable"}"#);
+        }
+
+        let dir = temp_private_dir("bt-metrics");
+        let file = dir.join("bt-metrics-v1.json");
+        std::fs::write(&file, valid.as_bytes()).unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let cdir = std::ffi::CString::new(dir.to_str().unwrap()).unwrap();
+        let mut fctx = base_ctx();
+        fctx.snapshot_dir = Some(&cdir);
+        set_mtime(&file, now - 2);
+        assert_eq!(route_request_with_tools(&req, Some(&mut fctx)).code, "200 OK");
+        for mtime in [now - 61, now - 55, now + 6] {
+            set_mtime(&file, mtime);
+            assert_eq!(route_request_with_tools(&req, Some(&mut fctx)).code, "503 Service Unavailable");
+        }
+        set_mtime(&file, now - 2);
+        fctx.now_monotonic_ms = 50;
+        assert_eq!(route_request_with_tools(&req, Some(&mut fctx)).code, "503 Service Unavailable");
+        fctx.now_monotonic_ms = 50_000;
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(route_request_with_tools(&req, Some(&mut fctx)).code, "503 Service Unavailable");
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+        std::fs::write(&file, valid.as_bytes()).unwrap();
+        set_mtime(&file, now - 2);
+        let victim = dir.join("victim.json");
+        std::fs::rename(&file, &victim).unwrap();
+        symlink(&victim, &file).unwrap();
+        let linked = route_request_with_tools(&req, Some(&mut fctx));
+        assert_eq!(linked.code, "503 Service Unavailable");
+        assert_eq!(linked.body.as_ref(), br#"{"error":"unavailable"}"#);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn unknown_protocol_route_validates_strict_schema_optional_capture_and_never_logs_hex() {
+        let now = now_unix();
+        let disabled = unknown_protocol_fixture(None);
+        assert!(validate_unknown_protocol_json(disabled.as_bytes(), now, 50_000).is_ok());
+        let capture = r#"{"schema_version":1,"enabled":true,"entries":[{"channel":"iap2","kind":"message_id","key":"0x5678","count":1,"redacted":false,"byte_len":4,"hex":"deadbeef","truncated":false},{"channel":"airplay","kind":"command","key":"passphrase","count":2,"redacted":true,"byte_len":12,"hex":null,"truncated":false}],"dropped_bytes":0,"dropped_entries":0,"truncated":false}"#;
+        let enabled = unknown_protocol_fixture(Some(capture));
+        assert!(validate_unknown_protocol_json(enabled.as_bytes(), now, 50_000).is_ok());
+
+        let mut ctx = base_ctx();
+        ctx.unknown_protocol_json = Some(disabled.as_bytes());
+        let raw = get_req("/api/v1/diagnostics/unknown-protocol");
+        let req = parse_http_request(&raw).unwrap();
+        let resp = route_request_with_tools(&req, Some(&mut ctx));
+        assert_eq!(resp.code, "200 OK");
+        let body: serde_json::Value = serde_json::from_slice(resp.body.as_ref()).unwrap();
+        assert_eq!(body["schema_version"], 1);
+        assert_eq!(body["sampled_at"], NOW_STR);
+        assert_eq!(body["dropped_distinct"], 2);
+        assert_eq!(body["total_observations"], 7);
+        assert_eq!(body["entries"][0]["key"], "0x1234");
+        assert!(body.get("capture").is_none());
+
+        ctx.unknown_protocol_json = Some(enabled.as_bytes());
+        let with_capture = route_request_with_tools(&req, Some(&mut ctx));
+        assert_eq!(with_capture.code, "200 OK");
+        let body: serde_json::Value = serde_json::from_slice(with_capture.body.as_ref()).unwrap();
+        assert_eq!(body["capture"]["schema_version"], 1);
+        assert_eq!(body["capture"]["enabled"], true);
+        assert_eq!(body["capture"]["entries"][0]["hex"], "deadbeef");
+        assert!(body["capture"]["entries"][1]["hex"].is_null());
+
+        let post_raw = b"POST /api/v1/diagnostics/unknown-protocol HTTP/1.1\r\nHost: 192.168.50.2:8080\r\n\r\n";
+        let post_req = parse_http_request(post_raw).unwrap();
+        let post_resp = route_request_with_tools(&post_req, Some(&mut ctx));
+        assert_eq!(post_resp.code, "405 Method Not Allowed");
+        assert_eq!(post_resp.allowed_methods, "GET");
+        assert_eq!(route_request(&req).code, "503 Service Unavailable");
+
+        let mut invalid = std::vec![
+            String::new(),
+            "{".to_string(),
+            disabled.replace(r#""schema_version":1"#, r#""schema_version":2"#),
+            disabled.replace(r#""schema_version":1"#, r#""schema_version":1,"payload":"SECRET""#),
+            disabled.replace(r#""dropped_distinct":2,"#, ""),
+            disabled.replace(r#""channel":"iap2""#, r#""channel":"ia p2""#),
+            disabled.replace(r#""key":"0x1234""#, &std::format!(r#""key":"{}""#, "A".repeat(49))),
+            disabled.replace(r#""key":"0x1234""#, r#""key":"has space""#),
+            disabled.replace(NOW_STR, "2026-11-23T08:58:30Z"),
+            disabled.replace(NOW_STR, "2026-11-23T09:00:10Z"),
+            disabled.replace(NOW_STR, "2026-11-23T08:59:05Z"),
+            unknown_protocol_fixture(Some("null")),
+            unknown_protocol_fixture(Some(capture)).replace(r#""schema_version":1,"enabled""#, r#""schema_version":2,"enabled""#),
+            unknown_protocol_fixture(Some(capture)).replace(r#""hex":"deadbeef""#, r#""hex":"DEADBEEF""#),
+            unknown_protocol_fixture(Some(capture)).replace(r#""hex":"deadbeef""#, r#""hex":"abc""#),
+            unknown_protocol_fixture(Some(capture)).replace(r#""byte_len":4,"hex":"deadbeef""#, r#""byte_len":1,"hex":"deadbeef""#),
+            unknown_protocol_fixture(Some(capture)).replace(r#""redacted":true,"byte_len":12,"hex":null"#, r#""redacted":true,"byte_len":12,"hex":"abcd""#),
+            unknown_protocol_fixture(Some(capture)).replace(r#""hex":null,"#, ""),
+            unknown_protocol_fixture(Some(capture)).replace(r#""enabled":true,"entries":["#, r#""enabled":false,"entries":["#),
+        ];
+        let mut oversized = Vec::new();
+        oversized.resize(MAX_UNKNOWN_PROTOCOL_BYTES + 1, b' ');
+        invalid.push(String::from_utf8(oversized).unwrap());
+        for bad in &invalid {
+            assert!(
+                validate_unknown_protocol_json(bad.as_bytes(), now, 50_000).is_err(),
+                "accepted invalid unknown-protocol snapshot: {bad}"
+            );
+            ctx.unknown_protocol_json = Some(bad.as_bytes());
+            let refused = route_request_with_tools(&req, Some(&mut ctx));
+            assert_eq!(refused.code, "503 Service Unavailable");
+            assert_eq!(refused.body.as_ref(), br#"{"error":"unavailable"}"#);
+        }
+
+        let dir = temp_private_dir("unknown-protocol");
+        let file = dir.join("unknown-protocol-v1.json");
+        std::fs::write(&file, enabled.as_bytes()).unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let cdir = std::ffi::CString::new(dir.to_str().unwrap()).unwrap();
+        let mut fctx = base_ctx();
+        fctx.snapshot_dir = Some(&cdir);
+        set_mtime(&file, now - 2);
+        assert_eq!(route_request_with_tools(&req, Some(&mut fctx)).code, "200 OK");
+        for mtime in [now - 61, now - 55, now + 6] {
+            set_mtime(&file, mtime);
+            assert_eq!(route_request_with_tools(&req, Some(&mut fctx)).code, "503 Service Unavailable");
+        }
+        set_mtime(&file, now - 2);
+        fctx.now_monotonic_ms = 50;
+        assert_eq!(route_request_with_tools(&req, Some(&mut fctx)).code, "503 Service Unavailable");
+        fctx.now_monotonic_ms = 50_000;
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(route_request_with_tools(&req, Some(&mut fctx)).code, "503 Service Unavailable");
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+        std::fs::write(&file, enabled.as_bytes()).unwrap();
+        set_mtime(&file, now - 2);
+        let victim = dir.join("victim.json");
+        std::fs::rename(&file, &victim).unwrap();
+        symlink(&victim, &file).unwrap();
+        let linked = route_request_with_tools(&req, Some(&mut fctx));
+        assert_eq!(linked.code, "503 Service Unavailable");
+        assert_eq!(linked.body.as_ref(), br#"{"error":"unavailable"}"#);
+        assert!(!std::str::from_utf8(linked.body.as_ref()).unwrap().contains("deadbeef"));
         std::fs::remove_dir_all(dir).unwrap();
     }
 

@@ -12,6 +12,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -23,8 +24,22 @@ from typing import Mapping
 MAX_SNAPSHOT = 16 * 1024
 MAX_NOW_PLAYING = 2 * 1024
 MAX_NOW_PLAYING_TEXT = 256
+MAX_BT_METRICS = 4 * 1024
+MAX_UNKNOWN_PROTOCOL = 16 * 1024
+MAX_UNKNOWN_ENTRIES = 64
+MAX_UNKNOWN_KEY = 48
+MAX_UNKNOWN_CAPTURE_ENTRIES = 64
+MAX_UNKNOWN_CAPTURE_BYTES = 1024
+MAX_UNKNOWN_CAPTURE_HEX = 2048
 NOW_PLAYING_FIELDS = ("schema_version", "title", "artist", "album", "playback_state", "duration_ms", "elapsed_ms", "sampled_at")
 PLAYBACK_STATES = {"playing", "paused", "stopped", "unknown"}
+BT_BACKEND_FIELDS = (
+    "backend", "connect_attempts", "connect_successes", "connect_failures",
+    "reconnect_attempts", "reconnect_successes", "reconnect_failures",
+    "pairing_attempts", "pairing_successes", "pairing_failures", "unexpected_drops",
+    "connect_latency_ms", "time_to_carplay_ms", "pairing_latency_ms",
+)
+BT_LATENCY_FIELDS = ("count", "min_ms", "max_ms", "sum_ms", "average_ms", "last_ms")
 MAX_HEADER = 4096
 MAX_REQUEST = 8192
 MAX_WRITE = 256
@@ -33,6 +48,9 @@ FUTURE_SLOP = 5
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}\Z")
 ERROR_CODE = re.compile(r"[A-Z][A-Z0-9_]{0,31}\Z")
 RFC3339 = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})\Z")
+PROTOCOL_LABEL = re.compile(r"[A-Za-z0-9_-]{1,48}\Z")
+PROTOCOL_KEY = re.compile(r"[A-Za-z0-9_.-]{1,48}\Z")
+LOWER_HEX = re.compile(r"[0-9a-f]+\Z")
 HEADER_NAME = re.compile(r"[A-Za-z0-9!#$%&'*+.^_`|~-]+\Z")
 LINK = {"unknown", "unavailable", "disconnected", "connecting", "paired", "connected"}
 DISPLAY = {"unknown", "unsupported", "inactive", "offered", "negotiated", "active"}
@@ -225,6 +243,211 @@ def read_private_now_playing(directory: Path, owner_uid: int, now: datetime) -> 
     return validate_now_playing(raw, now)
 
 
+def load_strict_json(raw: bytes) -> object:
+    try:
+        return json.loads(
+            raw.decode("utf-8"),
+            object_pairs_hook=unique_pairs,
+            parse_constant=lambda _: (_ for _ in ()).throw(Rejected("invalid")),
+        )
+    except (ValueError, UnicodeDecodeError, TypeError) as exc:
+        raise Rejected("invalid") from exc
+
+
+def is_u64(value: object) -> bool:
+    return type(value) is int and 0 <= value <= 0xFFFFFFFFFFFFFFFF
+
+
+def validate_active_time(value: object, now: datetime) -> None:
+    captured = parse_time(value)
+    ensure(1970 <= captured.year <= 2200)
+    ensure(-FUTURE_SLOP <= (now - captured).total_seconds() <= MAX_AGE)
+
+
+def validate_bt_latency(obj: object) -> dict:
+    latency = exact(obj, BT_LATENCY_FIELDS)
+    ensure(is_u64(latency["count"]) and is_u64(latency["sum_ms"]))
+    for key in ("min_ms", "max_ms", "last_ms"):
+        ensure(latency[key] is None or is_u64(latency[key]))
+    average = latency["average_ms"]
+    ensure(
+        average is None
+        or (type(average) in (int, float) and math.isfinite(average) and average >= 0)
+    )
+    if latency["count"] == 0:
+        ensure(
+            latency["sum_ms"] == 0
+            and latency["min_ms"] is None
+            and latency["max_ms"] is None
+            and average is None
+            and latency["last_ms"] is None
+        )
+    else:
+        ensure(
+            latency["min_ms"] is not None
+            and latency["max_ms"] is not None
+            and average is not None
+            and latency["last_ms"] is not None
+        )
+        ensure(latency["min_ms"] <= latency["max_ms"])
+        ensure(latency["min_ms"] <= latency["last_ms"] <= latency["max_ms"])
+    return latency
+
+
+def validate_bt_metrics(raw: bytes, now: datetime) -> dict:
+    ensure(type(raw) is bytes and 0 < len(raw) <= MAX_BT_METRICS and now.tzinfo is not None)
+    obj = exact(load_strict_json(raw), ("schema_version", "sampled_at", "backends"))
+    ensure(type(obj["schema_version"]) is int and obj["schema_version"] == 1)
+    validate_active_time(obj["sampled_at"], now)
+    backends = obj["backends"]
+    ensure(type(backends) is list and len(backends) == 2)
+    ensure(type(backends[0]) is dict and backends[0].get("backend") == "bluez")
+    ensure(type(backends[1]) is dict and backends[1].get("backend") == "kernel")
+    for backend in backends:
+        exact(backend, BT_BACKEND_FIELDS)
+        ensure(backend["backend"] in ("bluez", "kernel"))
+        for counter in (
+            "connect_attempts", "connect_successes", "connect_failures",
+            "reconnect_attempts", "reconnect_successes", "reconnect_failures",
+            "pairing_attempts", "pairing_successes", "pairing_failures",
+            "unexpected_drops",
+        ):
+            ensure(is_u64(backend[counter]))
+        for latency in ("connect_latency_ms", "time_to_carplay_ms", "pairing_latency_ms"):
+            validate_bt_latency(backend[latency])
+    return obj
+
+
+def bt_metrics_response(doc: dict) -> bytes:
+    body = json.dumps(doc, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    ensure(len(body) <= MAX_BT_METRICS)
+    return body
+
+
+def validate_unknown_entry(obj: object) -> dict:
+    entry = exact(obj, ("channel", "kind", "key", "count"))
+    ensure(type(entry["channel"]) is str and PROTOCOL_LABEL.fullmatch(entry["channel"]) is not None)
+    ensure(type(entry["kind"]) is str and PROTOCOL_LABEL.fullmatch(entry["kind"]) is not None)
+    ensure(type(entry["key"]) is str and PROTOCOL_KEY.fullmatch(entry["key"]) is not None)
+    ensure(is_u64(entry["count"]))
+    return entry
+
+
+def validate_unknown_capture_entry(obj: object) -> dict:
+    entry = exact(
+        obj,
+        ("channel", "kind", "key", "count", "redacted", "byte_len", "hex", "truncated"),
+    )
+    ensure(type(entry["channel"]) is str and PROTOCOL_LABEL.fullmatch(entry["channel"]) is not None)
+    ensure(type(entry["kind"]) is str and PROTOCOL_LABEL.fullmatch(entry["kind"]) is not None)
+    ensure(type(entry["key"]) is str and PROTOCOL_KEY.fullmatch(entry["key"]) is not None)
+    ensure(is_u64(entry["count"]))
+    ensure(type(entry["redacted"]) is bool and type(entry["truncated"]) is bool)
+    ensure(is_u64(entry["byte_len"]))
+    hex_value = entry["hex"]
+    ensure(hex_value is None or type(hex_value) is str)
+    if entry["redacted"]:
+        ensure(hex_value is None)
+    if hex_value is not None:
+        ensure(
+            bool(hex_value)
+            and len(hex_value) <= MAX_UNKNOWN_CAPTURE_HEX
+            and len(hex_value) % 2 == 0
+            and LOWER_HEX.fullmatch(hex_value) is not None
+        )
+        ensure(len(hex_value) // 2 <= entry["byte_len"])
+    return entry
+
+
+def validate_unknown_protocol(raw: bytes, now: datetime) -> dict:
+    ensure(type(raw) is bytes and 0 < len(raw) <= MAX_UNKNOWN_PROTOCOL and now.tzinfo is not None)
+    obj = load_strict_json(raw)
+    ensure(type(obj) is dict)
+    required = {"schema_version", "sampled_at", "entries", "dropped_distinct", "total_observations"}
+    ensure(required <= set(obj) <= required | {"capture"})
+    ensure(type(obj["schema_version"]) is int and obj["schema_version"] == 1)
+    validate_active_time(obj["sampled_at"], now)
+    entries = obj["entries"]
+    ensure(type(entries) is list and len(entries) <= MAX_UNKNOWN_ENTRIES)
+    for entry in entries:
+        validate_unknown_entry(entry)
+    ensure(is_u64(obj["dropped_distinct"]) and is_u64(obj["total_observations"]))
+    if "capture" in obj:
+        capture = exact(
+            obj["capture"],
+            ("schema_version", "enabled", "entries", "dropped_bytes", "dropped_entries", "truncated"),
+        )
+        ensure(type(capture["schema_version"]) is int and capture["schema_version"] == 1)
+        ensure(type(capture["enabled"]) is bool and type(capture["truncated"]) is bool)
+        ensure(is_u64(capture["dropped_bytes"]) and is_u64(capture["dropped_entries"]))
+        captured_entries = capture["entries"]
+        ensure(type(captured_entries) is list and len(captured_entries) <= MAX_UNKNOWN_CAPTURE_ENTRIES)
+        for entry in captured_entries:
+            validate_unknown_capture_entry(entry)
+        if not capture["enabled"]:
+            ensure(
+                not captured_entries
+                and capture["dropped_bytes"] == 0
+                and capture["dropped_entries"] == 0
+                and not capture["truncated"]
+            )
+    return obj
+
+
+def unknown_protocol_response(doc: dict) -> bytes:
+    body = json.dumps(doc, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    ensure(len(body) <= MAX_UNKNOWN_PROTOCOL)
+    return body
+
+
+def read_private_named_snapshot(
+    directory: Path,
+    owner_uid: int,
+    now: datetime,
+    filename: str,
+    max_bytes: int,
+) -> bytes:
+    ensure(directory.is_absolute() and directory.name == "catplay")
+    try:
+        before = os.lstat(directory)
+        ensure(
+            stat.S_ISDIR(before.st_mode)
+            and before.st_uid == owner_uid
+            and (before.st_mode & 0o7777) == 0o700
+        )
+        parent = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC | os.O_NOFOLLOW)
+        try:
+            actual = os.fstat(parent)
+            ensure((actual.st_dev, actual.st_ino) == (before.st_dev, before.st_ino))
+            fd = os.open(filename, os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
+            try:
+                info = os.fstat(fd)
+                ensure(stat.S_ISREG(info.st_mode) and info.st_uid == owner_uid and (info.st_mode & 0o7777) == 0o600 and info.st_nlink == 1)
+                ensure(0 < info.st_size <= max_bytes)
+                ensure(-FUTURE_SLOP <= now.timestamp() - info.st_mtime <= MAX_AGE)
+                raw = os.read(fd, max_bytes + 1)
+                ensure(len(raw) == info.st_size)
+                after = os.fstat(fd)
+                ensure((after.st_dev, after.st_ino, after.st_size, after.st_mtime) == (info.st_dev, info.st_ino, info.st_size, info.st_mtime))
+            finally:
+                os.close(fd)
+        finally:
+            os.close(parent)
+    except (OSError, OverflowError) as exc:
+        raise Rejected("unavailable") from exc
+    return raw
+
+
+def read_private_bt_metrics(directory: Path, owner_uid: int, now: datetime) -> dict:
+    raw = read_private_named_snapshot(directory, owner_uid, now, "bt-metrics-v1.json", MAX_BT_METRICS)
+    return validate_bt_metrics(raw, now)
+
+
+def read_private_unknown_protocol(directory: Path, owner_uid: int, now: datetime) -> dict:
+    raw = read_private_named_snapshot(directory, owner_uid, now, "unknown-protocol-v1.json", MAX_UNKNOWN_PROTOCOL)
+    return validate_unknown_protocol(raw, now)
+
+
 def read_private_snapshot(directory: Path, owner_uid: int, now: datetime) -> bytes:
     """Prevent traversal/symlinks, special files, stale/partial/oversized snapshots.
 
@@ -411,6 +634,20 @@ class OfflineServerContract:
             try:
                 doc = read_private_now_playing(self.snapshot_directory, self.owner_uid, now)
                 return response(200, now_playing_response(doc))
+            except Rejected:
+                return response(503, b'{"error":"unavailable"}')
+        if req.path in ("/api/v1/diagnostics/bt-metrics", "/api/v1/diagnostics/unknown-protocol"):
+            if "origin" in req.headers and req.headers["origin"] != "http://" + self.approved_host:
+                return response(403, b'{"error":"forbidden"}')
+            if req.method != "GET":
+                answer = response(405, b'{"error":"method_not_allowed"}')
+                return Response(answer.status, {**answer.headers, "Allow": "GET"}, answer.body)
+            try:
+                if req.path == "/api/v1/diagnostics/bt-metrics":
+                    doc = read_private_bt_metrics(self.snapshot_directory, self.owner_uid, now)
+                    return response(200, bt_metrics_response(doc))
+                doc = read_private_unknown_protocol(self.snapshot_directory, self.owner_uid, now)
+                return response(200, unknown_protocol_response(doc))
             except Rejected:
                 return response(503, b'{"error":"unavailable"}')
         if req.path == "/props" or req.path.startswith("/prop/"):

@@ -103,7 +103,7 @@ class StartupColdReconnectContract(unittest.TestCase):
         self.assertIn("--background", self.catplay_sh)
         self.assertIn('--make-pidfile --pidfile "$pidfile"', self.catplay_sh)
         self.assertIn(
-            "--startas /bin/sh -- -c \"${bt_backend_env}${snapshot_export_env}exec $catplay_bin >>'$logfile' 2>&1\"",
+            "--startas /bin/sh -- -c \"${bt_backend_env}${feature_env}${snapshot_export_env}exec $catplay_bin >>'$logfile' 2>&1\"",
             self.catplay_sh,
         )
         self.assertIn("start-stop-daemon -S -x $DAEMON -- $ARGS", self.hostapd_init)

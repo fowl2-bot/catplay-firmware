@@ -76,7 +76,10 @@ do_patch_aic() {
     done
 }
 
-EXTRA_OEMAKE += "KERNELDIR=${STAGING_KERNEL_BUILDDIR} -C ${STAGING_KERNEL_BUILDDIR} M=${S}"
+# Kernel headers are compiled from the shared ${TMPDIR} work-shared tree.
+# Map ${TMPDIR} out of file/debug strings (WARN/BUG/__FILE__) so the module
+# passes do_package_qa [buildpaths] without skipping that QA check.
+EXTRA_OEMAKE += "KERNELDIR=${STAGING_KERNEL_BUILDDIR} -C ${STAGING_KERNEL_BUILDDIR} M=${S} KCFLAGS='-ffile-prefix-map=${TMPDIR}='"
 
 # Only install blobs actually consumed by the D80 U02 runtime. The vendor
 # archive also ships older D80, RF test, IPC and SDIO-BT variants which this

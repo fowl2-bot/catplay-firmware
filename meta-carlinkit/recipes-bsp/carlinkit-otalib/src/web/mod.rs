@@ -270,10 +270,40 @@ impl WebServer {
     }
 
     fn handle_client(&mut self, cfd: libc::c_int) {
-        let req_buf = match read_request_vec(cfd) {
+        let local = socket_ipv4(cfd, false);
+        let peer = socket_ipv4(cfd, true);
+        let expected_local_host = local.map(|(ip, port)| ipv4_host(ip, port));
+        let route_available = match (self.diagnostics, local, peer) {
+            (Some(config), Some((local_ip, _)), Some((peer_ip, _))) => {
+                config.accepts(local_ip, peer_ip)
+            }
+            _ => false,
+        };
+        let ota_gate = OtaReadGate {
+            expected_local_host: expected_local_host.as_deref(),
+            route_available,
+            ota_write_enabled: self.props.get("ota_write_enabled") == Some("true"),
+        };
+        let req_buf = match read_request_vec(cfd, &ota_gate) {
             Ok(v) => v,
             Err(ReadError::TooLarge) => {
                 let _ = write_response(cfd, "413 Payload Too Large", "application/json; charset=utf-8", b"{\"error\":\"upload_too_large\"}");
+                return;
+            }
+            Err(ReadError::Forbidden) => {
+                let _ = write_response(cfd, "403 Forbidden", "application/json; charset=utf-8", b"{\"error\":\"forbidden\"}");
+                return;
+            }
+            Err(ReadError::OtaDisabled) => {
+                let _ = write_response(cfd, "503 Service Unavailable", "application/json; charset=utf-8", b"{\"error\":\"ota_disabled\"}");
+                return;
+            }
+            Err(ReadError::UnsupportedMediaType) => {
+                let _ = write_response(cfd, "415 Unsupported Media Type", "application/json; charset=utf-8", b"{\"error\":\"unsupported_media_type\"}");
+                return;
+            }
+            Err(ReadError::InvalidManifest) => {
+                let _ = write_response(cfd, "400 Bad Request", "application/json; charset=utf-8", b"{\"error\":\"invalid_manifest\"}");
                 return;
             }
             Err(ReadError::BadRequest) => {
@@ -564,22 +594,95 @@ fn read_request(fd: libc::c_int, out: &mut [u8]) -> Option<usize> {
     None
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum ReadError {
     BadRequest,
     TooLarge,
+    Forbidden,
+    OtaDisabled,
+    UnsupportedMediaType,
+    InvalidManifest,
+}
+
+struct OtaReadGate<'a> {
+    expected_local_host: Option<&'a str>,
+    route_available: bool,
+    ota_write_enabled: bool,
+}
+
+/// Enforce the OTA route's authorization, capability, media-type and manifest
+/// header gates from headers alone, before the body buffer is grown or the
+/// longer upload deadline is enabled. The later route handler repeats every
+/// check; this is the early fail-closed read boundary.
+fn ota_read_preflight(
+    header: &HeaderFields<'_>,
+    gate: &OtaReadGate<'_>,
+) -> Result<(), ReadError> {
+    if !(header.method == "POST" && header.path == ota::UPDATE_PATH) {
+        return Ok(());
+    }
+    let Some(expected) = gate.expected_local_host else {
+        return Err(ReadError::Forbidden);
+    };
+    if !tools::is_local_management_host(expected) || header.host != expected {
+        return Err(ReadError::Forbidden);
+    }
+    let expected_http = format!("http://{expected}");
+    if header.origin != Some(expected_http.as_str()) || header.action_header != Some("1") {
+        return Err(ReadError::Forbidden);
+    }
+    if !gate.route_available {
+        return Err(ReadError::Forbidden);
+    }
+    if !gate.ota_write_enabled {
+        return Err(ReadError::OtaDisabled);
+    }
+    if !ota::is_octet_stream_content_type(header.content_type) {
+        return Err(ReadError::UnsupportedMediaType);
+    }
+    if header.firmware_manifest.is_none() {
+        return Err(ReadError::InvalidManifest);
+    }
+    Ok(())
+}
+
+#[derive(Clone, Copy)]
+struct ReadDeadlines {
+    normal_ms: i64,
+    ota_ms: i64,
 }
 
 /// Read one bounded request into a heap buffer. Normal requests stay small;
-/// only the OTA update route may grow to `MAX_OTA_BODY` (16 MiB) and gets a
-/// longer absolute deadline for the upload. Never allocates beyond the parsed
+/// only an authorized and enabled OTA update route may grow to
+/// `MAX_UPLOAD_BYTES` (16 MiB) and gets a longer absolute deadline for the
+/// upload. All route gates are checked from parsed headers before resizing
+/// the buffer or extending the deadline. Never allocates beyond the parsed
 /// Content-Length and never accepts trailing bytes.
-fn read_request_vec(fd: libc::c_int) -> Result<alloc::vec::Vec<u8>, ReadError> {
+fn read_request_vec(
+    fd: libc::c_int,
+    gate: &OtaReadGate<'_>,
+) -> Result<alloc::vec::Vec<u8>, ReadError> {
+    read_request_vec_with_deadlines(
+        fd,
+        gate,
+        ReadDeadlines {
+            normal_ms: DEADLINE_MS,
+            ota_ms: OTA_READ_DEADLINE_MS,
+        },
+    )
+}
+
+fn read_request_vec_with_deadlines(
+    fd: libc::c_int,
+    gate: &OtaReadGate<'_>,
+    deadlines: ReadDeadlines,
+) -> Result<alloc::vec::Vec<u8>, ReadError> {
     if !set_client_timeouts(fd) { return Err(ReadError::BadRequest); }
     let start = monotonic_ms().ok_or(ReadError::BadRequest)?;
     let mut buf = alloc::vec![0u8; MAX_HEADERS + 4];
     let mut off = 0usize;
     let mut expected: Option<usize> = None;
-    let mut deadline_ms = DEADLINE_MS;
+    let mut deadline_ms = deadlines.normal_ms;
     loop {
         if expected.is_none() {
             if monotonic_ms().ok_or(ReadError::BadRequest)? - start >= deadline_ms {
@@ -595,13 +698,14 @@ fn read_request_vec(fd: libc::c_int) -> Result<alloc::vec::Vec<u8>, ReadError> {
                     Err(HeaderError::TooLarge) => return Err(ReadError::TooLarge),
                     Err(HeaderError::Invalid) => return Err(ReadError::BadRequest),
                 };
+                ota_read_preflight(&header, gate)?;
                 let total = h_end
                     .checked_add(4)
                     .and_then(|v| v.checked_add(header.content_length.unwrap_or(0)))
                     .ok_or(ReadError::BadRequest)?;
                 if total > MAX_REQUEST_BYTES { return Err(ReadError::TooLarge); }
                 if header.method == "POST" && header.path == ota::UPDATE_PATH {
-                    deadline_ms = OTA_READ_DEADLINE_MS;
+                    deadline_ms = deadlines.ota_ms;
                 }
                 expected = Some(total);
                 if total > buf.len() {
@@ -782,6 +886,9 @@ fn route_request_with_context(
                 return properties_response(core::slice::from_ref(prop));
             }
             if req.method == "PUT" {
+                if props::is_local_provision_only(name) {
+                    return RouteResponse::json("403 Forbidden", b"{\"error\":\"forbidden\"}");
+                }
                 if !is_plain_text_content_type(req.content_type) {
                     return RouteResponse::json("415 Unsupported Media Type", b"{\"error\":\"unsupported_media_type\"}");
                 }
@@ -1647,6 +1754,60 @@ mod tests {
     }
 
     #[test]
+    fn ota_write_enabled_prop_is_local_provision_only_and_update_stays_503() {
+        let (now, boot_ms) = super::tools::read_boot_clock().unwrap();
+        let tmp = TempSnapshot(std::env::temp_dir().join(std::format!(
+            "catplay-ota-prop-{}-{}-{now}", std::process::id(), boot_ms)));
+        fs::create_dir(&tmp.0).unwrap();
+        fs::set_permissions(&tmp.0, fs::Permissions::from_mode(0o700)).unwrap();
+        let dir = std::ffi::CString::new(tmp.0.to_str().unwrap()).unwrap();
+        let mut server = WebServer::bind(0, Some(c"lo"), Some(LocalDiagnostics {
+            ip: [127, 0, 0, 1], snapshot_dir: std::boxed::Box::leak(dir.into_boxed_c_str()),
+            expected_uid: unsafe { libc::geteuid() }, usb_udc_dir: None,
+            live_sources: false, actions_enabled: false,
+        })).unwrap();
+        let defs = tmp.0.join("definitions.tsv");
+        fs::write(&defs, include_str!("../../props.tsv")).unwrap();
+        let values = std::boxed::Box::leak(
+            tmp.0.join("props.tsv").to_string_lossy().into_owned().into_boxed_str());
+        server.props = super::props::PropStore::load_with_paths(defs.to_str().unwrap(), values);
+        assert_eq!(server.props.get("ota_write_enabled"), Some("false"));
+        let (_, port) = socket_ipv4(server.listen_fd.fd, false).unwrap();
+        let host = std::format!("127.0.0.1:{port}");
+        let call = |server: &mut WebServer, raw: &str| {
+            let mut client = TcpStream::connect(("127.0.0.1", port)).unwrap();
+            client.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
+            client.write_all(raw.as_bytes()).unwrap();
+            let fd = unsafe { libc::accept(server.listen_fd.fd, core::ptr::null_mut(), core::ptr::null_mut()) };
+            assert!(fd >= 0);
+            let accepted = SocketFd::new(fd);
+            server.handle_client(fd);
+            drop(accepted);
+            let mut out = std::string::String::new();
+            client.read_to_string(&mut out).unwrap();
+            out
+        };
+        let put = std::format!(
+            "PUT /prop/ota_write_enabled HTTP/1.1\r\nHost: {host}\r\nOrigin: http://{host}\r\nContent-Type: text/plain\r\nContent-Length: 4\r\n\r\ntrue"
+        );
+        let out = call(&mut server, &put);
+        assert!(out.starts_with("HTTP/1.1 403 Forbidden"), "{out}");
+        assert!(out.ends_with("{\"error\":\"forbidden\"}"), "{out}");
+        assert_eq!(server.props.get("ota_write_enabled"), Some("false"));
+        assert!(!tmp.0.join("props.tsv").exists());
+        // Disabled update is rejected from headers alone, before any body is sent.
+        let update = std::format!(
+            "POST /api/v1/firmware/update HTTP/1.1\r\nHost: {host}\r\nOrigin: http://{host}\r\nX-CatPlay-Action: 1\r\nContent-Type: application/octet-stream\r\nX-CatPlay-Firmware-Manifest: {{}}\r\nContent-Length: {}\r\n\r\n",
+            super::ota::MAX_UPLOAD_BYTES
+        );
+        let start = std::time::Instant::now();
+        let out = call(&mut server, &update);
+        assert!(out.starts_with("HTTP/1.1 503 Service Unavailable"), "{out}");
+        assert!(out.ends_with("{\"error\":\"ota_disabled\"}"), "{out}");
+        assert!(start.elapsed() < std::time::Duration::from_millis(500));
+    }
+
+    #[test]
     fn diagnostics_scope_is_exact() {
         let config = LocalDiagnostics { ip: [192, 168, 50, 2],
             snapshot_dir: c"/run/catplay", expected_uid: 0, usb_udc_dir: None,
@@ -1925,6 +2086,192 @@ mod tests {
         let start = std::time::Instant::now();
         assert!(read_request(socket.as_raw_fd(), &mut out).is_none());
         assert!(start.elapsed().as_secs() < 2);
+    }
+
+    fn ota_read_gate(enabled: bool) -> super::OtaReadGate<'static> {
+        super::OtaReadGate {
+            expected_local_host: Some("192.168.50.2:8080"),
+            route_available: true,
+            ota_write_enabled: enabled,
+        }
+    }
+
+    fn ota_read_headers(content_length: usize) -> std::string::String {
+        std::format!(
+            "POST /api/v1/firmware/update HTTP/1.1\r\nHost: 192.168.50.2:8080\r\nOrigin: http://192.168.50.2:8080\r\nX-CatPlay-Action: 1\r\nContent-Type: application/octet-stream\r\nX-CatPlay-Firmware-Manifest: {{}}\r\nContent-Length: {content_length}\r\n\r\n"
+        )
+    }
+
+    #[test]
+    fn read_request_vec_disabled_ota_rejects_large_body_before_allocating_or_waiting() {
+        let (server, mut client) = UnixStream::pair().unwrap();
+        let headers = ota_read_headers(super::ota::MAX_UPLOAD_BYTES);
+        client.write_all(headers.as_bytes()).unwrap();
+        let start = std::time::Instant::now();
+        let result = super::read_request_vec(server.as_raw_fd(), &ota_read_gate(false));
+        assert_eq!(result.unwrap_err(), super::ReadError::OtaDisabled);
+        assert!(start.elapsed() < std::time::Duration::from_millis(250));
+    }
+
+    #[test]
+    fn read_request_vec_ota_unauthorized_and_header_gates_reject_before_body() {
+        let headers = ota_read_headers(super::ota::MAX_UPLOAD_BYTES);
+        let cases = [
+            (
+                "bad-host",
+                headers.replace("Host: 192.168.50.2:8080", "Host: evil.example"),
+            ),
+            (
+                "bad-origin",
+                headers.replace(
+                    "Origin: http://192.168.50.2:8080",
+                    "Origin: http://evil.example",
+                ),
+            ),
+            (
+                "https-origin",
+                headers.replace(
+                    "Origin: http://192.168.50.2:8080",
+                    "Origin: https://192.168.50.2:8080",
+                ),
+            ),
+            (
+                "missing-action",
+                headers.replace("X-CatPlay-Action: 1\r\n", ""),
+            ),
+            (
+                "bad-action",
+                headers.replace("X-CatPlay-Action: 1", "X-CatPlay-Action: 0"),
+            ),
+        ];
+        for (name, raw) in cases {
+            let (server, mut client) = UnixStream::pair().unwrap();
+            client.write_all(raw.as_bytes()).unwrap();
+            let start = std::time::Instant::now();
+            let result = super::read_request_vec(server.as_raw_fd(), &ota_read_gate(true));
+            assert_eq!(result.unwrap_err(), super::ReadError::Forbidden, "{name}");
+            assert!(start.elapsed() < std::time::Duration::from_millis(250), "{name}");
+        }
+        // Missing route context fails closed before the body is read.
+        let (server, mut client) = UnixStream::pair().unwrap();
+        client.write_all(headers.as_bytes()).unwrap();
+        let gate = super::OtaReadGate {
+            expected_local_host: Some("192.168.50.2:8080"),
+            route_available: false,
+            ota_write_enabled: true,
+        };
+        let start = std::time::Instant::now();
+        assert_eq!(
+            super::read_request_vec(server.as_raw_fd(), &gate).unwrap_err(),
+            super::ReadError::Forbidden
+        );
+        assert!(start.elapsed() < std::time::Duration::from_millis(250));
+        // Wrong media type and missing manifest reject from headers alone.
+        let wrong_type = headers.replace("application/octet-stream", "text/plain");
+        let (server, mut client) = UnixStream::pair().unwrap();
+        client.write_all(wrong_type.as_bytes()).unwrap();
+        assert_eq!(
+            super::read_request_vec(server.as_raw_fd(), &ota_read_gate(true)).unwrap_err(),
+            super::ReadError::UnsupportedMediaType
+        );
+        let missing_manifest =
+            headers.replace("X-CatPlay-Firmware-Manifest: {}\r\n", "");
+        let (server, mut client) = UnixStream::pair().unwrap();
+        client.write_all(missing_manifest.as_bytes()).unwrap();
+        assert_eq!(
+            super::read_request_vec(server.as_raw_fd(), &ota_read_gate(true)).unwrap_err(),
+            super::ReadError::InvalidManifest
+        );
+    }
+
+
+    #[test]
+    fn read_request_vec_ota_oversize_content_length_is_413() {
+        for (value, gate) in [
+            ((super::ota::MAX_UPLOAD_BYTES + 1).to_string(), ota_read_gate(true)),
+            ("999999999".to_string(), ota_read_gate(false)),
+        ] {
+            let raw = std::format!(
+                "POST /api/v1/firmware/update HTTP/1.1\r\nHost: 192.168.50.2:8080\r\nOrigin: http://192.168.50.2:8080\r\nX-CatPlay-Action: 1\r\nContent-Type: application/octet-stream\r\nX-CatPlay-Firmware-Manifest: {{}}\r\nContent-Length: {value}\r\n\r\n"
+            );
+            let (server, mut client) = UnixStream::pair().unwrap();
+            client.write_all(raw.as_bytes()).unwrap();
+            let result = super::read_request_vec(server.as_raw_fd(), &gate);
+            assert_eq!(result.unwrap_err(), super::ReadError::TooLarge, "{value}");
+        }
+    }
+
+    #[test]
+    fn read_request_vec_rejects_trailing_bytes() {
+        let gate = super::OtaReadGate {
+            expected_local_host: Some("192.168.50.2:8080"),
+            route_available: false,
+            ota_write_enabled: false,
+        };
+        for raw in [
+            b"GET / HTTP/1.1\r\nHost: 192.168.50.2:8080\r\n\r\nx".as_slice(),
+            b"PUT /prop/volume HTTP/1.1\r\nHost: 192.168.50.2:8080\r\nContent-Length: 1\r\n\r\nab".as_slice(),
+        ] {
+            let (server, mut client) = UnixStream::pair().unwrap();
+            client.write_all(raw).unwrap();
+            assert_eq!(
+                super::read_request_vec(server.as_raw_fd(), &gate).unwrap_err(),
+                super::ReadError::BadRequest
+            );
+        }
+    }
+
+    #[test]
+    fn read_request_vec_ota_deadline_extends_only_for_authorized_enabled_request() {
+        let (server, mut client) = UnixStream::pair().unwrap();
+        let headers = ota_read_headers(4);
+        client.write_all(headers.as_bytes()).unwrap();
+        let reader = std::thread::spawn(move || {
+            super::read_request_vec_with_deadlines(
+                server.as_raw_fd(),
+                &super::OtaReadGate {
+                    expected_local_host: Some("192.168.50.2:8080"),
+                    route_available: true,
+                    ota_write_enabled: true,
+                },
+                super::ReadDeadlines {
+                    normal_ms: 150,
+                    ota_ms: 1500,
+                },
+            )
+        });
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        client.write_all(b"bo").unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        client.write_all(b"dy").unwrap();
+        let result = reader.join().unwrap().expect("OTA deadline must cover slow body");
+        assert!(result.ends_with(b"\r\n\r\nbody"));
+    }
+
+    #[test]
+    fn read_request_vec_normal_request_deadline_still_applies() {
+        let (server, mut client) = UnixStream::pair().unwrap();
+        let headers =
+            b"PUT /prop/volume HTTP/1.1\r\nHost: 192.168.50.2:8080\r\nContent-Length: 4\r\n\r\n";
+        client.write_all(headers).unwrap();
+        let reader = std::thread::spawn(move || {
+            super::read_request_vec_with_deadlines(
+                server.as_raw_fd(),
+                &super::OtaReadGate {
+                    expected_local_host: Some("192.168.50.2:8080"),
+                    route_available: true,
+                    ota_write_enabled: true,
+                },
+                super::ReadDeadlines {
+                    normal_ms: 150,
+                    ota_ms: 1500,
+                },
+            )
+        });
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        client.write_all(b"bo").unwrap();
+        let result = reader.join().unwrap();
+        assert_eq!(result.unwrap_err(), super::ReadError::BadRequest);
     }
 
     #[test]

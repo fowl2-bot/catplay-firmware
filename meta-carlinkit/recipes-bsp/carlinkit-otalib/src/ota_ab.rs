@@ -215,14 +215,15 @@ pub struct OtaPolicy<'a> {
     pub current_version: Option<&'a str>,
 }
 
-fn parse_version_parts(value: &str) -> Option<([u32; 4], usize)> {
-    let mut parts = [0u32; 4];
+fn parse_version_parts(value: &str) -> Option<([u64; 4], usize)> {
+    let mut parts = [0u64; 4];
     let mut count = 0usize;
     for part in value.split('.') {
         if count >= parts.len() || part.is_empty() || !part.bytes().all(|b| b.is_ascii_digit()) {
             return None;
         }
-        parts[count] = part.parse::<u32>().ok()?;
+        // /etc/version is a 14-digit build timestamp on current images.
+        parts[count] = part.parse::<u64>().ok()?;
         count += 1;
     }
     (count > 0).then_some((parts, count))
@@ -250,16 +251,19 @@ fn validate_fit_and_manifest(
     if manifest.board != policy.board {
         return Err(OtaError::WrongBoard);
     }
-    if let Some(current) = policy.current_version
-        && !manifest.allow_downgrade
-    {
-        match compare_versions(current, &manifest.version) {
-            Some(Ordering::Greater) | None => {
-                if manifest.version != current {
-                    return Err(OtaError::DowngradeRequiresOverride);
+    if !manifest.allow_downgrade {
+        match policy.current_version {
+            Some(current) => match compare_versions(current, &manifest.version) {
+                Some(Ordering::Greater) | None => {
+                    if manifest.version != current {
+                        return Err(OtaError::DowngradeRequiresOverride);
+                    }
                 }
-            }
-            Some(Ordering::Equal | Ordering::Less) => {}
+                Some(Ordering::Equal | Ordering::Less) => {}
+            },
+            // Unknown running version fails closed: an operator must
+            // explicitly opt into allow_downgrade.
+            None => return Err(OtaError::DowngradeRequiresOverride),
         }
     }
     if image.len() > SLOT_SIZE {
@@ -512,6 +516,12 @@ struct EraseInfo {
 const MTD_NANDFLASH: u8 = 4;
 const MTD_MLCNANDFLASH: u8 = 8;
 
+// Linux asm-generic ioctl encoding (ARM/ARM64/x86): direction in bits 30-31
+// and size in bits 16-29. MIPS O32 uses a different `_IOC` layout (different
+// direction/size shifts and field widths), so a MIPS32 build would encode
+// these requests differently and fail closed at MEMGETINFO/ioctl before any
+// erase or write. Do not enable the MTD backend on an ABI whose ioctl
+// encoding differs without re-deriving these constants for that target.
 const fn mtd_ioc(dir: u32, nr: u32, size: u32) -> libc::Ioctl {
     ((dir << 30) | (size << 16) | (b'M' as u32) << 8 | nr) as libc::Ioctl
 }
@@ -519,6 +529,96 @@ const fn mtd_ioc(dir: u32, nr: u32, size: u32) -> libc::Ioctl {
 const MEMGETINFO: libc::Ioctl = mtd_ioc(2, 1, core::mem::size_of::<MtdInfo>() as u32);
 const MEMERASE: libc::Ioctl = mtd_ioc(1, 2, core::mem::size_of::<EraseInfo>() as u32);
 const MEMGETBADBLOCK: libc::Ioctl = mtd_ioc(1, 11, core::mem::size_of::<i64>() as u32);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct SlotPartition {
+    number: u32,
+    size: u32,
+    erasesize: u32,
+}
+
+/// Strictly parse a `/proc/mtd` table fixture and return the unique partition
+/// matching `slot.label()` with the expected 16 MiB size and nonzero erase
+/// size. Any malformed line or duplicate slot fails closed.
+fn parse_mtd_slot(text: &str, slot: Slot) -> Result<SlotPartition, OtaError> {
+    let mut found = None;
+    for line in text.lines().skip(1) {
+        let Some((dev, rest)) = line.split_once(':') else {
+            return Err(OtaError::ActiveSlotUnknown);
+        };
+        let Some(number) = dev
+            .strip_prefix("mtd")
+            .and_then(|n| n.parse::<u32>().ok())
+        else {
+            return Err(OtaError::ActiveSlotUnknown);
+        };
+        let mut fields = rest.split_ascii_whitespace();
+        let (Some(size), Some(erasesize), Some(name)) =
+            (fields.next(), fields.next(), fields.next())
+        else {
+            return Err(OtaError::ActiveSlotUnknown);
+        };
+        if fields.next().is_some() {
+            return Err(OtaError::ActiveSlotUnknown);
+        }
+        let size = u32::from_str_radix(size, 16).map_err(|_| OtaError::ActiveSlotUnknown)?;
+        let erasesize =
+            u32::from_str_radix(erasesize, 16).map_err(|_| OtaError::ActiveSlotUnknown)?;
+        let name = name
+            .strip_prefix('"')
+            .and_then(|n| n.strip_suffix('"'))
+            .ok_or(OtaError::ActiveSlotUnknown)?;
+        if name == slot.label() {
+            if found
+                .replace(SlotPartition {
+                    number,
+                    size,
+                    erasesize,
+                })
+                .is_some()
+            {
+                return Err(OtaError::ActiveSlotUnknown);
+            }
+        }
+    }
+    let Some(partition) = found else {
+        return Err(OtaError::ActiveSlotUnknown);
+    };
+    if partition.size as usize != SLOT_SIZE || partition.erasesize == 0 {
+        return Err(OtaError::ActiveSlotUnknown);
+    }
+    Ok(partition)
+}
+
+/// Select the first `data_len` bytes worth of good erase blocks, skipping bad
+/// blocks. Returns absolute byte offsets in ascending order.
+fn select_good_blocks(
+    total_blocks: u32,
+    erasesize: u32,
+    data_len: usize,
+    mut is_bad_block: impl FnMut(u32) -> Result<bool, OtaError>,
+) -> Result<Vec<u32>, OtaError> {
+    if erasesize == 0 {
+        return Err(OtaError::FlashWriteFailed);
+    }
+    let needed = data_len.div_ceil(erasesize as usize);
+    let mut blocks = Vec::new();
+    for block in 0..total_blocks {
+        let offset = block
+            .checked_mul(erasesize)
+            .ok_or(OtaError::FlashWriteFailed)?;
+        if !is_bad_block(offset)? {
+            blocks.push(offset);
+            if blocks.len() == needed {
+                break;
+            }
+        }
+    }
+    if blocks.len() < needed {
+        return Err(OtaError::FlashWriteFailed);
+    }
+    Ok(blocks)
+}
 
 /// Production MTD backend. Construction has no side effects; every method is
 /// only reached after the WebUI capability flag and all upload validation pass.
@@ -537,46 +637,8 @@ impl MtdFlashBackend {
             return Err(OtaError::ActiveSlotUnknown);
         }
         let text = core::str::from_utf8(&buf[..len]).map_err(|_| OtaError::ActiveSlotUnknown)?;
-        let mut found = None;
-        for line in text.lines().skip(1) {
-            let Some((dev, rest)) = line.split_once(':') else {
-                return Err(OtaError::ActiveSlotUnknown);
-            };
-            let Some(number) = dev
-                .strip_prefix("mtd")
-                .and_then(|n| n.parse::<u32>().ok())
-            else {
-                return Err(OtaError::ActiveSlotUnknown);
-            };
-            let mut fields = rest.split_ascii_whitespace();
-            let (Some(size), Some(erasesize), Some(name)) =
-                (fields.next(), fields.next(), fields.next())
-            else {
-                return Err(OtaError::ActiveSlotUnknown);
-            };
-            if fields.next().is_some() {
-                return Err(OtaError::ActiveSlotUnknown);
-            }
-            let size = u32::from_str_radix(size, 16).map_err(|_| OtaError::ActiveSlotUnknown)?;
-            let erasesize =
-                u32::from_str_radix(erasesize, 16).map_err(|_| OtaError::ActiveSlotUnknown)?;
-            let name = name
-                .strip_prefix('"')
-                .and_then(|n| n.strip_suffix('"'))
-                .ok_or(OtaError::ActiveSlotUnknown)?;
-            if name == slot.label() {
-                if found.replace((number, size, erasesize)).is_some() {
-                    return Err(OtaError::ActiveSlotUnknown);
-                }
-            }
-        }
-        let Some((number, size, erasesize)) = found else {
-            return Err(OtaError::ActiveSlotUnknown);
-        };
-        if size as usize != SLOT_SIZE || erasesize == 0 {
-            return Err(OtaError::ActiveSlotUnknown);
-        }
-        Ok((number, erasesize))
+        let partition = parse_mtd_slot(text, slot)?;
+        Ok((partition.number, partition.erasesize))
     }
 
     fn slot_device(slot: Slot) -> Result<(SmallFd, MtdInfo), OtaError> {
@@ -655,6 +717,40 @@ impl MtdFlashBackend {
         }
         Ok(())
     }
+
+    fn write_slot_for_active(
+        &mut self,
+        active: Slot,
+        slot: Slot,
+        data: &[u8],
+    ) -> Result<(), OtaError> {
+        if slot == active {
+            return Err(OtaError::RefuseActiveSlot);
+        }
+        let (fd, info) = Self::slot_device(slot)?;
+        let erasesize = info.erasesize;
+        let blocks = select_good_blocks(
+            info.size / erasesize,
+            erasesize,
+            data.len(),
+            |offset| Self::is_bad_block(&fd, offset),
+        )?;
+        for (index, offset) in blocks.iter().enumerate() {
+            Self::erase_block(&fd, *offset, erasesize)?;
+            let slice_start = index * erasesize as usize;
+            if slice_start >= data.len() {
+                break;
+            }
+            let slice_end = (slice_start + erasesize as usize).min(data.len());
+            Self::write_and_verify(
+                &fd,
+                *offset,
+                &data[slice_start..slice_end],
+                info.writesize as usize,
+            )?;
+        }
+        Ok(())
+    }
 }
 
 impl Default for MtdFlashBackend {
@@ -682,44 +778,7 @@ impl FlashBackend for MtdFlashBackend {
             return Err(OtaError::Oversized);
         }
         let active = self.active_slot()?;
-        if slot == active {
-            return Err(OtaError::RefuseActiveSlot);
-        }
-        let (fd, info) = Self::slot_device(slot)?;
-        let erasesize = info.erasesize;
-        let needed = data.len().div_ceil(erasesize as usize);
-        let mut blocks = Vec::new();
-        for block in 0..(info.size / erasesize) {
-            let offset = block
-                .checked_mul(erasesize)
-                .ok_or(OtaError::FlashWriteFailed)?;
-            if !Self::is_bad_block(&fd, offset)? {
-                blocks.push(offset);
-                if blocks.len() == needed {
-                    break;
-                }
-            }
-        }
-        if blocks.len() < needed {
-            return Err(OtaError::FlashWriteFailed);
-        }
-        for (index, offset) in blocks.iter().enumerate() {
-            Self::erase_block(&fd, *offset, erasesize)?;
-            let start_in_block = 0usize;
-            let slice_start = index * erasesize as usize;
-            if slice_start >= data.len() {
-                break;
-            }
-            let slice_end = (slice_start + erasesize as usize).min(data.len());
-            Self::write_and_verify(
-                &fd,
-                offset.checked_add(start_in_block as u32)
-                    .ok_or(OtaError::FlashWriteFailed)?,
-                &data[slice_start..slice_end],
-                info.writesize as usize,
-            )?;
-        }
-        Ok(())
+        self.write_slot_for_active(active, slot, data)
     }
 }
 
@@ -903,12 +962,26 @@ mod tests {
             assert!(state.writes.iter().all(|(slot, _)| *slot != active));
             assert_eq!(state.writes.len(), 1);
         }
-        // The production backend also rejects a direct attempt on the active slot.
+        // The fake backend also rejects a direct attempt on the active slot.
         let mut backend = FakeFlashBackend::new(Slot::A);
         assert_eq!(
             backend.write_slot(Slot::A, b"bad"),
             Err(OtaError::RefuseActiveSlot)
         );
+    }
+
+    #[test]
+    fn ota_ab_mtd_backend_rejects_active_slot_before_device_access() {
+        // Production MtdFlashBackend path: once the active slot is known, a
+        // direct write attempt to that slot fails closed before opening
+        // /proc/mtd or /dev/mtd*.
+        let mut backend = MtdFlashBackend::new();
+        for active in [Slot::A, Slot::B] {
+            assert_eq!(
+                backend.write_slot_for_active(active, active, b"bad"),
+                Err(OtaError::RefuseActiveSlot)
+            );
+        }
     }
 
     #[test]
@@ -1147,5 +1220,160 @@ mod tests {
             Err(OtaError::FlashWriteFailed)
         );
         assert_eq!(*engine.state(), OtaState::Failed);
+    }
+
+    #[test]
+    fn ota_ab_anti_downgrade_fails_closed_when_current_version_unknown() {
+        let image = fit_image(b"unknown-current");
+        let manifest = valid_manifest(&image);
+        let unknown = OtaPolicy {
+            board: YUNLIAN_BOARD,
+            current_version: None,
+        };
+        let mut engine = OtaEngine::new();
+        let mut backend = FakeFlashBackend::new(Slot::A);
+        let handle = backend.handle();
+        assert_eq!(
+            engine.apply(&mut backend, &manifest, &image, &unknown),
+            Err(OtaError::DowngradeRequiresOverride)
+        );
+        assert_eq!(*engine.state(), OtaState::Failed);
+        assert!(handle.borrow().writes.is_empty());
+
+        let override_manifest = OtaManifest {
+            allow_downgrade: true,
+            ..manifest
+        };
+        let mut engine = OtaEngine::new();
+        assert_eq!(
+            engine.apply(&mut backend, &override_manifest, &image, &unknown),
+            Ok(Slot::B)
+        );
+    }
+
+    #[test]
+    fn ota_ab_anti_downgrade_handles_14_digit_version_timestamps() {
+        let image = fit_image(b"timestamp-version");
+        let current = OtaPolicy {
+            board: YUNLIAN_BOARD,
+            current_version: Some("20261231120000"),
+        };
+        let manifest_for = |version: &str, allow_downgrade: bool| OtaManifest {
+            version: String::from(version),
+            allow_downgrade,
+            ..valid_manifest(&image)
+        };
+        let mut backend = FakeFlashBackend::new(Slot::A);
+        let handle = backend.handle();
+
+        // Newer timestamp is allowed without override.
+        let newer = manifest_for("20261231120001", false);
+        let mut engine = OtaEngine::new();
+        assert_eq!(
+            engine.apply(&mut backend, &newer, &image, &current),
+            Ok(Slot::B)
+        );
+        // Same timestamp is allowed.
+        let same = manifest_for("20261231120000", false);
+        let mut engine = OtaEngine::new();
+        assert_eq!(
+            engine.apply(&mut backend, &same, &image, &current),
+            Ok(Slot::B)
+        );
+        // Older timestamp is rejected without overflow/flip to allowed.
+        let older = manifest_for("20261230235959", false);
+        let mut engine = OtaEngine::new();
+        assert_eq!(
+            engine.apply(&mut backend, &older, &image, &current),
+            Err(OtaError::DowngradeRequiresOverride)
+        );
+        // Explicit override permits the older timestamp.
+        let older_override = manifest_for("20261230235959", true);
+        let mut engine = OtaEngine::new();
+        assert_eq!(
+            engine.apply(&mut backend, &older_override, &image, &current),
+            Ok(Slot::B)
+        );
+        assert_eq!(handle.borrow().writes.len(), 3);
+    }
+
+    #[test]
+    fn ota_ab_mtd_table_parser_looks_up_unique_slots() {
+        let table = "dev:    size   erasesize  name\n\
+            mtd0: 00800000 00020000 \"boot0\"\n\
+            mtd4: 01000000 00020000 \"fit_a\"\n\
+            mtd5: 01000000 00020000 \"fit_b\"\n";
+        assert_eq!(
+            parse_mtd_slot(table, Slot::A),
+            Ok(SlotPartition {
+                number: 4,
+                size: SLOT_SIZE as u32,
+                erasesize: 0x20000,
+            })
+        );
+        assert_eq!(
+            parse_mtd_slot(table, Slot::B),
+            Ok(SlotPartition {
+                number: 5,
+                size: SLOT_SIZE as u32,
+                erasesize: 0x20000,
+            })
+        );
+        let bad_tables = [
+            "dev: size erasesize name\n",
+            "dev: size erasesize name\nmtd4: 01000000 00020000 \"fit_b\"\n",
+            "dev: size erasesize name\nmtd4: 01000000 00020000 \"fit_a\"\nmtd5: 01000000 00020000 \"fit_a\"\n",
+            "dev: size erasesize name\nmtd4: 00800000 00020000 \"fit_a\"\n",
+            "dev: size erasesize name\nmtd4: 01000000 00000000 \"fit_a\"\n",
+            "dev: size erasesize name\nmtd4: 01000000 00020000 fit_a\n",
+            "dev: size erasesize name\nmtd4: 01000000 00020000 \"fit_a\" extra\n",
+            "dev: size erasesize name\nbad: 01000000 00020000 \"fit_a\"\n",
+            "dev: size erasesize name\nmtdx: 01000000 00020000 \"fit_a\"\n",
+            "dev: size erasesize name\nmtd4: zzzzzzzz 00020000 \"fit_a\"\n",
+        ];
+        for bad in bad_tables {
+            assert_eq!(
+                parse_mtd_slot(bad, Slot::A),
+                Err(OtaError::ActiveSlotUnknown),
+                "{bad:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn ota_ab_mtd_block_selection_skips_bad_blocks() {
+        let erasesize = 0x20000u32;
+        // First two erase blocks are bad; three blocks are needed for 2*erasesize+1 bytes.
+        let bad = [0x0u32, erasesize];
+        let selected = select_good_blocks(8, erasesize, (erasesize as usize) * 2 + 1, |offset| {
+            Ok(bad.contains(&offset))
+        })
+        .unwrap();
+        assert_eq!(
+            selected,
+            vec![erasesize * 2, erasesize * 3, erasesize * 4]
+        );
+        // Not enough good blocks fails closed.
+        assert_eq!(
+            select_good_blocks(2, erasesize, (erasesize as usize) * 3, |offset| {
+                Ok(bad.contains(&offset))
+            }),
+            Err(OtaError::FlashWriteFailed)
+        );
+        // Probe/ioctl errors propagate.
+        assert_eq!(
+            select_good_blocks(4, erasesize, 1, |offset| {
+                if offset == 0 {
+                    Err(OtaError::FlashWriteFailed)
+                } else {
+                    Ok(false)
+                }
+            }),
+            Err(OtaError::FlashWriteFailed)
+        );
+        assert_eq!(
+            select_good_blocks(4, 0, 1, |_| Ok(false)),
+            Err(OtaError::FlashWriteFailed)
+        );
     }
 }

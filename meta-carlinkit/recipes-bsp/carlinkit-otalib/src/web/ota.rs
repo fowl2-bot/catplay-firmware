@@ -127,7 +127,7 @@ fn error_response(error: OtaError) -> RouteResponse {
     }
 }
 
-fn is_octet_stream_content_type(value: Option<&str>) -> bool {
+pub(super) fn is_octet_stream_content_type(value: Option<&str>) -> bool {
     value.is_some_and(|raw| {
         let trimmed = raw.trim();
         trimmed.eq_ignore_ascii_case("application/octet-stream")

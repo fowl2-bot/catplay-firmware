@@ -78,7 +78,7 @@ class StartupColdReconnectContract(unittest.TestCase):
         ):
             self.assertNotIn("udhcpd", path)
         # Interface setup precedes udhcpd for the shared AP paths.
-        boot_radio = self.radio.split("pub fn boot_radio()", 1)[1].split(
+        boot_radio = self.radio.split("pub fn boot_radio(", 1)[1].split(
             "pub fn boot_radio_p2p()", 1
         )[0]
         self.assertLess(
@@ -103,7 +103,7 @@ class StartupColdReconnectContract(unittest.TestCase):
         self.assertIn("--background", self.catplay_sh)
         self.assertIn('--make-pidfile --pidfile "$pidfile"', self.catplay_sh)
         self.assertIn(
-            "--startas /bin/sh -- -c \"exec $catplay_bin >>'$logfile' 2>&1\"",
+            "--startas /bin/sh -- -c \"${snapshot_export_env}exec $catplay_bin >>'$logfile' 2>&1\"",
             self.catplay_sh,
         )
         self.assertIn("start-stop-daemon -S -x $DAEMON -- $ARGS", self.hostapd_init)
@@ -115,14 +115,14 @@ class StartupColdReconnectContract(unittest.TestCase):
         self.assertEqual(self.ultra.count("mount_persist_with_timeout(PERSIST_MOUNT_TIMEOUT)"), 1)
         self.assertEqual(self.ultra.count("PersistConfig::load_with_status()"), 1)
         self.assertEqual(self.ultra.count("mount_persist_overlays()"), 2)
-        self.assertEqual(self.ultra.count("BootRadio::boot_radio()"), 2)
+        self.assertEqual(self.ultra.count("BootRadio::boot_radio("), 2)
         self.assertLess(
             self.ultra.index("mount_persist_with_timeout(PERSIST_MOUNT_TIMEOUT)"),
             self.ultra.index("PersistConfig::load_with_status()"),
         )
         self.assertLess(
             self.ultra.index("PersistConfig::load_with_status()"),
-            self.ultra.index("BootRadio::boot_radio()"),
+            self.ultra.index("BootRadio::boot_radio("),
         )
         self.assertLess(
             self.ultra.index("PersistConfig::load_with_status()"),

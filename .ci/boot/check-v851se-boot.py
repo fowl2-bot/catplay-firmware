@@ -219,7 +219,9 @@ def check_contract(patch: str, defconfig: str) -> dict[str, object]:
     assert "spl_load_simple_fit(spl_image" in source
     assert "spl_parse_image_header(spl_image" in source
     assert "CONFIG_SPL_SUNXI_SPI_NAND_QUAD" in source
-    assert "# EXPERIMENTAL" in defconfig and "NOT FLASHABLE" in defconfig
+    assert "Offline-built; not yet flash-tested on hardware." in defconfig, (
+        "V851SE defconfig must keep its offline, not hardware-tested warning"
+    )
     # V851SE must not fall back to undocumented executable raw images.
     assert "# CONFIG_SPL_RAW_IMAGE_SUPPORT is not set" in defconfig, (
         "raw-image fallback must be explicitly disabled on V851SE"

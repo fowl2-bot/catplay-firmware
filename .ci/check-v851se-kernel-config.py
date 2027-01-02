@@ -63,6 +63,97 @@ def node_header(source: str, name: str, first_child: str | None = None) -> str:
     return contents.split(first_child, 1)[0] if first_child else contents
 
 
+def _strip_dts_comments(source: str) -> str:
+    source = re.sub(r'/\*.*?\*/', '', source, flags=re.S)
+    return re.sub(r'//[^\n]*', '', source)
+
+
+def check_partition_map(dts: str) -> None:
+    """Validate every direct child of the fixed-partitions node.
+
+    Parse only the partitions block so an unlabelled or overlapping extra
+    node cannot be skipped by a global label search.
+    """
+    source = _strip_dts_comments(dts)
+    starts = list(re.finditer(r'\bpartitions\s*\{', source))
+    require(len(starts) == 1, 'Candidate NAND partitions node missing or duplicated')
+    open_index = starts[0].end() - 1
+    depth = 0
+    close_index = None
+    for index in range(open_index, len(source)):
+        if source[index] == '{':
+            depth += 1
+        elif source[index] == '}':
+            depth -= 1
+            if depth == 0:
+                close_index = index
+                break
+    require(close_index is not None, 'Candidate NAND partitions node is unterminated')
+    block = source[open_index + 1:close_index]
+
+    parsed = []
+    index = 0
+    while index < len(block):
+        while index < len(block) and block[index].isspace():
+            index += 1
+        if index >= len(block):
+            break
+        cursor = index
+        while cursor < len(block) and block[cursor] not in '{;}':
+            cursor += 1
+        require(cursor < len(block) and block[cursor] != '}',
+                'Candidate NAND partitions node has invalid content')
+        if block[cursor] == ';':
+            # Top-level property such as compatible/#address-cells.
+            index = cursor + 1
+            continue
+        header = block[index:cursor].strip()
+        depth = 0
+        end = cursor
+        while end < len(block):
+            if block[end] == '{':
+                depth += 1
+            elif block[end] == '}':
+                depth -= 1
+                if depth == 0:
+                    break
+            end += 1
+        require(end < len(block), 'Candidate NAND partition node is unterminated')
+        body = block[cursor + 1:end]
+        match = re.fullmatch(r'([A-Za-z0-9_-]+)@([0-9a-fA-F]+)', header)
+        require(match is not None,
+                f'Candidate NAND partition node has invalid header: {header!r}')
+        address = int(match.group(2), 16)
+
+        label_assignments = re.findall(r'\blabel\s*=', body)
+        labels = re.findall(r'\blabel\s*=\s*"([^"]+)"\s*;', body)
+        reg_assignments = re.findall(r'\breg\s*=', body)
+        regs = re.findall(
+            r'\breg\s*=\s*<\s*(0x[0-9a-fA-F]+)\s+(0x[0-9a-fA-F]+)\s*>\s*;',
+            body)
+        require(len(label_assignments) == 1 and len(labels) == 1,
+                f'Candidate NAND partition node needs exactly one quoted label: {header}')
+        require(len(reg_assignments) == 1 and len(regs) == 1,
+                f'Candidate NAND partition node needs exactly one two-cell reg: {header}')
+        offset, size = int(regs[0][0], 16), int(regs[0][1], 16)
+        require(address == offset,
+                f'Candidate NAND partition node address disagrees with reg: {labels[0]}')
+        parsed.append((labels[0], offset, size))
+        index = end + 1
+        while index < len(block) and block[index].isspace():
+            index += 1
+        if index < len(block) and block[index] == ';':
+            index += 1
+
+    require(parsed == [("boot0", 0x00000000, 0x00100000),
+                       ("uboot", 0x00100000, 0x00300000),
+                       ("secure_storage", 0x00400000, 0x00100000),
+                       ("fit_a", 0x00500000, 0x01000000),
+                       ("fit_b", 0x01500000, 0x01000000),
+                       ("persist", 0x02500000, 0x05b00000)],
+            f'Candidate NAND partition map drifted: {parsed}')
+
+
 def check() -> None:
     machine, base, dts, dtsi, recipe = (
         p.read_text() for p in (MACHINE, DEFCONFIG, DTS, DTSI, KERNEL)
@@ -131,22 +222,7 @@ def check() -> None:
     # (docs/V851SE-BOOT-LAYOUT.md), not an imported stock/reference map. Each
     # node's label and reg are checked together so a label swap cannot pass;
     # physical NAND identity and bootability remain unproven.
-    nodes = re.findall(r'\bpartition@([0-9a-fA-F]+)\s*\{([^{}]*)\}', dts)
-    parsed = []
-    for address, body in nodes:
-        labels = re.findall(r'\blabel\s*=\s*"([^"]+)"\s*;', body)
-        regs = re.findall(r'\breg\s*=\s*<\s*(0x[0-9a-fA-F]+)\s+(0x[0-9a-fA-F]+)\s*>\s*;', body)
-        require(len(labels) == 1 and len(regs) == 1,
-                'Candidate NAND partition needs exactly one label and two-cell reg')
-        offset, size = int(regs[0][0], 16), int(regs[0][1], 16)
-        require(int(address, 16) == offset,
-                f'Candidate NAND partition node address disagrees with reg: {labels[0]}')
-        parsed.append((labels[0], offset, size))
-    require(parsed == [("boot0", 0x00000000, 0x00100000),
-                       ("uboot", 0x00100000, 0x00800000),
-                       ("rootfs", 0x00900000, 0x01000000),
-                       ("persist", 0x01900000, 0x02000000)],
-            f'Candidate NAND partition map drifted: {parsed}')
+    check_partition_map(dts)
     require('status = "disabled"' in node_header(dts, 'spif'),
             'SPIF conflicts with stock-enabled SPI0')
     require('status = "okay"' in node_header(dts, 'mmc1'), 'SDIO1 disabled')

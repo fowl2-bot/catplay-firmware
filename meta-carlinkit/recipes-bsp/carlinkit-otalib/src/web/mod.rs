@@ -5,6 +5,7 @@ use alloc::{borrow::Cow, format, string::String};
 use core::ffi::CStr;
 use core::mem::{MaybeUninit, size_of};
 mod assets;
+mod ota;
 mod phone;
 pub mod props;
 mod status;
@@ -40,6 +41,8 @@ pub struct WebServer {
     wifi_monitor: Option<tools::wifi_monitor::WifiDisconnectProducer>,
     /// Production-only background alternate FIT slot validation (#1111).
     fallback_scanner: Option<tools::FallbackScanner>,
+    /// Default-off A/B OTA state; live backend is gated by ota_write_enabled.
+    ota: ota::OtaService,
     /// Receiver IPC directory; `/persist` outside tests.
     persist_dir: &'static str,
     /// Host tests cannot boot into recovery.
@@ -114,6 +117,7 @@ struct HttpRequest<'a> {
     csrf_token: Option<&'a str>,
     action_header: Option<&'a str>,
     content_type: Option<&'a str>,
+    firmware_manifest: Option<&'a str>,
 }
 
 impl WebServer {
@@ -192,13 +196,18 @@ impl WebServer {
             });
             let fallback_scanner = diagnostics.filter(|d| d.live_sources)
                 .map(|_| tools::FallbackScanner::new());
+            let props = props::PropStore::load();
+            // Construction only selects the backend; no MTD I/O happens until
+            // an explicitly enabled and fully verified POST reaches apply().
+            let ota = ota::OtaService::production();
             Ok(Self {
                 listen_fd: SocketFd::new(fd),
                 diagnostics,
-                props: props::PropStore::load(),
+                props,
                 actions,
                 wifi_monitor,
                 fallback_scanner,
+                ota,
                 persist_dir: phone::PERSIST_DIR,
                 #[cfg(test)]
                 test_recovery: false,
@@ -261,16 +270,19 @@ impl WebServer {
     }
 
     fn handle_client(&mut self, cfd: libc::c_int) {
-        let mut req_buf = [0u8; 8192];
-        let req_len = match read_request(cfd, &mut req_buf) {
-            Some(v) => v,
-            None => {
+        let req_buf = match read_request_vec(cfd) {
+            Ok(v) => v,
+            Err(ReadError::TooLarge) => {
+                let _ = write_response(cfd, "413 Payload Too Large", "application/json; charset=utf-8", b"{\"error\":\"upload_too_large\"}");
+                return;
+            }
+            Err(ReadError::BadRequest) => {
                 let _ = write_response(cfd, "400 Bad Request", "text/plain; charset=utf-8", b"bad request");
                 return;
             }
         };
 
-        let req = match parse_http_request(&req_buf[..req_len]) {
+        let req = match parse_http_request(&req_buf) {
             Some(v) => v,
             None => {
                 let _ = write_response(cfd, "400 Bad Request", "text/plain; charset=utf-8", b"bad request");
@@ -355,17 +367,20 @@ impl WebServer {
             }
             let is_action = req.path == "/api/v1/actions"
                 || req.path.starts_with("/api/v1/actions/");
-            // The identifier disclosure is the only non-action POST given a
-            // device context; deep.rs enforces confirmation and freshness.
+            // The identifier disclosure and firmware update are the only
+            // non-action POSTs given a device context; each route enforces
+            // its own confirmation/freshness or local write gates.
             let is_identifiers = req.path == "/api/v1/phones/identifiers";
+            let is_firmware_update = req.path == ota::UPDATE_PATH;
             if (req.method != "GET" || !optional_read_only_path(req.path))
-                && !is_action && !is_identifiers {
+                && !is_action && !is_identifiers && !is_firmware_update {
                 return route_request_with_context(req, None, None);
             }
             let Ok((now_unix, now_monotonic_ms)) = tools::read_boot_clock() else {
                 return RouteResponse::json("503 Service Unavailable", b"{\"error\":\"unavailable\"}");
             };
             let wifi_disconnects = self.wifi_monitor.as_mut().and_then(|m| m.disconnects());
+            let ota_write_enabled = self.props.get("ota_write_enabled") == Some("true");
             let mut ctx = tools::DeviceToolsContext {
                 expected_local_host: &host, now_unix, now_monotonic_ms,
                 snapshot_dir: Some(config.snapshot_dir),
@@ -382,6 +397,8 @@ impl WebServer {
                 wifi_json: None, firmware_json: None,
                 actions: self.actions.as_mut(),
                 fallback_scanner: self.fallback_scanner.as_mut(),
+                ota_write_enabled,
+                ota: Some(&mut self.ota),
             };
             return route_request_with_context(req, Some(&mut ctx), Some(&mut self.props));
         }
@@ -397,6 +414,8 @@ impl WebServer {
 
 const MAX_HEADERS: usize = 4096;
 const MAX_BODY: usize = 256;
+const MAX_REQUEST_BYTES: usize = MAX_HEADERS + 4 + ota::MAX_UPLOAD_BYTES;
+const OTA_READ_DEADLINE_MS: i64 = 60_000;
 const DEADLINE_MS: i64 = 3000;
 
 struct HeaderFields<'a> {
@@ -410,23 +429,31 @@ struct HeaderFields<'a> {
     csrf_token: Option<&'a str>,
     action_header: Option<&'a str>,
     content_type: Option<&'a str>,
+    firmware_manifest: Option<&'a str>,
 }
 
-fn parse_headers(raw: &[u8]) -> Option<HeaderFields<'_>> {
-    if raw.len() > MAX_HEADERS { return None; }
-    let text = core::str::from_utf8(raw).ok()?;
-    if !text.is_ascii() || text.contains('\0') { return None; }
+#[derive(Clone, Copy)]
+enum HeaderError {
+    Invalid,
+    TooLarge,
+}
+
+fn parse_headers_checked(raw: &[u8]) -> Result<HeaderFields<'_>, HeaderError> {
+    let invalid = || HeaderError::Invalid;
+    if raw.len() > MAX_HEADERS { return Err(invalid()); }
+    let text = core::str::from_utf8(raw).map_err(|_| invalid())?;
+    if !text.is_ascii() || text.contains('\0') { return Err(invalid()); }
     let mut lines = text.split("\r\n");
-    let mut words = lines.next()?.split(' ');
-    let method = words.next()?;
-    let path = words.next()?;
-    if words.next()? != "HTTP/1.1" || words.next().is_some() { return None; }
+    let mut words = lines.next().ok_or_else(invalid)?.split(' ');
+    let method = words.next().ok_or_else(invalid)?;
+    let path = words.next().ok_or_else(invalid)?;
+    if words.next().ok_or_else(invalid)? != "HTTP/1.1" || words.next().is_some() { return Err(invalid()); }
     if method.is_empty() || method.len() > 12 || !method.bytes().all(|b| b.is_ascii_uppercase()) {
-        return None;
+        return Err(invalid());
     }
     if !path.starts_with('/') || path.len() > 256 || path.bytes().any(|b| {
         !(33..=126).contains(&b) || b == b'%' || b == b'?' || b == b'#' || b == b'\\'
-    }) { return None; }
+    }) { return Err(invalid()); }
     let mut host = None;
     let mut content_length = None;
     let mut accept_encoding = None;
@@ -435,48 +462,64 @@ fn parse_headers(raw: &[u8]) -> Option<HeaderFields<'_>> {
     let mut csrf_token = None;
     let mut action_header = None;
     let mut content_type = None;
+    let mut firmware_manifest = None;
+    let is_ota_update = method == "POST" && path == ota::UPDATE_PATH;
     for line in lines {
-        if line.is_empty() || line.starts_with(' ') || line.starts_with('\t') { return None; }
-        let (name, value) = line.split_once(':')?;
+        if line.is_empty() || line.starts_with(' ') || line.starts_with('\t') { return Err(invalid()); }
+        let (name, value) = line.split_once(':').ok_or_else(invalid)?;
         if name.is_empty() || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b)) {
-            return None;
+            return Err(invalid());
         }
         let value = value.trim_matches(' ');
-        if value.len() > 512 || value.bytes().any(|b| b < 32 || b == 127) { return None; }
+        if value.len() > 512 || value.bytes().any(|b| b < 32 || b == 127) { return Err(invalid()); }
         if name.eq_ignore_ascii_case("host") {
-            if host.is_some() || value.is_empty() { return None; }
+            if host.is_some() || value.is_empty() { return Err(invalid()); }
             host = Some(value);
         } else if name.eq_ignore_ascii_case("content-length") {
-            if content_length.is_some() || value.is_empty() || value.len() > 3
+            if content_length.is_some() || value.is_empty()
                 || !value.bytes().all(|b| b.is_ascii_digit())
-                || (value.len() > 1 && value.starts_with('0')) { return None; }
-            let parsed = value.parse::<usize>().ok()?;
+                || (value.len() > 1 && value.starts_with('0')) { return Err(invalid()); }
+            if value.len() > 8 {
+                return Err(if is_ota_update { HeaderError::TooLarge } else { invalid() });
+            }
+            let parsed = value.parse::<usize>().map_err(|_| invalid())?;
             let limit = if method == "POST" && path == phone::CONTROL_PATH {
                 phone::MAX_CONTROL_BODY
+            } else if is_ota_update {
+                ota::MAX_UPLOAD_BYTES
             } else {
                 MAX_BODY
             };
-            if parsed > limit { return None; }
+            if parsed > limit {
+                return Err(if is_ota_update { HeaderError::TooLarge } else { invalid() });
+            }
             content_length = Some(parsed);
         } else if name.eq_ignore_ascii_case("accept-encoding") {
-            if accept_encoding.replace(value).is_some() { return None; }
+            if accept_encoding.replace(value).is_some() { return Err(invalid()); }
         } else if name.eq_ignore_ascii_case("origin") {
-            if origin.replace(value).is_some() { return None; }
+            if origin.replace(value).is_some() { return Err(invalid()); }
         } else if name.eq_ignore_ascii_case("x-admin-token") {
-            if admin_token.replace(value).is_some() { return None; }
+            if admin_token.replace(value).is_some() { return Err(invalid()); }
         } else if name.eq_ignore_ascii_case("x-csrf-token") {
-            if csrf_token.replace(value).is_some() { return None; }
+            if csrf_token.replace(value).is_some() { return Err(invalid()); }
         } else if name.eq_ignore_ascii_case("x-catplay-action") {
-            if action_header.replace(value).is_some() { return None; }
+            if action_header.replace(value).is_some() { return Err(invalid()); }
         } else if name.eq_ignore_ascii_case("content-type") {
-            if content_type.replace(value).is_some() { return None; }
-        } else if name.eq_ignore_ascii_case("transfer-encoding") { return None; }
+            if content_type.replace(value).is_some() { return Err(invalid()); }
+        } else if name.eq_ignore_ascii_case(ota::MANIFEST_HEADER) {
+            if firmware_manifest.replace(value).is_some() { return Err(invalid()); }
+        } else if name.eq_ignore_ascii_case("transfer-encoding") { return Err(invalid()); }
     }
-    let host = host?;
-    if method == "PUT" && content_length.is_none() { return None; }
-    if !matches!(method, "PUT" | "POST") && content_length.unwrap_or(0) != 0 { return None; }
-    Some(HeaderFields { method, path, host, content_length, accept_encoding,
-        origin, admin_token, csrf_token, action_header, content_type })
+    let host = host.ok_or_else(invalid)?;
+    if method == "PUT" && content_length.is_none() { return Err(invalid()); }
+    if !matches!(method, "PUT" | "POST") && content_length.unwrap_or(0) != 0 { return Err(invalid()); }
+    Ok(HeaderFields { method, path, host, content_length, accept_encoding,
+        origin, admin_token, csrf_token, action_header, content_type,
+        firmware_manifest })
+}
+
+fn parse_headers(raw: &[u8]) -> Option<HeaderFields<'_>> {
+    parse_headers_checked(raw).ok()
 }
 
 fn monotonic_ms() -> Option<i64> {
@@ -496,6 +539,7 @@ fn set_client_timeouts(fd: libc::c_int) -> bool {
     }
 }
 
+#[cfg(test)]
 fn read_request(fd: libc::c_int, out: &mut [u8]) -> Option<usize> {
     if !set_client_timeouts(fd) { return None; }
     let start = monotonic_ms()?;
@@ -520,8 +564,73 @@ fn read_request(fd: libc::c_int, out: &mut [u8]) -> Option<usize> {
     None
 }
 
+enum ReadError {
+    BadRequest,
+    TooLarge,
+}
+
+/// Read one bounded request into a heap buffer. Normal requests stay small;
+/// only the OTA update route may grow to `MAX_OTA_BODY` (16 MiB) and gets a
+/// longer absolute deadline for the upload. Never allocates beyond the parsed
+/// Content-Length and never accepts trailing bytes.
+fn read_request_vec(fd: libc::c_int) -> Result<alloc::vec::Vec<u8>, ReadError> {
+    if !set_client_timeouts(fd) { return Err(ReadError::BadRequest); }
+    let start = monotonic_ms().ok_or(ReadError::BadRequest)?;
+    let mut buf = alloc::vec![0u8; MAX_HEADERS + 4];
+    let mut off = 0usize;
+    let mut expected: Option<usize> = None;
+    let mut deadline_ms = DEADLINE_MS;
+    loop {
+        if expected.is_none() {
+            if monotonic_ms().ok_or(ReadError::BadRequest)? - start >= deadline_ms {
+                return Err(ReadError::BadRequest);
+            }
+            if off >= buf.len() { return Err(ReadError::BadRequest); }
+            let n = unsafe { libc::read(fd, buf[off..].as_mut_ptr().cast(), buf.len() - off) };
+            if n <= 0 { return Err(ReadError::BadRequest); }
+            off += n as usize;
+            if let Some(h_end) = find_header_terminator(&buf[..off]) {
+                let header = match parse_headers_checked(&buf[..h_end]) {
+                    Ok(header) => header,
+                    Err(HeaderError::TooLarge) => return Err(ReadError::TooLarge),
+                    Err(HeaderError::Invalid) => return Err(ReadError::BadRequest),
+                };
+                let total = h_end
+                    .checked_add(4)
+                    .and_then(|v| v.checked_add(header.content_length.unwrap_or(0)))
+                    .ok_or(ReadError::BadRequest)?;
+                if total > MAX_REQUEST_BYTES { return Err(ReadError::TooLarge); }
+                if header.method == "POST" && header.path == ota::UPDATE_PATH {
+                    deadline_ms = OTA_READ_DEADLINE_MS;
+                }
+                expected = Some(total);
+                if total > buf.len() {
+                    buf.resize(total, 0);
+                }
+            } else if off > MAX_HEADERS + 4 {
+                return Err(ReadError::BadRequest);
+            }
+        }
+        if let Some(total) = expected {
+            if off > total { return Err(ReadError::BadRequest); }
+            if off == total {
+                buf.truncate(total);
+                return Ok(buf);
+            }
+            if monotonic_ms().ok_or(ReadError::BadRequest)? - start >= deadline_ms {
+                return Err(ReadError::BadRequest);
+            }
+            let n = unsafe {
+                libc::read(fd, buf[off..total].as_mut_ptr().cast(), total - off)
+            };
+            if n <= 0 { return Err(ReadError::BadRequest); }
+            off += n as usize;
+        }
+    }
+}
+
 fn parse_http_request(buf: &[u8]) -> Option<HttpRequest<'_>> {
-    if buf.len() > 8192 { return None; }
+    if buf.len() > MAX_REQUEST_BYTES { return None; }
     let header_end = find_header_terminator(buf)?;
     let header = parse_headers(&buf[..header_end])?;
     let body = &buf[header_end + 4..];
@@ -529,7 +638,8 @@ fn parse_http_request(buf: &[u8]) -> Option<HttpRequest<'_>> {
     Some(HttpRequest { method: header.method, path: header.path, body, host: header.host,
         accept_encoding: header.accept_encoding, origin: header.origin,
         admin_token: header.admin_token, csrf_token: header.csrf_token,
-        action_header: header.action_header, content_type: header.content_type })
+        action_header: header.action_header, content_type: header.content_type,
+        firmware_manifest: header.firmware_manifest })
 }
 
 /// The local IPv4 socket address, not an arbitrary user-supplied DNS name,

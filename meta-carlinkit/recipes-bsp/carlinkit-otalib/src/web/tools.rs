@@ -1799,6 +1799,9 @@ pub struct DeviceToolsContext<'a> {
     // Server-owned alternate FIT slot scanner for recovery `fallback_available`;
     // None never reads NAND and reports null.
     pub fallback_scanner: Option<&'a mut FallbackScanner>,
+    // Default-off A/B OTA capability and server-owned update state.
+    pub ota_write_enabled: bool,
+    pub ota: Option<&'a mut super::ota::OtaService>,
 }
 
 fn ok_json_bytes(body: Vec<u8>) -> RouteResponse {
@@ -1963,6 +1966,7 @@ pub(super) fn route(
     req: &HttpRequest<'_>,
     mut tools: Option<&mut DeviceToolsContext<'_>>,
 ) -> Option<RouteResponse> {
+    if let Some(response) = super::ota::route(req, tools.as_deref_mut()) { return Some(response); }
     if let Some(response) = deep::route(req, tools.as_deref_mut()) { return Some(response); }
     if req.path == "/api/v1/events" {
         if req.method != "GET" {
@@ -2275,6 +2279,8 @@ mod tests {
             firmware_json: None,
             actions: None,
             fallback_scanner: None,
+            ota_write_enabled: false,
+            ota: None,
         }
     }
 

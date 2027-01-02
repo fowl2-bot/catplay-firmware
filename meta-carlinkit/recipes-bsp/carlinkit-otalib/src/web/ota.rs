@@ -1,0 +1,482 @@
+//! Default-off WebUI A/B firmware update route contract.
+//!
+//! `POST /api/v1/firmware/update` carries the raw FIT image in the body and
+//! the bounded JSON manifest in `X-CatPlay-Firmware-Manifest`.  It uses the
+//! exact existing local-management write gates (local Host, same-origin
+//! Origin, `X-CatPlay-Action: 1`) and returns `503 {"error":"ota_disabled"}`
+//! unless the explicit `ota_write_enabled` capability is true.  The read-only
+//! `GET /api/v1/firmware` route is untouched.
+
+extern crate alloc;
+
+use alloc::{boxed::Box, format, string::String};
+
+use crate::ota_ab::{
+    FlashBackend, MtdFlashBackend, OtaEngine, OtaError, OtaManifest, OtaPolicy, Slot,
+    YUNLIAN_BOARD, valid_version_label,
+};
+use crate::nostd::SmallFd;
+
+use super::tools::{DeviceToolsContext, is_local_management_host};
+use super::{HttpRequest, RouteResponse};
+
+pub(super) const UPDATE_PATH: &str = "/api/v1/firmware/update";
+pub(super) const MAX_UPLOAD_BYTES: usize = crate::ota_ab::SLOT_SIZE;
+pub(super) const MANIFEST_HEADER: &str = "X-CatPlay-Firmware-Manifest";
+
+pub struct OtaService {
+    engine: OtaEngine,
+    backend: Box<dyn FlashBackend>,
+    board: &'static str,
+    current_version: Option<String>,
+}
+
+impl OtaService {
+    pub fn new(
+        backend: Box<dyn FlashBackend>,
+        board: &'static str,
+        current_version: Option<String>,
+    ) -> Self {
+        Self {
+            engine: OtaEngine::new(),
+            backend,
+            board,
+            current_version,
+        }
+    }
+
+    pub fn production() -> Self {
+        Self::new(
+            Box::new(MtdFlashBackend::new()),
+            YUNLIAN_BOARD,
+            read_current_version(),
+        )
+    }
+
+    #[cfg(test)]
+    pub fn engine(&self) -> &OtaEngine {
+        &self.engine
+    }
+
+    pub fn apply(
+        &mut self,
+        manifest: &OtaManifest,
+        image: &[u8],
+    ) -> Result<Slot, OtaError> {
+        let Self {
+            engine,
+            backend,
+            board,
+            current_version,
+        } = self;
+        let policy = OtaPolicy {
+            board: *board,
+            current_version: current_version.as_deref(),
+        };
+        engine.apply(&mut **backend, manifest, image, &policy)
+    }
+}
+
+fn read_current_version() -> Option<String> {
+    let fd = SmallFd::open_readonly("/etc/version").ok()?;
+    let mut buf = [0u8; 64];
+    let len = fd.read(&mut buf).ok()?;
+    if len == 0 || len == buf.len() {
+        return None;
+    }
+    let text = core::str::from_utf8(&buf[..len]).ok()?.trim();
+    valid_version_label(text).then(|| String::from(text))
+}
+
+fn forbidden() -> RouteResponse {
+    RouteResponse::json("403 Forbidden", b"{\"error\":\"forbidden\"}")
+}
+
+fn json_body(code: &'static str, body: String) -> RouteResponse {
+    let mut response = RouteResponse::json(code, b"");
+    response.body = alloc::borrow::Cow::Owned(body.into_bytes());
+    response
+}
+
+fn error_response(error: OtaError) -> RouteResponse {
+    match error {
+        OtaError::DowngradeRequiresOverride => json_body(
+            "409 Conflict",
+            String::from(
+                "{\"error\":\"downgrade_requires_override\",\"warning\":\"allow_downgrade_required\"}",
+            ),
+        ),
+        OtaError::Oversized => RouteResponse::json(
+            "413 Payload Too Large",
+            b"{\"error\":\"upload_too_large\"}",
+        ),
+        OtaError::Busy => RouteResponse::json("409 Conflict", b"{\"error\":\"ota_busy\"}"),
+        OtaError::InvalidState => {
+            RouteResponse::json("409 Conflict", b"{\"error\":\"invalid_state\"}")
+        }
+        OtaError::FlashWriteFailed
+        | OtaError::BackendUnavailable
+        | OtaError::ActiveSlotUnknown => json_body(
+            "503 Service Unavailable",
+            format!("{{\"error\":\"{}\"}}", error.code()),
+        ),
+        _ => json_body(
+            "400 Bad Request",
+            format!("{{\"error\":\"{}\"}}", error.code()),
+        ),
+    }
+}
+
+fn is_octet_stream_content_type(value: Option<&str>) -> bool {
+    value.is_some_and(|raw| {
+        let trimmed = raw.trim();
+        trimmed.eq_ignore_ascii_case("application/octet-stream")
+            || trimmed.eq_ignore_ascii_case("application/firmware")
+    })
+}
+
+pub(super) fn route(
+    req: &HttpRequest<'_>,
+    tools: Option<&mut DeviceToolsContext<'_>>,
+) -> Option<RouteResponse> {
+    if req.path != UPDATE_PATH {
+        return None;
+    }
+    if req.method != "POST" {
+        return Some(RouteResponse::method_not_allowed("POST"));
+    }
+    let Some(ctx) = tools else {
+        return Some(forbidden());
+    };
+    // Same local-management gates as the existing action/identifier POSTs.
+    if !is_local_management_host(ctx.expected_local_host)
+        || req.host != ctx.expected_local_host
+        || req.action_header != Some("1")
+    {
+        return Some(forbidden());
+    }
+    let expected_http = format!("http://{}", ctx.expected_local_host);
+    let expected_https = format!("https://{}", ctx.expected_local_host);
+    if req.origin != Some(expected_http.as_str())
+        && req.origin != Some(expected_https.as_str())
+    {
+        return Some(forbidden());
+    }
+    if !ctx.ota_write_enabled {
+        return Some(RouteResponse::json(
+            "503 Service Unavailable",
+            b"{\"error\":\"ota_disabled\"}",
+        ));
+    }
+    let Some(service) = ctx.ota.as_deref_mut() else {
+        return Some(RouteResponse::json(
+            "503 Service Unavailable",
+            b"{\"error\":\"ota_unavailable\"}",
+        ));
+    };
+    if !is_octet_stream_content_type(req.content_type) {
+        return Some(RouteResponse::json(
+            "415 Unsupported Media Type",
+            b"{\"error\":\"unsupported_media_type\"}",
+        ));
+    }
+    let Some(raw_manifest) = req.firmware_manifest else {
+        return Some(RouteResponse::json(
+            "400 Bad Request",
+            b"{\"error\":\"invalid_manifest\"}",
+        ));
+    };
+    let manifest = match OtaManifest::parse(raw_manifest) {
+        Ok(manifest) => manifest,
+        Err(error) => return Some(error_response(error)),
+    };
+    Some(match service.apply(&manifest, req.body) {
+        Ok(slot) => json_body(
+            "202 Accepted",
+            format!(
+                "{{\"status\":\"pending_reboot\",\"slot\":\"{}\",\"boot_attempts\":0}}",
+                slot.label()
+            ),
+        ),
+        Err(error) => error_response(error),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ota_ab::test_support::FakeFlashBackend;
+    use crate::ota_ab::{FIT_HEADER_SIZE, FIT_MAGIC, SCHEMA_VERSION, SLOT_SIZE, OtaState, sha256_hex};
+    use crate::web::{parse_http_request, route_request_with_tools};
+    use alloc::vec;
+    use alloc::vec::Vec;
+
+    const HOST: &str = "192.168.50.2:8080";
+
+    fn fit_image(payload: &[u8]) -> Vec<u8> {
+        let mut image = vec![0u8; FIT_HEADER_SIZE.max(payload.len() + FIT_HEADER_SIZE)];
+        let total = image.len();
+        image[0..4].copy_from_slice(&FIT_MAGIC.to_be_bytes());
+        image[4..8].copy_from_slice(&(total as u32).to_be_bytes());
+        image[FIT_HEADER_SIZE..].copy_from_slice(payload);
+        image
+    }
+
+    fn manifest_json(image: &[u8]) -> String {
+        format!(
+            "{{\"schema_version\":{SCHEMA_VERSION},\"board\":\"{YUNLIAN_BOARD}\",\"version\":\"2.0.0\",\"sha256\":\"{}\",\"allow_downgrade\":false}}",
+            sha256_hex(image)
+        )
+    }
+
+    fn base_ctx<'a>(service: &'a mut OtaService) -> DeviceToolsContext<'a> {
+        DeviceToolsContext {
+            expected_local_host: HOST,
+            now_unix: 1_700_000_000,
+            now_monotonic_ms: 50_000,
+            snapshot_dir: None,
+            usb_udc_dir: None,
+            phone_session_only: false,
+            phone_identifiers_enabled: false,
+            expected_uid: unsafe { libc::geteuid() },
+            platform_radio: None,
+            live_host_diagnostics: false,
+            wifi_disconnects: None,
+            event_ring: None,
+            headunit_json: None,
+            now_playing_json: None,
+            bt_metrics_json: None,
+            unknown_protocol_json: None,
+            wifi_json: None,
+            firmware_json: None,
+            actions: None,
+            fallback_scanner: None,
+            ota_write_enabled: false,
+            ota: Some(service),
+        }
+    }
+
+    fn request(headers: &str, body: &[u8]) -> Vec<u8> {
+        let mut raw = format!(
+            "POST {UPDATE_PATH} HTTP/1.1\r\nHost: {HOST}\r\n{headers}Content-Length: {}\r\n\r\n",
+            body.len()
+        )
+        .into_bytes();
+        raw.extend_from_slice(body);
+        raw
+    }
+
+    fn good_headers(image: &[u8]) -> String {
+        format!(
+            "Origin: http://{HOST}\r\nX-CatPlay-Action: 1\r\nContent-Type: application/octet-stream\r\n{MANIFEST_HEADER}: {}\r\n",
+            manifest_json(image)
+        )
+    }
+
+    fn service(active: Slot) -> (OtaService, alloc::rc::Rc<core::cell::RefCell<crate::ota_ab::test_support::FakeFlashState>>) {
+        let backend = FakeFlashBackend::new(active);
+        let handle = backend.handle();
+        let svc = OtaService::new(
+            Box::new(backend),
+            YUNLIAN_BOARD,
+            Some(String::from("1.0.0")),
+        );
+        {
+            let mut state = handle.borrow_mut();
+            state.a = vec![0xAA; 16];
+            state.b = vec![0xBB; 16];
+        }
+        (svc, handle)
+    }
+
+    #[test]
+    fn ota_ab_route_disabled_by_default_returns_503_without_writing() {
+        let image = fit_image(b"disabled");
+        let (mut svc, handle) = service(Slot::A);
+        let raw = request(&good_headers(&image), &image);
+        let req = parse_http_request(&raw).unwrap();
+        let mut ctx = base_ctx(&mut svc);
+        let response = route_request_with_tools(&req, Some(&mut ctx));
+        assert_eq!(response.code, "503 Service Unavailable");
+        assert_eq!(response.body.as_ref(), b"{\"error\":\"ota_disabled\"}");
+        assert!(handle.borrow().writes.is_empty());
+        assert_eq!(handle.borrow().a, vec![0xAA; 16]);
+        assert_eq!(*svc.engine().state(), OtaState::Idle);
+    }
+
+    #[test]
+    fn ota_ab_route_rejects_non_post_and_unauthorized_requests() {
+        let image = fit_image(b"auth");
+        let (mut svc, handle) = service(Slot::A);
+
+        // Non-POST is rejected before the auth/disabled gates.
+        let raw = format!("GET {UPDATE_PATH} HTTP/1.1\r\nHost: {HOST}\r\n\r\n").into_bytes();
+        let req = parse_http_request(&raw).unwrap();
+        let mut ctx = base_ctx(&mut svc);
+        ctx.ota_write_enabled = true;
+        let response = route_request_with_tools(&req, Some(&mut ctx));
+        assert_eq!(response.code, "405 Method Not Allowed");
+        assert_eq!(response.allowed_methods, "POST");
+
+        let mut bad_host_raw = format!(
+            "POST {UPDATE_PATH} HTTP/1.1\r\nHost: evil.example\r\nOrigin: http://{HOST}\r\nX-CatPlay-Action: 1\r\nContent-Length: {}\r\n\r\n",
+            image.len()
+        )
+        .into_bytes();
+        bad_host_raw.extend_from_slice(&image);
+        let req = parse_http_request(&bad_host_raw).unwrap();
+        let mut ctx = base_ctx(&mut svc);
+        ctx.ota_write_enabled = true;
+        let response = route_request_with_tools(&req, Some(&mut ctx));
+        assert_eq!(response.code, "403 Forbidden");
+        assert_eq!(response.body.as_ref(), b"{\"error\":\"forbidden\"}");
+
+        let cases = [
+            format!("Origin: http://evil.example\r\nX-CatPlay-Action: 1\r\n"),
+            format!("X-CatPlay-Action: 0\r\nOrigin: http://{HOST}\r\n"),
+            format!("Origin: http://{HOST}\r\n"),
+        ];
+        for headers in cases {
+            let raw = request(&headers, &image);
+            let req = parse_http_request(&raw).unwrap();
+            let mut ctx = base_ctx(&mut svc);
+            ctx.ota_write_enabled = true;
+            let response = route_request_with_tools(&req, Some(&mut ctx));
+            assert_eq!(response.code, "403 Forbidden", "{headers}");
+            assert_eq!(response.body.as_ref(), b"{\"error\":\"forbidden\"}");
+        }
+        assert!(handle.borrow().writes.is_empty());
+        assert_eq!(*svc.engine().state(), OtaState::Idle);
+
+        // Enabled route rejects wrong media type and missing manifest.
+        let raw = request(&format!("Origin: http://{HOST}\r\nX-CatPlay-Action: 1\r\nContent-Type: text/plain\r\n"), &image);
+        let req = parse_http_request(&raw).unwrap();
+        let mut ctx = base_ctx(&mut svc);
+        ctx.ota_write_enabled = true;
+        assert_eq!(route_request_with_tools(&req, Some(&mut ctx)).code, "415 Unsupported Media Type");
+
+        let raw = request(&format!("Origin: http://{HOST}\r\nX-CatPlay-Action: 1\r\nContent-Type: application/octet-stream\r\n"), &image);
+        let req = parse_http_request(&raw).unwrap();
+        let mut ctx = base_ctx(&mut svc);
+        ctx.ota_write_enabled = true;
+        assert_eq!(route_request_with_tools(&req, Some(&mut ctx)).code, "400 Bad Request");
+        assert!(handle.borrow().writes.is_empty());
+    }
+
+    #[test]
+    fn ota_ab_route_enabled_writes_only_inactive_slot_and_rejects_hash_mismatch() {
+        // Invalid hash: rejected before touching flash.
+        let bad_image = fit_image(b"bad");
+        let mut bad_manifest = manifest_json(&bad_image);
+        bad_manifest = bad_manifest.replace(&sha256_hex(&bad_image), &"00".repeat(32));
+        let builders = |manifest: String| {
+            format!(
+                "Origin: http://{HOST}\r\nX-CatPlay-Action: 1\r\nContent-Type: application/octet-stream\r\n{MANIFEST_HEADER}: {manifest}\r\n"
+            )
+        };
+        let (mut svc, handle) = service(Slot::A);
+        let raw = request(&builders(bad_manifest), &bad_image);
+        let req = parse_http_request(&raw).unwrap();
+        let mut ctx = base_ctx(&mut svc);
+        ctx.ota_write_enabled = true;
+        let response = route_request_with_tools(&req, Some(&mut ctx));
+        assert_eq!(response.code, "400 Bad Request");
+        assert_eq!(response.body.as_ref(), b"{\"error\":\"hash_mismatch\"}");
+        assert!(handle.borrow().writes.is_empty());
+        assert_eq!(handle.borrow().a, vec![0xAA; 16]);
+        assert_eq!(*svc.engine().state(), OtaState::Failed);
+
+        // Valid upload writes fit_b (active fit_a is untouched).
+        let image = fit_image(b"good-image");
+        let raw = request(&good_headers(&image), &image);
+        let req = parse_http_request(&raw).unwrap();
+        let mut ctx = base_ctx(&mut svc);
+        ctx.ota_write_enabled = true;
+        let response = route_request_with_tools(&req, Some(&mut ctx));
+        assert_eq!(response.code, "202 Accepted");
+        assert_eq!(
+            response.body.as_ref(),
+            b"{\"status\":\"pending_reboot\",\"slot\":\"fit_b\",\"boot_attempts\":0}"
+        );
+        {
+            let state = handle.borrow();
+            assert_eq!(*state.writes, vec![(Slot::B, image.len())]);
+            assert_eq!(state.a, vec![0xAA; 16]);
+            assert_eq!(state.b, image);
+        }
+        assert_eq!(
+            *svc.engine().state(),
+            OtaState::PendingReboot {
+                slot: Slot::B,
+                boot_attempts: 0
+            }
+        );
+
+        // A second upload while pending reboot is refused as busy.
+        let raw = request(&good_headers(&image), &image);
+        let req = parse_http_request(&raw).unwrap();
+        let mut ctx = base_ctx(&mut svc);
+        ctx.ota_write_enabled = true;
+        let response = route_request_with_tools(&req, Some(&mut ctx));
+        assert_eq!(response.code, "409 Conflict");
+        assert_eq!(response.body.as_ref(), b"{\"error\":\"ota_busy\"}");
+        assert_eq!(handle.borrow().writes.len(), 1);
+
+        // Active-slot safety in the other direction: fit_b active writes fit_a.
+        let (mut svc, handle) = service(Slot::B);
+        let raw = request(&good_headers(&image), &image);
+        let req = parse_http_request(&raw).unwrap();
+        let mut ctx = base_ctx(&mut svc);
+        ctx.ota_write_enabled = true;
+        let response = route_request_with_tools(&req, Some(&mut ctx));
+        assert_eq!(response.code, "202 Accepted");
+        assert_eq!(
+            response.body.as_ref(),
+            b"{\"status\":\"pending_reboot\",\"slot\":\"fit_a\",\"boot_attempts\":0}"
+        );
+        assert_eq!(handle.borrow().b, vec![0xBB; 16]);
+        assert_eq!(handle.borrow().a, image);
+    }
+
+    #[test]
+    fn ota_ab_route_manifest_validation_and_oversize_bound() {
+        assert_eq!(MAX_UPLOAD_BYTES, SLOT_SIZE);
+        let image = fit_image(b"manifest-route");
+        let (mut svc, handle) = service(Slot::A);
+        let wrong_board = format!(
+            "{{\"schema_version\":1,\"board\":\"catplay,wrong\",\"version\":\"2.0.0\",\"sha256\":\"{}\",\"allow_downgrade\":false}}",
+            sha256_hex(&image)
+        );
+        let raw = request(
+            &format!(
+                "Origin: http://{HOST}\r\nX-CatPlay-Action: 1\r\nContent-Type: application/octet-stream\r\n{MANIFEST_HEADER}: {wrong_board}\r\n"
+            ),
+            &image,
+        );
+        let req = parse_http_request(&raw).unwrap();
+        let mut ctx = base_ctx(&mut svc);
+        ctx.ota_write_enabled = true;
+        let response = route_request_with_tools(&req, Some(&mut ctx));
+        assert_eq!(response.code, "400 Bad Request");
+        assert_eq!(response.body.as_ref(), b"{\"error\":\"wrong_board\"}");
+        assert!(handle.borrow().writes.is_empty());
+
+        let downgrade = format!(
+            "{{\"schema_version\":1,\"board\":\"{YUNLIAN_BOARD}\",\"version\":\"0.1.0\",\"sha256\":\"{}\",\"allow_downgrade\":false}}",
+            sha256_hex(&image)
+        );
+        let raw = request(
+            &format!(
+                "Origin: http://{HOST}\r\nX-CatPlay-Action: 1\r\nContent-Type: application/octet-stream\r\n{MANIFEST_HEADER}: {downgrade}\r\n"
+            ),
+            &image,
+        );
+        let req = parse_http_request(&raw).unwrap();
+        let mut ctx = base_ctx(&mut svc);
+        ctx.ota_write_enabled = true;
+        let response = route_request_with_tools(&req, Some(&mut ctx));
+        assert_eq!(response.code, "409 Conflict");
+        assert!(response.body.as_ref().starts_with(b"{\"error\":\"downgrade_requires_override\""));
+        assert!(handle.borrow().writes.is_empty());
+    }
+}

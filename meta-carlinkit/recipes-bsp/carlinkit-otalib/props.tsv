@@ -55,3 +55,8 @@ music_adaptive_queue	bool	-	false
 allow_phone_identifiers	bool	-	true
 allow_log_export	bool	-	true
 allow_quick_actions	bool	-	true
+# Offline/default-off A/B WebUI firmware update capability. False (default)
+# rejects POST /api/v1/firmware/update with 503 ota_disabled. True is an
+# explicit opt-in for live writes to the inactive fit_a/fit_b slot only; it
+# never reboots automatically and requires the existing local write gates.
+ota_write_enabled	bool	-	false

@@ -30,6 +30,7 @@ SRC_URI += "\
     file://src/nostd/mod.rs \
     \
     file://src/flash.rs \
+    file://src/ota_ab.rs \
     file://src/lib.rs \
     file://src/main.rs \
     file://src/modprobe_util.rs \
@@ -63,6 +64,7 @@ SRC_URI += "\
     file://src/telnet/mod.rs \
     \
     file://src/web/mod.rs \
+    file://src/web/ota.rs \
     file://src/web/phone.rs \
     file://src/web/tls.rs \
     file://src/web/props.rs \

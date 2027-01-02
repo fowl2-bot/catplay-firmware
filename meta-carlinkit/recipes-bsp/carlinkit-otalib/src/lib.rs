@@ -7,6 +7,7 @@ pub mod imx;
 pub mod mini;
 mod modprobe_util;
 pub mod nostd;
+pub mod ota_ab;
 mod radio;
 mod system_util;
 pub mod telnet;

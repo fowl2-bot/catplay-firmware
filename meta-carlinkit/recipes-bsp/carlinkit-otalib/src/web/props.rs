@@ -78,6 +78,9 @@ impl PropStore {
         let Some(idx) = self.props.iter().position(|prop| prop.name == name) else {
             return Err("unknown prop".to_string());
         };
+        if is_local_provision_only(name) {
+            return Err("property is provisioned locally only".to_string());
+        }
 
         let normalized = validate_value(&self.props[idx].ty, value).map_err(ToString::to_string)?;
         let old = self.props[idx].value.clone();
@@ -92,6 +95,12 @@ impl PropStore {
 
         Ok(self.props[idx].value.as_str())
     }
+}
+
+/// Capability properties that must be provisioned locally in the device
+/// configuration, never enabled through the open local HTTP props API.
+pub fn is_local_provision_only(name: &str) -> bool {
+    matches!(name, "ota_write_enabled")
 }
 
 pub fn props_to_json(props: &[Prop]) -> String {

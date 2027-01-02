@@ -2,15 +2,26 @@ From: CatPlay build integration <build@catplay.invalid>
 Date: Sat, 02 Jan 2027 00:00:00 +0000
 Subject: [PATCH] catplay: #1222 accept CarPlayStartSession identification by default (Geely EX5 fix)
 
-Port merged CatPlay PR 1060 (7c95f0a4, commit ce12ff73) onto 8fba0bf4 plus patches 0001-0030. Accept IdentificationInformation even when the accessory advertises CarPlayStartSession (0x4301), ignore accessory-initiated CarPlayStartSession, keep the old rejection behind opt-in CATPLAY_IAP2_REJECT_START_SESSION=1/true with a privacy-safe reason log, and add the Geely EX5 E245EU regression test.
+Port merged CatPlay PR 1060 (7c95f0a4, commit ce12ff73) onto 8fba0bf4 plus patches 0001-0030. Accept IdentificationInformation even when the accessory advertises CarPlayStartSession (0x4301), ignore accessory-initiated CarPlayStartSession, keep the old rejection behind opt-in CATPLAY_IAP2_REJECT_START_SESSION=1/true with a privacy-safe reason log, carry the upstream 3604fd1c iAP2 log redaction so packet logs emit only message ID and payload length, and add the Geely EX5 E245EU regression test.
 
 Upstream-Status: Pending
 ---
 diff --git a/catplay_carplay_tx_gadget/src/carplay_client_session.rs b/catplay_carplay_tx_gadget/src/carplay_client_session.rs
-index 2c748d1..301077c 100644
+index 2c748d1..02b851d 100644
 --- a/catplay_carplay_tx_gadget/src/carplay_client_session.rs
 +++ b/catplay_carplay_tx_gadget/src/carplay_client_session.rs
-@@ -15,9 +15,36 @@ use catplay_lingo::{
+@@ -2,7 +2,9 @@ use std::time::Instant;
+ 
+ use async_trait::async_trait;
+ use catplay_csm::{
+-    decoder::{AsCsmPacket, CsmFlag, CsmPacked, CsmPacketBox, CsmPacketId, CsmPacketUtil},
++    decoder::{
++        AsCsmPacket, CsmFlag, CsmPacket, CsmPacketBox, CsmPacketId, CsmPacketRegistry, CsmPacketUtil, CsmPacked,
++    },
+     files::FileTransferSetupMetaType,
+     msg::*,
+ };
+@@ -15,9 +17,36 @@ use catplay_lingo::{
  use catplay_mfi::{MfiVersion, detect_mfi_version};
  use log::{debug, warn};
  
@@ -47,9 +58,19 @@ index 2c748d1..301077c 100644
      rejected_start_session: bool,
      start: Option<Instant>,
      artwork_tx: Option<u8>,
-@@ -33,6 +60,20 @@ fn rejected_ids(declared: &[u16], unsupported: &[u16]) -> Option<CsmPacked<u16>>
+@@ -32,12 +61,35 @@ fn rejected_ids(declared: &[u16], unsupported: &[u16]) -> Option<CsmPacked<u16>>
+     (!ids.is_empty()).then(|| ids.into())
  }
  
++/// Redacted packet log summary: message ID and payload length only, never payload bytes.
++fn packet_log_summary(packet: &dyn CsmPacket) -> String {
++    let bytes = packet.measure();
++    match CsmPacketRegistry::static_registry().id_of(packet) {
++        Some(id) => format!("id=0x{id:04x} bytes={bytes}"),
++        None => format!("unknown bytes={bytes}"),
++    }
++}
++
  impl CarPlayClientSession {
 +    pub fn from_env() -> Self {
 +        Self {
@@ -67,9 +88,24 @@ index 2c748d1..301077c 100644
 +
      pub fn send(&mut self, packet: &dyn AsCsmPacket, handle: &CsmClientHandleRef) -> CsmSessionResult<()> {
          warn!(
-             "<- Outgoing packet @ {:?}: {:?}",
-@@ -711,15 +752,26 @@ impl CsmSession for CarPlayClientSession {
-         warn!("-> Incoming packet @ {:?}: {:?}", Instant::now() - self.start.unwrap(), packet);
+-            "<- Outgoing packet @ {:?}: {:?}",
++            "<- Outgoing packet @ {:?}: {}",
+             Instant::now() - self.start.unwrap(),
+-            packet.as_csm()
++            packet_log_summary(packet.as_csm())
+         );
+ 
+         handle.send(packet)
+@@ -708,18 +760,33 @@ impl CsmSession for CarPlayClientSession {
+         if self.start.is_none() {
+             self.start.replace(Instant::now());
+         }
+-        warn!("-> Incoming packet @ {:?}: {:?}", Instant::now() - self.start.unwrap(), packet);
++        warn!(
++            "-> Incoming packet @ {:?}: {}",
++            Instant::now() - self.start.unwrap(),
++            packet_log_summary(&*packet)
++        );
  
          if let Some(id) = IdentificationInformation::cast(&packet) {
 -            if id.wants_tx(CarPlayStartSession::PACKET_ID) {
@@ -98,7 +134,7 @@ index 2c748d1..301077c 100644
                      ..Default::default()
                  };
                  self.send(&rejection, &_handle)?;
-@@ -727,6 +779,13 @@ impl CsmSession for CarPlayClientSession {
+@@ -727,6 +794,13 @@ impl CsmSession for CarPlayClientSession {
                  return Ok(());
              }
  
@@ -112,7 +148,18 @@ index 2c748d1..301077c 100644
              self.rejected_start_session = false;
              self.id = id.clone();
              self.send(&IdentificationAccepted::default(), &_handle)?;
-@@ -959,9 +1018,12 @@ impl CsmSession for CarPlayClientSession {
+@@ -837,8 +911,8 @@ impl CsmSession for CarPlayClientSession {
+             // })?;
+         };
+ 
+-        if let Some(awci) = packet.cast::<AccessoryWiFiConfigurationInformation>() {
+-            debug!("Got Wi-Fi details: {awci:?}");
++        if packet.cast::<AccessoryWiFiConfigurationInformation>().is_some() {
++            debug!("Got Wi-Fi configuration details (redacted)");
+         }
+ 
+         if let Some(snpu) = packet.cast::<StartNowPlayingUpdates>() {
+@@ -959,9 +1033,13 @@ impl CsmSession for CarPlayClientSession {
              )?;
          }
  
@@ -121,13 +168,14 @@ index 2c748d1..301077c 100644
              // TODO: trigger connection to CarPlay server now
 -            debug!("Got modern CarPlay handshake: {cpss:?}");
 +            warn!(
-+                "Ignoring accessory CarPlayStartSession (0x{:04x}); CatPlay continues its NCM/AirPlay bootstrap",
++                "Ignoring accessory CarPlayStartSession (0x{:04x}, {} bytes); CatPlay continues its NCM/AirPlay bootstrap",
 +                CarPlayStartSession::PACKET_ID,
++                (&*packet).measure(),
 +            );
          }
  
          Ok(())
-@@ -1102,7 +1164,7 @@ mod legacy_tests {
+@@ -1102,7 +1180,7 @@ mod legacy_tests {
  
      #[test]
      fn reject_session_start_then_authenticate_revised_identification() {
@@ -136,7 +184,7 @@ index 2c748d1..301077c 100644
          let handle = Handle::new(false);
          identify(&mut session, &handle, &[0x4301, 0x4303], &[0x4302, 0x4300]).unwrap();
          assert_eq!(*handle.csm_count.lock().unwrap(), 1);
-@@ -1121,7 +1183,7 @@ mod legacy_tests {
+@@ -1121,7 +1199,7 @@ mod legacy_tests {
  
      #[test]
      fn omit_undeclared_availability_and_stop_after_one_rejection() {
@@ -145,7 +193,7 @@ index 2c748d1..301077c 100644
          let handle = Handle::new(false);
          identify(&mut session, &handle, &[0x4301, 0x4300], &[0x4302]).unwrap();
          assert_eq!(&handle.identification.lock().unwrap()[0][4..], &[0x1d, 3, 0, 6, 0, 6, 0x43, 1]);
-@@ -1141,6 +1203,74 @@ mod legacy_tests {
+@@ -1141,6 +1219,74 @@ mod legacy_tests {
          }
      }
  

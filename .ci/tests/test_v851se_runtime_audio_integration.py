@@ -436,6 +436,39 @@ class RuntimeAudioIntegrationTests(unittest.TestCase):
         self.assertNotIn("GIT binary patch", body)
         self.assertNotIn("diff --git a/meta-", body)
 
+    def test_patch_0031_redacts_packet_logs_to_id_and_length(self):
+        body = P31.read_text()
+        added = "\n".join(
+            line[1:]
+            for line in body.splitlines()
+            if line.startswith("+") and not line.startswith("+++")
+        )
+        for token in (
+            "/// Redacted packet log summary: message ID and payload length only, never payload bytes.",
+            "fn packet_log_summary(packet: &dyn CsmPacket) -> String",
+            'format!("id=0x{id:04x} bytes={bytes}")',
+            'format!("unknown bytes={bytes}")',
+            '"-> Incoming packet @ {:?}: {}"',
+            "packet_log_summary(&*packet)",
+            '"<- Outgoing packet @ {:?}: {}"',
+            "packet_log_summary(packet.as_csm())",
+            '"Ignoring accessory CarPlayStartSession (0x{:04x}, {} bytes); CatPlay continues its NCM/AirPlay bootstrap"',
+            "(&*packet).measure()",
+            'debug!("Got Wi-Fi configuration details (redacted)");',
+        ):
+            with self.subTest(token=token):
+                self.assertIn(token, added)
+        for forbidden in (
+            '"-> Incoming packet @ {:?}: {:?}"',
+            '"<- Outgoing packet @ {:?}: {:?}"',
+            "{packet:?}",
+            "{cpss:?}",
+            "Got Wi-Fi details: {awci:?}",
+            'debug!("Got modern CarPlay handshake:',
+        ):
+            with self.subTest(forbidden=forbidden):
+                self.assertNotIn(forbidden, added)
+
     def test_patch_0032_carries_mips32_ring_buffer_and_wireless_atomics(self):
         body = P32.read_text()
         for token in (
@@ -443,12 +476,19 @@ class RuntimeAudioIntegrationTests(unittest.TestCase):
             "catplay_carplay_rx_gadget/src/server_wireless.rs",
             "overflow_events: Mutex<u64>",
             "underflow_events: Mutex<u64>",
-            "wrapping_add(1)",
+            "saturating_add(1)",
             "static COUNTER: Mutex<u64>",
             "Upstream-Status: Pending",
         ):
             with self.subTest(token=token):
                 self.assertIn(token, body)
+        ring, wireless = body.split(
+            "diff --git a/catplay_carplay_rx_gadget/src/server_wireless.rs", 1
+        )
+        self.assertIn("saturating_add(1)", ring)
+        self.assertNotIn("wrapping_add(1)", ring)
+        self.assertNotIn("Counters wrap at `u64::MAX`", ring)
+        self.assertIn("wrapping_add(1)", wireless)
         self.assertNotIn("GIT binary patch", body)
         self.assertNotIn("diff --git a/meta-", body)
 

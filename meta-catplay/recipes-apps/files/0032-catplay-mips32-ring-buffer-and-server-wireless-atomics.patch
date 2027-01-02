@@ -2,12 +2,12 @@ From: CatPlay build integration <build@catplay.invalid>
 Date: Sat, 02 Jan 2027 00:00:00 +0000
 Subject: [PATCH] catplay: fix remaining AtomicU64 sites for 32-bit MIPS
 
-Replace the remaining unconditional AtomicU64 sites for 32-bit MIPS targets. Use Mutex<u64> with wrapping_add semantics for XRunCounters overflow/underflow events in carplay/catplay_ring/src/ring_buffer.rs (introduced by patch 0011) and for the test-only COUNTER in catplay_carplay_rx_gadget/src/server_wireless.rs (introduced by patch 0005). No mutex guard is held across .await or I/O.
+Replace the remaining unconditional AtomicU64 sites for 32-bit MIPS targets. Use Mutex<u64> preserving saturating_add semantics for XRunCounters overflow/underflow events in carplay/catplay_ring/src/ring_buffer.rs (introduced by patch 0011) and for the test-only COUNTER in catplay_carplay_rx_gadget/src/server_wireless.rs (introduced by patch 0005). No mutex guard is held across .await or I/O.
 
 Upstream-Status: Pending
 ---
 diff --git a/carplay/catplay_ring/src/ring_buffer.rs b/carplay/catplay_ring/src/ring_buffer.rs
-index dd66848..4356802 100644
+index dd66848..5874c43 100644
 --- a/carplay/catplay_ring/src/ring_buffer.rs
 +++ b/carplay/catplay_ring/src/ring_buffer.rs
 @@ -1,7 +1,7 @@
@@ -20,15 +20,6 @@ index dd66848..4356802 100644
      }, time::{Duration, Instant},
  };
  
-@@ -117,7 +117,7 @@ pub struct RingBuffer<T: Copy + Default> {
- /// One growing deficit consumed across several commits counts once; a new
- /// episode starts only after real timeline (data or gap) was consumed.
- /// Peeking ([`RingBuffer::stat`], [`RingBuffer::peek_overflow`]) and
--/// uncommitted iteration never count. Counters saturate at `u64::MAX`.
-+/// uncommitted iteration never count. Counters wrap at `u64::MAX`.
- #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
- pub struct XRunCounts {
-     pub overflow_events: u64,
 @@ -126,16 +126,17 @@ pub struct XRunCounts {
  
  #[derive(Default)]
@@ -47,7 +38,7 @@ index dd66848..4356802 100644
 -        counter.store(v.saturating_add(1), Ordering::Relaxed);
 +    fn bump(counter: &Mutex<u64>) {
 +        let mut v = counter.lock().unwrap();
-+        let next = v.wrapping_add(1);
++        let next = v.saturating_add(1);
 +        *v = next;
      }
  

@@ -106,13 +106,16 @@ fn fstat_fd(fd: libc::c_int) -> Result<libc::stat, ()> {
 
 /// Reads a private `0600` regular snapshot inside a `0700` owned directory.
 /// Rejects symlinks, hardlinks, wrong owner UID, wrong modes, oversized files,
-/// stale mtime (when `now` is supplied), and concurrent in-place overwrites.
+/// future mtimes and concurrent in-place overwrites. A maximum mtime age is
+/// enforced only when `max_age_secs` is supplied; boot-boundary validation
+/// still requires `now` when `boot_elapsed_ms` is supplied.
 fn read_private_snapshot(
     dir: &CStr,
     filename: &CStr,
     uid: libc::uid_t,
     now: Option<i64>,
     boot_elapsed_ms: Option<u64>,
+    max_age_secs: Option<i64>,
     max_bytes: usize,
 ) -> Result<Vec<u8>, ()> {
     let parent = OwnedFd(unsafe {
@@ -153,7 +156,7 @@ fn read_private_snapshot(
     }
     if let Some(now_ts) = now {
         let age = now_ts.checked_sub(i64::from(before.st_mtime)).ok_or(())?;
-        if !(-FUTURE_SLOP_SECS..=MAX_AGE_SECS).contains(&age) {
+        if age < -FUTURE_SLOP_SECS || max_age_secs.is_some_and(|max_age| age > max_age) {
             return Err(());
         }
         if let Some(elapsed_ms) = boot_elapsed_ms {
@@ -762,15 +765,20 @@ fn load_album_art(
         ctx.expected_uid,
         mtime_now,
         boot_elapsed_ms,
+        Some(MAX_AGE_SECS),
         MAX_ALBUM_ART_METADATA_BYTES,
     )?;
     let first = parse_album_art_metadata(&first_raw, ctx.now_unix)?;
+    // The producer intentionally leaves `album-art-v1.bin` in place while it
+    // refreshes metadata for unchanged art, so the binary has no max mtime age;
+    // future skew and the same-boot floor still apply.
     let bytes = read_private_snapshot(
         dir,
         ALBUM_ART_BIN_FILENAME,
         ctx.expected_uid,
         mtime_now,
         boot_elapsed_ms,
+        None,
         MAX_ALBUM_ART_BYTES,
     )?;
     let second_raw = read_private_snapshot(
@@ -779,6 +787,7 @@ fn load_album_art(
         ctx.expected_uid,
         mtime_now,
         boot_elapsed_ms,
+        Some(MAX_AGE_SECS),
         MAX_ALBUM_ART_METADATA_BYTES,
     )?;
     let second = parse_album_art_metadata(&second_raw, ctx.now_unix)?;
@@ -1943,7 +1952,15 @@ fn load_bytes_or_snapshot(
         return Ok(raw.to_vec());
     }
     let dir = ctx.snapshot_dir.ok_or(())?;
-    read_private_snapshot(dir, filename, ctx.expected_uid, mtime_now, None, max_bytes)
+    read_private_snapshot(
+        dir,
+        filename,
+        ctx.expected_uid,
+        mtime_now,
+        None,
+        mtime_now.map(|_| MAX_AGE_SECS),
+        max_bytes,
+    )
 }
 
 /// Active producer snapshots require both freshness and same-boot origin.
@@ -1965,6 +1982,7 @@ fn load_active_snapshot(
         ctx.expected_uid,
         Some(ctx.now_unix),
         Some(ctx.now_monotonic_ms),
+        Some(MAX_AGE_SECS),
         max_bytes,
     )
 }
@@ -2879,22 +2897,38 @@ mod tests {
             assert!(leaks(&refused));
         }
 
-        // Stale, future and previous-boot mtimes, for both files.
+        // Stale/future metadata and future binary mtimes fail closed. The
+        // binary is intentionally allowed past the 60 s metadata age window
+        // while it remains from the current boot.
         write_pair(&jpeg, ALBUM_ART_MIME_JPEG, jpeg.len(), 129, 42, NOW_STR);
         for mtime in [now - 61, now + 6] {
             set_mtime(&meta_path, mtime);
-            assert_eq!(route_request_with_tools(&req, Some(&mut ctx)).code,
-                       "503 Service Unavailable");
+            let stale_meta = route_request_with_tools(&req, Some(&mut ctx));
+            assert_eq!(stale_meta.code, "503 Service Unavailable");
+            assert_eq!(stale_meta.body.as_ref(), br#"{"error":"unavailable"}"#);
             set_mtime(&meta_path, now - 2);
-            set_mtime(&bin_path, mtime);
-            assert_eq!(route_request_with_tools(&req, Some(&mut ctx)).code,
-                       "503 Service Unavailable");
-            set_mtime(&bin_path, now - 2);
         }
-        set_mtime(&meta_path, now - 55);
+        set_mtime(&bin_path, now + 6);
+        assert_eq!(route_request_with_tools(&req, Some(&mut ctx)).code, "503 Service Unavailable");
+        set_mtime(&bin_path, now - 2);
+
+        // A same-boot binary older than 60 s is accepted when metadata is fresh.
+        ctx.now_monotonic_ms = 200_000;
+        set_mtime(&bin_path, now - 61);
+        let old_bin = route_request_with_tools(&req, Some(&mut ctx));
+        assert_eq!(old_bin.code, "200 OK");
+        assert_eq!(old_bin.mime, "image/jpeg");
+        assert_eq!(old_bin.body.as_ref(), jpeg.as_slice());
+        set_mtime(&bin_path, now - 2);
+
+        // Previous-boot metadata or binary is still rejected.
         ctx.now_monotonic_ms = 50_000;
+        set_mtime(&meta_path, now - 55);
         assert_eq!(route_request_with_tools(&req, Some(&mut ctx)).code, "503 Service Unavailable");
         set_mtime(&meta_path, now - 2);
+        set_mtime(&bin_path, now - 55);
+        assert_eq!(route_request_with_tools(&req, Some(&mut ctx)).code, "503 Service Unavailable");
+        set_mtime(&bin_path, now - 2);
 
         // Wrong file mode, wrong directory mode and symlinks are rejected.
         std::fs::set_permissions(&meta_path, std::fs::Permissions::from_mode(0o644)).unwrap();
@@ -2925,6 +2959,43 @@ mod tests {
         assert_eq!(restored.code, "200 OK");
         assert_eq!(restored.mime, "image/jpeg");
         assert_eq!(restored.body.as_ref(), jpeg.as_slice());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn album_art_accepts_fresh_metadata_with_same_boot_old_binary() {
+        let now = now_unix();
+        let jpeg = album_art_jpeg();
+        let dir = temp_private_dir("album-art-old-bin");
+        let meta_path = dir.join("album-art-v1.json");
+        let bin_path = dir.join("album-art-v1.bin");
+        std::fs::write(&bin_path, &jpeg).unwrap();
+        std::fs::set_permissions(&bin_path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        set_mtime(&bin_path, now - 120);
+        std::fs::write(
+            &meta_path,
+            album_art_metadata(jpeg.len(), ALBUM_ART_MIME_JPEG, 129, 42, NOW_STR).as_bytes(),
+        )
+        .unwrap();
+        std::fs::set_permissions(&meta_path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        set_mtime(&meta_path, now - 2);
+
+        let cdir = std::ffi::CString::new(dir.to_str().unwrap()).unwrap();
+        let mut ctx = base_ctx();
+        ctx.snapshot_dir = Some(&cdir);
+        ctx.now_monotonic_ms = 300_000;
+        let raw = get_req("/api/v1/media/album-art");
+        let req = parse_http_request(&raw).unwrap();
+        let resp = route_request_with_tools(&req, Some(&mut ctx));
+        assert_eq!(resp.code, "200 OK");
+        assert_eq!(resp.mime, "image/jpeg");
+        assert_eq!(resp.body.as_ref(), jpeg.as_slice());
+
+        // Fresh metadata is still required: an old metadata mtime fails closed.
+        set_mtime(&meta_path, now - 61);
+        let stale_meta = route_request_with_tools(&req, Some(&mut ctx));
+        assert_eq!(stale_meta.code, "503 Service Unavailable");
+        assert_eq!(stale_meta.body.as_ref(), br#"{"error":"unavailable"}"#);
         std::fs::remove_dir_all(dir).unwrap();
     }
 

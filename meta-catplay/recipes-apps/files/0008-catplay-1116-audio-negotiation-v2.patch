@@ -10,7 +10,7 @@ lines from #1108; the audio-v1 schema is unchanged.
 Upstream-Status: Pending
 ---
 diff --git a/c2a/catplay_c2a/src/proxy_rpc/audio_info.rs b/c2a/catplay_c2a/src/proxy_rpc/audio_info.rs
-index 7749296c..6c203046 100644
+index 7749296..6c20304 100644
 --- a/c2a/catplay_c2a/src/proxy_rpc/audio_info.rs
 +++ b/c2a/catplay_c2a/src/proxy_rpc/audio_info.rs
 @@ -1,430 +1,44 @@
@@ -476,7 +476,7 @@ index 7749296c..6c203046 100644
      }
  }
 diff --git a/c2a/catplay_c2a/src/proxy_rpc/audio_negotiation.rs b/c2a/catplay_c2a/src/proxy_rpc/audio_negotiation.rs
-index 7f57fa45..8740366e 100644
+index 7f57fa4..8740366 100644
 --- a/c2a/catplay_c2a/src/proxy_rpc/audio_negotiation.rs
 +++ b/c2a/catplay_c2a/src/proxy_rpc/audio_negotiation.rs
 @@ -4,14 +4,17 @@
@@ -1084,19 +1084,19 @@ index 7f57fa45..8740366e 100644
      }
  }
 diff --git a/c2a/catplay_c2a/src/proxy_rpc/car_manager.rs b/c2a/catplay_c2a/src/proxy_rpc/car_manager.rs
-index 7df0d026..73fe2199 100644
+index a0b0f1b..66863b2 100644
 --- a/c2a/catplay_c2a/src/proxy_rpc/car_manager.rs
 +++ b/c2a/catplay_c2a/src/proxy_rpc/car_manager.rs
-@@ -41,7 +41,7 @@ use crate::{
+@@ -45,7 +45,7 @@ use crate::{
      },
  };
  
 -use super::audio_negotiation::filter_audio_sample_rates_observed;
 +use super::audio_negotiation::merge_audio_formats_observed;
+ use crate::ui::native_dashboard::controller::SessionAction;
  
- pub struct CarManager {
-     status: Option<crate::status::CarStatusSession>,
-@@ -1219,7 +1219,11 @@ impl CarManager {
+ /// 104x104 PNG CatPlay launcher/return-to-car icon.
+@@ -1501,7 +1501,11 @@ impl CarManager {
              // Sync data based on car probe
              // Time-sensitive fields: modes, night_mode (best-effort initial sync)
              // Use cached info; protocol says /info could be called more than once, but that never happens in practice.
@@ -1111,7 +1111,7 @@ index 7df0d026..73fe2199 100644
              if !self.iphone_features.contains(&ControllerFeature::AltScreen) {
 diff --git a/c2a/catplay_c2a/src/proxy_rpc/snapshots/catplay_c2a__proxy_rpc__audio_info__tests__mhi2q_210_81_uses_48k_for_media_and_16k_for_alt_audio.snap b/c2a/catplay_c2a/src/proxy_rpc/snapshots/catplay_c2a__proxy_rpc__audio_info__tests__mhi2q_210_81_uses_48k_for_media_and_16k_for_alt_audio.snap
 deleted file mode 100644
-index 0208df5d..00000000
+index 0208df5..0000000
 --- a/c2a/catplay_c2a/src/proxy_rpc/snapshots/catplay_c2a__proxy_rpc__audio_info__tests__mhi2q_210_81_uses_48k_for_media_and_16k_for_alt_audio.snap
 +++ /dev/null
 @@ -1,130 +0,0 @@
@@ -1246,7 +1246,7 @@ index 0208df5d..00000000
 -    },
 -]
 diff --git a/carplay/catplay_audio/src/codec/runtime/mod.rs b/carplay/catplay_audio/src/codec/runtime/mod.rs
-index c61f6958..51f064e9 100644
+index c61f695..51f064e 100644
 --- a/carplay/catplay_audio/src/codec/runtime/mod.rs
 +++ b/carplay/catplay_audio/src/codec/runtime/mod.rs
 @@ -166,13 +166,14 @@ pub enum NativeCodecError {
@@ -1266,7 +1266,7 @@ index c61f6958..51f064e9 100644
          Asbd::fill_aac_eld(44100, 2),
          Asbd::fill_aac_eld(48000, 1),
 diff --git a/carplay/catplay_audio/tests/native_backends.rs b/carplay/catplay_audio/tests/native_backends.rs
-index 13014b1d..648257e7 100644
+index 13014b1..648257e 100644
 --- a/carplay/catplay_audio/tests/native_backends.rs
 +++ b/carplay/catplay_audio/tests/native_backends.rs
 @@ -67,3 +67,37 @@ fn native_aac_lc_consumes_one_access_unit_at_a_time() {
@@ -1309,7 +1309,7 @@ index 13014b1d..648257e7 100644
 +}
 diff --git a/carplay/catplay_carplay/docs/ios_audio_validator.md b/carplay/catplay_carplay/docs/ios_audio_validator.md
 new file mode 100644
-index 00000000..fd9d94f1
+index 0000000..fd9d94f
 --- /dev/null
 +++ b/carplay/catplay_carplay/docs/ios_audio_validator.md
 @@ -0,0 +1,191 @@
@@ -1506,7 +1506,7 @@ index 00000000..fd9d94f1
 +resampling/remixing design, outside this exact-shape implementation.
 diff --git a/carplay/catplay_carplay/examples/validate_ios_audio.rs b/carplay/catplay_carplay/examples/validate_ios_audio.rs
 new file mode 100644
-index 00000000..d94533ca
+index 0000000..d94533c
 --- /dev/null
 +++ b/carplay/catplay_carplay/examples/validate_ios_audio.rs
 @@ -0,0 +1,149 @@
@@ -1660,7 +1660,7 @@ index 00000000..d94533ca
 +    })
 +}
 diff --git a/carplay/catplay_carplay/src/audio/asbd.rs b/carplay/catplay_carplay/src/audio/asbd.rs
-index 94ad613c..ca2ecb1e 100644
+index 94ad613..ca2ecb1 100644
 --- a/carplay/catplay_carplay/src/audio/asbd.rs
 +++ b/carplay/catplay_carplay/src/audio/asbd.rs
 @@ -31,6 +31,7 @@ fn airplay_format_to_asbd(fmt: AudioFormat) -> Option<AudioStreamBasicDescriptio
@@ -1681,7 +1681,7 @@ index 94ad613c..ca2ecb1e 100644
          (Mpeg4AacEld, 48000, 1, _) => Some(AudioFormat::AAC_ELD_48000_MONO),
 diff --git a/carplay/catplay_carplay/src/audio/audio_negotiation.rs b/carplay/catplay_carplay/src/audio/audio_negotiation.rs
 new file mode 100644
-index 00000000..e36ff020
+index 0000000..e36ff02
 --- /dev/null
 +++ b/carplay/catplay_carplay/src/audio/audio_negotiation.rs
 @@ -0,0 +1,252 @@
@@ -1939,7 +1939,7 @@ index 00000000..e36ff020
 +}
 diff --git a/carplay/catplay_carplay/src/audio/carkit_policy.rs b/carplay/catplay_carplay/src/audio/carkit_policy.rs
 new file mode 100644
-index 00000000..23c2fa55
+index 0000000..23c2fa5
 --- /dev/null
 +++ b/carplay/catplay_carplay/src/audio/carkit_policy.rs
 @@ -0,0 +1,187 @@
@@ -2132,7 +2132,7 @@ index 00000000..23c2fa55
 +}
 diff --git a/carplay/catplay_carplay/src/audio/ios_audio_validator.rs b/carplay/catplay_carplay/src/audio/ios_audio_validator.rs
 new file mode 100644
-index 00000000..28cd1f90
+index 0000000..28cd1f9
 --- /dev/null
 +++ b/carplay/catplay_carplay/src/audio/ios_audio_validator.rs
 @@ -0,0 +1,879 @@
@@ -3016,11 +3016,11 @@ index 00000000..28cd1f90
 +    }
 +}
 diff --git a/carplay/catplay_carplay/src/audio/mod.rs b/carplay/catplay_carplay/src/audio/mod.rs
-index 8baf27cd..7f916089 100644
+index 69f4f46..4348023 100644
 --- a/carplay/catplay_carplay/src/audio/mod.rs
 +++ b/carplay/catplay_carplay/src/audio/mod.rs
-@@ -3,6 +3,9 @@ mod api_tx;
- mod asbd;
+@@ -4,6 +4,9 @@ mod asbd;
+ mod backlog_trim;
  mod backend_eval;
  mod pipeline_profile;
 +pub mod ios_audio_validator;
@@ -3031,7 +3031,7 @@ index 8baf27cd..7f916089 100644
  pub use api_tx::*;
 diff --git a/carplay/catplay_carplay/src/audio/policy/CarPlayCapabilities-v19.xml b/carplay/catplay_carplay/src/audio/policy/CarPlayCapabilities-v19.xml
 new file mode 100644
-index 00000000..c9840596
+index 0000000..c984059
 --- /dev/null
 +++ b/carplay/catplay_carplay/src/audio/policy/CarPlayCapabilities-v19.xml
 @@ -0,0 +1,1435 @@
@@ -4472,7 +4472,7 @@ index 00000000..c9840596
 +</plist>
 diff --git a/carplay/catplay_carplay/src/audio/policy/CarPlayCapabilities-v41.xml b/carplay/catplay_carplay/src/audio/policy/CarPlayCapabilities-v41.xml
 new file mode 100644
-index 00000000..b4b7b373
+index 0000000..b4b7b37
 --- /dev/null
 +++ b/carplay/catplay_carplay/src/audio/policy/CarPlayCapabilities-v41.xml
 @@ -0,0 +1,2128 @@
@@ -6605,7 +6605,7 @@ index 00000000..b4b7b373
 +</dict>
 +</plist>
 diff --git a/carplay/catplay_carplay/src/carplay_rx/sink/audio_defaults.rs b/carplay/catplay_carplay/src/carplay_rx/sink/audio_defaults.rs
-index 2260bc88..997bc326 100644
+index 2260bc8..997bc32 100644
 --- a/carplay/catplay_carplay/src/carplay_rx/sink/audio_defaults.rs
 +++ b/carplay/catplay_carplay/src/carplay_rx/sink/audio_defaults.rs
 @@ -5,113 +5,47 @@ use crate::{
@@ -6794,7 +6794,7 @@ index 2260bc88..997bc326 100644
          let main_high: Vec<_> = r.audio_formats.iter().filter(|f| f.stream_type == StreamType::MainHighAudio).collect();
 diff --git a/carplay/catplay_carplay/tests/audio_negotiation.rs b/carplay/catplay_carplay/tests/audio_negotiation.rs
 new file mode 100644
-index 00000000..63de937f
+index 0000000..63de937
 --- /dev/null
 +++ b/carplay/catplay_carplay/tests/audio_negotiation.rs
 @@ -0,0 +1,279 @@
@@ -7079,7 +7079,7 @@ index 00000000..63de937f
 +}
 diff --git a/carplay/catplay_carplay/tests/ios_audio_validator.rs b/carplay/catplay_carplay/tests/ios_audio_validator.rs
 new file mode 100644
-index 00000000..d63e33b7
+index 0000000..d63e33b
 --- /dev/null
 +++ b/carplay/catplay_carplay/tests/ios_audio_validator.rs
 @@ -0,0 +1,361 @@

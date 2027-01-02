@@ -6,7 +6,6 @@ the shell commands as Python and fail with a SyntaxError.
 """
 import ast
 import re
-import tempfile
 import textwrap
 import unittest
 from pathlib import Path
@@ -75,68 +74,21 @@ class DoPatchPythonTaskTests(unittest.TestCase):
             with self.subTest(path=path.relative_to(ROOT), header=header):
                 ast.parse(textwrap.dedent(body))
 
-    def test_catplay_logo_do_patch_is_python_and_installs_cleanly(self):
+    def test_catplay_has_no_do_patch_hook_or_packaged_logo(self):
+        # The 98846868 bundle already carries the charcoal UI logo; the recipe
+        # no longer appends a copy step or ships a separate PNG.
         blocks = [
             (header, is_python, body)
             for path, header, is_python, body in _task_blocks()
             if path == BBAPPEND
         ]
-        self.assertEqual(len(blocks), 1)
-        header, is_python, body = blocks[0]
-        self.assertTrue(is_python, header)
-        self.assertIn("python do_patch:append:v851se()", header)
-        for token in (
-            "shutil.copy2",
-            "os.chmod(dst, 0o644)",
-            "os.remove",
-            "os.path.exists",
-            "d.getVar(\"UNPACKDIR\")",
-            "d.getVar(\"S\")",
-            "catplay-1147-logo.png",
-            "logo.png",
-            "logo.jpg",
-        ):
-            with self.subTest(token=token):
-                self.assertIn(token, body)
-        for shell_token in ("install -m 0644", "rm -f ${S}"):
-            with self.subTest(shell_token=shell_token):
-                self.assertNotIn(shell_token, body)
-
-        code = compile(textwrap.dedent(body), str(BBAPPEND), "exec")
-
-        class FakeData:
-            def __init__(self, values):
-                self.values = values
-
-            def getVar(self, name):
-                return self.values[name]
-
-        with tempfile.TemporaryDirectory() as tmp:
-            unpackdir = Path(tmp) / "unpack"
-            srcdir = Path(tmp) / "source"
-            unpackdir.mkdir()
-            assets = srcdir / "c2a" / "catplay_c2a" / "assets"
-            assets.mkdir(parents=True)
-            source_logo = unpackdir / "catplay-1147-logo.png"
-            source_logo.write_bytes(b"packaged-logo")
-            source_logo.chmod(0o600)
-            (assets / "logo.png").write_bytes(b"old-logo")
-            (assets / "logo.jpg").write_bytes(b"legacy-logo")
-
-            data = FakeData({"UNPACKDIR": str(unpackdir), "S": str(srcdir)})
-            exec(code, {"d": data})
-            self.assertEqual(
-                (assets / "logo.png").read_bytes(), b"packaged-logo"
-            )
-            self.assertEqual((assets / "logo.png").stat().st_mode & 0o777, 0o644)
-            self.assertFalse((assets / "logo.jpg").exists())
-
-            # Running again without the legacy file must remain idempotent.
-            exec(code, {"d": data})
-            self.assertEqual(
-                (assets / "logo.png").read_bytes(), b"packaged-logo"
-            )
-
+        self.assertEqual(blocks, [])
+        text = BBAPPEND.read_text()
+        self.assertNotIn("do_patch", text)
+        self.assertNotIn("catplay-1147-logo.png", text)
+        self.assertFalse(
+            (ROOT / "meta-catplay/recipes-apps/files/catplay-1147-logo.png").exists()
+        )
 
 if __name__ == "__main__":
     unittest.main()

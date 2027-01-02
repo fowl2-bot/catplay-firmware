@@ -2,15 +2,16 @@ From: CatPlay build integration <build@catplay.invalid>
 Date: Thu, 31 Dec 2026 00:00:00 +0000
 Subject: [PATCH] catplay: #1114 live runtime switches from device props
 
-Carry #1114 runtime switches on top of the reviewed 8fba0bf4 runtime pin
-plus patches 0001-0011. A read-only bounded reader (device_switches.rs:
-O_NOFOLLOW, 32 KiB, exact true/false, duplicates fall back to default)
-reads persisted props with a 1 s idle cache and a fresh read at phone
-admission and pending-drain completion.
+Rebased onto CatPlay 98846868. A read-only bounded reader
+(device_switches.rs: O_NOFOLLOW, 32 KiB, exact true/false, duplicates fall
+back to default) reads persisted props with a 1 s idle cache and a fresh
+read at phone admission and pending-drain completion.
 
 - native_dashboard (off): the negotiated native dashboard is parked and
   switched in/out only while idle (no phone, pairing or mirror); pairing
-  keeps priority. CATPLAY_NATIVE_DASHBOARD=1 still forces it on.
+  keeps priority. CATPLAY_NATIVE_DASHBOARD=1 still forces it on. Keeps the
+  upstream layout designer, night mode, phone bridge and the
+  dashboard_env_forced gate for idle clips.
 - force_avc (off): narrows the resolved head-unit video profile to AVC for
   the next head-unit session; never widens it.
 - pause_auto_connect (off): rejects new phone admissions while set; the
@@ -287,22 +288,22 @@ index 6dd5f78..7d05dc3 100644
          InfoMessageResponse {
              manufacturer: "Acme".into(),
 diff --git a/c2a/catplay_c2a/src/lib.rs b/c2a/catplay_c2a/src/lib.rs
-index 6d6107a..cc1d2f5 100644
+index 68a0718..59232e3 100644
 --- a/c2a/catplay_c2a/src/lib.rs
 +++ b/c2a/catplay_c2a/src/lib.rs
-@@ -26,6 +26,7 @@ pub use main_init::*;
+@@ -30,6 +30,7 @@ pub use main_init::*;
  pub use mfi_manager::*;
  pub use prod_gadget::*;
  
 +pub mod device_switches;
  pub mod event_history;
  pub mod headunit_diagnostics;
- pub mod headunit_video_profile;
+ pub mod headunit_inventory;
 diff --git a/c2a/catplay_c2a/src/proxy_rpc/car_manager.rs b/c2a/catplay_c2a/src/proxy_rpc/car_manager.rs
-index 606caec..3d6f730 100644
+index 4871b79..90293c7 100644
 --- a/c2a/catplay_c2a/src/proxy_rpc/car_manager.rs
 +++ b/c2a/catplay_c2a/src/proxy_rpc/car_manager.rs
-@@ -253,6 +253,10 @@ pub struct CarManager {
+@@ -260,6 +260,10 @@ pub struct CarManager {
      tx_closed: Option<AirPlayTransmitterSessionError>,
  
      overlay: OverlayManager,
@@ -313,7 +314,7 @@ index 606caec..3d6f730 100644
      video_profile: crate::headunit_video_profile::ResolvedHeadUnitVideoProfile,
      bluetooth_adapter: String,
      alt_screen: AltScreenManager,
-@@ -277,6 +281,12 @@ pub struct CarManager {
+@@ -284,6 +288,12 @@ pub struct CarManager {
      proxy_rx: mpsc::UnboundedReceiver<TxAdapterOp>,
  }
  
@@ -326,7 +327,7 @@ index 606caec..3d6f730 100644
  struct PendingMirrorSource {
      socket: AuthenticatedMirrorSocket,
      capabilities: H264Capabilities,
-@@ -419,7 +429,13 @@ impl CarManager {
+@@ -426,7 +436,13 @@ impl CarManager {
          video_profiles: crate::headunit_video_profile::HeadUnitVideoProfiles,
      ) -> RtspResult<Self> {
          let info = car.info_cached();
@@ -341,36 +342,59 @@ index 606caec..3d6f730 100644
          let car_media_clock = car.media_clock();
          let screen = info.displays.first().ok_or(RtspError::Unknown)?;
  
-@@ -430,13 +446,22 @@ impl CarManager {
-             screen.dpi(),
-         );
-         let mut overlay = OverlayManager::new(width, height, fps, dpi, persist_dir, &bluetooth_adapter);
+@@ -443,26 +459,34 @@ impl CarManager {
+         if let Some(night_mode) = info.night_mode.clone() {
+             overlay.set_night_mode(*night_mode);
+         }
 -        if std::env::var("CATPLAY_NATIVE_DASHBOARD").as_deref() == Ok("1") && info.displays.len() == 1 {
 -            let dashboard = crate::ui::native_dashboard::controller::Controller::negotiate(screen, &info.hid_devices);
--            if dashboard.is_some() {
--                overlay.set_dashboard(dashboard);
--            } else {
--                warn!("Native dashboard unavailable: unsupported display or HID descriptor");
+-            match dashboard {
+-                Ok(mut dashboard) => {
+-                    // The single opt-in for experimental layout features, default off.
+-                    if std::env::var("CATPLAY_LAYOUT_DESIGNER").as_deref() == Ok("1") {
+-                        dashboard.enable_layout_designer();
+-                        if let Some(path) = crate::layout_config::source() {
+-                            dashboard.set_layout_config(path.to_owned());
+-                        }
+-                    }
+-                    overlay.set_dashboard(Some(dashboard));
+-                    overlay.set_phone_bridge(crate::phone_picker::PhoneBridge::shared());
+-                    // Opt-in: unset means no preview and no file access.
+-                    if let Some(dir) = std::env::var_os("CATPLAY_IDLE_CLIPS_DIR").filter(|d| !d.is_empty()) {
+-                        overlay.set_idle_clips(crate::airplay::IdleClip::load_dir(std::path::Path::new(&dir)));
 +        let dashboard_env_forced = std::env::var("CATPLAY_NATIVE_DASHBOARD").as_deref() == Ok("1");
 +        let dashboard_wanted = dashboard_env_forced || initial.native_dashboard;
 +        // Negotiate against this head unit's display/HID once; the live
 +        // `native_dashboard` preference only decides whether it is shown.
 +        let dashboard = (info.displays.len() == 1)
-+            .then(|| crate::ui::native_dashboard::controller::Controller::negotiate(screen, &info.hid_devices))
-+            .flatten();
++            .then(|| crate::ui::native_dashboard::controller::Controller::negotiate(screen, &info.hid_devices));
 +        match dashboard {
-+            Some(dashboard) => {
++            Some(Ok(mut dashboard)) => {
++                // The single opt-in for experimental layout features, default off.
++                if std::env::var("CATPLAY_LAYOUT_DESIGNER").as_deref() == Ok("1") {
++                    dashboard.enable_layout_designer();
++                    if let Some(path) = crate::layout_config::source() {
++                        dashboard.set_layout_config(path.to_owned());
+                     }
+                 }
+-                Err(reason) => warn!("Native dashboard unavailable: {reason:?}; using the waiting screen"),
 +                overlay.offer_dashboard(dashboard);
 +                overlay.apply_dashboard_preference(dashboard_wanted);
++                overlay.set_phone_bridge(crate::phone_picker::PhoneBridge::shared());
++                // Opt-in: needs CATPLAY_NATIVE_DASHBOARD=1 and the directory; otherwise
++                // no preview and no file access (the persisted switch is not enough).
++                if let Some(dir) = std::env::var_os("CATPLAY_IDLE_CLIPS_DIR").filter(|d| dashboard_env_forced && !d.is_empty()) {
++                    overlay.set_idle_clips(crate::airplay::IdleClip::load_dir(std::path::Path::new(&dir)));
++                }
              }
-+            None if dashboard_wanted => {
-+                warn!("Native dashboard unavailable: unsupported display or HID descriptor; using the waiting screen")
++            Some(Err(reason)) if dashboard_wanted => {
++                warn!("Native dashboard unavailable: {reason:?}; using the waiting screen")
 +            }
-+            None => {}
++            _ => {}
          }
  
          let status = status.map(|publisher| {
-@@ -459,6 +484,8 @@ impl CarManager {
+@@ -486,6 +510,8 @@ impl CarManager {
              iphone_features: Default::default(),
              cmd_next: None,
              overlay,
@@ -379,7 +403,7 @@ index 606caec..3d6f730 100644
              video_profile,
              bluetooth_adapter,
              alt_screen: Default::default(),
-@@ -991,7 +1018,11 @@ impl CarManager {
+@@ -1022,7 +1048,11 @@ impl CarManager {
              // A dropped completion is not evidence of downstream teardown.
              result.map_err(|_| CarManagerError::CarFailedToRespond(RtspError::Closed))?;
              if let Some((source, handle, identity, admitted)) = self.pending_phone_admission.take() {
@@ -392,7 +416,7 @@ index 606caec..3d6f730 100644
              }
          }
  
-@@ -1057,6 +1088,8 @@ impl CarManager {
+@@ -1088,6 +1118,8 @@ impl CarManager {
          self.flush_modes();
  
          self.reconcile_airplay_owner();
@@ -401,7 +425,7 @@ index 606caec..3d6f730 100644
          let phone = self.iphone_peer.is_some();
          let phone_state = self
              .status
-@@ -1192,6 +1225,11 @@ impl CarManager {
+@@ -1223,6 +1255,11 @@ impl CarManager {
          );
      }
  
@@ -413,7 +437,7 @@ index 606caec..3d6f730 100644
      fn sanity_error(&mut self, error: CarManagerError) {
          if self.error.is_none() {
              self.error.replace(error);
-@@ -1215,6 +1253,11 @@ impl CarManager {
+@@ -1246,6 +1283,11 @@ impl CarManager {
                      let _ = admitted.send(result);
                      return;
                  }
@@ -426,10 +450,10 @@ index 606caec..3d6f730 100644
                      if self.pending_phone_admission.is_some() {
                          source.retire();
 diff --git a/c2a/catplay_c2a/src/proxy_rpc/car_manager_airplay_tests.rs b/c2a/catplay_c2a/src/proxy_rpc/car_manager_airplay_tests.rs
-index 835f7d1..ecdc9d1 100644
+index f72f687..f0874bb 100644
 --- a/c2a/catplay_c2a/src/proxy_rpc/car_manager_airplay_tests.rs
 +++ b/c2a/catplay_c2a/src/proxy_rpc/car_manager_airplay_tests.rs
-@@ -1327,3 +1327,105 @@ async fn admitted_phone_identity_is_private_and_cleared_on_disconnect() {
+@@ -2459,3 +2459,105 @@ async fn admitted_phone_identity_is_private_and_cleared_on_disconnect() {
      f.manager.dispatch_tx_op(TxAdapterOp { source: first, action: TxAdapterAction::IphoneDisconnected });
      assert!(reader.read_phone_identifiers(Duration::from_secs(60)).is_none());
  }
@@ -536,27 +560,27 @@ index 835f7d1..ecdc9d1 100644
 +    std::fs::remove_dir_all(&dir).unwrap();
 +}
 diff --git a/c2a/catplay_c2a/src/proxy_rpc/overlay_manager.rs b/c2a/catplay_c2a/src/proxy_rpc/overlay_manager.rs
-index 8227e47..dd9f95e 100644
+index 0463868..a18bcee 100644
 --- a/c2a/catplay_c2a/src/proxy_rpc/overlay_manager.rs
 +++ b/c2a/catplay_c2a/src/proxy_rpc/overlay_manager.rs
-@@ -61,6 +61,8 @@ pub struct OverlayManager {
- 
-     policy: OverlayPolicyDefault,
+@@ -103,6 +103,8 @@ pub struct OverlayManager {
      dashboard: Option<Controller>,
+     // The phone authority behind the picker. Absent: the picker is not offered.
+     phones: Option<Arc<PhoneBridge>>,
 +    /// Negotiated for this display but disabled by the local preference.
 +    dashboard_parked: Option<Controller>,
      pairing: Option<(u64, catplay_bt::PairingRequest)>,
      pairing_generation: u64,
-     // stream_state: ResourceTransferType,
-@@ -93,6 +95,7 @@ impl OverlayManager {
- 
+     // Car-side confirmation given: phone name and the time the guidance screen ends.
+@@ -158,6 +160,7 @@ impl OverlayManager {
              policy: OverlayPolicyDefault::new(hci),
              dashboard: None,
+             phones: None,
 +            dashboard_parked: None,
              pairing: None,
              pairing_generation: 0,
-             lazy_screen: None,
-@@ -249,6 +252,40 @@ impl OverlayManager {
+             pairing_setup: None,
+@@ -664,6 +667,41 @@ impl OverlayManager {
          self.dashboard.is_some()
      }
  
@@ -577,6 +601,7 @@ index 8227e47..dd9f95e 100644
 +        }
 +        if enabled {
 +            self.dashboard = self.dashboard_parked.take();
++            self.sync_dashboard_layout();
 +        } else if let Some(mut dashboard) = self.dashboard.take() {
 +            dashboard.deactivate();
 +            self.dashboard_parked = Some(dashboard);
@@ -597,7 +622,7 @@ index 8227e47..dd9f95e 100644
      pub fn on_dashboard_hid(&mut self, uuid: &str, report: &[u8], timestamp: Option<Instant>, owns_screen: bool) -> bool {
          if !self.normal_screen_allowed() {
              self.revoke_mirror();
-@@ -754,6 +791,71 @@ mod tests {
+@@ -1797,6 +1835,72 @@ pub(super) mod tests {
          assert!(!overlay.on_dashboard_hid("fixture", &[1, 0], Some(Instant::now()), true));
      }
  
@@ -643,6 +668,7 @@ index 8227e47..dd9f95e 100644
 +        overlay.overlay_current = Some(UiState::Pairing {
 +            device: "fixture".into(),
 +            pin: "123456".into(),
++            car_confirms: false,
 +        });
 +        overlay.apply_dashboard_preference(true);
 +        assert!(!overlay.dashboard_enabled(), "pairing prompt keeps priority");
@@ -667,5 +693,5 @@ index 8227e47..dd9f95e 100644
 +    }
 +
      #[test]
-     fn native_dashboard_overlay_pairing_state_supersedes_welcome() {
+     fn redundant_no_peer_update_keeps_pairing_setup_guidance() {
          let mut overlay = OverlayManager::new(800, 480, 30, 160.0, None, "unused");

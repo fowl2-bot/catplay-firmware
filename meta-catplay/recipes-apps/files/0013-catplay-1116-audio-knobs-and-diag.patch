@@ -14,7 +14,7 @@ Upstream-Status: Pending
 ---
 diff --git a/c2a/catplay_c2a/src/audio_negotiation_snapshot.rs b/c2a/catplay_c2a/src/audio_negotiation_snapshot.rs
 new file mode 100644
-index 00000000..51429f3a
+index 0000000..51429f3
 --- /dev/null
 +++ b/c2a/catplay_c2a/src/audio_negotiation_snapshot.rs
 @@ -0,0 +1,161 @@
@@ -180,7 +180,7 @@ index 00000000..51429f3a
 +    pub recent_events: Vec<Event>,
 +}
 diff --git a/c2a/catplay_c2a/src/audiov2/audio_proxy.rs b/c2a/catplay_c2a/src/audiov2/audio_proxy.rs
-index b8a2a20c..699977b5 100644
+index f1e46cf..bbfeed1 100644
 --- a/c2a/catplay_c2a/src/audiov2/audio_proxy.rs
 +++ b/c2a/catplay_c2a/src/audiov2/audio_proxy.rs
 @@ -1,5 +1,6 @@
@@ -188,10 +188,10 @@ index b8a2a20c..699977b5 100644
  
 +use crate::{audio_negotiation_snapshot::ActiveStream, device_switches::DEFAULT_AUDIO_BUFFER_MS};
  use catplay_carplay::{
-     audio::{AudioPlayerBox, AudioRecorderBox, AudioStreamBasicDescription},
+     audio::{AudioPlayerBox, AudioRecorderBox, AudioStreamBasicDescription, BacklogTrim},
      carplay_tx::{AirPlayTransmitter, AirPlayTransmitterProxyRef},
-@@ -32,6 +33,30 @@ fn rtsp_error_category(err: &RtspError) -> &'static str {
-     }
+@@ -45,6 +46,30 @@ fn is_music(stream_type: StreamType, audio_type: AudioType, duplex: bool) -> boo
+     main && audio_type == AudioType::Media && !duplex
  }
  
 +/// The default buffer setting keeps the per-stream defaults (media uses a
@@ -221,7 +221,7 @@ index b8a2a20c..699977b5 100644
  pub struct AudioProxyUtil;
  
  impl AudioProxyUtil {
-@@ -43,6 +68,7 @@ impl AudioProxyUtil {
+@@ -56,6 +81,7 @@ impl AudioProxyUtil {
          audio_format: AudioFormat,
          pcm_format: AudioStreamBasicDescription,
          duplex: bool,
@@ -229,7 +229,7 @@ index b8a2a20c..699977b5 100644
          audio_observer: Option<crate::status::AudioStatusHandle>,
          source: &OutputLease,
      ) -> RtspResult<(AudioPlayerBox<i16>, Option<AudioRecorderBox<i16>>)> {
-@@ -128,15 +154,13 @@ impl AudioProxyUtil {
+@@ -141,14 +167,13 @@ impl AudioProxyUtil {
          }
  
  
@@ -244,11 +244,10 @@ index b8a2a20c..699977b5 100644
 -        if stream_type == StreamType::MainHighAudio {
 -            pcm_latency = Duration::from_millis(75);
 -        }
--
-         let guard_fut = car.setup_audio(
-             pcm_latency,
-             stream_type,
-@@ -186,6 +210,14 @@ impl AudioProxyUtil {
+         let backlog_trim = music_backlog_trim(stream_type, audio_type, duplex, BacklogTrim::from_env());
+         info!(
+             "Audio proxy music low latency: stream_type={} audio_type={} enabled={} target_ms={}",
+@@ -212,6 +237,14 @@ impl AudioProxyUtil {
                  u32::try_from(pcm_latency.as_millis()).unwrap_or(0),
              );
              status.configured_input(duplex);
@@ -264,7 +263,7 @@ index b8a2a20c..699977b5 100644
          info!(
              "Audio proxy car SETUP accepted: stream_type={} audio_type={} audio_format={} input={} latency_ms={} pending_mic={}",
 diff --git a/c2a/catplay_c2a/src/device_switches.rs b/c2a/catplay_c2a/src/device_switches.rs
-index d90be2d8..c1efc6ee 100644
+index d90be2d..c1efc6e 100644
 --- a/c2a/catplay_c2a/src/device_switches.rs
 +++ b/c2a/catplay_c2a/src/device_switches.rs
 @@ -1,7 +1,7 @@
@@ -446,19 +445,19 @@ index d90be2d8..c1efc6ee 100644
      fn live_reader_toggles_both_ways_and_fails_safe() {
          let dir = std::env::temp_dir().join(format!("catplay-switches-{}", std::process::id()));
 diff --git a/c2a/catplay_c2a/src/lib.rs b/c2a/catplay_c2a/src/lib.rs
-index cc1d2f5e..b2471904 100644
+index 59232e3..6a25c6f 100644
 --- a/c2a/catplay_c2a/src/lib.rs
 +++ b/c2a/catplay_c2a/src/lib.rs
-@@ -31,6 +31,7 @@ pub mod event_history;
- pub mod headunit_diagnostics;
- pub mod headunit_video_profile;
+@@ -58,6 +58,7 @@ pub use now_playing_source::{
+ pub mod layout_config;
  pub mod proxy_rpc;
+ pub mod split_screen;
 +pub mod audio_negotiation_snapshot;
  pub mod status;
  pub mod status_export;
  pub mod system_diagnostics;
 diff --git a/c2a/catplay_c2a/src/proxy_rpc/audio_info.rs b/c2a/catplay_c2a/src/proxy_rpc/audio_info.rs
-index 6c203046..6fabf1e1 100644
+index 6c20304..6fabf1e 100644
 --- a/c2a/catplay_c2a/src/proxy_rpc/audio_info.rs
 +++ b/c2a/catplay_c2a/src/proxy_rpc/audio_info.rs
 @@ -1,11 +1,15 @@
@@ -490,7 +489,7 @@ index 6c203046..6fabf1e1 100644
          let row = iphone
              .audio_formats
 diff --git a/c2a/catplay_c2a/src/proxy_rpc/audio_negotiation.rs b/c2a/catplay_c2a/src/proxy_rpc/audio_negotiation.rs
-index 8740366e..b369de26 100644
+index 8740366..b369de2 100644
 --- a/c2a/catplay_c2a/src/proxy_rpc/audio_negotiation.rs
 +++ b/c2a/catplay_c2a/src/proxy_rpc/audio_negotiation.rs
 @@ -5,7 +5,7 @@
@@ -538,19 +537,19 @@ index 8740366e..b369de26 100644
          assert!(evidence.truncated);
          assert_eq!(evidence.car_latencies.len(), MAX_CAR_ENTRIES);
 diff --git a/c2a/catplay_c2a/src/proxy_rpc/car_manager.rs b/c2a/catplay_c2a/src/proxy_rpc/car_manager.rs
-index 109c055b..24817e04 100644
+index 90293c7..755b673 100644
 --- a/c2a/catplay_c2a/src/proxy_rpc/car_manager.rs
 +++ b/c2a/catplay_c2a/src/proxy_rpc/car_manager.rs
-@@ -43,6 +43,8 @@ use crate::{
- };
+@@ -47,6 +47,8 @@ use crate::{
  
  use super::audio_negotiation::merge_audio_formats_observed;
+ use crate::ui::native_dashboard::controller::SessionAction;
 +use crate::audio_negotiation_snapshot::NegotiationRecord;
 +use catplay_carplay::audio::audio_negotiation::NegotiationPolicy;
  
  /// 104x104 PNG CatPlay launcher/return-to-car icon.
  ///
-@@ -1357,12 +1359,13 @@ impl CarManager {
+@@ -1387,12 +1389,13 @@ impl CarManager {
                  // This notification is only for actual RTP audio SETUP.
                  // Older detached callbacks are fenced to this car and stream.
                  let audio_observer = self.status.as_ref().and_then(|status| status.begin_audio());
@@ -565,7 +564,7 @@ index 109c055b..24817e04 100644
                          ).await;
                          // A late completion must not hand a recorder to a retired phone.
                          if !source.retired() { let _ = response.send(result); }
-@@ -1458,7 +1461,15 @@ impl CarManager {
+@@ -1554,7 +1557,15 @@ impl CarManager {
              // Sync data based on car probe
              // Time-sensitive fields: modes, night_mode (best-effort initial sync)
              // Use cached info; protocol says /info could be called more than once, but that never happens in practice.
@@ -583,10 +582,10 @@ index 109c055b..24817e04 100644
              for issue in &negotiation.issues {
                  warn!("No exact audio capability for {:?}/{:?}: {:?}", issue.stream_type, issue.audio_type, issue.missing);
 diff --git a/c2a/catplay_c2a/src/proxy_rpc/car_manager_airplay_tests.rs b/c2a/catplay_c2a/src/proxy_rpc/car_manager_airplay_tests.rs
-index ecdc9d12..51b39b3b 100644
+index f0874bb..eb65b83 100644
 --- a/c2a/catplay_c2a/src/proxy_rpc/car_manager_airplay_tests.rs
 +++ b/c2a/catplay_c2a/src/proxy_rpc/car_manager_airplay_tests.rs
-@@ -1205,6 +1205,7 @@ async fn proxy_audio_returns_microphone(f: &mut Fixture, duplex: bool) -> bool {
+@@ -1350,6 +1350,7 @@ async fn proxy_audio_returns_microphone(f: &mut Fixture, duplex: bool) -> bool {
          AudioFormat::PCM_48000_STEREO,
          AudioFormat::PCM_48000_STEREO.as_asbd().unwrap(),
          duplex,
@@ -594,7 +593,7 @@ index ecdc9d12..51b39b3b 100644
          None,
          &lease,
      );
-@@ -1252,6 +1253,7 @@ async fn observed_audio_routes(duplex: bool) -> crate::audio_diagnostics::AudioD
+@@ -1397,6 +1398,7 @@ async fn observed_audio_routes(duplex: bool) -> crate::audio_diagnostics::AudioD
          AudioFormat::PCM_48000_STEREO,
          AudioFormat::PCM_48000_STEREO.as_asbd().unwrap(),
          duplex,
@@ -603,7 +602,7 @@ index ecdc9d12..51b39b3b 100644
          &lease,
      );
 diff --git a/c2a/catplay_c2a/src/proxy_rpc/mod.rs b/c2a/catplay_c2a/src/proxy_rpc/mod.rs
-index a619c0fd..49d23037 100644
+index a619c0f..49d2303 100644
 --- a/c2a/catplay_c2a/src/proxy_rpc/mod.rs
 +++ b/c2a/catplay_c2a/src/proxy_rpc/mod.rs
 @@ -1,5 +1,5 @@
@@ -614,7 +613,7 @@ index a619c0fd..49d23037 100644
  mod car_manager;
  mod car_to_iphone_command_task;
 diff --git a/c2a/catplay_c2a/src/status.rs b/c2a/catplay_c2a/src/status.rs
-index 239add8c..fb62fdb9 100644
+index 239add8..fb62fdb 100644
 --- a/c2a/catplay_c2a/src/status.rs
 +++ b/c2a/catplay_c2a/src/status.rs
 @@ -2,6 +2,9 @@
@@ -856,10 +855,10 @@ index 239add8c..fb62fdb9 100644
          Dimensions::observed(800, 480, Some(30), 160.0)
      }
 diff --git a/c2a/catplay_c2a/src/status_export.rs b/c2a/catplay_c2a/src/status_export.rs
-index 35612915..8c590100 100644
+index df97ce6..744539b 100644
 --- a/c2a/catplay_c2a/src/status_export.rs
 +++ b/c2a/catplay_c2a/src/status_export.rs
-@@ -23,6 +23,9 @@ pub const EVENTS_FILENAME: &str = "events-v1.json";
+@@ -33,6 +33,9 @@ pub const EVENTS_FILENAME: &str = "events-v1.json";
  pub const HEADUNIT_FILENAME: &str = "headunit-v1.json";
  pub const AUDIO_FILENAME: &str = "audio-v1.json";
  pub const AUDIO_PIPELINE_FILENAME: &str = "audio-pipeline-v1.json";
@@ -867,9 +866,9 @@ index 35612915..8c590100 100644
 +/// Matches the firmware reader's limit.
 +pub const MAX_AUDIO_NEGOTIATION_BYTES: usize = 8192;
  pub const SYSTEM_FILENAME: &str = "system-v1.json";
- pub const PHONE_IDENTIFIERS_FILENAME: &str = "phone-identifiers-v1.json";
- pub const MAX_PHONE_IDENTIFIERS_BYTES: usize = 4096;
-@@ -277,6 +280,40 @@ impl AudioPipelineFileExporter {
+ pub const BT_METRICS_FILENAME: &str = "bt-metrics-v1.json";
+ pub const UNKNOWN_PROTOCOL_FILENAME: &str = "unknown-protocol-v1.json";
+@@ -318,6 +321,40 @@ impl AudioPipelineFileExporter {
      }
  }
  
@@ -910,31 +909,31 @@ index 35612915..8c590100 100644
  /// Identifiers of the currently admitted phone, written 0600 to the private
  /// directory only. The firmware discloses this file solely after an
  /// explicit, confirmed local POST; it is never merged into another export
-@@ -353,6 +390,7 @@ pub struct RuntimeSnapshotPublisher {
+@@ -739,6 +776,7 @@ pub struct RuntimeSnapshotPublisher {
      headunit: HeadUnitFileExporter,
      audio: AudioFileExporter,
      audio_pipeline: AudioPipelineFileExporter,
 +    audio_negotiation: AudioNegotiationFileExporter,
      phone_identifiers: PhoneIdentifiersFileExporter,
      system: SystemFileExporter,
-     _lock: File,
-@@ -384,6 +422,7 @@ impl RuntimeSnapshotPublisher {
+     bt_metrics: BtMetricsFileExporter,
+@@ -781,6 +819,7 @@ impl RuntimeSnapshotPublisher {
              headunit: HeadUnitFileExporter::new(reader.clone(), dir, SNAPSHOT_PERIOD * 2)?,
              audio: AudioFileExporter::new(reader.clone(), dir, SNAPSHOT_PERIOD * 2)?,
              audio_pipeline: AudioPipelineFileExporter::new(reader.clone(), dir, SNAPSHOT_PERIOD * 2)?,
 +            audio_negotiation: AudioNegotiationFileExporter::new(reader.clone(), dir, SNAPSHOT_PERIOD * 2)?,
              phone_identifiers: PhoneIdentifiersFileExporter::new(reader, dir, SNAPSHOT_PERIOD * 2)?,
              system: SystemFileExporter::new(dir)?,
-             _lock: file,
-@@ -402,6 +441,7 @@ impl RuntimeSnapshotPublisher {
+             bt_metrics: BtMetricsFileExporter::new(dir)?,
+@@ -801,6 +840,7 @@ impl RuntimeSnapshotPublisher {
          invalidate(&self.headunit.dir, HEADUNIT_FILENAME)?;
          invalidate(&self.audio.dir, AUDIO_FILENAME)?;
          invalidate(&self.audio_pipeline.dir, AUDIO_PIPELINE_FILENAME)?;
 +        self.audio_negotiation.invalidate()?;
          self.phone_identifiers.invalidate()?;
          self.system.invalidate()?;
-         Ok(())
-@@ -443,6 +483,13 @@ impl RuntimeSnapshotPublisher {
+         self.bt_metrics.invalidate()?;
+@@ -846,6 +886,13 @@ impl RuntimeSnapshotPublisher {
                  log::warn!("CatPlay private PCM pipeline observation unavailable: {err}");
              }
          }
@@ -949,7 +948,7 @@ index 35612915..8c590100 100644
              Ok(_) | Err(StatusExportError::Unavailable) => {}
              Err(err) => {
 diff --git a/carplay/catplay_carplay/src/audio/audio_negotiation.rs b/carplay/catplay_carplay/src/audio/audio_negotiation.rs
-index e36ff020..68fcb97f 100644
+index e36ff02..68fcb97 100644
 --- a/carplay/catplay_carplay/src/audio/audio_negotiation.rs
 +++ b/carplay/catplay_carplay/src/audio/audio_negotiation.rs
 @@ -29,11 +29,72 @@ pub struct NegotiationIssue {
@@ -1137,7 +1136,7 @@ index e36ff020..68fcb97f 100644
      }
  }
 diff --git a/carplay/catplay_carplay/src/rtp/play/rtp_player.rs b/carplay/catplay_carplay/src/rtp/play/rtp_player.rs
-index 16ea1fc9..292e1139 100644
+index 16ea1fc..292e113 100644
 --- a/carplay/catplay_carplay/src/rtp/play/rtp_player.rs
 +++ b/carplay/catplay_carplay/src/rtp/play/rtp_player.rs
 @@ -373,15 +373,12 @@ impl<T: AudioDecoder> RtpPlayer<T> {
@@ -1161,7 +1160,7 @@ index 16ea1fc9..292e1139 100644
                      continue;
                  }
 diff --git a/carplay/catplay_carplay/src/rtp/play/rtp_session.rs b/carplay/catplay_carplay/src/rtp/play/rtp_session.rs
-index ede2f8e7..ccda607d 100644
+index ede2f8e..ccda607 100644
 --- a/carplay/catplay_carplay/src/rtp/play/rtp_session.rs
 +++ b/carplay/catplay_carplay/src/rtp/play/rtp_session.rs
 @@ -211,6 +211,11 @@ mod tests {
@@ -1212,7 +1211,7 @@ index ede2f8e7..ccda607d 100644
      async fn player_stats_capture_pacing_gate_and_ring_occupancy() {
          let playback = Arc::new(Mutex::new(Playback::default()));
 diff --git a/carplay/catplay_carplay/tests/audio_negotiation.rs b/carplay/catplay_carplay/tests/audio_negotiation.rs
-index 63de937f..7c3ae601 100644
+index 63de937..7c3ae60 100644
 --- a/carplay/catplay_carplay/tests/audio_negotiation.rs
 +++ b/carplay/catplay_carplay/tests/audio_negotiation.rs
 @@ -277,3 +277,59 @@ fn fallback_is_group_wide_if_one_eld_shape_is_unavailable() {

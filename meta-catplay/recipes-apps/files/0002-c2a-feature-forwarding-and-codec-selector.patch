@@ -9,7 +9,7 @@ to catplay_audio, and add a validated persisted [audio] backend policy
 Upstream-Status: Pending
 ---
 diff --git a/c2a/catplay_c2a/Cargo.toml b/c2a/catplay_c2a/Cargo.toml
-index 4444471..504d9d1 100644
+index a071961..234e38d 100644
 --- a/c2a/catplay_c2a/Cargo.toml
 +++ b/c2a/catplay_c2a/Cargo.toml
 @@ -10,6 +10,11 @@ default = ["jemalloc", "ui"]
@@ -25,10 +25,10 @@ index 4444471..504d9d1 100644
  [dependencies]
  
 diff --git a/c2a/catplay_c2a/src/config.rs b/c2a/catplay_c2a/src/config.rs
-index 266f569..722e396 100644
+index bad67a7..1233e81 100644
 --- a/c2a/catplay_c2a/src/config.rs
 +++ b/c2a/catplay_c2a/src/config.rs
-@@ -14,6 +14,46 @@ pub struct AppConfig {
+@@ -19,6 +19,46 @@ pub struct AppConfig {
      pub wifi_network: WifiNetwork,
  
      pub gadget: GadgetConfig,
@@ -75,7 +75,7 @@ index 266f569..722e396 100644
  }
  
  // MFI start
-@@ -266,5 +306,22 @@ udc_car = "udc"
+@@ -304,5 +344,22 @@ udc_car = "udc"
          assert!(!config.gadget.pinned);
          assert_eq!(config.gadget.udc_car.as_deref(), Some("udc"));
          assert!(config.gadget.udc_extra.is_none());
@@ -99,10 +99,10 @@ index 266f569..722e396 100644
      }
  }
 diff --git a/c2a/catplay_c2a/src/main_init.rs b/c2a/catplay_c2a/src/main_init.rs
-index 2768d1b..d6dbce3 100644
+index 6e9ba81..20cbacd 100644
 --- a/c2a/catplay_c2a/src/main_init.rs
 +++ b/c2a/catplay_c2a/src/main_init.rs
-@@ -56,6 +56,9 @@ impl Main {
+@@ -59,6 +59,9 @@ impl Main {
          };
          let export_enabled = snapshot_opt_in(requested.as_deref())?;
  
@@ -359,7 +359,7 @@ index 0caf938..c61f695 100644
 +    }
 +}
 diff --git a/carplay/catplay_carplay/Cargo.toml b/carplay/catplay_carplay/Cargo.toml
-index 773e21d..a436fa0 100644
+index 3377c31..9a87e43 100644
 --- a/carplay/catplay_carplay/Cargo.toml
 +++ b/carplay/catplay_carplay/Cargo.toml
 @@ -65,6 +65,9 @@ bonjour = []

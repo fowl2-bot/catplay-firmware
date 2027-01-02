@@ -58,15 +58,15 @@ index dd66848..5874c43 100644
      }
  }
 diff --git a/catplay_carplay_rx_gadget/src/server_wireless.rs b/catplay_carplay_rx_gadget/src/server_wireless.rs
-index 4312f69..0b041af 100644
+index 4b96f8f..fc5dc23 100644
 --- a/catplay_carplay_rx_gadget/src/server_wireless.rs
 +++ b/catplay_carplay_rx_gadget/src/server_wireless.rs
-@@ -1549,14 +1549,18 @@ mod last_connect_cache_persistence_tests {
+@@ -1672,14 +1672,17 @@ mod last_connect_cache_persistence_tests {
      use std::io::Read;
      #[cfg(unix)]
      use std::os::unix::fs::MetadataExt;
 -    use std::sync::atomic::{AtomicU64, Ordering};
- 
+-
      struct TestDir(PathBuf);
  
      impl TestDir {

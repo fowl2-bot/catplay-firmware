@@ -16,9 +16,10 @@ while non-NEON ARMv5TE builds retain their original path.
 Upstream-Status: Inappropriate [configuration]
 ---
 diff --git a/carplay/catplay_opus/src/celt/mod.rs b/carplay/catplay_opus/src/celt/mod.rs
+index 4f8bfa3..0cbec6d 100644
 --- a/carplay/catplay_opus/src/celt/mod.rs
 +++ b/carplay/catplay_opus/src/celt/mod.rs
-@@ -12,17 +12,17 @@
+@@ -12,17 +12,17 @@ pub mod vq;
  
  // The ARM fixed-point profile truncates to Q16 before doubling. Use the
  // same word-by-halfword operation as SILK in the runtime kernels.
@@ -40,6 +41,7 @@ diff --git a/carplay/catplay_opus/src/celt/mod.rs b/carplay/catplay_opus/src/cel
 +#[cfg(not(all(target_arch = "arm", target_feature = "v5te", not(target_feature = "neon"))))]
  use crate::fixed::{mul16_32_q15, mul16_32_q16};
 diff --git a/carplay/catplay_opus/src/celt/transform.rs b/carplay/catplay_opus/src/celt/transform.rs
+index 60db57d..7c328b5 100644
 --- a/carplay/catplay_opus/src/celt/transform.rs
 +++ b/carplay/catplay_opus/src/celt/transform.rs
 @@ -6,7 +6,7 @@
@@ -51,7 +53,7 @@ diff --git a/carplay/catplay_opus/src/celt/transform.rs b/carplay/catplay_opus/s
  use crate::celt::tables::FFT_TWIDDLES;
  use crate::celt::tables::{BITREV_60, BITREV_120, BITREV_240, BITREV_480, MDCT_TRIG, WINDOW};
  use crate::celt::{mul16_32_q15, mul16_32_q16};
-@@ -14,22 +14,22 @@
+@@ -14,22 +14,22 @@ use crate::fixed::pshr32;
  
  // Pack both signed coefficients numerically at compile time. No assumptions
  // about tuple layout, target byte order or alignment of the source table.
@@ -79,7 +81,7 @@ diff --git a/carplay/catplay_opus/src/celt/transform.rs b/carplay/catplay_opus/s
  const FFT_TWIDDLES: [Twiddle; MAX_SCRATCH] = {
      let mut result = [0; MAX_SCRATCH];
      let mut i = 0;
-@@ -87,7 +87,7 @@
+@@ -87,7 +87,7 @@ impl Complex {
          }
      }
  
@@ -88,7 +90,7 @@ diff --git a/carplay/catplay_opus/src/celt/transform.rs b/carplay/catplay_opus/s
      #[inline]
      fn rotate(self, (re, im): Twiddle) -> Self {
          Self {
-@@ -98,7 +98,7 @@
+@@ -98,7 +98,7 @@ impl Complex {
  
      // SMULW and SMLAW truncate each product to Q16 independently.
      // Doubling the result after the sum preserves ARM Q15 rounding.
@@ -98,9 +100,10 @@ diff --git a/carplay/catplay_opus/src/celt/transform.rs b/carplay/catplay_opus/s
      fn rotate(self, pair: Twiddle) -> Self {
          let (rr, imag): (i32, i32);
 diff --git a/carplay/catplay_opus/src/fixed.rs b/carplay/catplay_opus/src/fixed.rs
+index 7f06af1..afdd841 100644
 --- a/carplay/catplay_opus/src/fixed.rs
 +++ b/carplay/catplay_opus/src/fixed.rs
-@@ -75,7 +75,7 @@
+@@ -75,7 +75,7 @@ pub const fn mul16_16_p15(a: i16, b: i16) -> i32 {
  /// Signed 32-by-low-16 product, shifted right 16 with arithmetic rounding.
  #[inline]
  pub(crate) fn smulwb(a: i32, b: i32) -> i32 {
@@ -109,7 +112,7 @@ diff --git a/carplay/catplay_opus/src/fixed.rs b/carplay/catplay_opus/src/fixed.
      {
          let result;
          // SAFETY: The v5te target feature guarantees ARM DSP support.
-@@ -87,7 +87,7 @@
+@@ -87,7 +87,7 @@ pub(crate) fn smulwb(a: i32, b: i32) -> i32 {
          }
          result
      }
@@ -118,7 +121,7 @@ diff --git a/carplay/catplay_opus/src/fixed.rs b/carplay/catplay_opus/src/fixed.
      mul16_32_q16(b as i16, a)
  }
  
-@@ -110,7 +110,7 @@
+@@ -110,7 +110,7 @@ pub const fn mul16_32_p16(a: i16, b: i32) -> i32 {
  }
  #[inline]
  pub const fn mul16_32_q15(a: i16, b: i32) -> i32 {
@@ -127,7 +130,7 @@ diff --git a/carplay/catplay_opus/src/fixed.rs b/carplay/catplay_opus/src/fixed.
          // fixed_armv5e.h: SMULWB then SHL32 by one intentionally drops
          // the low Q15 bit. This is not the ARM MAC16_32_Q15 operation.
          mul16_32_q16(a, b).wrapping_shl(1)
-@@ -178,7 +178,7 @@
+@@ -178,7 +178,7 @@ pub const fn mul32_32_q32_split(a: i32, b: i32) -> i32 {
  pub const fn mul32_32_q31(a: i32, b: i32) -> i32 {
      // fixed_armv4.h, also included by fixed_armv5e.h, overrides the
      // generic 32-bit split Q31 formula with the exact 64-bit product.
@@ -136,7 +139,7 @@ diff --git a/carplay/catplay_opus/src/fixed.rs b/carplay/catplay_opus/src/fixed.
          mul32_32_q31_fast(a, b)
      } else {
          mul32_32_q31_split(a, b)
-@@ -243,7 +243,7 @@
+@@ -243,7 +243,7 @@ mod tests {
  
      #[test]
      fn selected_q15_and_q31_profile_boundaries() {
@@ -146,9 +149,10 @@ diff --git a/carplay/catplay_opus/src/fixed.rs b/carplay/catplay_opus/src/fixed.
          assert_eq!(mul16_32_q15(-1, 1), if arm { -2 } else { -1 });
          assert_eq!(mul16_32_q15(i16::MIN, i32::MIN), i32::MIN);
 diff --git a/carplay/catplay_opus/src/silk/math.rs b/carplay/catplay_opus/src/silk/math.rs
+index 0d9cdb7..3153326 100644
 --- a/carplay/catplay_opus/src/silk/math.rs
 +++ b/carplay/catplay_opus/src/silk/math.rs
-@@ -6,7 +6,7 @@
+@@ -6,7 +6,7 @@ pub(crate) use crate::fixed::smulwb;
  /// Wrapping addition of the exact signed Q16 product.
  #[inline]
  pub(crate) fn smlawb(acc: i32, a: i32, b: i32) -> i32 {
@@ -157,7 +161,7 @@ diff --git a/carplay/catplay_opus/src/silk/math.rs b/carplay/catplay_opus/src/si
      {
          let result;
          // SAFETY: same target contract as smulwb. SMLAWB may set the Q flag.
-@@ -17,7 +17,7 @@
+@@ -17,7 +17,7 @@ pub(crate) fn smlawb(acc: i32, a: i32, b: i32) -> i32 {
          }
          result
      }
@@ -167,9 +171,10 @@ diff --git a/carplay/catplay_opus/src/silk/math.rs b/carplay/catplay_opus/src/si
  }
  #[inline]
 diff --git a/carplay/catplay_opus/src/silk/nsq.rs b/carplay/catplay_opus/src/silk/nsq.rs
+index fd3e871..877ba7f 100644
 --- a/carplay/catplay_opus/src/silk/nsq.rs
 +++ b/carplay/catplay_opus/src/silk/nsq.rs
-@@ -374,7 +374,7 @@
+@@ -374,7 +374,7 @@ impl NoiseShapingQuantizer {
              }
              // On ARMv5TE each pair shares a coefficient load between
              // SMLAWB and SMLAWT. Packing stays outside the sample loop.
@@ -178,7 +183,7 @@ diff --git a/carplay/catplay_opus/src/silk/nsq.rs b/carplay/catplay_opus/src/sil
              let lpc_taps = if packed { pack::<8>(a) } else { [0; 8] };
              let ar_taps = if packed { pack::<7>(&p.shaping_q13[k]) } else { [0; 7] };
              // Hoist the coefficient shift out of the 80-sample loop.
-@@ -527,7 +527,7 @@
+@@ -527,7 +527,7 @@ fn pack<const N: usize>(coefficients: &[i16]) -> [i32; N] {
  #[inline(always)]
  fn paired_mac(acc: i32, a: i32, b: i32, pair: i32) -> i32 {
      let first = smlawb(acc, a, pair);
@@ -187,7 +192,7 @@ diff --git a/carplay/catplay_opus/src/silk/nsq.rs b/carplay/catplay_opus/src/sil
      {
          let result;
          // SAFETY: same EDSP feature contract as smlawb. The top half is
-@@ -539,7 +539,7 @@
+@@ -539,7 +539,7 @@ fn paired_mac(acc: i32, a: i32, b: i32, pair: i32) -> i32 {
          }
          result
      }

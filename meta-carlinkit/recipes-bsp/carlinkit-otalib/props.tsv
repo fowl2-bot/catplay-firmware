@@ -10,9 +10,9 @@ bt_backend	enum	bluez,kernel	bluez
 # Opt-in CatPlay feature switches, all off by default. Restart-required:
 # validated by /etc/init.d/catplay at start and exported as CATPLAY_*;
 # changes apply only after restarting the catplay service.
-# These 9 switches require a CatPlay runtime pin/patch update past 8fba0bf4
-# before they take effect on device. bitstream_splice and idle_gap_overlay are
-# experimental/offline modules not yet wired into the live video path.
+# These 9 switches are provided by the reviewed CatPlay runtime pin 98846868.
+# bitstream_splice, idle_gap_overlay and vehicle_emulator are
+# experimental/offline modules not yet wired into the live path outside tests.
 # Boolean true exports CATPLAY_NOW_PLAYING=1, CATPLAY_DEVICE_TIME=1,
 # CATPLAY_SYNC_OS_CLOCK=1, CATPLAY_TELEMETRY=1,
 # CATPLAY_EXPERIMENTAL_FEATURES=1, CATPLAY_VEHICLE_EMULATOR=1,

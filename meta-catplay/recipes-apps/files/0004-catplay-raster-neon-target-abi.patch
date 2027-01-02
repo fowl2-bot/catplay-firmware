@@ -12,6 +12,7 @@ already selects hard-float armv7, so gate it on arm/linux/neon only.
 Upstream-Status: Inappropriate [configuration]
 ---
 diff --git a/c2a/catplay_raster/src/pixel_ops.rs b/c2a/catplay_raster/src/pixel_ops.rs
+index 540ba42..a7efaea 100644
 --- a/c2a/catplay_raster/src/pixel_ops.rs
 +++ b/c2a/catplay_raster/src/pixel_ops.rs
 @@ -6,11 +6,11 @@
@@ -28,7 +29,7 @@ diff --git a/c2a/catplay_raster/src/pixel_ops.rs b/c2a/catplay_raster/src/pixel_
      unsafe {
          copy_pixels_generic(src, dst, count)
      }
-@@ -18,18 +18,18 @@
+@@ -18,18 +18,18 @@ pub(crate) unsafe fn copy_pixels(src: *const u32, dst: *mut u32, count: usize) {
  
  #[inline(always)]
  pub(crate) fn fill_pixels(dst: &mut [u32], pixel: u32) {
@@ -50,7 +51,7 @@ diff --git a/c2a/catplay_raster/src/pixel_ops.rs b/c2a/catplay_raster/src/pixel_
  #[inline]
  unsafe fn copy_pixels_generic(src: *const u32, dst: *mut u32, count: usize) {
      unsafe { core::ptr::copy_nonoverlapping(src, dst, count) }
-@@ -42,7 +42,7 @@
+@@ -42,7 +42,7 @@ fn is_repeated_byte(pixel: u32) -> bool {
  }
  
  #[cfg(all(
@@ -59,7 +60,7 @@ diff --git a/c2a/catplay_raster/src/pixel_ops.rs b/c2a/catplay_raster/src/pixel_
      not(any(target_arch = "mips", target_arch = "riscv32"))
  ))]
  #[inline]
-@@ -81,7 +81,7 @@
+@@ -81,7 +81,7 @@ fn fill_pixels_scalar32(dst: &mut [u32], pixel: u32) {
  }
  
  /// The build target guarantees NEON; the pointer contract matches copy_pixels.
@@ -68,7 +69,7 @@ diff --git a/c2a/catplay_raster/src/pixel_ops.rs b/c2a/catplay_raster/src/pixel_
  #[inline]
  pub(crate) unsafe fn copy_pixels_arm(src: *const u32, dst: *mut u32, count: usize) {
      if count < 8 {
-@@ -110,7 +110,7 @@
+@@ -110,7 +110,7 @@ pub(crate) unsafe fn copy_pixels_arm(src: *const u32, dst: *mut u32, count: usiz
      }
  }
  

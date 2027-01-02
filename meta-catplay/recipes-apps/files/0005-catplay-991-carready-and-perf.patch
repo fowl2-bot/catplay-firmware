@@ -1,8 +1,10 @@
-From 44176d0388881508bece91a7a536f9292e1f8f83 Mon Sep 17 00:00:00 2001
 From: CatPlay Dev <catplay-dev@localhost>
 Date: Tue, 29 Dec 2026 09:24:16 +1100
-Subject: [PATCH] catplay: #991 car-ready durability, TCP_NODELAY/opt-level=3,
- and 6-digit BT passkey
+Subject: [PATCH] catplay: #991 car-ready durability, TCP_NODELAY/opt-level=3
+
+Rebased onto CatPlay 98846868. The upstream passkey zero-padding and audio
+fallback/format parity hunks are already in 98846868 and were dropped from
+this firmware-only patch.
 
 - C2: Make HomekitStorageFile::flush() and BT last-connect cache writes
   atomic and power-cut durable via sibling .tmp + sync_all() + rename()
@@ -11,23 +13,9 @@ Subject: [PATCH] catplay: #991 car-ready durability, TCP_NODELAY/opt-level=3,
   ScreenTransmitSession::init_stream, MediaSocket::adopt, and
   ScreenWireWriter::adopt; enable opt-level = 3 for catplay_carplay,
   catplay_ring, catplay_raster, aes, ctr, and poly1305 in Cargo.toml.
-- H5: Zero-pad Bluetooth pairing passkeys to 6 digits ({:06}) in
-  OverlayPolicyDefault.
-- Audio input/default format parity from the original rev5 patch is owned
-  by 0006-catplay-1109-audio-fallback-heartbeat.patch (#1109 rev2), which
-  includes audio_info.rs, audio_defaults.rs and the audio-info snapshot.
+
 Upstream-Status: Pending
 ---
- Cargo.toml                                         |   18 +++
- c2a/catplay_c2a/src/airplay/output.rs              |    7 +
- c2a/catplay_c2a/src/airplay/socket.rs              |    6 +
- c2a/catplay_c2a/src/proxy_rpc/overlay_default.rs   |   72 ++++++++++--
- c2a/catplay_carplay/src/screen/rx/screen_rx_session.rs | 49 ++++++++
- c2a/catplay_carplay/src/screen/tx/screen_tx_session.rs | 28 +++++
- catplay_carplay_rx_gadget/src/server_wireless.rs    |  121 ++++++++++++++++++++
- core/catplay_hap/src/storage/storage_file.rs        |  109 +++++++++++++++++-
- 8 files changed, 388 insertions(+), 22 deletions(-)
-
 diff --git a/Cargo.toml b/Cargo.toml
 index 83e9edc..666a1ca 100644
 --- a/Cargo.toml
@@ -99,100 +87,6 @@ index be11856..59c2086 100644
 +        assert!(rx.stream.as_ref().unwrap().nodelay().unwrap());
 +    }
  }
-diff --git a/c2a/catplay_c2a/src/proxy_rpc/overlay_default.rs b/c2a/catplay_c2a/src/proxy_rpc/overlay_default.rs
-index 4166eb8..a504326 100644
---- a/c2a/catplay_c2a/src/proxy_rpc/overlay_default.rs
-+++ b/c2a/catplay_c2a/src/proxy_rpc/overlay_default.rs
-@@ -103,6 +103,26 @@ impl OverlayPolicyDefault {
-     }
- }
- 
-+fn pairing_overlay_state(
-+    remote_name: Option<String>,
-+    remote_mac: &str,
-+    kernel: bool,
-+    passkey: u32,
-+    is_just_works: bool,
-+) -> UiState {
-+    let device = remote_name.unwrap_or_else(|| if kernel { remote_mac.to_owned() } else { "unknown".into() });
-+    if is_just_works {
-+        return UiState::Pairing {
-+            device,
-+            pin: "JUST WORKS (no MITM)".into(),
-+        };
-+    }
-+    UiState::Pairing {
-+        device,
-+        pin: format!("{:06}", passkey),
-+    }
-+}
-+
- impl OverlayPolicy for OverlayPolicyDefault {
-     fn overlay(&mut self) -> Option<UiState> {
-         if self.peer != OverlayPeerState::Unconnected {
-@@ -112,17 +132,13 @@ impl OverlayPolicy for OverlayPolicyDefault {
-         if let Some(req) = self.pending_pairing()
-         {
-             let is_just_works = req.is_just_works();
--            let device = req.remote_name.unwrap_or_else(|| if self.kernel { req.remote_mac.clone() } else { "unknown".into() });
--            if is_just_works {
--                return Some(UiState::Pairing {
--                    device,
--                    pin: "JUST WORKS (no MITM)".into(),
--                });
--            }
--            return Some(UiState::Pairing {
--                device,
--                pin: format!("{}", req.passkey),
--            });
-+            return Some(pairing_overlay_state(
-+                req.remote_name,
-+                &req.remote_mac,
-+                self.kernel,
-+                req.passkey,
-+                is_just_works,
-+            ));
-         }
- 
-         // return Some(UiState::Connecting {
-@@ -177,3 +193,37 @@ impl EventSleeper for OverlayPolicyDefault {
-         }
-     }
- }
-+
-+#[cfg(test)]
-+mod tests {
-+    use super::*;
-+
-+    #[test]
-+    fn numeric_passkey_is_zero_padded_to_six_digits() {
-+        for (passkey, expected) in [
-+            (0, "000000"),
-+            (7, "000007"),
-+            (4_231, "004231"),
-+            (123_456, "123456"),
-+        ] {
-+            assert_eq!(
-+                pairing_overlay_state(Some("Test iPhone".into()), "11:22:33:44:55:66", false, passkey, false),
-+                UiState::Pairing {
-+                    device: "Test iPhone".into(),
-+                    pin: expected.into(),
-+                }
-+            );
-+        }
-+    }
-+
-+    #[test]
-+    fn just_works_overlay_does_not_display_passkey() {
-+        assert_eq!(
-+            pairing_overlay_state(None, "11:22:33:44:55:66", true, 0, true),
-+            UiState::Pairing {
-+                device: "11:22:33:44:55:66".into(),
-+                pin: "JUST WORKS (no MITM)".into(),
-+            }
-+        );
-+    }
-+}
 diff --git a/carplay/catplay_carplay/src/screen/rx/screen_rx_session.rs b/carplay/catplay_carplay/src/screen/rx/screen_rx_session.rs
 index 5d314a5..b8341d2 100644
 --- a/carplay/catplay_carplay/src/screen/rx/screen_rx_session.rs
@@ -308,7 +202,7 @@ index 9c43546..1300e9f 100644
 +    }
  }
 diff --git a/catplay_carplay_rx_gadget/src/server_wireless.rs b/catplay_carplay_rx_gadget/src/server_wireless.rs
-index 13c99d7..8644c1d 100644
+index 29851f3..4b96f8f 100644
 --- a/catplay_carplay_rx_gadget/src/server_wireless.rs
 +++ b/catplay_carplay_rx_gadget/src/server_wireless.rs
 @@ -1,7 +1,9 @@
@@ -322,7 +216,7 @@ index 13c99d7..8644c1d 100644
      sync::{Arc, Mutex},
      time::{Duration, Instant},
  };
-@@ -289,6 +291,42 @@ fn poll_interval(status: &Result<CarPlayWirelessGadgetState, CarPlayWirelessGadg
+@@ -379,6 +381,42 @@ fn paging_candidates(
      }
  }
  
@@ -365,7 +259,7 @@ index 13c99d7..8644c1d 100644
  fn cached_peer_to_page(invites_blocked: bool, last_bt_peer: Option<MacAddr6>) -> Option<MacAddr6> {
      if invites_blocked { None } else { last_bt_peer }
  }
-@@ -384,8 +422,7 @@ impl<T: AirPlayReceiverSink> CarPlayWirelessGadget<T> {
+@@ -484,8 +522,7 @@ impl<T: AirPlayReceiverSink> CarPlayWirelessGadget<T> {
                  return;
              }
  
@@ -375,8 +269,8 @@ index 13c99d7..8644c1d 100644
                  warn!("Failed to sync Bluetooth last-connect cache file {file}: {err:?}");
              }
          }
-@@ -1205,3 +1242,81 @@ mod bound_set_recovery_tests {
-         assert!(matches!(err, CarPlayWirelessGadgetError::InterfaceGone(_)));
+@@ -1628,3 +1665,81 @@ mod forget_peer_records_tests {
+         fs::remove_dir_all(dir).unwrap();
      }
  }
 +
@@ -596,6 +490,3 @@ index 5c9b9ba..6d75e82 100644
 +        assert_eq!(reopened.find_paired_by_id(&peer_b), None);
 +    }
  }
--- 
-2.47.3
-

@@ -74,10 +74,12 @@ class FeaturePropsDeclarationTests(unittest.TestCase):
         for _, env in BOOL_PROPS:
             self.assertIn(env, comments)
         self.assertIn("CATPLAY_BITSTREAM_SPLICE", comments)
-        self.assertIn("8fba0bf4", comments)
+        self.assertIn("98846868", comments)
         self.assertIn("experimental/offline", comments)
         self.assertIn("bottom-strip", comments)
         self.assertIn("idle_gap_overlay", comments)
+        self.assertIn("vehicle_emulator", comments)
+        self.assertIn("not yet wired", comments)
         # Definitions are embedded directly by props.rs; no Rust allowlist.
         self.assertIn('include_str!("../../props.tsv")', PROPS_RS.read_text())
 

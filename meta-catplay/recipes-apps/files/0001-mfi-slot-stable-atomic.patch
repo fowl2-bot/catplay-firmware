@@ -8,9 +8,10 @@ stable equivalent with identical AcqRel/Acquire semantics and bound.
 Upstream-Status: Inappropriate [configuration]
 ---
 diff --git a/core/catplay_mfi/src/server/mfi_server.rs b/core/catplay_mfi/src/server/mfi_server.rs
+index 2e8b377..8c33491 100644
 --- a/core/catplay_mfi/src/server/mfi_server.rs
 +++ b/core/catplay_mfi/src/server/mfi_server.rs
-@@ -22,12 +22,17 @@
+@@ -22,12 +22,17 @@ struct MfiClientSlot(Arc<AtomicUsize>);
  
  impl MfiClientSlot {
      fn acquire(active: &Arc<AtomicUsize>) -> Option<Self> {

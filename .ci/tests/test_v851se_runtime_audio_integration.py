@@ -154,6 +154,9 @@ class RuntimeAudioIntegrationTests(unittest.TestCase):
         ):
             with self.subTest(token=token):
                 self.assertIn(token, body)
+        # Both session_home dashboard helpers must force the env gate so the
+        # reconcile pass does not park the negotiated dashboard.
+        self.assertEqual(body.count("f.manager.dashboard_env_forced = true;"), 2)
 
     def test_patch_0013_carries_audio_switches_and_negotiation_snapshot(self):
         body = P13.read_text()

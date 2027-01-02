@@ -450,10 +450,26 @@ index 4871b79..90293c7 100644
                      if self.pending_phone_admission.is_some() {
                          source.retire();
 diff --git a/c2a/catplay_c2a/src/proxy_rpc/car_manager_airplay_tests.rs b/c2a/catplay_c2a/src/proxy_rpc/car_manager_airplay_tests.rs
-index f72f687..f0874bb 100644
+index f72f687..3e727b2 100644
 --- a/c2a/catplay_c2a/src/proxy_rpc/car_manager_airplay_tests.rs
 +++ b/c2a/catplay_c2a/src/proxy_rpc/car_manager_airplay_tests.rs
-@@ -2459,3 +2459,105 @@ async fn admitted_phone_identity_is_private_and_cleared_on_disconnect() {
+@@ -1557,6 +1557,7 @@ mod session_home {
+             ..Default::default()
+         };
+         f.manager.overlay.set_dashboard(Some(Controller::negotiate(&display, &[device]).unwrap()));
++        f.manager.dashboard_env_forced = true;
+     }
+ 
+     /// Negotiates a touch screen ("touch") as the dashboard input.
+@@ -1574,6 +1575,7 @@ mod session_home {
+             ..Default::default()
+         };
+         f.manager.overlay.set_dashboard(Some(Controller::negotiate(&display, &[device]).unwrap()));
++        f.manager.dashboard_env_forced = true;
+     }
+ 
+     async fn connect(f: &mut Fixture) -> Phone {
+@@ -2459,3 +2461,105 @@ async fn admitted_phone_identity_is_private_and_cleared_on_disconnect() {
      f.manager.dispatch_tx_op(TxAdapterOp { source: first, action: TxAdapterAction::IphoneDisconnected });
      assert!(reader.read_phone_identifiers(Duration::from_secs(60)).is_none());
  }

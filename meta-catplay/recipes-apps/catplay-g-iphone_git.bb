@@ -14,7 +14,10 @@ inherit module
 SRC_URI:append = " file://0001-v851se-clang22-strict-prototypes.patch"
 
 MODULE_NAME = "g_iphone"
-EXTRA_OEMAKE += "-C ${STAGING_KERNEL_DIR} M=${S} KCFLAGS=-O2"
+# Kernel headers are compiled from the shared ${TMPDIR} work-shared tree.
+# Map ${TMPDIR} out of file/debug strings (WARN/BUG/__FILE__) so the module
+# passes do_package_qa [buildpaths] without skipping that QA check.
+EXTRA_OEMAKE += "-C ${STAGING_KERNEL_DIR} M=${S} KCFLAGS='-O2 -ffile-prefix-map=${TMPDIR}='"
 
 FILESEXTRAPATHS:prepend := "${THISDIR}/src:"
 

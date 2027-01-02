@@ -52,7 +52,7 @@ PACKAGES =+ "\
 inherit module
 do_patch[depends] += "dos2unix-native:do_populate_sysroot"
 
-do_patch:prepend() {
+python do_patch:prepend() {
     bb.build.exec_func('do_patch_aic', d)
 }
 

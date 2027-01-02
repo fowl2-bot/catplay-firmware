@@ -33,7 +33,7 @@ install_c2a_board:append:imx6ul-c2a() {
         ${UNPACKDIR}/include/configs/mx6ul_c2a.h.in > ${S}/include/configs/mx6ul_c2a.h
 }
 
-do_patch:append() {
+python do_patch:append() {
     bb.build.exec_func('install_c2a_board', d)
 }
 

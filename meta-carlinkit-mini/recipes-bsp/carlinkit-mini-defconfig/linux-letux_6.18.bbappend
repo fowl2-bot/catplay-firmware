@@ -17,8 +17,16 @@ SRC_URI:append:clk-mini-ultra-nor-recov = " \
 
 COMPATIBLE_MACHINE:append = "|clk-mini-ultra-nor|clk-mini-ultra-recov"
 
-do_patch:append:clk-mini-ultra() {
-    install -m 0644 \
-        ${UNPACKDIR}/arch/mips/boot/dts/ingenic/carlinkit-mini-ultra-nor.dts \
-        ${S}/arch/mips/boot/dts/ingenic/carlinkit-mini-ultra-nor.dts
+python do_patch:append:clk-mini-ultra() {
+    import os
+    import shutil
+
+    relpath = os.path.join(
+        "arch", "mips", "boot", "dts", "ingenic",
+        "carlinkit-mini-ultra-nor.dts",
+    )
+    src = os.path.join(d.getVar("UNPACKDIR"), relpath)
+    dst = os.path.join(d.getVar("S"), relpath)
+    shutil.copy2(src, dst)
+    os.chmod(dst, 0o644)
 }

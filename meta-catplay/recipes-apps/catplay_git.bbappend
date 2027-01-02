@@ -105,9 +105,19 @@ SRC_URI:append:v851se = " file://0031-catplay-1222-geely-ex5-accept-start-sessio
 # Remaining unconditional AtomicU64 sites for 32-bit MIPS: ring-buffer xrun
 # counters (Mutex<u64>, wrapping_add) and the test-only server_wireless counter.
 SRC_URI:append:v851se = " file://0032-catplay-mips32-ring-buffer-and-server-wireless-atomics.patch"
-do_patch:append:v851se() {
-    install -m 0644 ${UNPACKDIR}/catplay-1147-logo.png ${S}/c2a/catplay_c2a/assets/logo.png
-    rm -f ${S}/c2a/catplay_c2a/assets/logo.jpg
+python do_patch:append:v851se() {
+    import os
+    import shutil
+
+    unpackdir = d.getVar("UNPACKDIR")
+    srcdir = d.getVar("S")
+    assets = os.path.join(srcdir, "c2a", "catplay_c2a", "assets")
+    dst = os.path.join(assets, "logo.png")
+    shutil.copy2(os.path.join(unpackdir, "catplay-1147-logo.png"), dst)
+    os.chmod(dst, 0o644)
+    legacy = os.path.join(assets, "logo.jpg")
+    if os.path.exists(legacy):
+        os.remove(legacy)
 }
 
 # #991 8fba0bf4 feature switches: forward declared catplay_c2a features.

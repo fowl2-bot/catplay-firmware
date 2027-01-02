@@ -200,8 +200,8 @@ class RuntimeAudioIntegrationTests(unittest.TestCase):
         )
         text = BBAPPEND.read_text()
         self.assertIn('file://catplay-1147-logo.png', text)
-        self.assertIn("do_patch:append:v851se()", text)
-        self.assertIn("rm -f ${S}/c2a/catplay_c2a/assets/logo.jpg", text)
+        self.assertIn("python do_patch:append:v851se()", text)
+        self.assertIn("logo.jpg", text)
 
     def test_recipe_applies_0015_0016_in_order_after_0014(self):
         text = BBAPPEND.read_text()

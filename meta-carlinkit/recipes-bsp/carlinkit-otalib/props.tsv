@@ -2,6 +2,11 @@
 # V851SE persisted WebUI setting: Wi-Fi SSH is on by default; false disables it.
 ssh_enabled	bool	-	true
 unify_device_names	bool	-	false
+# bt_backend selects the Bluetooth backend for catplay_c2a: bluez (default)
+# or opt-in kernel. Restart-required: read by /etc/init.d/catplay at start
+# and exported as CATPLAY_BT_BACKEND; changes apply only after restarting
+# the catplay service.
+bt_backend	enum	bluez,kernel	bluez
 # Runtime switches read live from /persist/c2a_config/props.tsv; a missing or
 # malformed value keeps the default. See docs for activation timing.
 # Idle native dashboard instead of the waiting screen (applies while idle, no restart).

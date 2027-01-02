@@ -15,6 +15,9 @@
 catplay_bin=/usr/bin/catplay_c2a
 pidfile=/var/run/catplay.pid
 logfile=/var/log/catplay.log
+props_file=/persist/c2a_config/props.tsv
+bt_backend=bluez
+bt_backend_env=""
 snapshot_dir=/run/catplay
 snapshot_export_env=""
 
@@ -41,18 +44,75 @@ prepare_snapshot_export() {
     fi
 }
 
+# Restart-required: read the persisted bt_backend prop each time catplay_c2a
+# starts and export it as CATPLAY_BT_BACKEND. Only an unset prop defaults to
+# bluez; an explicit kernel value is preserved and any invalid value refuses
+# to start instead of silently falling back.
+resolve_bt_backend() {
+    bt_backend=bluez
+    bt_backend_env=""
+    unset CATPLAY_BT_BACKEND
+    if [ -L "$props_file" ]; then
+        echo "catplay: ERROR: $props_file is a symlink; refusing to start" >&2
+        return 1
+    fi
+    if [ ! -e "$props_file" ]; then
+        bt_backend_env="CATPLAY_BT_BACKEND=$bt_backend "
+        return 0
+    fi
+    if [ ! -f "$props_file" ] || [ ! -r "$props_file" ]; then
+        echo "catplay: ERROR: $props_file is not a readable regular file; refusing to start" >&2
+        return 1
+    fi
+    bt_backend_seen=0
+    while IFS='	' read -r name ty spec value extra || [ -n "$name" ]; do
+        case "$name" in
+            ''|'#'*) continue ;;
+        esac
+        if [ "$name" != "bt_backend" ]; then
+            continue
+        fi
+        if [ "$bt_backend_seen" -ne 0 ]; then
+            echo "catplay: ERROR: duplicate bt_backend in $props_file; refusing to start" >&2
+            return 1
+        fi
+        bt_backend_seen=1
+        if [ "$ty" != "enum" ] || [ "$spec" != "bluez,kernel" ] || [ -n "$extra" ]; then
+            echo "catplay: ERROR: invalid bt_backend definition in $props_file; refusing to start" >&2
+            return 1
+        fi
+        case "$value" in
+            bluez|kernel)
+                bt_backend="$value"
+                ;;
+            *)
+                echo "catplay: ERROR: invalid bt_backend value '$value' in $props_file (expected bluez or kernel); refusing to start" >&2
+                return 1
+                ;;
+        esac
+    done < "$props_file"
+    bt_backend_env="CATPLAY_BT_BACKEND=$bt_backend "
+    return 0
+}
+
 start_catplay() {
+    if ! resolve_bt_backend; then
+        return 1
+    fi
     prepare_snapshot_export
     start-stop-daemon --start --quiet \
         --background \
         --make-pidfile --pidfile "$pidfile" \
-        --startas /bin/sh -- -c "${snapshot_export_env}exec $catplay_bin >>'$logfile' 2>&1"
+        --startas /bin/sh -- -c "${bt_backend_env}${snapshot_export_env}exec $catplay_bin >>'$logfile' 2>&1"
 }
 
 case "$1" in
     start)
         echo -n "Starting catplay: "
-        start_catplay
+        if ! start_catplay; then
+            echo "failed."
+            exit 1
+        fi
         echo "."
         ;;
     stop)
@@ -65,7 +125,10 @@ case "$1" in
         start-stop-daemon --stop --quiet --pidfile "$pidfile"
         echo "."
         echo -n "Starting catplay: "
-        start_catplay
+        if ! start_catplay; then
+            echo "failed."
+            exit 1
+        fi
         echo "."
         ;;
     reload)

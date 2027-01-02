@@ -3,7 +3,8 @@
 This module is intentionally side-effect free: it does not read sysfs, write
 configfs, touch a UDC, run commands, or sleep.  Callers feed timestamped
 observations into ``UsbModeController.tick`` and receive a ``Decision`` that
-says whether a gadget-mode transition should be attempted.
+says whether a gadget-mode transition should be attempted, then report the
+platform outcome with ``note_switch_complete()`` or ``note_switch_failed()``.
 
 Default-off safety:
 - The controller boots in ``Mode.CARPLAY`` (CarPlayBridge / g_iphone).
@@ -97,6 +98,11 @@ class ModeConfig:
 class UsbSignals:
     """Inputs sampled from the live system (kept abstract for host tests).
 
+    Linux USB gadget UDC state names (``drivers/usb/common/common.c``):
+    ``not attached``, ``attached``, ``powered``, ``default``, ``addressed``,
+    ``configured``, ``suspended``.  A blank or ``unknown`` reading is treated
+    as an unreadable sample, never as a confirmed physical detach.
+
     Future live integration maps:
     - ``vbus_present`` from host attach/role state.
     - ``udc_state`` from ``/sys/class/udc/<udc>/state``.
@@ -106,17 +112,18 @@ class UsbSignals:
     """
 
     vbus_present: bool = False
-    udc_state: str = "not_attached"
+    udc_state: str = "not attached"
     iap2_handshake_seen: bool = False
     iap2_session_active: bool = False
 
     @property
+    def detached(self) -> bool:
+        """True only for a confirmed physical detach."""
+        return (not self.vbus_present) or self.udc_state == "not attached"
+
+    @property
     def attached(self) -> bool:
-        return self.vbus_present and self.udc_state not in (
-            "",
-            "not_attached",
-            "unknown",
-        )
+        return not self.detached
 
     @property
     def configured(self) -> bool:
@@ -143,13 +150,13 @@ class UsbModeController:
 
     def __init__(
         self,
-        override: Override = Override.CARPLAY,
+        override: Optional[Override | str] = Override.CARPLAY,
         config: Optional[ModeConfig] = None,
     ) -> None:
-        if isinstance(override, str):
+        if override is None or isinstance(override, str):
             override = parse_override(override)
         if not isinstance(override, Override):
-            raise TypeError("override must be Override or str")
+            raise TypeError("override must be Override, str, or None")
         self.override = override
         self.config = config or ModeConfig()
         # Boot default and safe fallback: never start with anything but the
@@ -160,15 +167,25 @@ class UsbModeController:
         self.configured_since_ms: Optional[int] = None
         self.last_switch_ms: Optional[int] = None
         self.last_switch_from: Optional[Mode] = None
+        # While a switch is in flight the old gadget is unbound and the UDC
+        # briefly reports "not attached" even though VBUS is still present.
+        # Detach detection is suppressed until note_switch_complete()/failure.
+        self.switching = False
+        self.last_switch_failed = False
+        self._prev_iap2_evidence = False
         self._last_now_ms: Optional[int] = None
 
-    def set_override(self, override: Override | str) -> None:
+    @property
+    def switch_in_flight(self) -> bool:
+        return self.switching
+
+    def set_override(self, override: Optional[Override | str]) -> None:
         """Apply a WebUI/runtime override; the next tick decides any switch."""
 
-        if isinstance(override, str):
+        if override is None or isinstance(override, str):
             override = parse_override(override)
         if not isinstance(override, Override):
-            raise TypeError("override must be Override or str")
+            raise TypeError("override must be Override, str, or None")
         self.override = override
 
     def tick(self, now_ms: int, signals: UsbSignals) -> Decision:
@@ -177,21 +194,60 @@ class UsbModeController:
         self._check_time(now_ms)
         self._last_now_ms = now_ms
 
-        attached = signals.attached
-        if not attached:
-            # A new attachment is a fresh decision epoch.  Forgetting the
-            # latch lets a car be recognized again after replugging.
+        iap2_evidence = signals.iap2_handshake_seen or signals.iap2_session_active
+        evidence_new = iap2_evidence and not self._prev_iap2_evidence
+        self._prev_iap2_evidence = iap2_evidence
+        if iap2_evidence:
+            # Car evidence always latches immediately and clears any pending
+            # restore failure hold so the next decision can return to CarPlay.
+            self.car_latched = True
+            if evidence_new:
+                self.last_switch_failed = False
+
+        # An in-flight switch unbinds the old gadget; ignore transient UDC
+        # "not attached" samples until completion/failure is reported.
+        if self.switching:
+            if (
+                self.car_latched
+                and self.override is Override.AUTO
+                and self.current_mode is not Mode.CARPLAY
+            ):
+                # A real iAP2 signal arrived mid-switch: abandon the optimistic
+                # non-car target and restore CarPlayBridge immediately.
+                self.switching = False
+                self.last_switch_from = None
+                return self._attempt_switch(
+                    Mode.CARPLAY,
+                    now_ms,
+                    "car_handshake_latch_restore",
+                    bypass_cooldown=not self.last_switch_failed,
+                )
+            return self._decision(None, "switch_in_progress")
+
+        # Confirmed physical detach: this is the ONLY path (outside an in-flight
+        # switch) that clears the iAP2 latch.
+        if signals.detached:
             self.car_latched = False
             self.configured_since_ms = None
+            self._prev_iap2_evidence = False
+            if self.override is Override.AUTO:
+                if self.current_mode is not Mode.CARPLAY:
+                    # First detach restore jumps cooldown for safety, but after
+                    # a failed restore the shared cooldown must be respected.
+                    return self._attempt_switch(
+                        Mode.CARPLAY,
+                        now_ms,
+                        "disconnected_restore_carplay",
+                        bypass_cooldown=not self.last_switch_failed,
+                    )
+                return self._decision(None, "idle")
         else:
-            if signals.iap2_handshake_seen or signals.iap2_session_active:
-                # Sticky for this attachment even if the transient flag drops.
-                self.car_latched = True
             if signals.configured:
                 if self.configured_since_ms is None:
                     self.configured_since_ms = now_ms
             else:
-                # Enumeration glitch/transient reset: do not consume timeout.
+                # Enumeration glitch/unreadable UDC state resets timeout, but
+                # never clears the car latch or triggers a fallback.
                 self.configured_since_ms = None
 
         # 1. Explicit override always wins over automatic inference.
@@ -201,21 +257,17 @@ class UsbModeController:
                 return self._decision(None, "override_active")
             return self._attempt_switch(target, now_ms, f"override_{target.value}")
 
-        # 2. AUTO armed.  Never leave an explicit/non-auto state on detach in a
-        # way that could lock out the next car plug: restore CarPlayBridge first.
-        if not attached:
-            if self.current_mode is not Mode.CARPLAY:
+        # 2. AUTO armed and not detached (detached handled above).
+        # 3. Already in an auto-selected non-car mode: stay unless a car latch
+        # demands an immediate restore.  No mid-session re-evaluation/flapping.
+        if self.current_mode is not Mode.CARPLAY:
+            if self.car_latched:
                 return self._attempt_switch(
                     Mode.CARPLAY,
                     now_ms,
-                    "disconnected_restore_carplay",
-                    bypass_cooldown=True,
+                    "car_handshake_latch_restore",
+                    bypass_cooldown=not self.last_switch_failed,
                 )
-            return self._decision(None, "idle")
-
-        # 3. Already in an auto-selected non-car mode: stay for this whole
-        # attachment.  No mid-session re-evaluation or flapping.
-        if self.current_mode is not Mode.CARPLAY:
             return self._decision(None, "non_car_session_active")
 
         # 4. CarPlayBridge signals win on every ambiguous/boot case.
@@ -240,6 +292,20 @@ class UsbModeController:
             count_auto=True,
         )
 
+    def note_switch_complete(self, now_ms: Optional[int] = None) -> Decision:
+        """Report that the requested gadget switch finished successfully."""
+
+        if now_ms is not None:
+            self._check_time(now_ms)
+            self._last_now_ms = now_ms
+        self.switching = False
+        self.last_switch_from = None
+        self.last_switch_failed = False
+        if self.current_mode is Mode.CARPLAY:
+            # Start a fresh iAP2 probe window on the newly bound gadget.
+            self.configured_since_ms = None
+        return self._decision(None, "switch_complete")
+
     def note_switch_failed(self, now_ms: int) -> Decision:
         """Roll back an accepted switch that the platform failed to complete.
 
@@ -249,12 +315,17 @@ class UsbModeController:
 
         self._check_time(now_ms)
         self._last_now_ms = now_ms
+        self.switching = False
         if self.last_switch_from is None:
             return self._decision(None, "no_pending_switch")
         restore = self.last_switch_from
         self.current_mode = restore
         self.last_switch_from = None
         self.last_switch_ms = now_ms
+        self.last_switch_failed = True
+        if restore is Mode.CARPLAY:
+            # Never let time spent on another gadget shorten the next probe.
+            self.configured_since_ms = None
         return self._decision(restore, "switch_failed_reverted")
 
     def _check_time(self, now_ms: int) -> None:
@@ -299,6 +370,11 @@ class UsbModeController:
         self.current_mode = target
         self.last_switch_ms = now_ms
         self.last_switch_from = previous
+        self.switching = True
+        self.last_switch_failed = False
+        # Any gadget transition invalidates the old probe window; a fresh
+        # CarPlay timeout only starts once the new gadget is configured.
+        self.configured_since_ms = None
         if count_auto:
             self.auto_switches_used += 1
         return self._decision(target, reason)

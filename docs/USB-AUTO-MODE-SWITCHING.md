@@ -22,7 +22,7 @@ and [`test_usb_mode_switch.py`](../tools/v851se-usb-modes/test_usb_mode_switch.p
 | Signal | Source | Meaning / limits |
 | --- | --- | --- |
 | VBUS/attach | role state / host attach indicator | Necessary but insufficient: a charger also supplies VBUS. |
-| UDC state | `/sys/class/udc/<udc>/state` (`not_attached`, `attached`, `powered`, `default`, `address`, `configured`, `suspended`) | Confirms a host enumerated and configured a gadget. Start the iAP2 timeout only while continuously `configured`. |
+| UDC state | `/sys/class/udc/<udc>/state` (`not attached`, `attached`, `powered`, `default`, `addressed`, `configured`, `suspended`, matching `drivers/usb/common/common.c`) | Confirms a host enumerated and configured a gadget. Start the iAP2 timeout only while continuously `configured`. Blank/`unknown` readings are unreadable samples: never treat them as a confirmed detach or clear the iAP2 latch. |
 | Role | `/sys/class/usb_role/<rs>-role-switch/role` | Device mode expected; not a car identifier. |
 | Gadget binding | `/sys/kernel/config/usb_gadget/<name>/UDC`, `functions/*`, `/sys/class/iphone/{default,remove}` | Current bound mode/ownership and existing safe release path (`/sys/class/iphone/remove`). |
 | iAP2 handshake | CarPlayBridge/iAP2 USB runtime sees link-control START/identification from host | **The car signal.** Latch sticky for the attachment. |
@@ -56,19 +56,32 @@ bound, so neither can be a pre-switch car detector.
      host); Service is explicit or existing recovery logic.
 4. **Non-car auto session:** once LaptopSource is active, no automatic
    re-evaluation until detach — zero mid-session switches.
-5. **Detach:** clear the iAP2 latch. With `auto`, if an auto-selected non-car
-   mode is active, restore CarPlayBridge immediately (bypassing cooldown) so the
-   next plug into a car starts with the Apple gadget.
+5. **Detach:** only a confirmed physical detach outside an in-flight switch
+   clears the iAP2 latch. With `auto`, if an auto-selected non-car mode is
+   active, restore CarPlayBridge immediately (bypassing cooldown on the first
+   attempt) so the next plug into a car starts with the Apple gadget.
 
 ## Hysteresis / no flapping
 
+- **In-flight switch:** while a switch unbinds the old gadget, UDC can report
+  `not attached` even though VBUS is still up. Detach detection is suppressed
+  from the accepted switch request until `note_switch_complete()` or
+  `note_switch_failed()`.
 - **Cooldown:** minimum 15 s between mode switches; first switch is allowed
-  immediately. Detach restoration is exempt because no host is attached and
-  delaying it could lock out the next car.
-- **Enumeration continuity:** any `configured` drop resets the iAP2 timer; a
-  glitch never consumes timeout or triggers a switch.
+  immediately. First detach restoration is exempt because no host is attached
+  and delaying it could lock out the next car; after a failed restore the
+  shared cooldown applies (no per-tick retry).
+- **Enumeration continuity:** any `configured` drop or unreadable UDC sample
+  resets the iAP2 timer; a glitch never consumes timeout or triggers a switch.
+- **Unreadable UDC state:** a blank or `unknown` sample never clears the car
+  latch and never triggers fallback; only a confirmed physical detach does.
 - **Latch:** iAP2 handshake/session is sticky per attachment and overrides all
-  auto logic; only an explicit non-auto override may leave it.
+  auto logic; only an explicit non-auto override may leave it. Active iAP2
+  evidence always clears any pending restore-failure hold and restores/latches
+  CarPlayBridge immediately.
+- **Fresh probe timer:** entering or rolling back to CarPlayBridge resets the
+  12 s iAP2 probe window so time spent on another gadget cannot cause an instant
+  fallback.
 - **One decision per attachment:** auto never flips back and forth while
   attached.
 - **Per-boot retry bound:** prototype allows at most 2 automatic
@@ -76,7 +89,8 @@ bound, so neither can be a pre-switch car detector.
   exhaustion the controller stays on CarPlayBridge. Safety restores to CarPlay
   do not consume the fallback budget.
 - **Switch failure:** caller reports `note_switch_failed`; policy reverts to the
-  previous mode and starts a new cooldown instead of rapidly retrying.
+  previous mode, resets the CarPlay probe timer on rollback, and starts a new
+  cooldown instead of rapidly retrying.
 
 ## Windows / macOS / Linux realities
 
@@ -137,5 +151,8 @@ python3 -m pytest -rs -q tools/v851se-usb-modes/test_usb_mode_switch.py
 
 The pure state machine covers boot default/off, car handshake/session latch,
 laptop fallback only when `auto` armed, explicit override precedence, cooldown
-and enumeration-glitch no-flap, per-boot retry bound, switch-failure rollback,
+and enumeration-glitch no-flap, in-flight-switch detach suppression, unreadable
+UDC state preserving the latch, failed-restore cooldown and iAP2 recovery,
+probe-timer reset on rollback/re-entry, exact Linux UDC state names,
+`None`/invalid override safety, per-boot retry bound, switch-failure rollback,
 detach restore to CarPlay, and zero automatic mid-session switches.

@@ -175,7 +175,8 @@ resolve_bt_backend() {
                     bitstream_splice=diagnostics
                     ;;
                 'bitstream_splice	enum	off,diagnostics,experimental	experimental')
-                    bitstream_splice=experimental
+                    # CatPlay runtime accepts bottom-strip, not experimental.
+                    bitstream_splice=bottom-strip
                     ;;
                 *)
                     echo "catplay: ERROR: invalid $first definition in $props_file; refusing to start" >&2

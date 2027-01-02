@@ -31,7 +31,11 @@ ENV_VARS = (
     + tuple(env for _, env in BOOL_PROPS)
     + ("CATPLAY_BITSTREAM_SPLICE", "CATPLAY_PRIVATE_SNAPSHOT_EXPORT")
 )
-BITSTREAM_VALUES = ("off", "diagnostics", "experimental")
+BITSTREAM_VALUES = (
+    ("off", "off"),
+    ("diagnostics", "diagnostics"),
+    ("experimental", "bottom-strip"),
+)
 
 
 def bool_row(name, value):
@@ -70,6 +74,10 @@ class FeaturePropsDeclarationTests(unittest.TestCase):
         for _, env in BOOL_PROPS:
             self.assertIn(env, comments)
         self.assertIn("CATPLAY_BITSTREAM_SPLICE", comments)
+        self.assertIn("8fba0bf4", comments)
+        self.assertIn("experimental/offline", comments)
+        self.assertIn("bottom-strip", comments)
+        self.assertIn("idle_gap_overlay", comments)
         # Definitions are embedded directly by props.rs; no Rust allowlist.
         self.assertIn('include_str!("../../props.tsv")', PROPS_RS.read_text())
 
@@ -187,11 +195,11 @@ class FeaturePropsInitTests(unittest.TestCase):
                     self.assert_feature_env(rows[0])
 
     def test_explicit_true_and_enum_values_export_exact_env(self):
-        for bitstream in BITSTREAM_VALUES:
-            with self.subTest(bitstream=bitstream):
+        for prop_value, runtime_value in BITSTREAM_VALUES:
+            with self.subTest(bitstream=prop_value):
                 contents = (
                     all_bool_rows("true")
-                    + bitstream_row(bitstream)
+                    + bitstream_row(prop_value)
                 )
                 with tempfile.TemporaryDirectory(prefix="v851se-feature-props-", dir="/tmp") as tmp:
                     tmp_path = Path(tmp)
@@ -202,7 +210,7 @@ class FeaturePropsInitTests(unittest.TestCase):
                     self.assert_feature_env(
                         rows[0],
                         enabled=tuple(name for name, _ in BOOL_PROPS),
-                        bitstream=bitstream,
+                        bitstream=runtime_value,
                     )
 
     def test_explicit_false_rows_clear_inherited_values(self):
@@ -368,7 +376,7 @@ class FeaturePropsInitTests(unittest.TestCase):
             self.assert_feature_env(
                 rows[1],
                 enabled=tuple(name for name, _ in BOOL_PROPS),
-                bitstream="experimental",
+                bitstream="bottom-strip",
             )
             self.assertIn("stop", log.read_text())
 

@@ -62,6 +62,281 @@ impl Slot {
     }
 }
 
+/// Fixed on-disk boot control block size. The record is deliberately tiny so
+/// it can be written atomically to one NAND page with a single CRC32.
+pub const BOOT_SLOT_STATE_SIZE: usize = 16;
+pub const BOOT_SLOT_STATE_VERSION: u8 = 1;
+/// ASCII magic at offset 0 (`C2AB`).
+pub const BOOT_SLOT_STATE_MAGIC: [u8; 4] = *b"C2AB";
+/// CRC32 (IEEE 802.3 / zlib, initial 0, no final xor difference) covers the
+/// first 12 bytes (magic through generation).
+pub const BOOT_SLOT_STATE_CRC_OFFSET: usize = 12;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BootSlotError {
+    BadLength,
+    BadMagic,
+    BadVersion,
+    BadCrc,
+    InvalidField,
+    SlotMismatch,
+    ActiveSlotTarget,
+}
+
+/// Persistent A/B boot-slot control block shared by the WebUI OTA engine and
+/// the U-Boot `catplay_ab_boot` selector (see `docs/WEBUI-OTA-DESIGN.md`).
+///
+/// Wire layout (16 bytes, little-endian):
+/// - `0..4`: magic `C2AB`
+/// - `4`: version (`1`)
+/// - `5`: flags: bit0 `confirmed`, bits1..2 active slot (`0=A`, `1=B`),
+///   bits3..4 pending slot (`0=none`, `1=A`, `2=B`), bits5..7 zero
+/// - `6`: `boot_attempts_remaining`
+/// - `7`: reserved zero
+/// - `8..12`: `generation`
+/// - `12..16`: CRC32 of bytes `0..12`
+#[derive(Clone, Copy, Debug)]
+pub struct BootSlotState {
+    pub active_slot: Slot,
+    pub pending_slot: Option<Slot>,
+    pub boot_attempts_remaining: u8,
+    pub confirmed: bool,
+    pub generation: u32,
+    pub crc32: u32,
+}
+
+impl PartialEq for BootSlotState {
+    fn eq(&self, other: &Self) -> bool {
+        self.active_slot == other.active_slot
+            && self.pending_slot == other.pending_slot
+            && self.boot_attempts_remaining == other.boot_attempts_remaining
+            && self.confirmed == other.confirmed
+            && self.generation == other.generation
+    }
+}
+
+impl Eq for BootSlotState {}
+
+impl BootSlotState {
+    /// Initial confirmed state for a known running slot.
+    pub fn new(active_slot: Slot) -> Self {
+        let mut state = Self {
+            active_slot,
+            pending_slot: None,
+            boot_attempts_remaining: 0,
+            confirmed: true,
+            generation: 0,
+            crc32: 0,
+        };
+        state.refresh_crc();
+        state
+    }
+
+    /// Fail-safe state used when the persistent control block is absent,
+    /// truncated, corrupt or inconsistent: always boot `fit_a`.
+    pub fn fail_safe() -> Self {
+        let mut state = Self {
+            active_slot: Slot::A,
+            pending_slot: None,
+            boot_attempts_remaining: 0,
+            confirmed: false,
+            generation: 0,
+            crc32: 0,
+        };
+        state.refresh_crc();
+        state
+    }
+
+    pub fn default_fit_a() -> Self {
+        let mut state = Self {
+            active_slot: Slot::A,
+            pending_slot: None,
+            boot_attempts_remaining: 0,
+            confirmed: true,
+            generation: 0,
+            crc32: 0,
+        };
+        state.refresh_crc();
+        state
+    }
+
+    fn encode_body(&self) -> [u8; 12] {
+        let mut body = [0u8; 12];
+        body[0..4].copy_from_slice(&BOOT_SLOT_STATE_MAGIC);
+        body[4] = BOOT_SLOT_STATE_VERSION;
+        let active_code = match self.active_slot {
+            Slot::A => 0u8,
+            Slot::B => 1u8,
+        };
+        let pending_code = match self.pending_slot {
+            None => 0u8,
+            Some(Slot::A) => 1u8,
+            Some(Slot::B) => 2u8,
+        };
+        body[5] = (self.confirmed as u8) | (active_code << 1) | (pending_code << 3);
+        body[6] = self.boot_attempts_remaining;
+        body[7] = 0;
+        body[8..12].copy_from_slice(&self.generation.to_le_bytes());
+        body
+    }
+
+    fn compute_crc(&self) -> u32 {
+        crc32fast::hash(&self.encode_body())
+    }
+
+    pub fn refresh_crc(&mut self) {
+        self.crc32 = self.compute_crc();
+    }
+
+    /// Serialize into the fixed 16-byte control block. The CRC is always
+    /// recomputed from the current fields.
+    pub fn serialize(&self) -> [u8; BOOT_SLOT_STATE_SIZE] {
+        let mut bytes = [0u8; BOOT_SLOT_STATE_SIZE];
+        let body = self.encode_body();
+        bytes[..12].copy_from_slice(&body);
+        let crc = crc32fast::hash(&body);
+        bytes[12..16].copy_from_slice(&crc.to_le_bytes());
+        bytes
+    }
+
+    pub fn to_bytes(&self) -> [u8; BOOT_SLOT_STATE_SIZE] {
+        self.serialize()
+    }
+
+    /// Strict parse: validates length, magic, version, reserved/flags,
+    /// slot/pending consistency and CRC32.
+    pub fn parse_checked(bytes: &[u8]) -> Result<Self, BootSlotError> {
+        if bytes.len() != BOOT_SLOT_STATE_SIZE {
+            return Err(BootSlotError::BadLength);
+        }
+        if bytes[0..4] != BOOT_SLOT_STATE_MAGIC {
+            return Err(BootSlotError::BadMagic);
+        }
+        if bytes[4] != BOOT_SLOT_STATE_VERSION {
+            return Err(BootSlotError::BadVersion);
+        }
+        if bytes[7] != 0 || (bytes[5] & 0xE0) != 0 {
+            return Err(BootSlotError::InvalidField);
+        }
+        let flags = bytes[5];
+        let active_slot = match (flags >> 1) & 0x3 {
+            0 => Slot::A,
+            1 => Slot::B,
+            _ => return Err(BootSlotError::InvalidField),
+        };
+        let pending_slot = match (flags >> 3) & 0x3 {
+            0 => None,
+            1 => Some(Slot::A),
+            2 => Some(Slot::B),
+            _ => return Err(BootSlotError::InvalidField),
+        };
+        let boot_attempts_remaining = bytes[6];
+        if boot_attempts_remaining > MAX_BOOT_ATTEMPTS {
+            return Err(BootSlotError::InvalidField);
+        }
+        if pending_slot.is_none() && boot_attempts_remaining != 0 {
+            return Err(BootSlotError::InvalidField);
+        }
+        if pending_slot == Some(active_slot) {
+            return Err(BootSlotError::ActiveSlotTarget);
+        }
+        let stored_crc = u32::from_le_bytes([bytes[12], bytes[13], bytes[14], bytes[15]]);
+        let computed_crc = crc32fast::hash(&bytes[..BOOT_SLOT_STATE_CRC_OFFSET]);
+        if stored_crc != computed_crc {
+            return Err(BootSlotError::BadCrc);
+        }
+        Ok(Self {
+            active_slot,
+            pending_slot,
+            boot_attempts_remaining,
+            confirmed: flags & 1 != 0,
+            generation: u32::from_le_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]),
+            crc32: stored_crc,
+        })
+    }
+
+    /// Fail-safe parse used by boot paths: any invalid/corrupt block yields
+    /// the deterministic `fit_a` fallback state instead of an error.
+    pub fn parse(bytes: &[u8]) -> Self {
+        match Self::parse_checked(bytes) {
+            Ok(state) => state,
+            Err(_) => Self::fail_safe(),
+        }
+    }
+
+    pub fn decode(bytes: &[u8]) -> Self {
+        Self::parse(bytes)
+    }
+
+    /// Schedule `slot` as the next boot candidate. The currently active slot
+    /// can never be marked pending (active-slot overwrite protection).
+    pub fn mark_pending(&mut self, slot: Slot) -> Result<(), BootSlotError> {
+        if slot == self.active_slot {
+            return Err(BootSlotError::ActiveSlotTarget);
+        }
+        self.pending_slot = Some(slot);
+        self.boot_attempts_remaining = MAX_BOOT_ATTEMPTS;
+        self.confirmed = false;
+        self.generation = self.generation.wrapping_add(1);
+        self.refresh_crc();
+        Ok(())
+    }
+
+    /// Select the slot for the next boot and consume one attempt. While a
+    /// pending slot has attempts remaining it is selected. Once attempts
+    /// reach zero, the following selection clears the pending slot and falls
+    /// back to the confirmed `active_slot`.
+    pub fn consume_attempt(&mut self) -> Slot {
+        let Some(pending) = self.pending_slot else {
+            return self.active_slot;
+        };
+        if self.boot_attempts_remaining == 0 {
+            self.pending_slot = None;
+            self.boot_attempts_remaining = 0;
+            self.confirmed = true;
+            self.generation = self.generation.wrapping_add(1);
+            self.refresh_crc();
+            return self.active_slot;
+        }
+        self.boot_attempts_remaining -= 1;
+        self.generation = self.generation.wrapping_add(1);
+        self.refresh_crc();
+        pending
+    }
+
+    /// Confirm that the pending slot booted healthily: promote it to active,
+    /// clear the pending marker and zero remaining attempts.
+    pub fn confirm_boot(&mut self, running_slot: Slot) -> Result<(), BootSlotError> {
+        match self.pending_slot {
+            Some(pending) if pending == running_slot => {
+                self.active_slot = running_slot;
+                self.pending_slot = None;
+                self.boot_attempts_remaining = 0;
+                self.confirmed = true;
+                self.generation = self.generation.wrapping_add(1);
+                self.refresh_crc();
+                Ok(())
+            }
+            Some(_) => Err(BootSlotError::SlotMismatch),
+            None if running_slot == self.active_slot => {
+                if !self.confirmed {
+                    self.confirmed = true;
+                    self.generation = self.generation.wrapping_add(1);
+                    self.refresh_crc();
+                }
+                Ok(())
+            }
+            None => Err(BootSlotError::SlotMismatch),
+        }
+    }
+}
+
+impl Default for BootSlotState {
+    fn default() -> Self {
+        Self::default_fit_a()
+    }
+}
+
 /// Parse the U-Boot-provided active slot token from `/proc/cmdline`.
 /// Missing, duplicate or malformed evidence fails closed.
 pub fn parse_active_slot_cmdline(raw: &[u8]) -> Result<Slot, OtaError> {
@@ -300,6 +575,22 @@ pub enum OtaState {
     Confirmed { slot: Slot },
     Failed,
     RolledBack,
+}
+
+impl OtaState {
+    /// Stable lower-case status label exposed by the read-only WebUI route.
+    pub const fn label(&self) -> &'static str {
+        match self {
+            Self::Idle => "idle",
+            Self::Uploading => "uploading",
+            Self::Verifying => "verifying",
+            Self::WritingInactive { .. } => "writing_inactive",
+            Self::PendingReboot { .. } => "pending_reboot",
+            Self::Confirmed { .. } => "confirmed",
+            Self::Failed => "failed",
+            Self::RolledBack => "rolled_back",
+        }
+    }
 }
 
 pub struct OtaEngine {
@@ -1375,5 +1666,117 @@ mod tests {
             select_good_blocks(4, 0, 1, |_| Ok(false)),
             Err(OtaError::FlashWriteFailed)
         );
+    }
+    #[test]
+    fn boot_slot_state_roundtrip_and_crc_corruption_fails_safe_to_fit_a() {
+        let mut state = BootSlotState::new(Slot::A);
+        assert_eq!(BootSlotState::parse_checked(&state.serialize()), Ok(state));
+        assert_eq!(BootSlotState::parse(&state.serialize()), state);
+        assert_eq!(state.serialize().len(), BOOT_SLOT_STATE_SIZE);
+
+        // Flip one bit in the serialized block (including the CRC) and ensure
+        // strict parse rejects it while the boot-path parser fails safe to A.
+        let good = state.serialize();
+        for index in [0usize, 4, 5, 6, 8, 12, 15] {
+            let mut bad = good;
+            bad[index] ^= 0x01;
+            assert!(BootSlotState::parse_checked(&bad).is_err(), "byte {index}");
+            let fallback = BootSlotState::parse(&bad);
+            assert_eq!(fallback.active_slot, Slot::A, "byte {index}");
+            assert_eq!(fallback.pending_slot, None, "byte {index}");
+            assert_eq!(fallback.boot_attempts_remaining, 0, "byte {index}");
+            assert_eq!(fallback, BootSlotState::fail_safe(), "byte {index}");
+        }
+        assert_eq!(
+            BootSlotState::parse_checked(&good[..BOOT_SLOT_STATE_SIZE - 1]),
+            Err(BootSlotError::BadLength)
+        );
+        // Stored CRC field is maintained by transitions and parse.
+        state.mark_pending(Slot::B).unwrap();
+        assert_eq!(state.crc32, state.compute_crc());
+        let parsed = BootSlotState::parse(&state.serialize());
+        assert_eq!(parsed, state);
+    }
+
+    #[test]
+    fn boot_slot_state_normal_a_to_b_attempt_and_confirm() {
+        let mut state = BootSlotState::new(Slot::A);
+        assert_eq!(state.active_slot, Slot::A);
+        assert_eq!(state.pending_slot, None);
+        assert!(state.confirmed);
+
+        state.mark_pending(Slot::B).unwrap();
+        assert_eq!(state.active_slot, Slot::A);
+        assert_eq!(state.pending_slot, Some(Slot::B));
+        assert_eq!(state.boot_attempts_remaining, MAX_BOOT_ATTEMPTS);
+        assert!(!state.confirmed);
+        let gen_after_mark = state.generation;
+
+        // Attempt 1 selects pending B and consumes one attempt.
+        assert_eq!(state.consume_attempt(), Slot::B);
+        assert_eq!(state.boot_attempts_remaining, MAX_BOOT_ATTEMPTS - 1);
+        assert_eq!(state.pending_slot, Some(Slot::B));
+        assert_eq!(state.generation, gen_after_mark.wrapping_add(1));
+
+        // Healthy boot confirms B as the new active slot.
+        state.confirm_boot(Slot::B).unwrap();
+        assert_eq!(state.active_slot, Slot::B);
+        assert_eq!(state.pending_slot, None);
+        assert_eq!(state.boot_attempts_remaining, 0);
+        assert!(state.confirmed);
+        assert_eq!(
+            BootSlotState::parse(&state.serialize()),
+            state
+        );
+        // Next selection boots the confirmed active slot.
+        assert_eq!(state.consume_attempt(), Slot::B);
+        assert_eq!(state.confirm_boot(Slot::A), Err(BootSlotError::SlotMismatch));
+    }
+
+    #[test]
+    fn boot_slot_state_failed_b_boot_three_times_falls_back_to_a() {
+        let mut state = BootSlotState::new(Slot::A);
+        state.mark_pending(Slot::B).unwrap();
+        for _ in 0..MAX_BOOT_ATTEMPTS {
+            assert_eq!(state.consume_attempt(), Slot::B);
+            assert_eq!(state.active_slot, Slot::A);
+        }
+        assert_eq!(state.boot_attempts_remaining, 0);
+        // Attempts exhausted: next selection clears pending and falls back to A.
+        assert_eq!(state.consume_attempt(), Slot::A);
+        assert_eq!(state.active_slot, Slot::A);
+        assert_eq!(state.pending_slot, None);
+        assert!(state.confirmed);
+        // The fallback state survives serialization/parse and keeps booting A.
+        let mut parsed = BootSlotState::parse(&state.serialize());
+        assert_eq!(parsed.consume_attempt(), Slot::A);
+        assert_eq!(BootSlotState::parse(&state.serialize()), state);
+    }
+
+    #[test]
+    fn boot_slot_state_active_slot_overwrite_protection() {
+        for active in [Slot::A, Slot::B] {
+            let mut state = BootSlotState::new(active);
+            let before = state;
+            assert_eq!(
+                state.mark_pending(active),
+                Err(BootSlotError::ActiveSlotTarget)
+            );
+            assert_eq!(state, before);
+            assert_eq!(state.active_slot, active);
+            assert_eq!(state.pending_slot, None);
+        }
+        // A corrupted block whose pending slot equals active is rejected and
+        // fails safe to fit_a rather than overwriting the active slot.
+        let mut raw = BootSlotState::new(Slot::A).serialize();
+        // flags: confirmed=1, active=0, pending=A(1) -> 0x09
+        raw[5] = 0x09;
+        let crc = crc32fast::hash(&raw[..12]);
+        raw[12..16].copy_from_slice(&crc.to_le_bytes());
+        assert_eq!(
+            BootSlotState::parse_checked(&raw),
+            Err(BootSlotError::ActiveSlotTarget)
+        );
+        assert_eq!(BootSlotState::parse(&raw), BootSlotState::fail_safe());
     }
 }

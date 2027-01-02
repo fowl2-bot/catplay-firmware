@@ -79,6 +79,7 @@ fn optional_read_only_path(path: &str) -> bool {
         "/api/v1/media/now-playing" |
         "/api/v1/diagnostics/bt-metrics" | "/api/v1/diagnostics/unknown-protocol" |
         "/api/v1/diagnostics/wifi" | "/api/v1/firmware" |
+        "/api/v1/firmware/update/status" |
         "/api/v1/diagnostics/usb" | "/api/v1/diagnostics/audio" |
         "/api/v1/diagnostics/audio/pipeline" | "/api/v1/diagnostics/health" |
         "/api/v1/diagnostics/audio/negotiation" |
@@ -402,8 +403,10 @@ impl WebServer {
             // its own confirmation/freshness or local write gates.
             let is_identifiers = req.path == "/api/v1/phones/identifiers";
             let is_firmware_update = req.path == ota::UPDATE_PATH;
+            let is_firmware_reboot = req.path == ota::REBOOT_PATH;
             if (req.method != "GET" || !optional_read_only_path(req.path))
-                && !is_action && !is_identifiers && !is_firmware_update {
+                && !is_action && !is_identifiers && !is_firmware_update
+                && !is_firmware_reboot {
                 return route_request_with_context(req, None, None);
             }
             let Ok((now_unix, now_monotonic_ms)) = tools::read_boot_clock() else {
@@ -618,7 +621,9 @@ fn ota_read_preflight(
     header: &HeaderFields<'_>,
     gate: &OtaReadGate<'_>,
 ) -> Result<(), ReadError> {
-    if !(header.method == "POST" && header.path == ota::UPDATE_PATH) {
+    let is_update = header.method == "POST" && header.path == ota::UPDATE_PATH;
+    let is_reboot = header.method == "POST" && header.path == ota::REBOOT_PATH;
+    if !is_update && !is_reboot {
         return Ok(());
     }
     let Some(expected) = gate.expected_local_host else {
@@ -637,11 +642,13 @@ fn ota_read_preflight(
     if !gate.ota_write_enabled {
         return Err(ReadError::OtaDisabled);
     }
-    if !ota::is_octet_stream_content_type(header.content_type) {
-        return Err(ReadError::UnsupportedMediaType);
-    }
-    if header.firmware_manifest.is_none() {
-        return Err(ReadError::InvalidManifest);
+    if is_update {
+        if !ota::is_octet_stream_content_type(header.content_type) {
+            return Err(ReadError::UnsupportedMediaType);
+        }
+        if header.firmware_manifest.is_none() {
+            return Err(ReadError::InvalidManifest);
+        }
     }
     Ok(())
 }
@@ -1820,6 +1827,7 @@ mod tests {
         assert!(!config.accepts([192,168,50,3], [192,168,50,100]));
         assert!(WebServer::bind(0, Some(c"catplay-none"), Some(config)).is_err());
         assert!(super::optional_read_only_path("/api/v1/diagnostics/system"));
+        assert!(super::optional_read_only_path("/api/v1/firmware/update/status"));
         assert!(super::optional_read_only_path("/api/v1/media/now-playing"));
         assert!(super::optional_read_only_path("/api/v1/diagnostics/bt-metrics"));
         assert!(super::optional_read_only_path("/api/v1/diagnostics/unknown-protocol"));

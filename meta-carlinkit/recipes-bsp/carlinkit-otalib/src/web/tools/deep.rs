@@ -10,9 +10,13 @@ const NEGOTIATION_LIMIT: usize = 8192;
 const COUNTER: u64 = 1_000_000_000;
 const MAX_LOGS_BYTES: usize = 256 * 1024;
 const MAX_LOG_LINES: usize = 512;
-const MAX_LOG_LINE_BYTES: usize = 512;
+const MAX_LOG_LINE_BYTES: usize = 4096;
+const MAX_LOG_STREAM_BYTES: usize = 192 * 1024;
 const CATPLAY_LOG_TAIL: u64 = 128 * 1024;
 const DMESG_LOG_TAIL: u64 = 32 * 1024;
+const MAX_KERNEL_LOG_BYTES: usize = 512 * 1024;
+const SYSLOG_ACTION_READ_ALL: usize = 3;
+const SYSLOG_ACTION_SIZE_BUFFER: usize = 10;
 
 // Unlike ordinary Option deserialization, a missing key is an error.
 fn nullable<'de, D: Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<Option<T>, D::Error> {
@@ -1018,6 +1022,55 @@ fn read_tail_window(
     Ok(buf)
 }
 
+/// Keep at most the newest `window` bytes, dropping a leading partial line
+/// when the raw buffer was clipped. The returned flag reports that older
+/// bytes were discarded.
+fn tail_bytes_window(raw: &[u8], window: u64) -> (Vec<u8>, bool) {
+    let window = usize::try_from(window).unwrap_or(usize::MAX);
+    if raw.len() <= window {
+        return (raw.to_vec(), false);
+    }
+    let start = raw.len() - window;
+    let tail = match raw[start..].iter().position(|b| *b == b'\n') {
+        Some(pos) => &raw[start + pos + 1..],
+        None => &[][..],
+    };
+    (tail.to_vec(), true)
+}
+
+/// Current kernel ring buffer tail, used instead of the stale early-boot
+/// /var/log/dmesg snapshot so post-boot USB events are exported.
+fn read_live_kernel_log(window: u64) -> Result<(Vec<u8>, bool), ()> {
+    let size = unsafe {
+        libc::syscall(libc::SYS_syslog, SYSLOG_ACTION_SIZE_BUFFER, 0usize, 0usize)
+    };
+    if size <= 0 {
+        return Err(());
+    }
+    let size = usize::try_from(size).map_err(|_| ())?;
+    if size > MAX_KERNEL_LOG_BYTES {
+        return Err(());
+    }
+    let mut buf = alloc::vec![0u8; size];
+    let n = unsafe {
+        libc::syscall(
+            libc::SYS_syslog,
+            SYSLOG_ACTION_READ_ALL,
+            buf.as_mut_ptr(),
+            buf.len(),
+        )
+    };
+    if n <= 0 {
+        return Err(());
+    }
+    let n = usize::try_from(n).map_err(|_| ())?;
+    if n > buf.len() {
+        return Err(());
+    }
+    buf.truncate(n);
+    Ok(tail_bytes_window(&buf, window))
+}
+
 fn read_log_tail(path: &CStr, window: u64) -> Result<(Vec<u8>, bool), ()> {
     // /var/log/catplay.log may be a root-owned symlink to /persist/catplay.log
     // when log_persist is enabled; the fixed parent directories are trusted.
@@ -1310,6 +1363,7 @@ fn redact_ipv4s(line: &str) -> String {
 fn clean_log_stream(raw: &[u8], initial_truncated: bool) -> LogStream {
     let mut truncated = initial_truncated;
     let mut lines: alloc::collections::VecDeque<String> = alloc::collections::VecDeque::new();
+    let mut total_bytes = 0usize;
     for raw_line in raw.split(|b| *b == b'\n') {
         let line = ansi_clean_line(raw_line);
         if line.is_empty() {
@@ -1318,8 +1372,10 @@ fn clean_log_stream(raw: &[u8], initial_truncated: bool) -> LogStream {
         if raw_line.len() > MAX_LOG_LINE_BYTES {
             truncated = true;
         }
-        if lines.len() == MAX_LOG_LINES {
-            lines.pop_front();
+        while lines.len() >= MAX_LOG_LINES {
+            if let Some(removed) = lines.pop_front() {
+                total_bytes -= removed.len();
+            }
             truncated = true;
         }
         let mut line = redact_log_line(&line);
@@ -1327,13 +1383,68 @@ fn clean_log_stream(raw: &[u8], initial_truncated: bool) -> LogStream {
             line.truncate(MAX_LOG_LINE_BYTES);
             truncated = true;
         }
+        while total_bytes + line.len() > MAX_LOG_STREAM_BYTES {
+            let Some(removed) = lines.pop_front() else { break; };
+            total_bytes -= removed.len();
+            truncated = true;
+        }
+        if line.len() > MAX_LOG_STREAM_BYTES {
+            line.truncate(MAX_LOG_STREAM_BYTES);
+            truncated = true;
+        }
+        total_bytes += line.len();
         lines.push_back(line);
     }
     LogStream { truncated, lines: lines.into_iter().collect() }
 }
 
-/// Production-only export of the RAM-backed CatPlay and boot kernel log tails.
-/// Bounded in size; lines are ANSI-cleaned with best-effort identifier
+fn dmesg_stream_from_raw(raw: &[u8], window: u64) -> LogStream {
+    let (tail, truncated) = tail_bytes_window(raw, window);
+    clean_log_stream(&tail, truncated)
+}
+
+/// Serialize while preserving the newest lines; drop oldest lines from the
+/// larger stream until the whole document fits the strict export budget.
+fn serialize_logs_bounded(
+    stamp: &str,
+    catplay: LogStream,
+    dmesg: LogStream,
+) -> Result<Vec<u8>, ()> {
+    let mut doc = DiagnosticLogs {
+        schema_version: 1,
+        sampled_at: String::from(stamp),
+        catplay,
+        dmesg,
+    };
+    loop {
+        let bytes = serde_json::to_vec(&doc).map_err(|_| ())?;
+        if bytes.len() <= MAX_LOGS_BYTES {
+            return Ok(bytes);
+        }
+        let cat_bytes: usize = doc.catplay.lines.iter().map(String::len).sum();
+        let dmesg_bytes: usize = doc.dmesg.lines.iter().map(String::len).sum();
+        let drop_catplay = if doc.catplay.lines.is_empty() {
+            false
+        } else if doc.dmesg.lines.is_empty() {
+            true
+        } else {
+            cat_bytes >= dmesg_bytes
+        };
+        if drop_catplay {
+            doc.catplay.lines.remove(0);
+            doc.catplay.truncated = true;
+        } else {
+            if doc.dmesg.lines.is_empty() {
+                return Err(());
+            }
+            doc.dmesg.lines.remove(0);
+            doc.dmesg.truncated = true;
+        }
+    }
+}
+
+/// Production-only export of the RAM-backed CatPlay log and live kernel log
+/// tails. Bounded in size; lines are ANSI-cleaned with best-effort identifier
 /// redaction for field diagnosis of failures such as audio negotiation.
 pub(super) fn logs_from_host(ctx: &DeviceToolsContext<'_>) -> Result<Vec<u8>, ()> {
     let stamp = utc_sample(ctx.now_unix)?;
@@ -1342,21 +1453,18 @@ pub(super) fn logs_from_host(ctx: &DeviceToolsContext<'_>) -> Result<Vec<u8>, ()
             read_log_tail(c"/persist/catplay.log", CATPLAY_LOG_TAIL)
         })?;
     let catplay = clean_log_stream(&catplay_raw, catplay_truncated);
-    let dmesg = match read_log_tail(c"/var/log/dmesg", DMESG_LOG_TAIL) {
-        Ok((raw, truncated)) => clean_log_stream(&raw, truncated),
-        Err(()) => LogStream { truncated: false, lines: Vec::new() },
-    };
-    let doc = DiagnosticLogs {
-        schema_version: 1,
-        sampled_at: stamp,
-        catplay,
-        dmesg,
-    };
-    let bytes = serde_json::to_vec(&doc).map_err(|_| ())?;
-    if bytes.len() > MAX_LOGS_BYTES {
-        return Err(());
-    }
-    Ok(bytes)
+    let dmesg = read_live_kernel_log(DMESG_LOG_TAIL)
+        .map(|(raw, truncated)| clean_log_stream(&raw, truncated))
+        .ok()
+        .filter(|stream| !stream.lines.is_empty())
+        .or_else(|| {
+            read_log_tail(c"/persist/dmesg.log", DMESG_LOG_TAIL)
+                .or_else(|_| read_log_tail(c"/var/log/dmesg", DMESG_LOG_TAIL))
+                .ok()
+                .map(|(raw, truncated)| clean_log_stream(&raw, truncated))
+        })
+        .unwrap_or(LogStream { truncated: false, lines: Vec::new() });
+    serialize_logs_bounded(&stamp, catplay, dmesg)
 }
 
 fn utc_sample(now: i64) -> Result<String, ()> {
@@ -2336,6 +2444,73 @@ mod tests {
         let stream = clean_log_stream(&long, false);
         assert!(stream.truncated);
         assert_eq!(stream.lines[0].len(), MAX_LOG_LINE_BYTES);
+    }
+
+    #[test]
+    fn long_identification_information_line_is_kept_bounded() {
+        let ids = (0..120)
+            .map(|i| std::format!("{}", 20995 + i))
+            .collect::<alloc::vec::Vec<_>>()
+            .join(", ");
+        let line = std::format!(
+            "[  5.123s INFO  iap2] IdentificationInformation {{ messages_sent_by_accessory: [{}] }} end_marker",
+            ids
+        );
+        assert!(line.len() > 512 && line.len() < MAX_LOG_LINE_BYTES);
+        let stream = clean_log_stream(
+            std::format!("{}\n", line).as_bytes(),
+            false,
+        );
+        assert!(!stream.truncated);
+        assert_eq!(stream.lines, alloc::vec![line]);
+        assert!(stream.lines[0].ends_with("end_marker"));
+    }
+
+    #[test]
+    fn dmesg_tail_keeps_newest_post_boot_usb_events() {
+        let mut raw = String::from(
+            "[    0.000000] Booting Linux\n[    1.970000] pivot_root\n",
+        );
+        for i in 0..400 {
+            raw.push_str(&std::format!(
+                "[    2.{:06}] early boot filler {:060}\n",
+                i, i
+            ));
+        }
+        raw.push_str(
+            "[   12.345678] usb 1-1: new high-speed USB device number 2 using musb-hdrc\n",
+        );
+        raw.push_str(
+            "[   18.900000] usb 1-1: USB disconnect, device number 2\n",
+        );
+        let stream = dmesg_stream_from_raw(raw.as_bytes(), DMESG_LOG_TAIL);
+        assert!(stream.truncated);
+        assert_eq!(stream.lines.last().map(String::as_str),
+            Some("[   18.900000] usb 1-1: USB disconnect, device number 2"));
+        assert!(stream.lines.iter().any(|line|
+            line.contains("new high-speed USB device")));
+        assert!(!stream.lines.iter().any(|line| line.contains("pivot_root")));
+    }
+
+    #[test]
+    fn total_log_export_stays_bounded_while_keeping_newest_lines() {
+        let long = |tag: &str, n: usize| {
+            std::format!("[  5.000s INFO] {} {}", tag, "x".repeat(n))
+        };
+        let catplay = LogStream {
+            truncated: false,
+            lines: (0..500).map(|i| long(&std::format!("c{i}"), 3000)).collect(),
+        };
+        let dmesg = LogStream {
+            truncated: false,
+            lines: (0..100).map(|i| long(&std::format!("d{i}"), 3000)).collect(),
+        };
+        let bytes = serialize_logs_bounded("2026-11-23T08:00:00Z", catplay, dmesg).unwrap();
+        assert!(bytes.len() <= MAX_LOGS_BYTES);
+        let doc: DiagnosticLogs = serde_json::from_slice(&bytes).unwrap();
+        assert!(doc.catplay.truncated || doc.dmesg.truncated);
+        assert!(doc.catplay.lines.last().is_some_and(|line| line.contains("c499")));
+        assert!(doc.dmesg.lines.last().is_some_and(|line| line.contains("d99")));
     }
 
     #[test]

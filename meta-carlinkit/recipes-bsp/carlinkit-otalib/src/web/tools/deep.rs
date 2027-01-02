@@ -1040,7 +1040,7 @@ fn tail_bytes_window(raw: &[u8], window: u64) -> (Vec<u8>, bool) {
 
 /// Current kernel ring buffer tail, used instead of the stale early-boot
 /// /var/log/dmesg snapshot so post-boot USB events are exported.
-fn read_live_kernel_log(window: u64) -> Result<(Vec<u8>, bool), ()> {
+fn read_live_kernel_log() -> Result<Vec<u8>, ()> {
     let size = unsafe {
         libc::syscall(libc::SYS_syslog, SYSLOG_ACTION_SIZE_BUFFER, 0usize, 0usize)
     };
@@ -1068,7 +1068,7 @@ fn read_live_kernel_log(window: u64) -> Result<(Vec<u8>, bool), ()> {
         return Err(());
     }
     buf.truncate(n);
-    Ok(tail_bytes_window(&buf, window))
+    Ok(buf)
 }
 
 fn read_log_tail(path: &CStr, window: u64) -> Result<(Vec<u8>, bool), ()> {
@@ -1156,7 +1156,8 @@ fn redact_sensitive_assignments(line: &str) -> String {
     // shadow "device_name". Names/SSIDs are redacted to end of line because
     // free-form values may contain spaces.
     const KEYS: &[&str] = &[
-        "bluetooth_name", "serial_number", "device_name", "phone_name", "wifi_name",
+        "bluetooth_name", "serial_number", "serialnumber", "device_name", "phone_name",
+        "wifi_name",
         "mac_address", "ip_address", "device_id", "local_name", "hostname", "bssid",
         "serial", "address", "alias", "ssid", "name", "udid", "imei", "mac", "ip",
     ];
@@ -1453,8 +1454,8 @@ pub(super) fn logs_from_host(ctx: &DeviceToolsContext<'_>) -> Result<Vec<u8>, ()
             read_log_tail(c"/persist/catplay.log", CATPLAY_LOG_TAIL)
         })?;
     let catplay = clean_log_stream(&catplay_raw, catplay_truncated);
-    let dmesg = read_live_kernel_log(DMESG_LOG_TAIL)
-        .map(|(raw, truncated)| clean_log_stream(&raw, truncated))
+    let dmesg = read_live_kernel_log()
+        .map(|raw| dmesg_stream_from_raw(&raw, DMESG_LOG_TAIL))
         .ok()
         .filter(|stream| !stream.lines.is_empty())
         .or_else(|| {
@@ -2493,6 +2494,35 @@ mod tests {
     }
 
     #[test]
+    fn dmesg_live_usb_serial_number_is_redacted() {
+        let mut raw = String::from(
+            "[    0.000000] Booting Linux\n[    1.970000] pivot_root\n",
+        );
+        for i in 0..400 {
+            raw.push_str(&std::format!(
+                "[    2.{:06}] early boot filler {:060}\n",
+                i, i
+            ));
+        }
+        raw.push_str(
+            "[   12.345678] usb 1-1: new high-speed USB device number 2 using musb-hdrc\n",
+        );
+        raw.push_str("[   12.400000] usb 1-1: Product: iPhone\n");
+        raw.push_str("[   12.400001] usb 1-1: Manufacturer: Apple Inc.\n");
+        raw.push_str("[   12.400002] usb 1-1: SerialNumber: 00008030-001234567890002E\n");
+        let stream = dmesg_stream_from_raw(raw.as_bytes(), DMESG_LOG_TAIL);
+        assert!(stream.truncated);
+        assert!(stream.lines.iter().any(|line|
+            line == "[   12.400002] usb 1-1: SerialNumber: <redacted>"));
+        assert!(!stream.lines.iter().any(|line|
+            line.contains("00008030-001234567890002E")));
+        assert!(stream.lines.iter().any(|line|
+            line == "[   12.400000] usb 1-1: Product: iPhone"));
+        assert!(stream.lines.iter().any(|line|
+            line == "[   12.400001] usb 1-1: Manufacturer: Apple Inc."));
+    }
+
+    #[test]
     fn total_log_export_stays_bounded_while_keeping_newest_lines() {
         let long = |tag: &str, n: usize| {
             std::format!("[  5.000s INFO] {} {}", tag, "x".repeat(n))
@@ -2535,6 +2565,13 @@ mod tests {
             ("alias=My Device", "alias=<redacted>"),
             ("address=10.0.0.1", "address=<redacted>"),
             ("host 192.168.50.23. end", "host <ip>. end"),
+            ("usb 1-1: SerialNumber: 00008030-001234567890002E",
+             "usb 1-1: SerialNumber: <redacted>"),
+            ("usb 1-1: New USB device strings: Mfr=1, Product=2, SerialNumber=3",
+             "usb 1-1: New USB device strings: Mfr=1, Product=2, SerialNumber=<redacted>"),
+            ("serialnumber=ABC123", "serialnumber=<redacted>"),
+            ("usb 1-1: Manufacturer: Apple Inc.", "usb 1-1: Manufacturer: Apple Inc."),
+            ("usb 1-1: Product: iPhone", "usb 1-1: Product: iPhone"),
         ] {
             assert_eq!(redact_log_line(input), expected, "{input}");
         }

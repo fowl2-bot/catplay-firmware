@@ -6,7 +6,7 @@ LIC_FILES_CHKSUM = "file://${COMMON_LICENSE_DIR}/GPL-2.0-only;md5=801f80980d171d
 inherit module
 
 MODULE_NAME = "carlinkit_rgb"
-EXTRA_OEMAKE += "-C ${STAGING_KERNEL_DIR} M=${S} KCFLAGS=-O2"
+EXTRA_OEMAKE += "-C ${STAGING_KERNEL_DIR} M=${S} KCFLAGS='-O2 -ffile-prefix-map=${TMPDIR}='"
 
 FILESEXTRAPATHS:prepend := "${THISDIR}/src:"
 SRC_URI = "file://carlinkit_rgb.c file://Makefile"

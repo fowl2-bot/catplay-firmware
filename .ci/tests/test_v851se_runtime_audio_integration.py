@@ -36,6 +36,7 @@ P29 = FILES / "0029-catplay-1183-bt-metrics-wiring.patch"
 P30 = FILES / "0030-catplay-1190-kernel-bt-bond-snapshot.patch"
 P31 = FILES / "0031-catplay-1222-geely-ex5-accept-start-session.patch"
 P32 = FILES / "0032-catplay-mips32-ring-buffer-and-server-wireless-atomics.patch"
+P33 = FILES / "0033-catplay-async-client-trace-redaction.patch"
 
 
 class RuntimeAudioIntegrationTests(unittest.TestCase):
@@ -491,6 +492,43 @@ class RuntimeAudioIntegrationTests(unittest.TestCase):
         self.assertIn("wrapping_add(1)", wireless)
         self.assertNotIn("GIT binary patch", body)
         self.assertNotIn("diff --git a/meta-", body)
+
+    def test_patch_0033_redacts_async_client_trace_payloads(self):
+        body = P33.read_text()
+        added = "\n".join(
+            line[1:]
+            for line in body.splitlines()
+            if line.startswith("+") and not line.startswith("+++")
+        )
+        self.assertIn(
+            "diff --git a/async/catplay_iap2_client/src/tokio/async_client.rs "
+            "b/async/catplay_iap2_client/src/tokio/async_client.rs",
+            body,
+        )
+        for token in (
+            "fn private_packet_id(packet: &dyn CsmPacket) -> Option<u16>",
+            "CarPlayStartSession::PACKET_ID",
+            "AccessoryWiFiConfigurationInformation::PACKET_ID",
+            'debug!("Writing private CSM id=0x{id:04x} bytes={}", d.len());',
+            'debug!("Received private CSM id=0x{id:04x} bytes={}", value.len());',
+            'trace!("Forwarding link packet from link handler: -> {}", link_packet_summary(&packet));',
+            "incoming_and_outgoing_carplay_start_session_never_log_payload_bytes",
+        ):
+            with self.subTest(token=token):
+                self.assertIn(token, added)
+        self.assertIn("Upstream-Status: Pending", body)
+        self.assertNotIn("GIT binary patch", body)
+        self.assertNotIn("diff --git a/meta-", body)
+        self.assertLess(
+            added.index("if let Some(id) = private_packet_id(pkt.as_ref())"),
+            added.index('trace!("Received CSM bytes: {value:?}")'),
+        )
+
+    def test_recipe_applies_0033_after_0032(self):
+        text = BBAPPEND.read_text()
+        order = [text.index(f"file://{p.name}") for p in (P32, P33)]
+        self.assertEqual(order, sorted(order))
+        self.assertLess(order[-1], text.index("do_patch:append:v851se()"))
 
     def test_recipe_applies_0026_to_0030_in_order_after_0025(self):
         text = BBAPPEND.read_text()

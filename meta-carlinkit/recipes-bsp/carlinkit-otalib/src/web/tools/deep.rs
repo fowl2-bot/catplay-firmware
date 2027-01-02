@@ -1163,7 +1163,8 @@ fn redact_sensitive_assignments(line: &str) -> String {
     ];
     const TO_EOL_KEYS: &[&str] = &[
         "bluetooth_name", "device_name", "phone_name", "wifi_name", "local_name",
-        "hostname", "address", "alias", "ssid", "name", "serialnumber",
+        "hostname", "address", "alias", "ssid", "name", "serial_number",
+        "serialnumber", "serial",
     ];
     let bytes = line.as_bytes();
     let mut out = String::with_capacity(line.len());
@@ -2588,19 +2589,30 @@ mod tests {
 
     #[test]
     fn usb_serialnumber_with_spaces_and_punctuation_is_redacted_to_eol() {
-        for (input, expected) in [
+        for (input, expected, secret) in [
             (
                 "usb 1-1: SerialNumber: 00008030 0012-3456/7890! trailing",
                 "usb 1-1: SerialNumber: <redacted>",
+                "00008030",
             ),
             (
                 "serialnumber=ABC 123,XYZ;next=value",
                 "serialnumber=<redacted>",
+                "ABC 123",
+            ),
+            (
+                "serial=ABC 123,XYZ;next=value",
+                "serial=<redacted>",
+                "ABC 123",
+            ),
+            (
+                "serial_number=ABC 123 trailing",
+                "serial_number=<redacted>",
+                "ABC 123",
             ),
         ] {
             assert_eq!(redact_log_line(input), expected, "{input}");
-            assert!(!redact_log_line(input).contains("00008030"));
-            assert!(!redact_log_line(input).contains("ABC 123"));
+            assert!(!redact_log_line(input).contains(secret));
         }
     }
 

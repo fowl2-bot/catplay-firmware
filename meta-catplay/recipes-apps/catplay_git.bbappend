@@ -105,6 +105,10 @@ SRC_URI:append:v851se = " file://0031-catplay-1222-geely-ex5-accept-start-sessio
 # Remaining unconditional AtomicU64 sites for 32-bit MIPS: ring-buffer xrun
 # counters (Mutex<u64>, wrapping_add) and the test-only server_wireless counter.
 SRC_URI:append:v851se = " file://0032-catplay-mips32-ring-buffer-and-server-wireless-atomics.patch"
+# Port upstream AsyncClient trace/debug redaction (3604fd1c + 00ace800) so
+# RUST_LOG=trace cannot emit raw CarPlayStartSession (0x4301) or other private
+# iAP2 payload bytes.
+SRC_URI:append:v851se = " file://0033-catplay-async-client-trace-redaction.patch"
 python do_patch:append:v851se() {
     import os
     import shutil

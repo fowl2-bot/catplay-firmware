@@ -7,7 +7,9 @@ import unittest
 ROOT = Path(__file__).resolve().parents[2]
 CARPLAY = ROOT / 'meta-carplay'
 CATPLAY = ROOT / 'meta-catplay'
+CARLINKIT = ROOT / 'meta-carlinkit'
 AIC8800 = CARPLAY / 'recipes-radio/drivers/aic8800_git.bb'
+BCMDHD = CARPLAY / 'recipes-radio/drivers/bcmdhd_git.bb'
 FLAG = '-ffile-prefix-map=${TMPDIR}='
 
 
@@ -40,9 +42,12 @@ class RadioBuildpathsTests(unittest.TestCase):
     def test_aic8800_buildpaths_qa_is_not_masked_by_insane_skip(self):
         self.assertNotRegex(AIC8800.read_text(), r'INSANE_SKIP[^\n]*\bbuildpaths\b')
 
+    def test_bcmdhd_buildpaths_qa_is_not_masked_by_insane_skip(self):
+        self.assertNotRegex(BCMDHD.read_text(), r'INSANE_SKIP[^\n]*\bbuildpaths\b')
+
     def test_all_out_of_tree_module_recipes_map_tmpdir(self):
         module_recipes = []
-        for base in (CARPLAY, CATPLAY):
+        for base in (CARPLAY, CATPLAY, CARLINKIT):
             for path in sorted(base.rglob('*.bb')):
                 text = path.read_text()
                 if (re.search(r'^\s*inherit\s+[^\n]*\bmodule\b', text, re.M)

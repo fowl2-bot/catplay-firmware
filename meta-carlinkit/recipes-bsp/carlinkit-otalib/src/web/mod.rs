@@ -77,6 +77,7 @@ fn optional_read_only_path(path: &str) -> bool {
     matches!(path,
         "/api/v1/events" | "/api/v1/diagnostics/headunit" |
         "/api/v1/media/now-playing" |
+        "/api/v1/media/album-art" |
         "/api/v1/diagnostics/bt-metrics" | "/api/v1/diagnostics/unknown-protocol" |
         "/api/v1/diagnostics/wifi" | "/api/v1/firmware" |
         "/api/v1/firmware/update/status" |
@@ -1546,6 +1547,139 @@ mod tests {
     }
 
     #[test]
+    fn album_art_route_enforces_local_diagnostics_headers_and_returns_exact_images() {
+        let (now, boot_ms) = super::tools::read_boot_clock().unwrap();
+        let tmp = TempSnapshot(std::env::temp_dir().join(std::format!(
+            "catplay-album-art-{}-{}", std::process::id(), boot_ms)));
+        fs::create_dir(&tmp.0).unwrap();
+        fs::set_permissions(&tmp.0, fs::Permissions::from_mode(0o700)).unwrap();
+        let dir = std::ffi::CString::new(tmp.0.to_str().unwrap()).unwrap();
+        let mut server = WebServer::bind(0, Some(c"lo"), Some(LocalDiagnostics {
+            ip: [127, 0, 0, 1], snapshot_dir: std::boxed::Box::leak(dir.into_boxed_c_str()),
+            expected_uid: unsafe { libc::geteuid() }, usb_udc_dir: None,
+            live_sources: false, actions_enabled: false,
+        })).unwrap();
+        let (_, port) = socket_ipv4(server.listen_fd.fd, false).unwrap();
+        let host = std::format!("127.0.0.1:{port}");
+        let origin = std::format!("http://{host}");
+        let good = std::format!("Host: {host}\r\n");
+        let same = std::format!("{good}Origin: {origin}\r\n");
+        let call = |server: &mut WebServer, method: &str, path: &str, headers: &str| -> Vec<u8> {
+            let raw = std::format!("{method} {path} HTTP/1.1\r\n{headers}\r\n");
+            let mut client = TcpStream::connect(("127.0.0.1", port)).unwrap();
+            client.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
+            client.write_all(raw.as_bytes()).unwrap();
+            let fd = unsafe { libc::accept(server.listen_fd.fd, core::ptr::null_mut(), core::ptr::null_mut()) };
+            assert!(fd >= 0);
+            let accepted = SocketFd::new(fd);
+            server.handle_client(fd);
+            drop(accepted);
+            let mut out = Vec::new();
+            client.read_to_end(&mut out).unwrap();
+            out
+        };
+        let split = |out: &[u8]| -> (std::string::String, Vec<u8>) {
+            let end = out.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 4;
+            (std::string::String::from_utf8_lossy(&out[..end]).into_owned(), out[end..].to_vec())
+        };
+        let path = "/api/v1/media/album-art";
+        let meta_path = tmp.0.join("album-art-v1.json");
+        let bin_path = tmp.0.join("album-art-v1.bin");
+        let timestamp = time::OffsetDateTime::from_unix_timestamp(now).unwrap();
+        let stamp = std::format!("{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z",
+            timestamp.year(), timestamp.month() as u8, timestamp.day(), timestamp.hour(),
+            timestamp.minute(), timestamp.second());
+        let jpeg = {
+            let mut bytes = std::vec![0xFF, 0xD8, 0xFF, 0xE1];
+            bytes.extend_from_slice(b"SECRET_ALBUM_ART_JPEG_PAYLOAD");
+            bytes
+        };
+        let png = {
+            let mut bytes = std::vec![0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A];
+            bytes.extend_from_slice(b"SECRET_ALBUM_ART_PNG_PAYLOAD");
+            bytes
+        };
+        let set_mtime = |path: &std::path::Path, secs: i64| {
+            std::fs::File::open(path).unwrap()
+                .set_modified(std::time::SystemTime::UNIX_EPOCH +
+                    std::time::Duration::from_secs(secs as u64))
+                .unwrap();
+        };
+        let write_private = |path: &std::path::Path, bytes: &[u8]| {
+            fs::write(path, bytes).unwrap();
+            fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
+            set_mtime(path, now - 2);
+        };
+        let write_pair = |bytes: &[u8], mime: &str| {
+            write_private(&bin_path, bytes);
+            let metadata = std::format!(
+                r#"{{"schema_version":1,"sampled_at":"{stamp}","mime":"{mime}","byte_len":{},"transfer_id":9,"generation":3,"bin_file":"album-art-v1.bin"}}"#,
+                bytes.len()
+            );
+            write_private(&meta_path, metadata.as_bytes());
+        };
+
+        let missing = call(&mut server, "GET", path, &good);
+        let (head, body) = split(&missing);
+        assert!(head.starts_with("HTTP/1.1 503 Service Unavailable"), "{head}");
+        assert!(head.contains("Content-Type: application/json; charset=utf-8"), "{head}");
+        assert!(head.contains("Cache-Control: no-store"), "{head}");
+        assert!(head.contains("X-Content-Type-Options: nosniff"), "{head}");
+        assert!(!head.contains("Access-Control-Allow-Origin"), "{head}");
+        assert!(!head.contains(tmp.0.to_str().unwrap()), "{head}");
+        assert_eq!(body, br#"{"error":"unavailable"}"#);
+
+        write_pair(&jpeg, "image/jpeg");
+        let out = call(&mut server, "GET", path, &good);
+        let (head, body) = split(&out);
+        assert!(head.starts_with("HTTP/1.1 200 OK"), "{head}");
+        assert!(head.contains("Content-Type: image/jpeg\r\n"), "{head}");
+        assert!(head.contains("Cache-Control: no-store"), "{head}");
+        assert!(head.contains("X-Content-Type-Options: nosniff"), "{head}");
+        assert!(!head.contains("Access-Control-Allow-Origin"), "{head}");
+        assert!(!head.contains(tmp.0.to_str().unwrap()), "{head}");
+        assert_eq!(body, jpeg);
+        let same_origin = call(&mut server, "GET", path, &same);
+        assert!(split(&same_origin).0.starts_with("HTTP/1.1 200 OK"));
+
+        for (headers, expected) in [
+            ("Host: evil.example\r\n".to_string(), "HTTP/1.1 403 Forbidden"),
+            (std::format!("{good}Origin: http://evil.example\r\n"), "HTTP/1.1 403 Forbidden"),
+            (std::format!("{good}Origin: https://{host}\r\n"), "HTTP/1.1 403 Forbidden"),
+        ] {
+            let denied = call(&mut server, "GET", path, &headers);
+            let (head, denied_body) = split(&denied);
+            assert!(head.starts_with(expected), "{head}");
+            assert!(!contains_bytes(&denied_body, b"SECRET_ALBUM_ART"), "{head}");
+        }
+        let post = call(&mut server, "POST", path, &same);
+        let (head, post_body) = split(&post);
+        assert!(head.starts_with("HTTP/1.1 405 Method Not Allowed"), "{head}");
+        assert!(head.contains("Allow: GET\r\n"), "{head}");
+        assert!(!contains_bytes(&post_body, b"SECRET_ALBUM_ART"), "{head}");
+
+        write_pair(&png, "image/png");
+        let out = call(&mut server, "GET", path, &good);
+        let (head, body) = split(&out);
+        assert!(head.starts_with("HTTP/1.1 200 OK"), "{head}");
+        assert!(head.contains("Content-Type: image/png\r\n"), "{head}");
+        assert_eq!(body, png);
+
+        let uid = server.diagnostics.as_ref().unwrap().expected_uid;
+        server.diagnostics.as_mut().unwrap().expected_uid = uid.wrapping_add(1);
+        let wrong_owner = call(&mut server, "GET", path, &good);
+        let (head, body) = split(&wrong_owner);
+        assert!(head.starts_with("HTTP/1.1 503 Service Unavailable"), "{head}");
+        assert_eq!(body, br#"{"error":"unavailable"}"#);
+        server.diagnostics.as_mut().unwrap().expected_uid = uid;
+        assert!(split(&call(&mut server, "GET", path, &good)).0.starts_with("HTTP/1.1 200 OK"));
+    }
+
+    fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {
+        !needle.is_empty() && haystack.windows(needle.len()).any(|window| window == needle)
+    }
+
+    #[test]
     fn diagnostics_new_routes_enforce_local_gate_methods_and_fail_closed_snapshots() {
         let (now, boot_ms) = super::tools::read_boot_clock().unwrap();
         let tmp = TempSnapshot(std::env::temp_dir().join(std::format!(
@@ -1829,6 +1963,7 @@ mod tests {
         assert!(super::optional_read_only_path("/api/v1/diagnostics/system"));
         assert!(super::optional_read_only_path("/api/v1/firmware/update/status"));
         assert!(super::optional_read_only_path("/api/v1/media/now-playing"));
+        assert!(super::optional_read_only_path("/api/v1/media/album-art"));
         assert!(super::optional_read_only_path("/api/v1/diagnostics/bt-metrics"));
         assert!(super::optional_read_only_path("/api/v1/diagnostics/unknown-protocol"));
         assert!(super::optional_read_only_path("/api/v1/diagnostics/audio/negotiation"));

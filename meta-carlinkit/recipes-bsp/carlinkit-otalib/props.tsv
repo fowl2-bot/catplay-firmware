@@ -7,6 +7,23 @@ unify_device_names	bool	-	false
 # and exported as CATPLAY_BT_BACKEND; changes apply only after restarting
 # the catplay service.
 bt_backend	enum	bluez,kernel	bluez
+# Opt-in CatPlay feature switches, all off by default. Restart-required:
+# validated by /etc/init.d/catplay at start and exported as CATPLAY_*;
+# changes apply only after restarting the catplay service.
+# Boolean true exports CATPLAY_NOW_PLAYING=1, CATPLAY_DEVICE_TIME=1,
+# CATPLAY_SYNC_OS_CLOCK=1, CATPLAY_TELEMETRY=1,
+# CATPLAY_EXPERIMENTAL_FEATURES=1, CATPLAY_VEHICLE_EMULATOR=1,
+# CATPLAY_IDLE_GAP_OVERLAY=1 or CATPLAY_CAPTURE_UNKNOWNS=1; false leaves unset.
+# bitstream_splice exports CATPLAY_BITSTREAM_SPLICE (off/diagnostics/experimental).
+now_playing	bool	-	false
+device_time	bool	-	false
+sync_os_clock	bool	-	false
+telemetry	bool	-	false
+experimental_features	bool	-	false
+vehicle_emulator	bool	-	false
+idle_gap_overlay	bool	-	false
+bitstream_splice	enum	off,diagnostics,experimental	off
+capture_unknowns	bool	-	false
 # Runtime switches read live from /persist/c2a_config/props.tsv; a missing or
 # malformed value keeps the default. See docs for activation timing.
 # Idle native dashboard instead of the waiting screen (applies while idle, no restart).

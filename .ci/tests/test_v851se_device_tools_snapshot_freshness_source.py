@@ -27,7 +27,8 @@ class ToolsSnapshotFreshnessSourceTests(unittest.TestCase):
         pattern=r'fn load_active_snapshot\(.*?read_private_snapshot\(.*?Some\(ctx.now_unix\),\s*Some\(ctx.now_monotonic_ms\)'
         self.assertRegex(self.text,re.compile(pattern,re.S))
         for endpoint,name in (('/api/v1/events','events-v1.json'),
-                              ('/api/v1/diagnostics/headunit','headunit-v1.json')):
+                              ('/api/v1/diagnostics/headunit','headunit-v1.json'),
+                              ('/api/v1/media/now-playing','now-playing-v1.json')):
             start=self.text.index('if req.path == "'+endpoint+'"')
             tail=self.text[start:start+1000]
             with self.subTest(endpoint=endpoint):
@@ -59,7 +60,7 @@ class ToolsSnapshotFreshnessSourceTests(unittest.TestCase):
         self.assertIn('pub(super) fn route(',self.text)
         self.assertIn('let Some(ctx) = tools else {',self.text)
         self.assertIn('unwired_production_route_request_fails_closed_on_all_new_routes',self.text)
-        for payload in ('events-v1.json','headunit-v1.json'):
+        for payload in ('events-v1.json','headunit-v1.json','now-playing-v1.json'):
             self.assertEqual(self.text.count('c"'+payload+'"'),1)
 
 

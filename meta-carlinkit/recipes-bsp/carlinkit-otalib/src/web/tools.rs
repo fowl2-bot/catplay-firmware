@@ -3,6 +3,7 @@
 //! Covers optional same-origin routes for:
 //! - `GET /api/v1/events` (bounded 128-event RAM ring / private snapshot)
 //! - `GET /api/v1/diagnostics/headunit` (existing `HeadUnitDiagnosticsV1` DTO)
+//! - `GET /api/v1/media/now-playing` (bounded redacted iAP2 Now Playing summary)
 //! - `GET /api/v1/diagnostics/wifi` (platform-grounded radio metrics)
 //! - `GET /api/v1/firmware` (sanitized build/version/storage metadata)
 //! - `GET /api/v1/actions` & `POST /api/v1/actions/{id}` (safe local-only actions)
@@ -38,6 +39,7 @@ use super::{HttpRequest, RouteResponse};
 
 pub const MAX_EVENTS_BYTES: usize = 16 * 1024;
 pub const MAX_HEADUNIT_BYTES: usize = 16 * 1024;
+pub const MAX_NOW_PLAYING_BYTES: usize = 2 * 1024;
 pub const MAX_WIFI_BYTES: usize = 4 * 1024;
 pub const MAX_FIRMWARE_BYTES: usize = 4 * 1024;
 pub const MAX_ACTIONS_BYTES: usize = 2 * 1024;
@@ -495,6 +497,178 @@ pub(super) fn validate_headunit_json(raw: &[u8], now: i64) -> Result<(), ()> {
         &doc.phone_negotiated.value,
     );
     Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Media: Now Playing (/api/v1/media/now-playing)
+// ---------------------------------------------------------------------------
+
+const MAX_NOW_PLAYING_TEXT_BYTES: usize = 256;
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum NowPlayingState {
+    Playing,
+    Paused,
+    Stopped,
+    Unknown,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NowPlayingWire {
+    schema_version: u8,
+    #[serde(default)]
+    title: RequiredNullable<String>,
+    #[serde(default)]
+    artist: RequiredNullable<String>,
+    #[serde(default)]
+    album: RequiredNullable<String>,
+    playback_state: NowPlayingState,
+    #[serde(default)]
+    duration_ms: RequiredNullable<u32>,
+    #[serde(default)]
+    elapsed_ms: RequiredNullable<u32>,
+    #[serde(default)]
+    sampled_at: RequiredNullable<u64>,
+}
+
+#[derive(Serialize)]
+struct NowPlayingUnavailableDoc {
+    available: bool,
+}
+
+#[derive(Serialize)]
+struct NowPlayingAvailableDoc<'a> {
+    available: bool,
+    title: Option<&'a str>,
+    artist: Option<&'a str>,
+    album: Option<&'a str>,
+    duration_ms: Option<u32>,
+    elapsed_ms: Option<u32>,
+    playback_status: NowPlayingState,
+    source: &'static str,
+}
+
+fn is_hidden_now_playing_char(c: char) -> bool {
+    matches!(
+        c,
+        '\u{00AD}'
+            | '\u{061C}'
+            | '\u{180E}'
+            | '\u{200B}'
+            | '\u{200E}'
+            | '\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2060}'..='\u{206F}'
+            | '\u{FEFF}'
+            | '\u{FFF9}'..='\u{FFFB}'
+            | '\u{E0000}'..='\u{E007F}'
+    )
+}
+
+fn valid_now_playing_text(value: &str) -> bool {
+    if value.is_empty() || value.len() > MAX_NOW_PLAYING_TEXT_BYTES {
+        return false;
+    }
+    if value.trim() != value {
+        return false;
+    }
+    if value
+        .chars()
+        .any(|c| c.is_control() || is_hidden_now_playing_char(c) || (c.is_whitespace() && c != ' '))
+    {
+        return false;
+    }
+    // The producer sanitizes a value made only of joiners to no text.
+    !value.chars().all(|c| matches!(c, '\u{200C}' | '\u{200D}'))
+}
+
+fn parse_now_playing(raw: &[u8], now: i64, boot_elapsed_ms: u64) -> Result<NowPlayingWire, ()> {
+    if raw.is_empty() || raw.len() > MAX_NOW_PLAYING_BYTES {
+        return Err(());
+    }
+    let doc: NowPlayingWire = serde_json::from_slice(raw).map_err(|_| ())?;
+    if doc.schema_version != 1
+        || !doc.title.present
+        || !doc.artist.present
+        || !doc.album.present
+        || !doc.duration_ms.present
+        || !doc.elapsed_ms.present
+        || !doc.sampled_at.present
+    {
+        return Err(());
+    }
+    for text in [&doc.title.value, &doc.artist.value, &doc.album.value]
+        .into_iter()
+        .flatten()
+    {
+        if !valid_now_playing_text(text) {
+            return Err(());
+        }
+    }
+    if let (Some(elapsed), Some(duration)) = (doc.elapsed_ms.value, doc.duration_ms.value) {
+        if elapsed > duration {
+            return Err(());
+        }
+    }
+    // The producer sets sampled_at exactly while a position observation exists.
+    if doc.elapsed_ms.value.is_some() != doc.sampled_at.value.is_some() {
+        return Err(());
+    }
+    if let Some(sampled_ms) = doc.sampled_at.value {
+        let sampled = i64::try_from(sampled_ms).map_err(|_| ())?;
+        let now_ms = now.checked_mul(1000).ok_or(())?;
+        let future_ms = i64::from(FUTURE_SLOP_SECS).saturating_mul(1000);
+        if sampled > now_ms.saturating_add(future_ms) {
+            return Err(());
+        }
+        let elapsed_secs = i64::try_from(boot_elapsed_ms.div_ceil(1000)).map_err(|_| ())?;
+        let boot_epoch = now.checked_sub(elapsed_secs).ok_or(())?;
+        let boot_epoch_ms = boot_epoch.checked_mul(1000).ok_or(())?;
+        if sampled < boot_epoch_ms {
+            return Err(());
+        }
+    }
+    Ok(doc)
+}
+
+#[allow(dead_code)]
+pub(super) fn validate_now_playing_json(
+    raw: &[u8],
+    now: i64,
+    boot_elapsed_ms: u64,
+) -> Result<(), ()> {
+    parse_now_playing(raw, now, boot_elapsed_ms).map(|_| ())
+}
+
+fn now_playing_json(raw: &[u8], now: i64, boot_elapsed_ms: u64) -> Result<Vec<u8>, ()> {
+    let doc = parse_now_playing(raw, now, boot_elapsed_ms)?;
+    let available = doc.title.value.is_some()
+        || doc.artist.value.is_some()
+        || doc.album.value.is_some()
+        || doc.duration_ms.value.is_some()
+        || doc.elapsed_ms.value.is_some()
+        || doc.playback_state != NowPlayingState::Unknown;
+    let bytes = if available {
+        serde_json::to_vec(&NowPlayingAvailableDoc {
+            available: true,
+            title: doc.title.value.as_deref(),
+            artist: doc.artist.value.as_deref(),
+            album: doc.album.value.as_deref(),
+            duration_ms: doc.duration_ms.value,
+            elapsed_ms: doc.elapsed_ms.value,
+            playback_status: doc.playback_state,
+            source: "iap2",
+        })
+        .map_err(|_| ())?
+    } else {
+        serde_json::to_vec(&NowPlayingUnavailableDoc { available: false }).map_err(|_| ())?
+    };
+    if bytes.len() > MAX_NOW_PLAYING_BYTES {
+        return Err(());
+    }
+    Ok(bytes)
 }
 
 // ---------------------------------------------------------------------------
@@ -1289,6 +1463,7 @@ pub struct DeviceToolsContext<'a> {
     pub wifi_disconnects: Option<u64>,
     pub event_ring: Option<&'a EventRing>,
     pub headunit_json: Option<&'a [u8]>,
+    pub now_playing_json: Option<&'a [u8]>,
     pub wifi_json: Option<&'a [u8]>,
     pub firmware_json: Option<&'a [u8]>,
     pub actions: Option<&'a mut QuickActionsController>,
@@ -1508,6 +1683,33 @@ pub(super) fn route(
         );
     }
 
+    if req.path == "/api/v1/media/now-playing" {
+        if req.method != "GET" {
+            return Some(RouteResponse::method_not_allowed("GET"));
+        }
+        let Some(ctx) = tools else {
+            return Some(RouteResponse::json(
+                "503 Service Unavailable",
+                b"{\"error\":\"unavailable\"}",
+            ));
+        };
+        let bytes = load_active_snapshot(
+            ctx.now_playing_json,
+            ctx,
+            c"now-playing-v1.json",
+            MAX_NOW_PLAYING_BYTES,
+        )
+        .ok();
+        return Some(
+            match bytes.and_then(|b| now_playing_json(&b, ctx.now_unix, ctx.now_monotonic_ms).ok()) {
+                Some(valid) => ok_json_bytes(valid),
+                None => {
+                    RouteResponse::json("503 Service Unavailable", b"{\"error\":\"unavailable\"}")
+                }
+            },
+        );
+    }
+
     if req.path == "/api/v1/diagnostics/wifi" {
         if req.method != "GET" {
             return Some(RouteResponse::method_not_allowed("GET"));
@@ -1681,6 +1883,7 @@ mod tests {
             wifi_disconnects: None,
             event_ring: None,
             headunit_json: None,
+            now_playing_json: None,
             wifi_json: None,
             firmware_json: None,
             actions: None,
@@ -1875,6 +2078,127 @@ mod tests {
         // >64 HID devices rejected.
         let too_many_hid = std::str::from_utf8(valid).unwrap().replace("\"hid_devices_count\":3", "\"hid_devices_count\":65");
         assert!(validate_headunit_json(too_many_hid.as_bytes(), now_unix()).is_err());
+    }
+
+    #[test]
+    fn now_playing_route_validates_private_snapshot_and_never_leaks_metadata() {
+        let now = now_unix();
+        let now_ms = u64::try_from(now).unwrap() * 1000;
+        let sampled_ms = now_ms - 2_000;
+        let valid = format!(
+            r#"{{"schema_version":1,"title":"Night Drive","artist":"Band Name","album":"Album","playback_state":"playing","duration_ms":180000,"elapsed_ms":42000,"sampled_at":{sampled_ms}}}"#
+        );
+        let empty = r#"{"schema_version":1,"title":null,"artist":null,"album":null,"playback_state":"unknown","duration_ms":null,"elapsed_ms":null,"sampled_at":null}"#;
+        assert!(validate_now_playing_json(valid.as_bytes(), now, 50_000).is_ok());
+
+        let mut ctx = base_ctx();
+        ctx.now_playing_json = Some(valid.as_bytes());
+        let raw = get_req("/api/v1/media/now-playing");
+        let req = parse_http_request(&raw).unwrap();
+        let resp = route_request_with_tools(&req, Some(&mut ctx));
+        assert_eq!(resp.code, "200 OK");
+        assert_eq!(resp.mime, "application/json; charset=utf-8");
+        assert_eq!(
+            resp.body.as_ref(),
+            br#"{"available":true,"title":"Night Drive","artist":"Band Name","album":"Album","duration_ms":180000,"elapsed_ms":42000,"playback_status":"playing","source":"iap2"}"#
+        );
+
+        ctx.now_playing_json = Some(empty.as_bytes());
+        let empty_resp = route_request_with_tools(&req, Some(&mut ctx));
+        assert_eq!(empty_resp.code, "200 OK");
+        assert_eq!(empty_resp.body.as_ref(), br#"{"available":false}"#);
+
+        let post_raw = b"POST /api/v1/media/now-playing HTTP/1.1\r\nHost: 192.168.50.2:8080\r\n\r\n";
+        let post_req = parse_http_request(post_raw).unwrap();
+        let post_resp = route_request_with_tools(&post_req, Some(&mut ctx));
+        assert_eq!(post_resp.code, "405 Method Not Allowed");
+        assert_eq!(post_resp.allowed_methods, "GET");
+
+        ctx.now_playing_json = Some(valid.as_bytes());
+        assert_eq!(route_request(&req).code, "503 Service Unavailable");
+
+        let long_title = "A".repeat(MAX_NOW_PLAYING_TEXT_BYTES + 1);
+        let mut invalid = std::vec![
+            "{".to_string(),
+            String::new(),
+            valid.replace(r#""schema_version":1"#, r#""schema_version":1,"artwork":77"#),
+            valid.replace(r#""schema_version":1"#, r#""schema_version":2"#),
+            valid.replace(r#""playing""#, r#""buffering""#),
+            valid.replace("Night Drive", &long_title),
+            valid.replace("Night Drive", r"Night\nDrive"),
+            valid.replace("Night Drive", "Night\u{202E}Drive"),
+            valid.replace(r#""elapsed_ms":42000"#, r#""elapsed_ms":190000"#),
+            valid.replace(r#""elapsed_ms":42000"#, r#""elapsed_ms":null"#),
+            valid.replace(
+                &format!(r#","sampled_at":{sampled_ms}"#),
+                "",
+            ),
+            valid.replace(
+                &format!(r#""sampled_at":{sampled_ms}"#),
+                r#""sampled_at":null"#,
+            ),
+            valid.replace(
+                &format!(r#""sampled_at":{sampled_ms}"#),
+                &format!(r#""sampled_at":{}"#, now_ms + 6_000),
+            ),
+            valid.replace(
+                &format!(r#""sampled_at":{sampled_ms}"#),
+                &format!(r#""sampled_at":{}"#, now_ms - 51_000),
+            ),
+        ];
+        let mut oversized = Vec::new();
+        oversized.resize(MAX_NOW_PLAYING_BYTES + 1, b' ');
+        invalid.push(std::string::String::from_utf8(oversized).unwrap());
+        for bad in &invalid {
+            assert!(
+                validate_now_playing_json(bad.as_bytes(), now, 50_000).is_err(),
+                "accepted invalid now-playing snapshot: {bad}"
+            );
+            ctx.now_playing_json = Some(bad.as_bytes());
+            let refused = route_request_with_tools(&req, Some(&mut ctx));
+            assert_eq!(refused.code, "503 Service Unavailable");
+            assert_eq!(refused.body.as_ref(), br#"{"error":"unavailable"}"#);
+        }
+
+        let dir = temp_private_dir("now-playing");
+        let file = dir.join("now-playing-v1.json");
+        std::fs::write(&file, valid.as_bytes()).unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let cdir = std::ffi::CString::new(dir.to_str().unwrap()).unwrap();
+        let mut fctx = base_ctx();
+        fctx.snapshot_dir = Some(&cdir);
+        set_mtime(&file, now - 2);
+        let ok_file = route_request_with_tools(&req, Some(&mut fctx));
+        assert_eq!(ok_file.code, "200 OK");
+        assert_eq!(
+            ok_file.body.as_ref(),
+            br#"{"available":true,"title":"Night Drive","artist":"Band Name","album":"Album","duration_ms":180000,"elapsed_ms":42000,"playback_status":"playing","source":"iap2"}"#
+        );
+        for mtime in [now - 61, now - 55, now + 6] {
+            set_mtime(&file, mtime);
+            let refused = route_request_with_tools(&req, Some(&mut fctx));
+            assert_eq!(refused.code, "503 Service Unavailable");
+            assert_eq!(refused.body.as_ref(), br#"{"error":"unavailable"}"#);
+        }
+        set_mtime(&file, now - 2);
+        fctx.now_monotonic_ms = 50;
+        assert_eq!(route_request_with_tools(&req, Some(&mut fctx)).code, "503 Service Unavailable");
+        fctx.now_monotonic_ms = 50_000;
+        assert_eq!(route_request_with_tools(&req, Some(&mut fctx)).code, "200 OK");
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(route_request_with_tools(&req, Some(&mut fctx)).code, "503 Service Unavailable");
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+        std::fs::write(&file, b"").unwrap();
+        assert_eq!(route_request_with_tools(&req, Some(&mut fctx)).code, "503 Service Unavailable");
+        std::fs::write(&file, valid.as_bytes()).unwrap();
+        set_mtime(&file, now - 2);
+        let victim = dir.join("victim.json");
+        std::fs::rename(&file, &victim).unwrap();
+        symlink(&victim, &file).unwrap();
+        let linked = route_request_with_tools(&req, Some(&mut fctx));
+        assert_eq!(linked.code, "503 Service Unavailable");
+        assert_eq!(linked.body.as_ref(), br#"{"error":"unavailable"}"#);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -2368,6 +2692,7 @@ mod tests {
         for path in [
             "/api/v1/events",
             "/api/v1/diagnostics/headunit",
+            "/api/v1/media/now-playing",
             "/api/v1/diagnostics/wifi",
             "/api/v1/firmware",
             "/api/v1/actions",

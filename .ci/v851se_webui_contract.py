@@ -21,6 +21,10 @@ import time
 from typing import Mapping
 
 MAX_SNAPSHOT = 16 * 1024
+MAX_NOW_PLAYING = 2 * 1024
+MAX_NOW_PLAYING_TEXT = 256
+NOW_PLAYING_FIELDS = ("schema_version", "title", "artist", "album", "playback_state", "duration_ms", "elapsed_ms", "sampled_at")
+PLAYBACK_STATES = {"playing", "paused", "stopped", "unknown"}
 MAX_HEADER = 4096
 MAX_REQUEST = 8192
 MAX_WRITE = 256
@@ -119,6 +123,106 @@ def validate_snapshot(raw: bytes, now: datetime) -> dict:
     ensure(err["code"] is None or (type(err["code"]) is str and ERROR_CODE.fullmatch(err["code"]) is not None))
     ensure(err["origin"] in ORIGIN)
     return obj
+
+
+def valid_now_playing_text(value: object) -> bool:
+    if type(value) is not str or not value:
+        return False
+    try:
+        raw = value.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    if len(raw) > MAX_NOW_PLAYING_TEXT or value != value.strip():
+        return False
+    for char in value:
+        code = ord(char)
+        if (char.isspace() and char != " ") or code < 0x20 or 0x7F <= code <= 0x9F:
+            return False
+        if code == 0x00AD or code == 0x061C or code == 0x180E or 0x200B <= code <= 0x200F:
+            if code != 0x200C and code != 0x200D:
+                return False
+        if 0x202A <= code <= 0x202E or 0x2060 <= code <= 0x206F or code == 0xFEFF:
+            return False
+        if 0xFFF9 <= code <= 0xFFFB or 0xE0000 <= code <= 0xE007F:
+            return False
+    if all(char in ("\u200c", "\u200d") for char in value):
+        return False
+    return True
+
+
+def validate_now_playing(raw: bytes, now: datetime) -> dict:
+    ensure(type(raw) is bytes and 0 < len(raw) <= MAX_NOW_PLAYING and now.tzinfo is not None)
+    try:
+        doc = json.loads(raw.decode("utf-8"), object_pairs_hook=unique_pairs,
+                         parse_constant=lambda _: (_ for _ in ()).throw(Rejected("invalid")))
+    except (ValueError, UnicodeDecodeError, TypeError) as exc:
+        raise Rejected("invalid") from exc
+    obj = exact(doc, NOW_PLAYING_FIELDS)
+    ensure(type(obj["schema_version"]) is int and obj["schema_version"] == 1)
+    for key in ("title", "artist", "album"):
+        ensure(obj[key] is None or valid_now_playing_text(obj[key]))
+    ensure(type(obj["playback_state"]) is str and obj["playback_state"] in PLAYBACK_STATES)
+    for key in ("duration_ms", "elapsed_ms"):
+        value = obj[key]
+        ensure(value is None or (type(value) is int and 0 <= value <= 0xFFFFFFFF))
+    if obj["elapsed_ms"] is not None and obj["duration_ms"] is not None:
+        ensure(obj["elapsed_ms"] <= obj["duration_ms"])
+    sampled = obj["sampled_at"]
+    ensure(sampled is None or (type(sampled) is int and 0 <= sampled <= 0xFFFFFFFFFFFFFFFF))
+    ensure((obj["elapsed_ms"] is not None) == (sampled is not None))
+    if sampled is not None:
+        now_ms = int(now.timestamp() * 1000)
+        ensure(sampled <= now_ms + FUTURE_SLOP * 1000)
+    return obj
+
+
+def now_playing_response(doc: dict) -> bytes:
+    available = (
+        any(doc[key] is not None for key in ("title", "artist", "album", "duration_ms", "elapsed_ms"))
+        or doc["playback_state"] != "unknown"
+    )
+    if not available:
+        return b'{"available":false}'
+    body = json.dumps({
+        "available": True,
+        "title": doc["title"],
+        "artist": doc["artist"],
+        "album": doc["album"],
+        "duration_ms": doc["duration_ms"],
+        "elapsed_ms": doc["elapsed_ms"],
+        "playback_status": doc["playback_state"],
+        "source": "iap2",
+    }, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    ensure(len(body) <= MAX_NOW_PLAYING)
+    return body
+
+
+def read_private_now_playing(directory: Path, owner_uid: int, now: datetime) -> dict:
+    ensure(directory.is_absolute() and directory.name == "catplay")
+    try:
+        before = os.lstat(directory)
+        ensure(stat.S_ISDIR(before.st_mode) and before.st_uid == owner_uid and (before.st_mode & 0o7777) == 0o700)
+        parent = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC | os.O_NOFOLLOW)
+        try:
+            actual = os.fstat(parent)
+            ensure((actual.st_dev, actual.st_ino) == (before.st_dev, before.st_ino))
+            fd = os.open("now-playing-v1.json", os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
+            try:
+                info = os.fstat(fd)
+                ensure(stat.S_ISREG(info.st_mode) and info.st_uid == owner_uid and (info.st_mode & 0o7777) == 0o600 and info.st_nlink == 1)
+                ensure(0 < info.st_size <= MAX_NOW_PLAYING)
+                ensure(-FUTURE_SLOP <= now.timestamp() - info.st_mtime <= MAX_AGE)
+                raw = os.read(fd, MAX_NOW_PLAYING + 1)
+                ensure(len(raw) == info.st_size)
+                after = os.fstat(fd)
+                ensure((after.st_dev, after.st_ino, after.st_size, after.st_mtime) == (info.st_dev, info.st_ino, info.st_size, info.st_mtime))
+            finally:
+                os.close(fd)
+        finally:
+            os.close(parent)
+    except (OSError, OverflowError) as exc:
+        raise Rejected("unavailable") from exc
+    return validate_now_playing(raw, now)
 
 
 def read_private_snapshot(directory: Path, owner_uid: int, now: datetime) -> bytes:
@@ -296,6 +400,17 @@ class OfflineServerContract:
                 return Response(answer.status, {**answer.headers, "Allow": "GET"}, answer.body)
             try:
                 return response(200, read_private_snapshot(self.snapshot_directory, self.owner_uid, now))
+            except Rejected:
+                return response(503, b'{"error":"unavailable"}')
+        if req.path == "/api/v1/media/now-playing":
+            if "origin" in req.headers and req.headers["origin"] != "http://" + self.approved_host:
+                return response(403, b'{"error":"forbidden"}')
+            if req.method != "GET":
+                answer = response(405, b'{"error":"method_not_allowed"}')
+                return Response(answer.status, {**answer.headers, "Allow": "GET"}, answer.body)
+            try:
+                doc = read_private_now_playing(self.snapshot_directory, self.owner_uid, now)
+                return response(200, now_playing_response(doc))
             except Rejected:
                 return response(503, b'{"error":"unavailable"}')
         if req.path == "/props" or req.path.startswith("/prop/"):

@@ -98,6 +98,13 @@ SRC_URI:append:v851se = " file://0027-catplay-1203-mips-atomic-counters.patch"
 SRC_URI:append:v851se = " file://0028-catplay-1179-bt-metrics.patch"
 SRC_URI:append:v851se = " file://0029-catplay-1183-bt-metrics-wiring.patch"
 SRC_URI:append:v851se = " file://0030-catplay-1190-kernel-bt-bond-snapshot.patch"
+# #1222 Geely EX5 E245EU head-unit compatibility: accept IdentificationInformation
+# advertising CarPlayStartSession (0x4301) and ignore accessory start-session by
+# default; CATPLAY_IAP2_REJECT_START_SESSION=1 (or true) restores the old rejection.
+SRC_URI:append:v851se = " file://0031-catplay-1222-geely-ex5-accept-start-session.patch"
+# Remaining unconditional AtomicU64 sites for 32-bit MIPS: ring-buffer xrun
+# counters (Mutex<u64>, wrapping_add) and the test-only server_wireless counter.
+SRC_URI:append:v851se = " file://0032-catplay-mips32-ring-buffer-and-server-wireless-atomics.patch"
 do_patch:append:v851se() {
     install -m 0644 ${UNPACKDIR}/catplay-1147-logo.png ${S}/c2a/catplay_c2a/assets/logo.png
     rm -f ${S}/c2a/catplay_c2a/assets/logo.jpg

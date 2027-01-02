@@ -34,6 +34,8 @@ P27 = FILES / "0027-catplay-1203-mips-atomic-counters.patch"
 P28 = FILES / "0028-catplay-1179-bt-metrics.patch"
 P29 = FILES / "0029-catplay-1183-bt-metrics-wiring.patch"
 P30 = FILES / "0030-catplay-1190-kernel-bt-bond-snapshot.patch"
+P31 = FILES / "0031-catplay-1222-geely-ex5-accept-start-session.patch"
+P32 = FILES / "0032-catplay-mips32-ring-buffer-and-server-wireless-atomics.patch"
 
 
 class RuntimeAudioIntegrationTests(unittest.TestCase):
@@ -415,9 +417,50 @@ class RuntimeAudioIntegrationTests(unittest.TestCase):
         self.assertNotIn("GIT binary patch", body)
         self.assertNotIn("diff --git a/meta-", body)
 
+    def test_patch_0031_carries_geely_ex5_start_session_acceptance(self):
+        body = P31.read_text()
+        for token in (
+            "catplay_carplay_tx_gadget/src/carplay_client_session.rs",
+            "catplay_carplay_tx_gadget/src/client.rs",
+            "CATPLAY_IAP2_REJECT_START_SESSION",
+            "StartSessionPolicy",
+            "AcceptAndIgnore",
+            "CarPlayClientSession::from_env()",
+            "Ignoring accessory CarPlayStartSession",
+            "geely_ex5_identification_accepted_and_start_session_ignored",
+            "E245EU",
+            "Upstream-Status: Pending",
+        ):
+            with self.subTest(token=token):
+                self.assertIn(token, body)
+        self.assertNotIn("GIT binary patch", body)
+        self.assertNotIn("diff --git a/meta-", body)
+
+    def test_patch_0032_carries_mips32_ring_buffer_and_wireless_atomics(self):
+        body = P32.read_text()
+        for token in (
+            "carplay/catplay_ring/src/ring_buffer.rs",
+            "catplay_carplay_rx_gadget/src/server_wireless.rs",
+            "overflow_events: Mutex<u64>",
+            "underflow_events: Mutex<u64>",
+            "wrapping_add(1)",
+            "static COUNTER: Mutex<u64>",
+            "Upstream-Status: Pending",
+        ):
+            with self.subTest(token=token):
+                self.assertIn(token, body)
+        self.assertNotIn("GIT binary patch", body)
+        self.assertNotIn("diff --git a/meta-", body)
+
     def test_recipe_applies_0026_to_0030_in_order_after_0025(self):
         text = BBAPPEND.read_text()
         order = [text.index(f"file://{p.name}") for p in (P25, P26, P27, P28, P29, P30)]
+        self.assertEqual(order, sorted(order))
+        self.assertLess(order[-1], text.index("do_patch:append:v851se()"))
+
+    def test_recipe_applies_0031_and_0032_in_order_after_0030(self):
+        text = BBAPPEND.read_text()
+        order = [text.index(f"file://{p.name}") for p in (P30, P31, P32)]
         self.assertEqual(order, sorted(order))
         self.assertLess(order[-1], text.index("do_patch:append:v851se()"))
 

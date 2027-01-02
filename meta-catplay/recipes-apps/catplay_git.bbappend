@@ -88,6 +88,16 @@ SRC_URI:append:v851se = " file://0023-catplay-1156-single-session-home.patch"
 # 999/1000 (#1162/#1163 write-once head-unit /info inventory under persist_dir).
 SRC_URI:append:v851se = " file://0024-catplay-1165-idle-clip-preview.patch"
 SRC_URI:append:v851se = " file://0025-catplay-1165-headunit-inventory.patch"
+# #1199/#1203 MIPS32 AtomicU64 fixes: Mutex<u64> counters in the audio
+# recorder (PR 1038) and remaining cross-crate counters (PR 1041).
+SRC_URI:append:v851se = " file://0026-catplay-1199-audio-recorder-atomic.patch"
+SRC_URI:append:v851se = " file://0027-catplay-1203-mips-atomic-counters.patch"
+# #1179/#1183 per-backend Bluetooth metrics (PR 1019) and backend wiring
+# (PR 1022), plus #1190 kernel Bluetooth bond snapshot/transactional forget
+# (PR 1027).
+SRC_URI:append:v851se = " file://0028-catplay-1179-bt-metrics.patch"
+SRC_URI:append:v851se = " file://0029-catplay-1183-bt-metrics-wiring.patch"
+SRC_URI:append:v851se = " file://0030-catplay-1190-kernel-bt-bond-snapshot.patch"
 do_patch:append:v851se() {
     install -m 0644 ${UNPACKDIR}/catplay-1147-logo.png ${S}/c2a/catplay_c2a/assets/logo.png
     rm -f ${S}/c2a/catplay_c2a/assets/logo.jpg

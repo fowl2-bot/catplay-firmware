@@ -29,6 +29,11 @@ P22 = FILES / "0022-catplay-1156-dismissible-setup-guidance.patch"
 P23 = FILES / "0023-catplay-1156-single-session-home.patch"
 P24 = FILES / "0024-catplay-1165-idle-clip-preview.patch"
 P25 = FILES / "0025-catplay-1165-headunit-inventory.patch"
+P26 = FILES / "0026-catplay-1199-audio-recorder-atomic.patch"
+P27 = FILES / "0027-catplay-1203-mips-atomic-counters.patch"
+P28 = FILES / "0028-catplay-1179-bt-metrics.patch"
+P29 = FILES / "0029-catplay-1183-bt-metrics-wiring.patch"
+P30 = FILES / "0030-catplay-1190-kernel-bt-bond-snapshot.patch"
 
 
 class RuntimeAudioIntegrationTests(unittest.TestCase):
@@ -345,6 +350,74 @@ class RuntimeAudioIntegrationTests(unittest.TestCase):
     def test_recipe_applies_0024_0025_in_order_after_0023(self):
         text = BBAPPEND.read_text()
         order = [text.index(f"file://{p.name}") for p in (P23, P24, P25)]
+        self.assertEqual(order, sorted(order))
+        self.assertLess(order[-1], text.index("do_patch:append:v851se()"))
+
+    def test_patches_0026_0027_carry_mips32_atomic_fixes(self):
+        for patch, tokens in (
+            (P26, (
+                "carplay/catplay_carplay/src/audio/api_tx.rs",
+                "trimmed_samples: Arc<Mutex<u64>>",
+                "trimmed.wrapping_add(samples as u64)",
+                "trimmed_samples_accumulates_and_wraps_like_atomic_fetch_add",
+            )),
+            (P27, (
+                "c2a/catplay_c2a/src/status_export.rs",
+                "static TEMP_COUNTER: Mutex<u64>",
+                "catplay_carplay_rx_gadget/src/host_ncm_linux.rs",
+                "usb/catplay_iap2_usb_host/src/phone_gadget_driver.rs",
+                "wrapping_add(1)",
+            )),
+        ):
+            body = patch.read_text()
+            for token in tokens + ("Upstream-Status: Pending",):
+                with self.subTest(patch=patch.name, token=token):
+                    self.assertIn(token, body)
+            self.assertNotIn("GIT binary patch", body)
+            self.assertNotIn("diff --git a/meta-", body)
+
+    def test_patches_0028_0029_carry_bt_metrics_and_wiring(self):
+        for patch, tokens in (
+            (P28, (
+                "bluetooth/catplay_bt/src/metrics.rs",
+                "pub struct BtMetrics",
+                "pub struct BtMetricsSnapshot",
+                "serde = { version = \"1.0\", features = [\"derive\"] }",
+                "pub fn backend_metrics",
+            )),
+            (P29, (
+                "bluetooth/catplay_bt/src/bluez_manager.rs",
+                "bluetooth/catplay_bt/src/kernel/controller.rs",
+                "backend_metrics(backend)",
+                "record_connect_without_latency",
+                "assert_eq!(backend_metrics(BluetoothBackend::Kernel).snapshot(), kernel_before);",
+            )),
+        ):
+            body = patch.read_text()
+            for token in tokens + ("Upstream-Status: Pending",):
+                with self.subTest(patch=patch.name, token=token):
+                    self.assertIn(token, body)
+            self.assertNotIn("GIT binary patch", body)
+            self.assertNotIn("diff --git a/meta-", body)
+
+    def test_patch_0030_carries_kernel_bond_snapshot_and_forget(self):
+        body = P30.read_text()
+        for token in (
+            "bluetooth/catplay_bt/src/kernel/controller.rs",
+            "struct BondSnapshot(Arc<RwLock<BTreeSet<[u8; 6]>>>);",
+            "pub(crate) async fn paired_devices_with_backend(",
+            "Command::Forget(peer, reply)",
+            "kernel_bond_listing_without_owner_fails_closed",
+            "Upstream-Status: Pending",
+        ):
+            with self.subTest(token=token):
+                self.assertIn(token, body)
+        self.assertNotIn("GIT binary patch", body)
+        self.assertNotIn("diff --git a/meta-", body)
+
+    def test_recipe_applies_0026_to_0030_in_order_after_0025(self):
+        text = BBAPPEND.read_text()
+        order = [text.index(f"file://{p.name}") for p in (P25, P26, P27, P28, P29, P30)]
         self.assertEqual(order, sorted(order))
         self.assertLess(order[-1], text.index("do_patch:append:v851se()"))
 
